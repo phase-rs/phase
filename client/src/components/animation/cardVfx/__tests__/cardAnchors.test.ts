@@ -764,6 +764,22 @@ describe("hand settle tracker", () => {
     expect(atRest()).toBe(false);
   });
 
+  it("samples an opponent's card-back row when the owner has no local fan", () => {
+    let now = 900;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const row = mount({ "data-opponent-hand": "7" });
+    mount({ "data-opponent-hand-card": "50" }, { left: 10, top: 5, width: 40, height: 56 }, row);
+    const moving = mount({ "data-opponent-hand-card": "51" }, { left: 52, top: 5, width: 40, height: 56 }, row);
+    const atRest = createHandSettleTracker(7);
+
+    expect(atRest()).toBe(false);
+    now += 16;
+    expect(atRest()).toBe(true);
+    layOut(moving, { left: 54, top: 5, width: 40, height: 56 });
+    now += 16;
+    expect(atRest()).toBe(false);
+  });
+
   it("reads the review row, not the fan behind it, while a mulligan prompt is open", () => {
     let now = 700;
     vi.spyOn(performance, "now").mockImplementation(() => now);

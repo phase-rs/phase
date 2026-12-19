@@ -516,7 +516,7 @@ interface HandCardRect {
 function sampleDrawHandCards(ownerId: PlayerId): Map<string, HandCardRect> {
   const sample = new Map<string, HandCardRect>();
   const add = (card: HTMLElement) => {
-    const id = card.getAttribute("data-draw-hand-card");
+    const id = card.getAttribute("data-draw-hand-card") ?? card.getAttribute("data-opponent-hand-card");
     if (id === null) return;
     const { left, top, width, height } = card.getBoundingClientRect();
     sample.set(id, { left, top, width, height });
@@ -537,6 +537,11 @@ function sampleDrawHandCards(ownerId: PlayerId): Map<string, HandCardRect> {
   }
   for (const card of document.querySelectorAll<HTMLElement>(`${fanHandSelector(ownerId)} [data-draw-hand-card]`)) {
     if (onScreen(card) && !card.closest("[data-hand-held-source]")) add(card);
+  }
+  if (sample.size > 0) return sample;
+  // An opponent's hand is a row of card backs, not the local fan.
+  for (const card of document.querySelectorAll<HTMLElement>(`[data-opponent-hand="${ownerId}"] [data-opponent-hand-card]`)) {
+    if (onScreen(card)) add(card);
   }
   return sample;
 }
