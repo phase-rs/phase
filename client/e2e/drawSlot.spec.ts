@@ -195,9 +195,8 @@ for (const [width, height, hand] of [[1920, 1080, 7], [1366, 768, 7]] as const) 
     await load(page, hand, 0);
     await expect(page.locator("[data-hand-card]")).toHaveCount(hand);
     const area = (await page.locator("[data-player-hand]").boundingBox())!;
-    const first = (await page.locator("[data-hand-card]").first().boundingBox())!;
-    // The empty space at the left of the hand, between its edge and the first card.
-    await page.mouse.click(Math.max(area.x + 8, first.x / 2), first.y + first.height / 2);
+    // The empty space at the left of the hand: its own padding, left of the first (tilted) card.
+    await page.mouse.click(area.x + 4, area.y + area.height * 0.6);
     await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(1);
     const { flight, slot } = await drawForTurn(page, "[data-hand-card]", hand);
     await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(1);
