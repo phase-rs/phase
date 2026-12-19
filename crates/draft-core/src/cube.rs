@@ -173,12 +173,13 @@ pub fn resolve_addable_cards(
     }
 }
 
-/// CR 712.8a + CR 202.3d + CR 709.4b + CR 709.4c: a Cube copy carries the
-/// whole card's characteristics off the battlefield and stack, read through
-/// the engine's one off-stack authority (`DeckEntry::from_resolved_face`):
-/// a double-faced, flip or adventurer card listed by any face is its front
-/// face (name, type line, rules text), and a split card's mana value is the
-/// combined value of both halves, with the card types of either half.
+/// CR 712.8a + CR 710.2 + CR 715.4 + CR 202.3d + CR 709.4b + CR 709.4c: a Cube
+/// copy carries the whole card's characteristics off the battlefield and stack,
+/// read through the engine's one off-stack authority
+/// (`DeckEntry::from_resolved_face`): a double-faced card listed by any face is
+/// its front face (name, type line, rules text), a flip or adventurer card has
+/// its normal characteristics, and a split card's mana value is the combined
+/// value of both halves, with the card types of either half.
 fn card_instance_from_entry(
     db: &CardDatabase,
     entry: &DeckEntry,
