@@ -4431,13 +4431,7 @@ fn copied_crawling_infestation_rejects_the_legacy_unknown_trigger() {
     for field in ["valid_card", "destination", "valid_target", "condition"] {
         definition[field] = serde_json::Value::Null;
     }
-    let error = serde_json::from_value::<PersistedGameState>(save)
-        .err()
-        .expect("an obsolete copied Infestation trigger must not decode");
-    assert_eq!(
-        error.to_string(),
-        "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
-    );
+    assert_legacy_graveyard_limit_refused(save);
 }
 
 #[test]
