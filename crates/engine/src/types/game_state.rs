@@ -27123,7 +27123,7 @@ pub enum PersistedRestoreError {
     /// as a new object (CR 400.7). Which incarnation explores, and
     /// who controlled it, cannot be recovered, so the explore cannot be
     /// completed and the save is refused rather than losing it.
-    #[error("RESTORE_INCOMPATIBLE_EXPLORE_IDENTITY: This saved game was paused while an explore waited behind another choice, and it was made by an earlier version of the game that did not record which creature explores. That creature has left the battlefield since the explore began (even if it has since returned), so the explore cannot be completed as the rules require and the game cannot be continued. Load a save from before the explore or start a new game.")]
+    #[error("RESTORE_INCOMPATIBLE_EXPLORE_IDENTITY: This saved game was paused while an explore waited behind another choice, and it was made by an earlier version of the game that did not record which creature explores. That creature left the battlefield this turn (it may have returned as a new object), so the saved game cannot show which object explores, and the game cannot be continued. Load a save from before the explore or start a new game.")]
     LegacyExploreIdentityNotRestorable,
     /// CR 120.1 + CR 120.2b + CR 500.1 + CR 603.4 + CR 514.2 + CR 113.6m: a save
     /// written before the prior-turn damage ledger was persisted cannot prove what
