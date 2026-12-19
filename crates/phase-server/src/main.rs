@@ -55213,9 +55213,11 @@ mod auto_pass_refusal_wire_tests {
     #[tokio::test]
     async fn kicker_transport() {
         use engine::game::derived_views::ClientGameStateRef;
+        use engine::game::object_reads::Reader;
         use engine::types::ability::KickerVariant::{First, Second};
         use engine::types::ability::TargetRef;
         use engine::types::action_rejection::ActionRejectionCode;
+        use engine::types::counter::CounterType;
         use engine::types::game_state::StackEntryKind;
         use engine::types::interaction::InteractionSessionId;
         use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -55227,6 +55229,7 @@ mod auto_pass_refusal_wire_tests {
             ("Pouncing Kavu", ManaColor::Red, P0),
             ("Blood Beckoning", ManaColor::Black, P0),
             ("Archangel of Wrath", ManaColor::White, P0),
+            ("Everflowing Chalice", ManaColor::Blue, P0),
             ("Pouncing Kavu", ManaColor::Red, P1),
         ] {
             let mut scenario = if controller == P0 {
@@ -55346,7 +55349,8 @@ mod auto_pass_refusal_wire_tests {
                 },
             )
             .unwrap();
-            if name == "Archangel of Wrath" {
+            let multikicker = name == "Everflowing Chalice";
+            if name == "Archangel of Wrath" || multikicker {
                 submit(
                     &mut session,
                     controller,
@@ -55367,11 +55371,48 @@ mod auto_pass_refusal_wire_tests {
                     assert_eq!(expected["outcomes"][1]["label"]["type"], "DeclineKicker");
                 }
                 let (wire, decoded) = sent_frame(state, seat);
+                if multikicker {
+                    let prompt = &wire["data"]["derived"]["choice_presentation"];
+                    if seat == controller {
+                        // CR 702.33c + CR 702.33d: another payment would be the second kick.
+                        assert_eq!(
+                            prompt["question"]["family"],
+                            serde_json::json!({"type": "Repeatable", "declared": 1, "next_total": 2})
+                        );
+                    } else {
+                        assert!(prompt.is_null());
+                    }
+                }
                 assert_eq!(&wire["data"]["derived"]["choice_presentation"], expected);
                 assert_eq!(
                     serde_json::to_value(decoded.choice_presentation).unwrap(),
                     *expected
                 );
+            }
+            if multikicker {
+                submit(
+                    &mut session,
+                    controller,
+                    GameAction::DecideOptionalCost { index: 1 },
+                )
+                .unwrap();
+                for seat in [P0, P1] {
+                    submit(&mut session, seat, GameAction::PassPriority).unwrap();
+                }
+                let resolved = &session.state;
+                assert!(resolved.pending_cast.is_none());
+                assert!(resolved.stack.is_empty());
+                assert_eq!(resolved.waiting_for, WaitingFor::Priority { player: P0 });
+                let chalice = &resolved.objects[&object_id];
+                assert_eq!(chalice.zone, Zone::Battlefield);
+                // CR 702.33d: Chalice counts the one declared kick on entry.
+                assert_eq!(
+                    chalice
+                        .counters(Reader::Outside)
+                        .get(&CounterType::Generic("charge".into())),
+                    Some(&1)
+                );
+                continue;
             }
             for action in [
                 GameAction::DecideOptionalCost { index: 0 },

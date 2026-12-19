@@ -4435,12 +4435,14 @@ mod codec_bridge_tests {
     #[test]
     fn kicker_transport() {
         use engine::game::derived_views::ClientGameStateRef;
+        use engine::game::object_reads::Reader;
         use engine::game::scenario::{GameScenario, P0, P1};
         use engine::game::scenario_db::GameScenarioDbExt;
         use engine::types::ability::KickerVariant::{First, Second};
         use engine::types::ability::TargetRef;
         use engine::types::action_rejection::ActionRejectionCode;
         use engine::types::actions::GameAction;
+        use engine::types::counter::CounterType;
         use engine::types::game_state::StackEntryKind;
         use engine::types::game_state::{CastPaymentMode, WaitingFor};
         use engine::types::interaction::InteractionSessionId;
@@ -4453,6 +4455,7 @@ mod codec_bridge_tests {
             ("Pouncing Kavu", ManaColor::Red, P0),
             ("Blood Beckoning", ManaColor::Black, P0),
             ("Archangel of Wrath", ManaColor::White, P0),
+            ("Everflowing Chalice", ManaColor::Blue, P0),
             ("Pouncing Kavu", ManaColor::Red, P1),
         ] {
             let mut scenario = if controller == P0 {
@@ -4534,7 +4537,8 @@ mod codec_bridge_tests {
                 },
             )
             .unwrap();
-            if name == "Archangel of Wrath" {
+            let multikicker = name == "Everflowing Chalice";
+            if name == "Archangel of Wrath" || multikicker {
                 submit(controller, GameAction::DecideOptionalCost { index: 0 }).unwrap();
             }
             let state = &with_installed_state(GameState::clone).unwrap();
@@ -4552,6 +4556,18 @@ mod codec_bridge_tests {
                 let filtered = filter_state_for_viewer(state, seat);
                 let envelope =
                     serde_json::to_value(viewer_snapshot(state, &filtered, seat)).unwrap();
+                if multikicker {
+                    let prompt = &envelope["state"]["derived"]["choice_presentation"];
+                    if seat == controller {
+                        // CR 702.33c + CR 702.33d: another payment would be the second kick.
+                        assert_eq!(
+                            prompt["question"]["family"],
+                            serde_json::json!({"type": "Repeatable", "declared": 1, "next_total": 2})
+                        );
+                    } else {
+                        assert!(prompt.is_null());
+                    }
+                }
                 assert_eq!(
                     &envelope["state"]["derived"]["choice_presentation"],
                     expected
@@ -4560,6 +4576,26 @@ mod codec_bridge_tests {
                     let local = serde_json::to_value(local_seat_client_state(state)).unwrap();
                     assert_eq!(&local["derived"]["choice_presentation"], expected);
                 }
+            }
+            if multikicker {
+                submit(controller, GameAction::DecideOptionalCost { index: 1 }).unwrap();
+                for seat in [P0, P1] {
+                    submit(seat, GameAction::PassPriority).unwrap();
+                }
+                let resolved = with_installed_state(GameState::clone).unwrap();
+                assert!(resolved.pending_cast.is_none());
+                assert!(resolved.stack.is_empty());
+                assert_eq!(resolved.waiting_for, WaitingFor::Priority { player: P0 });
+                let chalice = &resolved.objects[&object_id];
+                assert_eq!(chalice.zone, Zone::Battlefield);
+                // CR 702.33d: Chalice counts the one declared kick on entry.
+                assert_eq!(
+                    chalice
+                        .counters(Reader::Outside)
+                        .get(&CounterType::Generic("charge".into())),
+                    Some(&1)
+                );
+                continue;
             }
             for action in [
                 GameAction::DecideOptionalCost { index: 0 },

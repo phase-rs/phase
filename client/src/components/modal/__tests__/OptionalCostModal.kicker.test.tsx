@@ -126,11 +126,23 @@ it.each(["Beckoning", "Delegated"] as const)("submits both answers from the capt
   }
 });
 
-it("displays the engine's next total without recomputing it", () => {
-  publish(kickerFrame(repeat(2, 7)));
+it("displays the engine's declaration and next total independently of legacy fields", () => {
+  const frame = kickerFrame(repeat(2, 7));
+  frame.wait.data.times_kicked = 0;
+  if (frame.wait.data.cost.type === "Kicker") frame.wait.data.cost.data.repeatable = false;
+  publish(frame);
   render(<OptionalCostModal />);
   expect(button("Kick once more (7 total)")).toBeTruthy();
   expect(button("Stop at 2")).toBeTruthy();
+});
+
+it("falls back when the repeatable declaration count is malformed", () => {
+  const frame = kickerFrame(repeat(1.5, 2));
+  frame.wait.data.times_kicked = 1;
+  publish(frame);
+  render(<OptionalCostModal />);
+  fireEvent.click(button(/finish casting/i));
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(payload(1));
 });
 
 it("requests art and registers inspection for the visible kicker source", () => {
@@ -211,7 +223,7 @@ it.each(["safe", "discards", undefined] as const)("rejects a %s kicker tone on e
   }
 });
 
-it.each(["absent", "draw", "unknown", "cost", "family", "missing", "count", "owner", "answer", "malformed", "duplicate", "extra", "swapped", "stale"])(
+it.each(["absent", "draw", "unknown", "cost", "family", "missing", "source id", "owner", "answer", "malformed", "duplicate", "extra", "swapped", "stale"])(
   "keeps indexed legacy buttons on %s presentation", (bad) => {
     const frame = capturedKicker("Kavu");
     const { view } = frame;
@@ -223,7 +235,7 @@ it.each(["absent", "draw", "unknown", "cost", "family", "missing", "count", "own
       case "cost": if (view.question.type === "PayKicker") view.question.cost = red; break;
       case "family": yes.label = { type: "Kick", family: retained() }; break;
       case "missing": view.outcomes.pop(); break;
-      case "count": frame.wait.data.times_kicked = 1; break;
+      case "source id": view.source = { name: "Pouncing Kavu", object_id: frame.wait.data.pending_cast.object_id + 1 }; break;
       case "owner": frame.wait.data.origin = "Squad"; break;
       case "answer": yes.answer = { type: "Unknown" } as never; break;
       case "malformed": if (view.question.type === "PayKicker") view.question.cost = { type: "Cost", generic: 2 } as never; break;
@@ -233,7 +245,7 @@ it.each(["absent", "draw", "unknown", "cost", "family", "missing", "count", "own
     }
     publish(frame, bad === "stale" ? "other" : undefined);
     render(<OptionalCostModal />);
-    const labels = bad === "count" ? [/kick again/i, /finish casting/i] : [/kick it/i, /cast without kicking/i];
+    const labels = [/kick it/i, /cast without kicking/i];
     labels.forEach((label, index) => {
       if (index) {
         cleanup();

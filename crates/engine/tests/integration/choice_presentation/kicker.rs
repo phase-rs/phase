@@ -836,6 +836,11 @@ fn unless_payment() {
             WaitingFor::UnlessPayment { player: P1, .. }
         ));
         legacy(&r);
+        let payer = wire(r.state(), Some(P1));
+        let prompt = &payer["state"]["waiting_for"];
+        assert_eq!(prompt["type"], "UnlessPayment");
+        assert_eq!(prompt["data"]["player"], json!(P1));
+        assert!(payer["derived"].get("choice_presentation").is_none());
         r.act(GameAction::PayUnlessCost { pay }).unwrap();
         assert_eq!(
             zone(&r, shock),
@@ -1648,11 +1653,11 @@ fn redactions(r: &GameRunner, id: ObjectId) {
     }
 }
 /// Reach a real three-seat decision with or without turn control.
-fn kicker_with_controller(delegated: bool) -> (GameRunner, ObjectId, PlayerId) {
+fn kicker_with_controller(spell: &str, delegated: bool) -> (GameRunner, ObjectId, PlayerId) {
     let db = shared_card_db().unwrap();
     let mut s = GameScenario::new_n_player(3, 42);
     s.at_phase(Phase::PreCombatMain);
-    let id = card(&mut s, P0, KAVU, Zone::Hand);
+    let id = card(&mut s, P0, spell, Zone::Hand);
     for p in [P0, P1, PlayerId(2)] {
         for _ in 0..3 {
             card(&mut s, p, "Forest", Zone::Library);
@@ -1710,7 +1715,7 @@ fn kicker_with_controller(delegated: bool) -> (GameRunner, ObjectId, PlayerId) {
 #[test]
 fn delegated_offer() {
     for delegated in [false, true] {
-        let (mut r, id, seat) = kicker_with_controller(delegated);
+        let (mut r, id, seat) = kicker_with_controller(KAVU, delegated);
         offer(&r, id);
         assert_eq!(authorized_submitters(r.state()), [seat]);
         assert_eq!(choice(&r, seat)["question"]["type"], "PayKicker");
@@ -2100,12 +2105,21 @@ fn capture_kicker_frames() {
     let (mut s, id) = board(BLOOD, "CCCB");
     card(&mut s, P0, BEARS, Zone::Graveyard);
     card(&mut s, P0, LION, Zone::Graveyard);
-    let (delegated, _, seat) = kicker_with_controller(true);
+    let (delegated, _, seat) = kicker_with_controller(KAVU, true);
+    // P2P sends the guest's view, so capture an authorized repeatable offer for P1.
+    let (mut guest_chalice, _, guest) = kicker_with_controller(CHALICE, true);
+    apply(
+        guest_chalice.state_mut(),
+        guest,
+        GameAction::DecideOptionalCost { index: 0 },
+    )
+    .unwrap();
     let frames = json!({
         "Kavu": capture(&kavu, P0),
         "Beckoning": capture(&start(s, id), P0),
         "Archangel": capture(&angel, P0),
         "ChaliceOnce": once,
+        "ChaliceDelegated": capture(&guest_chalice, guest),
         "ChaliceTwice": capture(&chalice, P0),
         "Cascade": capture(&cascade_offer().0, P0),
         "Delegated": capture(&delegated, seat),

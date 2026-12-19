@@ -283,6 +283,97 @@
       "type": "OptionalCostChoice"
     }
   },
+  "ChaliceDelegated": {
+    "chooser": 1,
+    "viewers": [
+      {},
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "wire.0.72",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "family": {
+                  "declared": 1,
+                  "next_total": 2,
+                  "type": "Repeatable"
+                },
+                "type": "Kick"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "family": {
+                  "declared": 1,
+                  "next_total": 2,
+                  "type": "Repeatable"
+                },
+                "type": "DeclineKicker"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 2,
+              "shards": [],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 1,
+              "next_total": 2,
+              "type": "Repeatable"
+            },
+            "type": "PayKicker"
+          },
+          "source": {
+            "name": "Everflowing Chalice",
+            "object_id": 1
+          },
+          "trigger_events": []
+        }
+      }
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "costs": [
+              {
+                "cost": {
+                  "generic": 2,
+                  "shards": [],
+                  "type": "Cost"
+                },
+                "type": "Mana"
+              }
+            ],
+            "repeatable": true
+          },
+          "type": "Kicker"
+        },
+        "origin": "Other",
+        "pending_cast": {
+          "object_id": 1
+        },
+        "player": 0,
+        "times_kicked": 1
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
   "ChaliceOnce": {
     "chooser": 0,
     "viewers": [

@@ -48,6 +48,7 @@ function matchesFamily(a: KickerFamily, b: KickerFamily) {
   switch (a?.type) {
     case "Single": return b?.type === "Single";
     case "Repeatable": return b?.type === "Repeatable" && a.declared === b.declared
+      && Number.isInteger(a.declared) && a.declared >= 0
       && a.next_total === b.next_total && Number.isInteger(a.next_total) && a.next_total > 0;
     case "Independent": return b?.type === "Independent" && a.position === b.position
       && (a.position === "First" || a.position === "Second")
@@ -56,7 +57,7 @@ function matchesFamily(a: KickerFamily, b: KickerFamily) {
 }
 
 function kickerOptions(
-  { cost, times_kicked, pending_cast, origin, gift_kind }: OptionalCostWaitingFor["data"],
+  { cost, pending_cast, origin, gift_kind }: OptionalCostWaitingFor["data"],
   view: ChoicePresentation,
   t: TFunction<"game">,
 ) {
@@ -68,11 +69,6 @@ function kickerOptions(
   if (cost.data.costs.length !== 1 || offer?.type !== "Mana" || !matchesCost(question.cost, offer.cost)
     || (source != null && typeof source.name !== "string")
     || (source?.object_id != null && source.object_id !== pending_cast.object_id)
-    || (family?.type === "Repeatable") !== !!cost.data.repeatable
-    || (family?.type === "Repeatable" && family.declared !== times_kicked)
-    || (family?.type === "Single" && times_kicked !== 0)
-    || (family?.type === "Independent" && (family.retained == null
-      ? times_kicked !== 0 : family.position !== "Second" || times_kicked !== 1))
     || !Array.isArray(outcomes) || outcomes.length !== 2
     || outcomes[0]?.answer?.type === outcomes[1]?.answer?.type
     || !outcomes.every((row) => row?.tone === "neutral" && (
