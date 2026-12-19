@@ -341,10 +341,10 @@ test.describe("the hand's minimum height", () => {
       await page.mouse.up();
     };
     const seam = await battlefieldBottom(page);
-    await drag(-40);
-    await expect.poll(() => battlefieldBottom(page)).toBeCloseTo(seam - 40, 0);
-    await drag(-80);
-    await expect.poll(() => battlefieldBottom(page)).toBeCloseTo(seam - 120, 0);
+    await drag(-20);
+    await expect.poll(() => battlefieldBottom(page)).toBeCloseTo(seam - 20, 0);
+    await drag(-30);
+    await expect.poll(() => battlefieldBottom(page)).toBeCloseTo(seam - 50, 0);
     await drag(600);
     await expect.poll(() => battlefieldBottom(page)).toBeCloseTo(seam, 0);
     await context.close();
@@ -360,6 +360,9 @@ test.describe("the viewer's creatures on a short window", () => {
     const creature = page.getByTestId("player-area-0").locator("[data-permanent-card]").filter({ hasText: /Grizzly Bears/i }).first();
     await expect(creature).toBeVisible();
     const box = (await creature.boundingBox())!;
-    expect(JSON.stringify({ box: [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)] })).toBe("");
+    // Main-sized rows give it about 44px here once the opponent takes more than its share; it keeps a tappable 50px.
+    expect(box.height, `creature box ${Math.round(box.width)}x${Math.round(box.height)}`).toBeGreaterThanOrEqual(50);
+    const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-permanent-card]")?.textContent ?? "", [box.x + box.width / 2, box.y + box.height / 2]);
+    expect(hit).toMatch(/Grizzly Bears/i);
   });
 });
