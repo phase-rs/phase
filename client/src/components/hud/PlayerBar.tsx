@@ -440,7 +440,8 @@ export function PlayerBar({
         <span aria-hidden className="two-mains-fade" />
         {underAttack && (
           <>
-            <UnderAttackOverlay />
+            {/* The docked strip already carries the rose tint and edge line; a ring and glow round its faded ends read as a stray circle. */}
+            {!stripMode && <UnderAttackOverlay />}
             <span className="sr-only">{t("avatar.underAttack", { name: label })}</span>
           </>
         )}
