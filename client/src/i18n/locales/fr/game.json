@@ -879,6 +879,7 @@
     "assignRemainingTo_other": "Assigner les {{count}} blessures restantes à {{target}}"
   },
   "cardTextReference": {
+    "disclosure": "Traduction officielle",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -1334,7 +1335,9 @@
         "commander": "votre commandant",
         "notOwnedByCaster": "les sorts que vous ne possédez pas",
         "noAbilities": "les sorts sans capacités",
-        "withoutXInManaCost": "les sorts sans {X} dans leur coût de mana"
+        "withoutXInManaCost": "les sorts sans {X} dans leur coût de mana",
+        "noncreature": "les sorts non-créature",
+        "kicked": "les sorts avec kicker"
       },
       "impossible": "Ce mana ne peut pas être dépensé.",
       "convokePayment": "Uniquement pour ce paiement de convocation.",
@@ -2584,6 +2587,21 @@
   "choiceModal": {
     "holdForFullCard": "Maintenez appuyé pour voir la carte en entier"
   },
+  "entryPayment": {
+    "payToEnter": "Payer {{amount}} points de vie pour que {{name}} arrive dégagé ?",
+    "payQuestion": "Payer {{amount}} points de vie ?",
+    "discardToEnter": "Se défausser d’un terrain pour que {{name}} arrive ?",
+    "discardQuestion": "Se défausser d’un terrain pour {{name}} ?",
+    "pay": "Payer {{amount}} points de vie",
+    "decline": "Ne pas payer",
+    "tapped": "{{action}} · arrive engagé",
+    "untapped": "{{action}} · arrive dégagé",
+    "change": "Points de vie : {{before}} → {{after}}",
+    "unchanged": "Vous restez à {{before}} points de vie",
+    "discard": "Se défausser d’un terrain",
+    "graveyard": "Mettre {{name}} au cimetière",
+    "keep": "Ne pas se défausser d’un terrain"
+  },
   "choicePrompt": {
     "step": {
       "lookAtTop_one": "Regarder {{count}} carte",
@@ -2986,7 +3004,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "Ce point de restauration n’appartient pas à la partie en cours.",

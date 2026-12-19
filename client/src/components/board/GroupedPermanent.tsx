@@ -419,7 +419,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
             ? "ring-2 ring-orange-500 shadow-[0_0_8px_2px_rgba(249,115,22,0.6)]"
             : "ring-1 ring-gray-500"
         }`}
-        style={KEEP_TAP_SIZE}
+        style={KEEP_SCALED_TAP_SIZE}
         aria-label={`Expand ${group.name} group`}
       >
         {group.isUnboundedPile ? "∞" : group.count}

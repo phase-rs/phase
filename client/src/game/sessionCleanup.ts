@@ -42,6 +42,7 @@ export function clearPromptOverlayState(options: { keepPresentation?: boolean } 
   });
   useUiStore.getState().setPendingAbilityChoice(null);
   useUiStore.getState().setEnchantmentsDialogPlayer(null);
+  useUiStore.getState().setSchemesDialogOpen(false);
   useUiStore.getState().setAttachmentFanHost(null);
   useUiStore.setState({
     mobileHandGesture: null,

@@ -879,6 +879,7 @@
     "assignRemainingTo_other": "Przydziel pozostałe {{count}} obrażenia do: {{target}}"
   },
   "cardTextReference": {
+    "disclosure": "Oficjalne tłumaczenie",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -1334,7 +1335,9 @@
         "commander": "twojego dowódcy",
         "notOwnedByCaster": "czarów, których nie posiadasz",
         "noAbilities": "czarów bez zdolności",
-        "withoutXInManaCost": "czarów bez {X} w koszcie many"
+        "withoutXInManaCost": "czarów bez {X} w koszcie many",
+        "noncreature": "czarów niebędących stworzeniami",
+        "kicked": "czarów z kickerem"
       },
       "impossible": "Ta mana nie może zostać wydana.",
       "convokePayment": "Tylko do tej płatności konwokacji.",
@@ -2584,6 +2587,21 @@
   "choiceModal": {
     "holdForFullCard": "Przytrzymaj, aby zobaczyć całą kartę"
   },
+  "entryPayment": {
+    "payToEnter": "Zapłacić {{amount}} pkt. życia, aby {{name}} wszedł odtapowany?",
+    "payQuestion": "Zapłacić {{amount}} pkt. życia?",
+    "discardToEnter": "Odrzucić ląd, aby {{name}} wszedł na pole bitwy?",
+    "discardQuestion": "Odrzucić ląd za {{name}}?",
+    "pay": "Zapłać {{amount}} pkt. życia",
+    "decline": "Nie płać",
+    "tapped": "{{action}} · wchodzi przekręcony",
+    "untapped": "{{action}} · wchodzi odkręcony",
+    "change": "Życie: {{before}} → {{after}}",
+    "unchanged": "Życie pozostaje na poziomie {{before}}",
+    "discard": "Odrzuć ląd",
+    "graveyard": "Umieść {{name}} na cmentarzu",
+    "keep": "Nie odrzucaj lądu"
+  },
   "choicePrompt": {
     "step": {
       "lookAtTop_one": "Spójrz na {{count}} kartę",
@@ -2986,7 +3004,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "Ten punkt przywracania nie należy do bieżącej gry.",

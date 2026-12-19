@@ -72,8 +72,8 @@ const promptJson = new WeakMap<object, string>();
  * decision: a preference, a hand reorder by either seat, arming Pass turn) keeps the key; a
  * 3+-seat concede, which the engine classifies as a new decision, rotates it.
  */
-export function combatDecisionKey(
-  prompt: Extract<WaitingFor, { type: "DeclareAttackers" | "DeclareBlockers" }>,
+export function blockOfferKey(
+  prompt: BlockPrompt,
   generation: number,
   viewer: ViewerInteraction | null,
   rewind: number,
@@ -86,13 +86,13 @@ export function combatDecisionKey(
   const submitters = viewer ? `${viewer.canSubmit}:${viewer.authorizedSubmitters?.join(",") ?? ""}` : "-";
   const interactions = viewer?.interactionIds?.join(",") ?? "";
   const identity = interactions === "" ? `r${rewind}` : `i${interactions}`;
-  return `${prompt.type}|${generation}|${identity}|${submitters}|${body}`;
+  return `${generation}|${identity}|${submitters}|${body}`;
 }
 
 function liveKey(): string | null {
   const game = useGameStore.getState();
   return game.waitingFor?.type === "DeclareBlockers"
-    ? combatDecisionKey(game.waitingFor, game.gameSessionGeneration, game.viewerInteraction, game.rewindCount)
+    ? blockOfferKey(game.waitingFor, game.gameSessionGeneration, game.viewerInteraction, game.rewindCount)
     : null;
 }
 
@@ -105,7 +105,7 @@ export function useBlockDraft(): BlockDraft {
   const canAct = useCanActForWaitingState();
   const binding = useUiStore((s) => s.blockOffer);
   const key = useMemo(
-    () => (prompt?.type === "DeclareBlockers" ? combatDecisionKey(prompt, generation, viewer, rewind) : null),
+    () => (prompt?.type === "DeclareBlockers" ? blockOfferKey(prompt, generation, viewer, rewind) : null),
     [prompt, generation, viewer, rewind],
   );
   const offer = binding !== null && binding.key === key && undo === null && canAct ? binding : null;
@@ -134,7 +134,7 @@ export function useBindBlockOffer(enabled: boolean) {
   const generation = useGameStore((s) => s.gameSessionGeneration);
   const viewer = useGameStore((s) => s.viewerInteraction);
   const rewind = useGameStore((s) => s.rewindCount);
-  const key = prompt?.type === "DeclareBlockers" ? combatDecisionKey(prompt, generation, viewer, rewind) : null;
+  const key = prompt?.type === "DeclareBlockers" ? blockOfferKey(prompt, generation, viewer, rewind) : null;
   useLayoutEffect(() => {
     const bound = useUiStore.getState().blockOffer;
     if (key === null || (bound !== null && bound.key !== key)) {
