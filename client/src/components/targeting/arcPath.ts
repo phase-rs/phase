@@ -1190,12 +1190,22 @@ export function blockArrowEndpoints(
     // several blocks into one box spread down that edge instead of across it.
     const ends = trimArrowEndpoints(from, to, gap, CLOSE_ANCHOR_REACH);
     if (count <= 1) return ends;
-    const height = to.outline ? to.outline.height : to.height;
+    // The side the heads arrive through is as tall as the box shows on screen:
+    // a turned card's measured bounds, not its portrait height, and only the
+    // part a scrolling pane leaves visible.
+    const height = to.height;
     const sideStep = Math.max(spacing, (height * 0.6) / (count - 1));
     const sideSpread = Math.min(sideStep, (height * 0.8) / (count - 1));
+    const half = (sideSpread * (count - 1)) / 2;
+    // Keep every head inside the side, a tenth of its height in from each end.
+    const inset = height * 0.1;
+    const centerY = Math.min(
+      Math.max(ends.to.y, to.top + inset + half),
+      to.top + to.height - inset - half,
+    );
     return {
       from: ends.from,
-      to: { x: ends.to.x, y: ends.to.y + (index - (count - 1) / 2) * sideSpread },
+      to: { x: ends.to.x, y: centerY + (index - (count - 1) / 2) * sideSpread },
     };
   }
   const direction = above ? -1 : 1;

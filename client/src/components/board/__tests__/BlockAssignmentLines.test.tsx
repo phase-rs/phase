@@ -498,6 +498,53 @@ describe("BlockAssignmentLines", () => {
     expect(Math.hypot(ends[0].x - ends[1].x, ends[0].y - ends[1].y)).toBeGreaterThanOrEqual(20);
   });
 
+  it("lands two blocks into a turned pile beside the blocker apart, both on its visible side", () => {
+    usePreferencesStore.setState({ vfxQuality: "minimal" });
+    const blocker = buildGameObject({ name: "Arrow Test Permanent", id: 20, controller: 2 });
+    const first = buildGameObject({ name: "Arrow Test Permanent", id: 100, controller: 3 });
+    const second = buildGameObject({ name: "Arrow Test Permanent", id: 101, controller: 3 });
+    const gameState = buildGameState({
+      players: buildPlayers([0, 1, 2, 3]),
+      seat_order: [0, 1, 2, 3],
+      objects: buildObjectMap(blocker, first, second),
+      derived: { blocker_assignment_pairs: [[20, 100], [20, 101]] },
+    });
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+
+    // The pile is a 60x84 card turned a quarter: on screen it is 84 wide and
+    // only 60 tall. The blocker beside it overlaps it in height near the corner.
+    const pile = new DOMRect(220, 230, 84, 60);
+    const blockerAnchor = document.createElement("div");
+    blockerAnchor.dataset.objectId = "20";
+    blockerAnchor.getBoundingClientRect = () => new DOMRect(420, 284, 60, 84);
+    const pileAnchors = ["100", "101"].map((id) => {
+      const anchor = document.createElement("div");
+      anchor.dataset.objectId = id;
+      Object.defineProperty(anchor, "offsetWidth", { configurable: true, value: 60 });
+      Object.defineProperty(anchor, "offsetHeight", { configurable: true, value: 84 });
+      anchor.getBoundingClientRect = () => pile;
+      return anchor;
+    });
+    document.body.append(blockerAnchor, ...pileAnchors);
+    for (const anchor of pileAnchors) anchor.style.transform = "matrix(0, 1, -1, 0, 0, 0)";
+
+    render(<BlockAssignmentLines />);
+    flushAnimationFrames();
+
+    const ends = ["20:100", "20:101"].map((key) => {
+      const path = parseArcRoutePath(
+        document.querySelector(`[data-arrow-key="${key}"] [data-arrow-line]`)?.getAttribute("d") ?? "",
+      );
+      expect(path).not.toBeNull();
+      return path!.to;
+    });
+    expect(Math.hypot(ends[0].x - ends[1].x, ends[0].y - ends[1].y)).toBeGreaterThanOrEqual(20);
+    for (const end of ends) {
+      expect(end.y).toBeGreaterThanOrEqual(pile.top);
+      expect(end.y).toBeLessThanOrEqual(pile.bottom);
+    }
+  });
+
   it("arcs a block arrow by at least its least bend with nothing in the way", () => {
     usePreferencesStore.setState({ vfxQuality: "minimal" });
     const blocker = buildGameObject({ name: "Arrow Test Permanent", id: 20, controller: 2 });
@@ -571,7 +618,7 @@ describe("BlockAssignmentLines", () => {
     expect(path!.from.y).toBeGreaterThan(400 - 20);
   });
 
-  it("keeps a far-left block's drawn path off the blocker's own name band", () => {
+  it("keeps a far-left block's drawn path off a turned blocker's own name band", () => {
     usePreferencesStore.setState({ vfxQuality: "minimal" });
     const blocker = buildGameObject({ name: "Arrow Test Permanent", id: 20, controller: 2 });
     const attacker = buildGameObject({ name: "Arrow Test Permanent", id: 100, controller: 3 });
@@ -583,15 +630,21 @@ describe("BlockAssignmentLines", () => {
     });
     useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
 
-    const blockerRect = new DOMRect(300, 250, 60, 84);
+    // A blocker turned a quarter to the left after it blocked (Palace Guard
+    // tapped by Icy Manipulator): its name band is now its left edge, facing
+    // the attacker far to the left and a little lower.
+    const blockerRect = new DOMRect(858, 270, 84, 60);
     const blockerAnchor = document.createElement("div");
     blockerAnchor.dataset.objectId = "20";
     blockerAnchor.dataset.permanentCard = "20";
+    Object.defineProperty(blockerAnchor, "offsetWidth", { configurable: true, value: 60 });
+    Object.defineProperty(blockerAnchor, "offsetHeight", { configurable: true, value: 84 });
     blockerAnchor.getBoundingClientRect = () => blockerRect;
     const attackerAnchor = document.createElement("div");
     attackerAnchor.dataset.objectId = "100";
-    attackerAnchor.getBoundingClientRect = () => new DOMRect(0, 100, 60, 84);
+    attackerAnchor.getBoundingClientRect = () => new DOMRect(100, 331, 80, 120);
     document.body.append(blockerAnchor, attackerAnchor);
+    blockerAnchor.style.transform = "matrix(0, -1, 1, 0, 0, 0)";
 
     render(<BlockAssignmentLines />);
     flushAnimationFrames();
@@ -601,8 +654,8 @@ describe("BlockAssignmentLines", () => {
     );
     expect(path).not.toBeNull();
     const inNameBand = (x: number, y: number) => (
-      x >= blockerRect.left && x <= blockerRect.right
-      && y >= blockerRect.top && y <= blockerRect.top + blockerRect.height * 0.2
+      x >= blockerRect.left && x <= blockerRect.left + 84 * 0.2
+      && y >= blockerRect.top && y <= blockerRect.bottom
     );
     for (let step = 0; step <= 200; step++) {
       const t = step / 200;
