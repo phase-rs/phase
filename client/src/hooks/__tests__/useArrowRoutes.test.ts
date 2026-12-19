@@ -22,6 +22,8 @@ import {
 } from "../arrowRouteGlide.ts";
 import {
   MAX_FULL_ROUTES_PER_RENDER,
+  ROUTE_SEARCH_BUDGET_MS,
+  resetRouteSearchBudget,
   useCachedArrowRoutes,
   type ArrowRouteRequest,
   type ArrowRouteRouter,
@@ -145,6 +147,7 @@ describe("useCachedArrowRoutes", () => {
   }
 
   beforeEach(() => {
+    resetRouteSearchBudget();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     vi.setSystemTime(new Date(0));
     rafCallbacks = new Map();
@@ -878,6 +881,57 @@ describe("useCachedArrowRoutes", () => {
 
     flushAnimationFrames(GLIDE_FRAMES - HALF_GLIDE_FRAMES);
     expect(result.current.get("a")).toBe(newRoute);
+  });
+
+  it("shares one search time budget per frame across overlays and routes the rest on later frames", () => {
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    // One animation frame is one document-timeline time; each flushed frame
+    // moves it on.
+    let frameTime = 1000;
+    const timeline = Object.getOwnPropertyDescriptor(document, "timeline");
+    Object.defineProperty(document, "timeline", {
+      configurable: true,
+      get: () => ({ currentTime: frameTime }),
+    });
+    const nextFrame = () => {
+      frameTime += 16;
+      flushAnimationFrame();
+    };
+    const slowSearch = ROUTE_SEARCH_BUDGET_MS * 0.75;
+    const routeArcSpy = vi.fn((from: Point, to: Point) => {
+      clock += slowSearch;
+      return straightArrowPath(from, { x: to.x, y: to.y + 1 });
+    });
+    const router = {
+      routeArc: routeArcSpy,
+      routeAttackArrow: vi.fn(routeAttackArrow),
+    } as unknown as ArrowRouteRouter;
+    const overlay = (prefix: string, y: number): ArrowRouteRequest[] => Array.from({ length: 3 }, (_, index) => ({
+      key: `${prefix}-${index}`,
+      from: { x: index * 40, y },
+      to: { x: index * 40 + 300, y: y + 20 },
+      obstacles: [],
+      excludeIds: [],
+      strokeWidth: 4,
+    }));
+    const attack = overlay("attack", 100);
+    const block = overlay("block", 400);
+    renderHook(() => useCachedArrowRoutes(attack, NO_GROWING, router));
+    renderHook(() => useCachedArrowRoutes(block, NO_GROWING, router));
+
+    // Two searches fit the frame's budget (the second ends past it); the
+    // second overlay waits instead of adding its own searches to this frame.
+    expect(routeArcSpy).toHaveBeenCalledTimes(2);
+
+    for (let frame = 0; frame < 20 && routeArcSpy.mock.calls.length < 6; frame++) {
+      const before = routeArcSpy.mock.calls.length;
+      nextFrame();
+      expect(routeArcSpy.mock.calls.length - before).toBeLessThanOrEqual(2);
+    }
+    expect(routeArcSpy).toHaveBeenCalledTimes(6);
+    if (timeline) Object.defineProperty(document, "timeline", timeline);
+    else delete (document as { timeline?: unknown }).timeline;
   });
 
   it("caps full route searches per render and routes every arrow over later frames", () => {

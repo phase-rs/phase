@@ -157,6 +157,94 @@ const MAX_FRAME_DELTA_MS = 100;
 /** Full route searches allowed in one render pass. Arrows over this budget
  *  draw the plain arc at once and are routed on later frames. */
 export const MAX_FULL_ROUTES_PER_RENDER = 4;
+/** Main-thread time every arrow overlay together may spend on full route
+ *  searches in one frame. Once it is spent, the remaining arrows keep their
+ *  cached or plain shape and are routed on later frames; the first search of
+ *  a frame always runs, so routing still progresses when one search is slow. */
+export const ROUTE_SEARCH_BUDGET_MS = 6;
+
+/** Search time spent in the current frame, shared by the attack and block
+ *  overlays so a crowded combat cannot stack both overlays' searches into one
+ *  long task. A frame is told apart by the document timeline's time, which
+ *  holds still for everything run in one animation frame; where there is no
+ *  timeline the budget does not apply. */
+const routeSearchBudget: { frame: number | null; spent: number; searches: number } = {
+  frame: null,
+  spent: 0,
+  searches: 0,
+};
+
+function currentFrameTime(): number | null {
+  if (typeof document === "undefined") return null;
+  const time = document.timeline?.currentTime;
+  return typeof time === "number" ? time : null;
+}
+
+function routeSearchAllowed(): boolean {
+  const frame = currentFrameTime();
+  if (frame === null) return true;
+  if (frame !== routeSearchBudget.frame) {
+    routeSearchBudget.frame = frame;
+    routeSearchBudget.spent = 0;
+    routeSearchBudget.searches = 0;
+  }
+  return routeSearchBudget.searches === 0 || routeSearchBudget.spent < ROUTE_SEARCH_BUDGET_MS;
+}
+
+function chargeRouteSearch(elapsed: number): void {
+  routeSearchBudget.spent += elapsed;
+  routeSearchBudget.searches += 1;
+}
+
+/** Starts a fresh search budget, for tests. */
+export function resetRouteSearchBudget(): void {
+  routeSearchBudget.frame = null;
+  routeSearchBudget.spent = 0;
+  routeSearchBudget.searches = 0;
+}
+
+interface HeadComparison {
+  signature: string;
+  headsByKey: Map<string, readonly ArrowHeadMark[]>;
+  headKeys: Map<string, string>;
+}
+
+/** Every other arrow's visible tip is a protected head footprint for an arrow
+ *  (minus heads converging on the same tip). The rounded positions of those
+ *  heads are part of the arrow's cache key. The all-pairs comparison is only
+ *  redone when some tip moved by a pixel or an arrow came or went. */
+function compareHeads(
+  requests: readonly ArrowRouteRequest[],
+  previous: HeadComparison | null,
+): HeadComparison {
+  let signature = "";
+  for (const request of requests) {
+    signature += `${request.key}@${Math.round(request.to.x)},${Math.round(request.to.y)},${Math.round(request.strokeWidth)};`;
+  }
+  if (previous !== null && previous.signature === signature) return previous;
+  const allHeads: ArrowHeadMark[] = requests.map((request) => ({
+    x: request.to.x,
+    y: request.to.y,
+    strokeWidth: request.strokeWidth,
+  }));
+  const headsByKey = new Map<string, readonly ArrowHeadMark[]>();
+  const headKeys = new Map<string, string>();
+  for (let index = 0; index < requests.length; index++) {
+    const request = requests[index];
+    const others: ArrowHeadMark[] = [];
+    for (let otherIndex = 0; otherIndex < requests.length; otherIndex++) {
+      if (otherIndex === index) continue;
+      others.push(allHeads[otherIndex]);
+    }
+    const heads = visibleOtherArrowHeads(request.to, request.strokeWidth, others);
+    headsByKey.set(request.key, heads.length > 0 ? heads : EMPTY_HEADS);
+    headKeys.set(
+      request.key,
+      heads.map((head) => `${Math.round(head.x)},${Math.round(head.y)}`).join(";"),
+    );
+  }
+  return { signature, headsByKey, headKeys };
+}
 
 interface FrameClock {
   time: number;
@@ -698,6 +786,7 @@ export function useCachedArrowRoutes(
   const glideDuration = ARROW_ROUTE_GLIDE_MS * motionScale;
   const cacheRef = useRef<Map<string, RouteCacheEntry>>(new Map());
   const frameClockRef = useRef<FrameClock>({ time: 0, lastTimestamp: null });
+  const headComparisonRef = useRef<HeadComparison | null>(null);
   const [settleTick, setSettleTick] = useState(0);
   const [frameTick, setFrameTick] = useState(0);
   const cache = cacheRef.current;
@@ -715,30 +804,9 @@ export function useCachedArrowRoutes(
   let routeQueuePending = false;
   let fullSearchCount = 0;
 
-  // Every other arrow's visible tip is a protected head footprint for this
-  // arrow (minus heads converging on the same tip). The rounded positions of
-  // the remaining heads are part of the arrow's cache key.
-  const allHeads: ArrowHeadMark[] = requests.map((request) => ({
-    x: request.to.x,
-    y: request.to.y,
-    strokeWidth: request.strokeWidth,
-  }));
-  const headsByKey = new Map<string, readonly ArrowHeadMark[]>();
-  const headKeys = new Map<string, string>();
-  for (let index = 0; index < requests.length; index++) {
-    const request = requests[index];
-    const others: ArrowHeadMark[] = [];
-    for (let otherIndex = 0; otherIndex < requests.length; otherIndex++) {
-      if (otherIndex === index) continue;
-      others.push(allHeads[otherIndex]);
-    }
-    const heads = visibleOtherArrowHeads(request.to, request.strokeWidth, others);
-    headsByKey.set(request.key, heads.length > 0 ? heads : EMPTY_HEADS);
-    headKeys.set(
-      request.key,
-      heads.map((head) => `${Math.round(head.x)},${Math.round(head.y)}`).join(";"),
-    );
-  }
+  const heads = compareHeads(requests, headComparisonRef.current);
+  headComparisonRef.current = heads;
+  const { headsByKey, headKeys } = heads;
 
   const baseWithinPass = (request: ArrowRouteRequest, geometry: string): string => {
     let base = passBase.get(geometry);
@@ -753,8 +821,11 @@ export function useCachedArrowRoutes(
     const cached = passFull.get(geometry);
     if (cached !== undefined) return cached;
     if (fullSearchCount >= MAX_FULL_ROUTES_PER_RENDER) return null;
+    if (!routeSearchAllowed()) return null;
+    const started = performance.now();
     fullSearchCount += 1;
     const d = routeFull(request, router, headsByKey.get(request.key) ?? EMPTY_HEADS);
+    chargeRouteSearch(performance.now() - started);
     passFull.set(geometry, d);
     return d;
   };
