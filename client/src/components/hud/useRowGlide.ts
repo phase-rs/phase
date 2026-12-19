@@ -70,6 +70,13 @@ export function useRowGlide(frameRef: RefObject<HTMLElement | null>) {
     if (!frame) return;
     const before = seen.current;
     const viewport = `${window.innerWidth}x${window.innerHeight}`;
+    // A render that did not start a new step or turn, while a glide is still in flight, leaves the glide alone: re-basing it
+    // would restart every item's animation a frame or two after it began (the same motion, played twice). The glide already ends
+    // on the row's resting layout, which is where the new render puts it too.
+    if (before !== null && before.turn === turn && before.steps === steps && before.viewport === viewport
+      && typeof frame.getAnimations === "function"
+      && frame.getAnimations({ subtree: true }).some((running) => running.playState === "running"
+        && !(running instanceof CSSTransition) && !(running instanceof CSSAnimation))) return;
     const moved = before !== null
       && before.viewport === viewport
       && (before.turn === turn ? steps >= before.steps : turn === before.turn + 1);
