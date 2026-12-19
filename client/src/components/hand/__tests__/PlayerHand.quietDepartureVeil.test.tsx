@@ -120,7 +120,7 @@ afterEach(() => {
 
 describe("PlayerHand with a real quiet departure", () => {
   it("keeps the card Raise Dead returns to hand playable while its Toxic Deluge graveyard departure still plays", async () => {
-    // Toxic Deluge: "All creatures get -X/-X." Llanowar Elves dies (a quiet departure).
+    // Toxic Deluge: "All creatures get -X/-X until end of turn." Llanowar Elves dies (a quiet departure).
     // Raise Dead: "Return target creature card from your graveyard to your hand."
     const steps = normalizeEvents([
       { type: "ZoneChanged", data: { object_id: ELVES, from: "Battlefield", to: "Graveyard" } },
