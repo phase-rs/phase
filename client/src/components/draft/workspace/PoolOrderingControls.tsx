@@ -51,7 +51,7 @@ export function PoolOrderingControls({
         onChange({ sort: order, order: sort });
         close?.();
       }}
-      className={menuButtonClass({ tone: "neutral", size: "xs", className: "max-[1200px]:min-h-11 max-[1200px]:min-w-11" })}
+      className={menuButtonClass({ tone: "neutral", size: "xs", disabled: disabled || !canGroup(order), className: "max-[1200px]:min-h-11 max-[1200px]:min-w-11" })}
     >
       <span aria-hidden="true">⇄</span>
     </button>
@@ -70,7 +70,7 @@ export function PoolOrderingControls({
               type="button"
               disabled={disabled || !allowed(key)}
               aria-pressed={current === key}
-              className={`${popoverMenuItemClass} max-[1200px]:min-h-11 max-[1200px]:min-w-11 ${current === key ? "bg-jade/15 text-jade-text" : ""}`}
+              className={`${popoverMenuItemClass} disabled:cursor-not-allowed disabled:opacity-40 max-[1200px]:min-h-11 max-[1200px]:min-w-11 ${current === key ? "bg-jade/15 text-jade-text" : ""}`}
               onClick={() => { select(key); close?.(); }}
             >
               {t(`workspace.sort.${key}`)}
@@ -96,13 +96,13 @@ export function PoolOrderingControls({
             aria-haspopup="dialog"
             disabled={disabled}
             onClick={toggle}
-            className={menuButtonClass({ tone: "neutral", size: "xs", className: "min-h-11 min-w-11 shrink-0" })}
+            className={menuButtonClass({ tone: "neutral", size: "xs", disabled, className: "min-h-11 min-w-11 shrink-0" })}
           >
             {groupLabel}
           </button>
         )}
       >
-        {buttons}
+        {(close, focusTrigger) => buttons(() => { focusTrigger(); close(); })}
       </PopoverMenu>
     );
   }

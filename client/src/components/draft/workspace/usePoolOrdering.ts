@@ -42,14 +42,14 @@ export function orderingSource(control: OrderingControl, zone: DraftZone): Order
   return `${control}:${zone}`;
 }
 
-const SOURCE_ZONE: Readonly<Record<OrderingSource, DraftZone>> = {
+export const SOURCE_ZONE: Readonly<Record<OrderingSource, DraftZone>> = {
   "board:deck": "deck",
   "board:sideboard": "sideboard",
   "list:deck": "deck",
   "list:sideboard": "sideboard",
 };
 
-type PendingOrdering = DraftBoardOrdering & { columnCount?: number };
+type PendingArrangement = { source: OrderingSource };
 
 interface OrderingInput extends WorkspaceOrderingSnapshot {
   stacksLayout: boolean;
@@ -134,7 +134,7 @@ export function usePoolOrdering(input: OrderingInput) {
   const live = useRef(input);
   const mounted = useRef(false);
   const stacksGeneration = useRef(0);
-  const [pending, setPending] = useState<Partial<Record<OrderingSource, PendingOrdering>>>({});
+  const [pending, setPending] = useState<Partial<Record<DraftZone, PendingArrangement>>>({});
   const revisions = useRef<Record<DraftZone, number>>({ deck: 0, sideboard: 0 });
   // A newer explicit sort supersedes initialization even if the Deck
   // also changed before the initial projection arrived.
@@ -162,7 +162,8 @@ export function usePoolOrdering(input: OrderingInput) {
     }
     for (const source of live.current.sources) {
       if (!next.sources.has(source)) {
-        setPending((known) => ({ ...known, [source]: undefined }));
+        const zone = SOURCE_ZONE[source];
+        setPending((known) => known[zone]?.source === source ? { ...known, [zone]: undefined } : known);
         sourceGenerations.current.set(source, (sourceGenerations.current.get(source) ?? 0) + 1);
       }
     }
@@ -217,18 +218,16 @@ export function usePoolOrdering(input: OrderingInput) {
     requested: Partial<DraftBoardPreferences>,
     initializeStacks?: { retry: () => void },
   ): Promise<boolean> {
-    if (initializeStacks || requested.sort === undefined || requested.order === undefined) {
-      return arrange(source, requested, initializeStacks);
-    }
-    // Show the latest requested axes only in the controls. A second choice
-    // composes with them even if the first projection is still in flight.
-    const pair: PendingOrdering = { ...pending[source], sort: requested.sort, order: requested.order };
-    if (requested.columnCount !== undefined) pair.columnCount = requested.columnCount;
-    setPending((known) => ({ ...known, [source]: pair }));
+    const zone = SOURCE_ZONE[source];
+    if (pending[zone] && !initializeStacks) return false;
+    // Board and list can both show this zone. Only the request that acquired
+    // the controls may release them, even across Stacks re-entry.
+    const request = { source };
+    setPending((known) => ({ ...known, [zone]: request }));
     try {
-      return await arrange(source, { ...requested, ...pair });
+      return await arrange(source, requested, initializeStacks);
     } finally {
-      setPending((known) => known[source] === pair ? { ...known, [source]: undefined } : known);
+      setPending((known) => known[zone] === request ? { ...known, [zone]: undefined } : known);
     }
   }
 
@@ -337,7 +336,7 @@ export function usePoolOrdering(input: OrderingInput) {
 
   return {
     resortZone,
-    pending,
+    pending: { deck: input.waitingForSpells || !!pending.deck, sideboard: !!pending.sideboard },
     compactProjection,
     publishWorkspace(next: DraftWorkspaceState) {
       const latest = live.current;

@@ -39,6 +39,7 @@ import { LiftedDragCard } from "./LiftedDragCard";
 import { PoolFilterChips, PoolFilters, PoolSearchInput } from "./PoolFilters";
 import {
   orderingSource,
+  SOURCE_ZONE,
   usePoolOrdering,
   type OrderingSource,
   type WorkspaceOrderingSnapshot,
@@ -807,6 +808,7 @@ export function DraftWorkspace({
       counts={filterCounts ?? undefined}
       disabled={interactionLocked}
       onChange={setPoolFilter}
+      resetPending={target !== "list:all" && pending[SOURCE_ZONE[target]]}
       onReset={() => {
         setPoolFilter(EMPTY_POOL_FILTER);
         if (target !== "list:all") void resortZone(target, DEFAULT_BOARD_ORDERING);
@@ -1064,8 +1066,7 @@ export function DraftWorkspace({
           stackCounts={stacksLayout && deckAnalysis && !deckLandIdsPending ? new Map(deckAnalysis.stack_counts) : undefined}
           maxColumnWidthPx={stacksLayout ? STACKS_DECK_COLUMN_MAX_WIDTH_PX : undefined}
           density={stacksLayout ? "dense" : "comfortable"}
-          pendingOrdering={pending["board:deck"]}
-          arrangementPending={waitingForSpells}
+          arrangementPending={pending.deck}
           onResort={(next) => resortZone("board:deck", next)}
           onWorkspaceChange={portraitBuilder ? publishEditableBoardChange : publishWorkspace}
           onPreferencesChange={(next) => setBoardPreferences("deck", next)}
@@ -1123,11 +1124,12 @@ export function DraftWorkspace({
                 workspace: normalized,
                 preferences: boardPreferences,
                 filter,
-                ordering: pending[orderingSource("list", compactListZone)] ?? preferences[compactListZone],
+                ordering: preferences[compactListZone],
+                arrangementPending: pending[compactListZone],
                 projection: compactProjection(compactListZone),
                 visiblePoolIds,
                 interactionLocked,
-                onResort: filter === "combined" || (filter === "deck" && waitingForSpells)
+                onResort: filter === "combined"
                   ? undefined
                   : (next) => { void resortZone(orderingSource("list", filter), next); },
                 onFilterChange: setFilter,
@@ -1169,11 +1171,12 @@ export function DraftWorkspace({
                 workspace: normalized,
                 preferences: boardPreferences,
                 filter,
-                ordering: pending[orderingSource("list", compactListZone)] ?? preferences[compactListZone],
+                ordering: preferences[compactListZone],
+                arrangementPending: pending[compactListZone],
                 projection: compactProjection(compactListZone),
                 visiblePoolIds,
                 interactionLocked,
-                onResort: filter === "combined" || (filter === "deck" && waitingForSpells)
+                onResort: filter === "combined"
                   ? undefined
                   : (next) => { void resortZone(orderingSource("list", filter), next); },
                 onFilterChange: setFilter,
@@ -1245,7 +1248,7 @@ export function DraftWorkspace({
         onCardHover={inspectorLayout ? onCardHover : undefined}
         cardPreviewHoverDelayMs={0}
         visiblePoolIds={visiblePoolIds}
-        pendingOrdering={pending["board:sideboard"]}
+        arrangementPending={pending.sideboard}
         onResort={(next) => resortZone("board:sideboard", next)}
         onWorkspaceChange={portraitBuilder ? publishEditableBoardChange : publishWorkspace}
         onPreferencesChange={(next) => setBoardPreferences("sideboard", next)}
@@ -1511,7 +1514,7 @@ export function DraftWorkspace({
           cardPreviewMode={cardPreviewMode}
           cardPreviewHoverDelayMs={0}
           visiblePoolIds={visiblePoolIds}
-          pendingOrdering={pending["board:sideboard"]}
+          arrangementPending={pending.sideboard}
           onResort={(next) => resortZone("board:sideboard", next)}
           onWorkspaceChange={publishWorkspace}
           onPreferencesChange={(next) => setBoardPreferences("sideboard", next)}
@@ -1543,11 +1546,12 @@ export function DraftWorkspace({
           preferences: boardPreferences,
           filter: compactZone,
           // Each tab shows its own zone's grouping and order; filters belong to the Pool.
-          ordering: pending[orderingSource("list", compactZone)] ?? preferences[compactZone],
+          ordering: preferences[compactZone],
+          arrangementPending: pending[compactZone],
           projection: compactProjection(compactZone),
           visiblePoolIds: compactZone === "sideboard" ? visiblePoolIds : undefined,
           interactionLocked,
-          onResort: compactZone === "deck" && waitingForSpells ? undefined : (next) => { void resortZone(orderingSource("list", compactZone), next); },
+          onResort: (next) => { void resortZone(orderingSource("list", compactZone), next); },
           onFilterChange: (next) => { if (next !== "combined") setCompactZone(next); },
           onWorkspaceChange: publishWorkspace,
           compactPrimaryControls: compactZone === "sideboard" ? filterControl("list:sideboard") : undefined,
@@ -1698,7 +1702,7 @@ export function DraftWorkspace({
             cardPreviewHoverDelayMs={0}
             oppositeZonePreferences={preferences.deck}
             visiblePoolIds={visiblePoolIds}
-            pendingOrdering={pending["board:sideboard"]}
+            arrangementPending={pending.sideboard}
             onResort={(next) => resortZone("board:sideboard", next)}
             onWorkspaceChange={publishWorkspace}
             onPreferencesChange={(next) => setBoardPreferences("sideboard", next)}

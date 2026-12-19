@@ -23,6 +23,7 @@ import type {
   DraftWorkspaceState,
   DraftZone,
 } from "./workspace/types";
+import { useArrangementFocus } from "./workspace/useArrangementFocus";
 import { PoolOrderingControls } from "./workspace/PoolOrderingControls";
 import type { DraftBoardOrdering, DraftBoardPreferences } from "./workspace/workspacePreferences";
 
@@ -99,6 +100,7 @@ export interface ControlledWorkspacePool {
   filter: DraftWorkspaceFilter;
   /** The grouping and secondary order the list shows. */
   ordering: DraftBoardOrdering;
+  arrangementPending?: boolean;
   onFilterChange(filter: DraftWorkspaceFilter): void;
   /** Re-sorts by a new grouping and order; absent = the list offers no grouping or order controls. */
   onResort?(ordering: DraftBoardOrdering): void;
@@ -264,14 +266,15 @@ function ControlledPoolPanel({
     );
   };
 
+  const arrangementFocus = useArrangementFocus(!!value.arrangementPending);
   const sortControls = (
-    <div role="group" aria-label={t("workspace.pool.sortLabel")} className="flex flex-wrap gap-1 border-b border-white/10 p-2">
+    <div {...arrangementFocus} tabIndex={-1} aria-busy={!!value.arrangementPending} role="group" aria-label={t("workspace.pool.sortLabel")} className="flex flex-wrap gap-1 border-b border-white/10 p-2">
       <div data-compact-pool-primary-controls className={`flex min-w-0 shrink-0 items-center gap-1 ${value.builderCompact ? "w-full flex-nowrap" : "flex-wrap"}`}>
         {value.onResort !== undefined && (
           <PoolOrderingControls
             value={value.ordering}
             hasRarity={value.poolGroups.workspace_capabilities.rarity_group_order !== null}
-            disabled={value.interactionLocked}
+            disabled={value.interactionLocked || value.arrangementPending}
             presentation="popover"
             onChange={value.onResort}
           />

@@ -361,7 +361,7 @@ function StatefulWorkspace({
   cards: readonly DraftCardInstance[];
   initialWorkspace: DraftWorkspaceState;
   initialPreferences: DraftWorkspacePreferences;
-  workspaceChanges?: (next: DraftWorkspaceState) => void;
+  workspaceChanges?: (next: DraftWorkspaceState) => boolean | void;
   preferenceChanges?: (next: DraftWorkspacePreferences) => void;
   onCardHover?: (info: { name: string; sourcePrinting?: { setCode: string; collectorNumber: string } } | null) => void;
   poolGroups?: DraftPoolGroups;
@@ -408,7 +408,7 @@ function StatefulWorkspace({
       deckAnalysis={deckAnalysis}
       deckLandIdsPending={deckLandIdsPending}
       onWorkspaceChange={(next) => {
-        workspaceChanges(next);
+        if (workspaceChanges(next) === false) return false;
         setWorkspace(next);
       }}
       onPreferencesChange={(next) => {
@@ -496,6 +496,26 @@ describe("draft workspace shell", () => {
       [target]: expect.objectContaining({ [orientation]: 10 }),
     }));
     expect(increase).toBeDisabled();
+  });
+
+  it("disables the phone Layout dialog including Max per row while adding a column", async () => {
+    const request = heldProjection();
+    vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementationOnce(request.answer);
+    render(<StatefulWorkspace cards={[card("deck-card")]}
+      initialWorkspace={state({ "deck-card": { zone: "deck", row: 0, column: 0, order: 0 } })}
+      initialPreferences={preferences()} responsiveLayout="phone-portrait" responsiveContext="builder" />);
+    fireEvent.click(screen.getByRole("button", { name: "Layout" }));
+    const dialog = screen.getByRole("dialog", { name: "Layout" });
+    const add = within(dialog).getByRole("button", { name: "Add column" });
+    const decrease = within(dialog).getByRole("button", { name: "Decrease max columns per row" });
+    expect(decrease).toBeEnabled();
+    add.focus();
+    fireEvent.click(add);
+    expect(dialog).toHaveFocus();
+    for (const control of within(dialog).getAllByRole("button")) expect(control).toBeDisabled();
+    await act(async () => request.resolve(["deck-card"]));
+    expect(add).toHaveFocus();
+    expect(decrease).toBeEnabled();
   });
 
   it("uses the draft visual preview setting without showing a workspace control", () => {
@@ -2298,10 +2318,12 @@ describe("draft workspace shell", () => {
     sortSelect.focus();
     fireEvent.click(sortSelect);
     fireEvent.click(screen.getByRole("option", { name: "Type" }));
-    expect(sortSelect).toHaveFocus();
+    expect(sortSelect).toBeDisabled();
+    expect(sortSelect.closest('[role="toolbar"]')).toHaveFocus();
     await waitFor(() => expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({
       deck: expect.objectContaining({ sort: "type" }),
     })));
+    expect(sortSelect).toHaveFocus();
     expect(order).toHaveBeenLastCalledWith(cards, expect.objectContaining({ grouping: "type", order: null }));
     expect(screen.queryByRole("option", { name: "Rarity" })).not.toBeInTheDocument();
 
@@ -3108,7 +3130,7 @@ describe("explicit workspace ordering and filters", () => {
     side: { zone: "sideboard", column: 0, row: 0, order: 0 },
   });
 
-  function setup(compact = false) {
+  function setup(compact = false, columnCount = 4) {
     const workspaceChanges = vi.fn();
     const preferenceChanges = vi.fn();
     const rendered = render(
@@ -3117,7 +3139,7 @@ describe("explicit workspace ordering and filters", () => {
         initialWorkspace={initial}
         initialPreferences={preferences({
           explicitView: compact ? "compact" : "board",
-          deck: { ...preferences().deck, sort: "color", order: "cmc" },
+          deck: { ...preferences().deck, sort: "color", order: "cmc", columnCount },
         })}
         workspaceChanges={workspaceChanges}
         preferenceChanges={preferenceChanges}
@@ -3130,25 +3152,104 @@ describe("explicit workspace ordering and filters", () => {
     return { ...rendered, deck, sideboard, workspaceChanges, preferenceChanges };
   }
 
-  it("composes overlapping grouping and order choices before publishing either", async () => {
+  it("disables overlapping grouping, order and headers choices until each arrangement settles", async () => {
     const first = heldProjection();
     const second = heldProjection();
     const project = vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
       .mockImplementationOnce(first.answer).mockImplementationOnce(second.answer);
-    const { deck, preferenceChanges } = setup();
-    fireEvent.click(deck.getByRole("button", { name: "Group by" }));
-    fireEvent.click(screen.getByRole("option", { name: "Type" }));
-    fireEvent.click(deck.getByRole("button", { name: "Then order by" }));
-    fireEvent.click(screen.getByRole("option", { name: "Name" }));
-    expect(preferenceChanges).not.toHaveBeenCalled();
-    expect(project).toHaveBeenLastCalledWith(cards.slice(0, 2), expect.objectContaining({ grouping: "type", order: "name" }));
+    const { deck, sideboard, preferenceChanges } = setup();
+    const group = deck.getByRole("button", { name: "Group by" });
+    const order = deck.getByRole("button", { name: "Then order by" });
     const headers = deck.getByRole("checkbox", { name: "Show headers" });
-    fireEvent.click(headers);
-    const showHeaders = preferenceChanges.mock.lastCall?.[0].deck.showHeaders;
-    await act(async () => second.resolve(["a", "b"]));
+    fireEvent.click(group);
+    fireEvent.click(screen.getByRole("option", { name: "Type" }));
+    for (const name of ["Group by", "Then order by", "Swap grouping and order", "One row", "Two rows",
+      "Add column", "Remove final column", "Remove column 1"]) {
+      expect(deck.getByRole("button", { name })).toBeDisabled();
+    }
+    expect(headers).toBeDisabled();
+    expect(sideboard.getByRole("button", { name: "Group by" })).toBeEnabled();
+    fireEvent.click(order);
+    expect(screen.queryByRole("option")).not.toBeInTheDocument();
+    expect(preferenceChanges).not.toHaveBeenCalled();
     await act(async () => first.resolve(["b", "a"]));
+    expect(group).toHaveFocus();
+    expect(headers).toBeEnabled();
+    fireEvent.click(headers);
+    expect(headers).not.toBeChecked();
+    fireEvent.click(order);
+    fireEvent.click(screen.getByRole("option", { name: "Name" }));
+    expect(headers).toBeDisabled();
+    expect(project).toHaveBeenLastCalledWith(cards.slice(0, 2), expect.objectContaining({ grouping: "type", order: "name" }));
+    await act(async () => second.resolve(["a", "b"]));
+    expect(preferenceChanges).toHaveBeenCalledTimes(3);
+    expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ sort: "type", order: "name", showHeaders: false });
+    expect(headers).toBeEnabled();
+  });
+
+  it.each(["Add column", "Remove final column"])("serializes consecutive %s clicks from six", async (name) => {
+    const first = heldProjection();
+    const second = heldProjection();
+    const project = vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
+      .mockImplementationOnce(first.answer).mockImplementationOnce(second.answer);
+    const { deck, preferenceChanges } = setup(false, 6);
+    const button = deck.getByRole("button", { name });
+    button.focus();
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    expect(deck.getByRole("toolbar")).toHaveAttribute("aria-busy", "true");
+    expect(deck.getByRole("toolbar")).toHaveFocus();
+    fireEvent.click(button);
+    expect(project).toHaveBeenCalledOnce();
+    await act(async () => first.resolve(["a", "b"]));
+    expect(button).toBeEnabled();
+    expect(button).toHaveFocus();
+    expect(deck.getAllByRole("banner")).toHaveLength(name === "Add column" ? 7 : 5);
+    fireEvent.click(button);
+    await act(async () => second.resolve(["a", "b"]));
     expect(preferenceChanges).toHaveBeenCalledTimes(2);
-    expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ sort: "type", order: "name", showHeaders });
+    expect(deck.getAllByRole("banner")).toHaveLength(name === "Add column" ? 8 : 4);
+  });
+
+  it.each(["accepted", "refused"])("blocks grouping during removal (%s) and announces only acceptance", async (outcome) => {
+    const removal = heldProjection();
+    const grouping = heldProjection();
+    const project = vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
+      .mockImplementationOnce(removal.answer).mockImplementationOnce(grouping.answer);
+    const { deck, workspaceChanges, preferenceChanges } = setup(false, 6);
+    if (outcome === "refused") workspaceChanges.mockReturnValueOnce(false);
+    const remove = deck.getByRole("button", { name: "Remove column 6" });
+    const group = deck.getByRole("button", { name: "Group by" });
+    const status = deck.getAllByRole("status").find((node) => node.hasAttribute("aria-atomic"))!;
+    const announcements: string[] = [];
+    const observer = new MutationObserver(() => announcements.push(status.textContent ?? ""));
+    observer.observe(status, { childList: true, subtree: true, characterData: true });
+    remove.focus();
+    fireEvent.click(remove);
+    expect(group).toBeDisabled();
+    expect(remove).toBeDisabled();
+    fireEvent.click(group);
+    expect(project).toHaveBeenCalledOnce();
+    await act(async () => removal.resolve(["a", "b"]));
+    expect(workspaceChanges).toHaveBeenCalledOnce();
+    expect(group).toBeEnabled();
+    expect(deck.getByRole("button", { name: "Remove final column" })).toBeEnabled();
+    const expected = outcome === "accepted" ? ["Removed column 6 and rebuilt the board."] : [];
+    expect(announcements).toEqual(expected);
+    if (outcome === "refused") {
+      expect(preferenceChanges).not.toHaveBeenCalled();
+      expect(remove).toHaveFocus();
+    } else {
+      expect(deck.getAllByRole("banner")[4]).toHaveFocus();
+    }
+    fireEvent.click(group);
+    fireEvent.click(screen.getByRole("option", { name: "Type" }));
+    await act(async () => grouping.resolve(["a", "b"]));
+    observer.disconnect();
+    expect(announcements).toEqual(expected);
+    expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({
+      sort: "type", columnCount: outcome === "accepted" ? 5 : 6,
+    });
   });
 
   it.each(["column", "grouping"])("keeps both Pool choices with %s first", async (firstChoice) => {
@@ -3162,16 +3263,23 @@ describe("explicit workspace ordering and filters", () => {
       fireEvent.click(sideboard.getByRole("button", { name: "Group by" }));
       fireEvent.click(screen.getByRole("option", { name: "Type" }));
     };
-    for (const choose of firstChoice === "column" ? [add, group] : [group, add]) choose();
+    const [start, finish] = firstChoice === "column" ? [add, group] : [group, add];
+    start();
+    const next = sideboard.getByRole("button", { name: firstChoice === "column" ? "Group by" : "Add column" });
+    expect(next).toBeDisabled();
+    fireEvent.click(next);
+    expect(project).toHaveBeenCalledOnce();
     expect(preferenceChanges).not.toHaveBeenCalled();
-    expect(project).toHaveBeenLastCalledWith([cards[2]], expect.objectContaining({ grouping: "type" }));
     await act(async () => first.resolve(["side"]));
+    expect(next).toBeEnabled();
+    finish();
+    expect(project).toHaveBeenLastCalledWith([cards[2]], expect.objectContaining({ grouping: "type" }));
     await act(async () => second.resolve(["side"]));
-    expect(preferenceChanges).toHaveBeenCalledOnce();
+    expect(preferenceChanges).toHaveBeenCalledTimes(2);
     expect(preferenceChanges.mock.lastCall?.[0].sideboard).toMatchObject({ sort: "type", columnCount: 3 });
   });
 
-  it("keeps a pending grouping when adding a column", async () => {
+  it("waits for grouping before adding a Deck column", async () => {
     const grouping = heldProjection();
     const resize = heldProjection();
     const project = vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
@@ -3179,11 +3287,15 @@ describe("explicit workspace ordering and filters", () => {
     const { deck, preferenceChanges } = setup();
     fireEvent.click(deck.getByRole("button", { name: "Group by" }));
     fireEvent.click(screen.getByRole("option", { name: "Type" }));
-    fireEvent.click(deck.getByRole("button", { name: "Add column" }));
+    const add = deck.getByRole("button", { name: "Add column" });
+    expect(add).toBeDisabled();
+    fireEvent.click(add);
     expect(preferenceChanges).not.toHaveBeenCalled();
-    await act(async () => resize.resolve(["a", "b"]));
     await act(async () => grouping.resolve(["b", "a"]));
-    expect(preferenceChanges).toHaveBeenCalledOnce();
+    expect(add).toBeEnabled();
+    fireEvent.click(add);
+    await act(async () => resize.resolve(["a", "b"]));
+    expect(preferenceChanges).toHaveBeenCalledTimes(2);
     expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ sort: "type", order: "cmc", columnCount: 5 });
     expect(project).toHaveBeenLastCalledWith(cards.slice(0, 2), expect.objectContaining({ grouping: "type" }));
   });
@@ -3238,7 +3350,7 @@ describe("explicit workspace ordering and filters", () => {
     expect(lastWorkspaceChange(workspaceChanges).placements.a.order).toBe(0);
   });
 
-  it("drops older requests and requests from an unmounted board", async () => {
+  it("serializes repeated order choices and drops requests from an unmounted board", async () => {
     const old = pendingOrder();
     const current = pendingOrder();
     const last = pendingOrder();
@@ -3250,21 +3362,27 @@ describe("explicit workspace ordering and filters", () => {
       fireEvent.click(screen.getByRole("option", { name }));
     };
     chooseOrder("Name");
+    const trigger = deck.getByRole("button", { name: "Then order by" });
+    expect(trigger).toBeDisabled();
+    fireEvent.click(trigger);
+    expect(order).toHaveBeenCalledOnce();
+    await act(async () => old.resolve(["a", "b"]));
+    expect(preferenceChanges.mock.lastCall?.[0].deck.order).toBe("name");
+    expect(trigger).toBeEnabled();
     chooseOrder("Type");
     await act(async () => current.resolve(["b", "a"]));
     expect(preferenceChanges.mock.lastCall?.[0].deck.order).toBe("type");
-    await act(async () => old.resolve(["a", "b"]));
     expect(lastWorkspaceChange(workspaceChanges).placements.b.order).toBe(0);
 
     chooseOrder("Mana value");
     unmount();
     await act(async () => last.resolve(["a", "b"]));
     expect(order).toHaveBeenCalledTimes(3);
-    expect(workspaceChanges).toHaveBeenCalledTimes(1);
-    expect(preferenceChanges).toHaveBeenCalledTimes(1);
+    expect(workspaceChanges).toHaveBeenCalledTimes(2);
+    expect(preferenceChanges).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["card move", "column edit", "rejection"] as const)("discards the superseded projection after %s", async (edit) => {
+  it.each(["card move", "column edit", "rejection"] as const)("protects the pending order across a %s", async (edit) => {
     const request = pendingOrder();
     vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(request.answer);
     const { deck, preferenceChanges, workspaceChanges } = setup();
@@ -3273,7 +3391,7 @@ describe("explicit workspace ordering and filters", () => {
     if (edit === "card move") {
       fireEvent.keyDown(deck.getByRole("button", { name: "Inspect Beta" }), { key: "ArrowLeft", ctrlKey: true });
     } else if (edit === "column edit") {
-      // A column edit is itself a newer arrangement of the zone.
+      expect(deck.getByRole("button", { name: "Add column" })).toBeDisabled();
       fireEvent.click(deck.getByRole("button", { name: "Add column" }));
     }
     if (edit === "card move") expect(workspaceChanges).toHaveBeenCalled();
@@ -3283,10 +3401,14 @@ describe("explicit workspace ordering and filters", () => {
       if (edit === "rejection") request.reject(new Error("ordering unavailable"));
       else request.resolve(["b", "a"]);
     });
+    expect(deck.getByRole("button", { name: "Then order by" })).toBeEnabled();
     if (edit === "column edit") {
-      // Only the newer arrangement commits, keeping both the column count and Name order.
-      expect(workspaceChanges).toHaveBeenCalledTimes(writes + 1);
-      expect(preferenceChanges).toHaveBeenCalledTimes(settings + 1);
+      expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ columnCount: 4, order: "name" });
+      const add = deck.getByRole("button", { name: "Add column" });
+      expect(add).toBeEnabled();
+      await act(async () => { fireEvent.click(add); });
+      expect(workspaceChanges).toHaveBeenCalledTimes(writes + 2);
+      expect(preferenceChanges).toHaveBeenCalledTimes(settings + 2);
       expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ columnCount: 5, order: "name" });
       return;
     }
@@ -3725,7 +3847,11 @@ describe("Pool-first compact order and phone tabs", () => {
     const menu = within(screen.getByRole("dialog", { name: "Group by" }));
     fireEvent.click(within(menu.getByRole("group", { name: "Then order by" })).getByRole("button", { name: "Name" }));
     expect(order.mock.calls.filter(([, request]) => request.order === "name")).toHaveLength(1);
+    const trigger = screen.getByRole("button", { name: "Group by" });
+    expect(trigger).toBeDisabled();
+    expect(trigger.closest('[aria-busy="true"]')).toHaveFocus();
     fireEvent.click(container.querySelector<HTMLElement>('[data-pool-tab="deck"]')!);
+    expect(screen.getByRole("button", { name: "Group by" })).toBeEnabled();
     await act(async () => finish(["b", "a", "d"]));
     expect(workspaceChanges).not.toHaveBeenCalled();
     expect(preferenceChanges).not.toHaveBeenCalled();
@@ -4366,6 +4492,21 @@ describe("builder Columns layout", () => {
       }
     });
 
+  it("locks the Columns strip headers together with the Pool toolbar", async () => {
+    const request = heldProjection();
+    vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementationOnce(request.answer);
+    render(<StatefulWorkspace cards={cards} initialWorkspace={initialWorkspace} initialPreferences={columnsPreferences()}
+      responsiveLayout="desktop" responsiveContext="builder" poolFirst />);
+    const pool = within(screen.getByRole("region", { name: "Pool" }));
+    const remove = pool.getAllByRole("button", { name: /^Remove column / })[0];
+    expect(remove).toBeEnabled();
+    fireEvent.click(pool.getByRole("button", { name: "Add column" }));
+    expect(remove).toBeDisabled();
+    expect(pool.getByRole("button", { name: "Group by" })).toBeDisabled();
+    await act(async () => request.resolve(["first", "second", "third"]));
+    expect(pool.getAllByRole("button", { name: /^Remove column / })[0]).toBeEnabled();
+  });
+
   it("moves copies between the row and the Deck by click and keyboard, and steps through the row", () => {
     const workspaceChanges = vi.fn();
     const { container } = render(<StatefulWorkspace
@@ -4566,14 +4707,18 @@ describe("builder Stacks layout", () => {
     const second = heldProjection();
     vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
       .mockImplementationOnce(first.answer).mockImplementationOnce(second.answer);
-    const { workspaceChanges } = renderStacks();
+    const { container, workspaceChanges } = renderStacks();
+    const deckToolbar = () => within(container.querySelector<HTMLElement>('[data-zone="deck"]')!).getByRole("toolbar");
     chooseBuilderLayout("Stacks");
+    expect(deckToolbar()).toHaveAttribute("aria-busy", "true");
     chooseBuilderLayout("Deck rail");
     if (reenter) chooseBuilderLayout("Stacks");
     await act(async () => first.resolve(["creature", "spell", "land"]));
     expect(workspaceChanges).not.toHaveBeenCalled();
     if (!reenter) chooseBuilderLayout("Stacks");
+    expect(deckToolbar()).toHaveAttribute("aria-busy", "true");
     await act(async () => second.resolve(["creature", "spell", "land"]));
+    expect(deckToolbar()).toHaveAttribute("aria-busy", "false");
     expect(workspaceChanges).toHaveBeenCalledOnce();
   });
 

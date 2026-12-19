@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { PoolFilter, PoolFilterOptions, PoolListingProjection } from "../../../adapter/draft-adapter";
 import { toggleKind } from "../../../viewmodel/limitedPoolFilter";
 import { menuButtonClass } from "../../menu/buttonStyles";
+import { useArrangementFocus } from "./useArrangementFocus";
 import { POOL_GROUP_LABEL_KEYS } from "../poolGroupLabels";
 
 interface PoolFiltersProps {
@@ -13,6 +14,7 @@ interface PoolFiltersProps {
   counts?: Pick<PoolListingProjection, "matching" | "total">;
   disabled: boolean;
   onChange(filter: PoolFilter): void;
+  resetPending?: boolean;
   onReset(): void;
   /**
    * "row" wraps the filters along a toolbar; "column" stacks them, each axis
@@ -89,8 +91,9 @@ export function PoolFilterChips({ options, filter, axis, disabled, onChange }: {
 }
 
 export function PoolFilters({
-  options, filter, counts, disabled, onChange, onReset, orientation = "row",
+  options, filter, counts, disabled, resetPending = false, onChange, onReset, orientation = "row",
 }: PoolFiltersProps) {
+  const arrangementFocus = useArrangementFocus(resetPending);
   const column = orientation === "column";
   const { t } = useTranslation("draft");
   const min = filter.mana_value?.min ?? 0;
@@ -108,6 +111,9 @@ export function PoolFilters({
   return (
     <div
       role="group"
+      {...arrangementFocus}
+      tabIndex={-1}
+      aria-busy={resetPending}
       aria-label={t("workspace.filters.label")}
       data-pool-filters={orientation}
       className={column
@@ -156,7 +162,7 @@ export function PoolFilters({
       <output className="text-xs text-fg-muted" aria-live="polite">
         {counts !== undefined && t("workspace.filters.showing", { shown: counts.matching, total: counts.total })}
       </output>
-      <button type="button" disabled={disabled} onClick={onReset} className={menuButtonClass({ tone: "neutral", size: "xs", className: "max-[1200px]:min-h-11 max-[1200px]:min-w-11" })}>
+      <button type="button" disabled={disabled || resetPending} onClick={onReset} className={menuButtonClass({ disabled: disabled || resetPending, tone: "neutral", size: "xs", className: "max-[1200px]:min-h-11 max-[1200px]:min-w-11" })}>
         {t("workspace.filters.reset")}
       </button>
     </div>

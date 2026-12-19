@@ -30,7 +30,8 @@ import {
 } from "./workspacePlacement";
 import type { DraftWorkspaceState, DraftZone } from "./types";
 import { resolveBoardOrdering } from "./workspacePreferences";
-import type { DraftBoardOrdering, DraftBoardPreferences, DraftCardPreviewMode } from "./workspacePreferences";
+import { useArrangementFocus } from "./useArrangementFocus";
+import type { DraftBoardPreferences, DraftCardPreviewMode } from "./workspacePreferences";
 import type {
   DraftWorkspaceDragController,
   WorkspaceDragPreviewImage,
@@ -72,7 +73,6 @@ export interface CardPoolBoardProps extends BoardMoveProps {
   poolGroups: DraftPoolGroups;
   workspace: DraftWorkspaceState;
   preferences: DraftBoardPreferences;
-  pendingOrdering?: DraftBoardOrdering;
   arrangementPending?: boolean;
   cardPreviewMode: DraftCardPreviewMode;
   cardPreviewHoverDelayMs: number;
@@ -247,7 +247,6 @@ export function CardPoolBoard({
   preferences,
   cardPreviewMode,
   cardPreviewHoverDelayMs,
-  pendingOrdering,
   arrangementPending = false,
   oppositeZonePreferences = preferences,
   dropState,
@@ -293,6 +292,7 @@ export function CardPoolBoard({
 }: CardPoolBoardProps) {
   const { t } = useTranslation("draft");
   const [previewCard, setPreviewCard] = useState<WorkspaceCardEntryModel | null>(null);
+  const arrangementFocus = useArrangementFocus(arrangementPending);
   const [announcement, setAnnouncement] = useState("");
   const cardRefs = useRef(new Map<string, HTMLButtonElement>());
   const headerRefs = useRef(new Map<number, HTMLElement>());
@@ -550,13 +550,12 @@ export function CardPoolBoard({
     if (next.sort !== resolvedPreferences.sort
       || next.order !== resolvedPreferences.order
       || next.columnCount !== resolvedPreferences.columnCount) {
-      // Column controls carry committed preferences while the sort controls
-      // already show the pending axes. Keep those axes for the new projection.
-      const request = next.columnCount !== resolvedPreferences.columnCount
-        ? { ...next, ...pendingOrdering, columnCount: next.columnCount }
-        : next;
-      if (await onResort?.(request) && next.columnCount < resolvedPreferences.columnCount) {
-        pendingHeaderFocus.current = focusColumn ?? null;
+      if (await onResort?.(next) && next.columnCount < resolvedPreferences.columnCount) {
+        // A keyboard user may already have moved to a different control.
+        if (focusColumn !== undefined && (document.activeElement === document.body
+          || headerRefs.current.get(focusColumn)?.contains(document.activeElement))) {
+          pendingHeaderFocus.current = focusColumn;
+        }
         setAnnouncement(t("workspace.announcement.columnRemoved", {
           column: resolvedPreferences.columnCount,
         }));
@@ -804,7 +803,7 @@ export function CardPoolBoard({
   };
 
   return (
-    <div ref={rootRef} className={`${cardAreaScroll
+    <div ref={rootRef} {...arrangementFocus} className={`${cardAreaScroll
       ? "flex min-h-0 flex-1 flex-col overflow-clip"
       : desktopCardAreaMinHeight ? "overflow-visible" : "overflow-clip"} rounded-card border border-hairline bg-black/18 text-fg shadow-[0_10px_26px_rgba(0,0,0,0.2)]`}>
       <DraftWorkspaceToolbar
@@ -813,7 +812,6 @@ export function CardPoolBoard({
         deckControls={deckControls}
         trailingControls={trailingControls}
         preferences={resolvedPreferences}
-        pendingOrdering={pendingOrdering}
         arrangementPending={arrangementPending}
         capabilities={poolGroups.workspace_capabilities}
         minusRef={minusRef}
