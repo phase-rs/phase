@@ -126,14 +126,20 @@ export function slimHandArcRatio(maxArc: number, cardWidth: number): number {
   return maxArc > 0 ? Math.min(1, cardWidth * HAND_CARD_HEIGHT_SCALE * 0.2 / maxArc) : 1;
 }
 
+/** How far the expanded slim hand lifts every resting card (a click on its empty
+ *  space raises it, the pointer leaving lowers it). */
+export const SLIM_HAND_RAISE_PX = 50;
+
 /** Where one resting card of the slim fan stands: the single source for the hand
  *  itself and for anything that has to land on a card before the hand paints it
  *  (a draw's flight). `peek` is the measured probe: its width is the card width
- *  and `drop` the rest of the card below the strip. */
+ *  and `drop` the rest of the card below the strip; `fanRaise` is the hand's own
+ *  raise (0, or -SLIM_HAND_RAISE_PX while it is expanded). */
 export function slimHandRestingPose(
   fan: { arc: (index: number) => number; rotation: (index: number) => number },
   position: number,
   peek: { drop: number; width: number },
+  fanRaise = 0,
 ): { restingY: number; arcOffset: number; rotation: number; y: number } {
   const rotation = fan.rotation(position);
   const restingY = slimHandRestingY(peek.drop, peek.width, rotation);
@@ -142,7 +148,7 @@ export function slimHandRestingPose(
     restingY,
     arcOffset,
     rotation: slimHandCardRotation(rotation, false),
-    y: slimHandCardY(0, restingY, arcOffset, "resting"),
+    y: slimHandCardY(fanRaise, restingY, arcOffset, "resting"),
   };
 }
 

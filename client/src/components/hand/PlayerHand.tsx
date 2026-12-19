@@ -66,6 +66,7 @@ import {
   slimHandCardRotation,
   slimHandCardTransition,
   slimHandCardY,
+  SLIM_HAND_RAISE_PX,
   slimHandArcRatio,
   slimHandRestingPose,
   useFanCardLayer,
@@ -414,7 +415,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   // can grab a strip well above the resting peek. The drop band below must
   // include the raise, or a sideways reorder grabbed there reads as a release
   // outside the hand and only an upward drag can cast.
-  const fanRaise = slimBar && expanded ? -50 : 0;
+  const fanRaise = slimBar && expanded ? -SLIM_HAND_RAISE_PX : 0;
 
   // Drop-position arrow (drag-to-rearrange). A single bouncing arrow marks the
   // gap the flanking cards open. Driven by MotionValues set imperatively in
@@ -763,6 +764,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       data-player-hand
       data-tap-through={stripTapThrough ? "" : undefined}
       data-slim-player-hand={slimBar || undefined}
+      data-hand-raised={slimBar && expanded ? "" : undefined}
       data-draw-hand={playerId}
       className={`relative flex items-end justify-center overflow-visible px-4 ${slimBar ? "pt-1" : "py-1"} ${
         isCompactHeight ? "min-h-[40px]" : "min-h-[calc(var(--card-h)*0.7)]"
