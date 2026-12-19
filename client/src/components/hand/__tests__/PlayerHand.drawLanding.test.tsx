@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as FramerMotion from "framer-motion";
 
 import type { GameAction } from "../../../adapter/types.ts";
+import { resetDrawApproachEstimate } from "../../../animation/drawApproach.ts";
 import type { ActiveHandDraw } from "../../../animation/presenters/types.ts";
 import { presentationCancelEpoch } from "../../../animation/presentationTail.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
@@ -94,6 +95,7 @@ function drawFixture(seq: number, release: () => void): ActiveHandDraw {
 }
 
 beforeEach(() => {
+  resetDrawApproachEstimate();
   imageState.src = null;
   imageState.isLoading = true;
   handTransitions.clear();

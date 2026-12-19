@@ -1,7 +1,8 @@
 import { type Mesh, PerspectiveCamera, Scene, type ShaderMaterial, Texture, Vector3 } from "three";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FAN_SETTLE_MAX_MS } from "../../../../animation/cardFlightTiming.ts";
+import { recordDrawRelease, resetDrawApproachEstimate } from "../../../../animation/drawApproach.ts";
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
 import type { Aim, CardPose } from "../cardAnchors.ts";
 import {
@@ -34,6 +35,8 @@ import { type EffectHost, fitPixelCamera } from "../cardVfxScene.ts";
 
 const X = 7;
 const FRAME_MS = 16;
+beforeEach(() => resetDrawApproachEstimate());
+
 const CARD_H = 88;
 const CARD_W = CARD_H * CARD_ASPECT;
 const FROM: CardPose = { x: 100, y: 700, w: CARD_W, h: CARD_H, angleDeg: 5 };
@@ -493,6 +496,31 @@ describe("card flight effect", () => {
     expect(harness.releases).toEqual([]);
     harness.frame(cap);
     expect(harness.releases).toEqual(["land"]);
+  });
+
+  it("a draw flight with a learned release lag reaches t=0.5 later than a nominal one", () => {
+    const route: CardFlightRoute = { from: "Library", to: "Hand", ownerId: 0 };
+    const start = { seat: 0, image: { texture: new Texture(), loading: false } };
+    const end = { seat: 1, image: { texture: new Texture(), loading: false } };
+    const midpointMs = () => {
+      const harness = fly(route, {
+        aim: () => ({ kind: "provisional", el: null, pose: { ...TO } }),
+        startBack: start,
+        endBack: end,
+        draw: { cancelled: () => false, dispose: vi.fn() },
+      });
+      const uniforms = card(harness.host).material.uniforms;
+      for (let ms = 0; ms < 4000; ms += FRAME_MS) {
+        harness.frame(ms);
+        if (uniforms.uBack.value === end.image.texture) return ms;
+      }
+      throw new Error("draw never reached its midpoint");
+    };
+    const nominal = midpointMs();
+    recordDrawRelease(800);
+    const learned = midpointMs();
+    // Nominal 340 ms; recordDrawRelease(800) stretches the leg to 816 ms.
+    expect(learned).toBeGreaterThan(nominal);
   });
 
   it("drops the GPU face and binds the sleeve without ending the draw", () => {

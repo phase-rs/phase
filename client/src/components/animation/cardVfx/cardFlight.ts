@@ -25,7 +25,9 @@ import { DRAW_FLIGHT_MS, FAN_SETTLE_MAX_MS } from "../../../animation/cardFlight
 import {
   DRAW_RETARGET_MS,
   type DrawApproachState,
+  drawFlightDurationMs,
   INITIAL_DRAW_APPROACH,
+  recordDrawRelease,
   stepDrawApproach,
 } from "../../../animation/drawApproach.ts";
 import { CARD_ASPECT } from "../../../constants/ui.ts";
@@ -654,7 +656,12 @@ class CardFlightEffect implements CardFlight {
     const flightMs = this.profile.durationMs;
     const committed = this.params.committed();
     if (!this.leg) {
-      this.leg = { start: this.state, startMs: nowMs, durationMs: flightMs * pace, aimKey: key };
+      this.leg = {
+        start: this.state,
+        startMs: nowMs,
+        durationMs: (draw ? drawFlightDurationMs(flightMs) : flightMs) * pace,
+        aimKey: key,
+      };
       if (draw) {
         this.drawApproach = { ...INITIAL_DRAW_APPROACH };
         this.drawLastMs = nowMs;
@@ -777,6 +784,9 @@ class CardFlightEffect implements CardFlight {
 
   private land(nowMs: number, slot: CardPose, frame: FlightFrame) {
     if (this.params.draw) {
+      if (this.flightStartMs !== null) {
+        recordDrawRelease((nowMs - this.flightStartMs) / this.params.pace);
+      }
       this.release("land", { kind: "revealing", sinceMs: nowMs, then: "dispose", baseOpacity: null });
       return;
     }
