@@ -104,13 +104,25 @@
     --corner-offer-height: 44px;
     --corner-target-width: 44px;
   }
-  /* The 200px tight rail gives its buttons 48px, as main does. */
-  @variant tight-rail {
-    /* Tighter padding, so the two 48px rows leave the hand badge clear of the battlefield at 1024x768. */
+  /* From 1024px up the panel is sized by the screen (--corner-panel-width): 160px wide up
+     to 1366px, 200px at 1920px, and the corner zoom grows it past 1080p. The rows follow
+     the screen's height: a 34px main button and 24px second row at 768px tall, 40px and
+     28px from 1080px. The main button's label is the larger one. */
+  @media (min-width: 64rem) {
+    width: var(--corner-panel-width);
     --corner-pad: 4px;
-    --corner-primary-height: 48px;
-    --corner-secondary-height: 48px;
-    --corner-offer-height: 48px;
+    --corner-gap: 4px;
+    --corner-primary-height: clamp(34px, calc(34px + (100vh - 768px) * 0.01923), 40px);
+    --corner-secondary-height: clamp(24px, calc(24px + (100vh - 768px) * 0.01282), 28px);
+    --corner-offer-height: clamp(28px, calc(28px + (100vh - 768px) * 0.01282), 32px);
+    --corner-font: clamp(11px, calc(11px + (100vw - 1366px) * 0.0018), 12px);
+    --corner-primary-font: clamp(13px, calc(13px + (100vw - 1366px) * 0.00451), 15.5px);
+  }
+  /* A finger keeps 44px rows and targets on the smaller panel too. */
+  @media (min-width: 64rem) and (pointer: coarse) {
+    --corner-primary-height: 44px;
+    --corner-secondary-height: 44px;
+    --corner-offer-height: 44px;
   }
   @media (width < 64rem) and (orientation: portrait) {
     width: 100%;
@@ -171,6 +183,7 @@
 
 .corner-action-primary {
   min-height: var(--corner-primary-height);
+  font-size: var(--corner-primary-font, var(--corner-font));
   flex: none;
 }
 
@@ -434,6 +447,9 @@
 
 :root {
   --screen-scale: 1;
+  /* The action panel's width beside the slim bar, before the corner zoom: 160px up to a
+     1366px screen, then growing to 200px at 1920px. */
+  --corner-panel-width: clamp(160px, calc(160px + (100vw - 1366px) * 0.0722), 200px);
   /* The corner column grows more gently than the rest of the furniture: at full
      screen scale its buttons crowded large screens. 1080p is unchanged. */
   --corner-scale: calc(1 + (var(--screen-scale) - 1) * 0.6);
@@ -2788,7 +2804,7 @@ select.select-dark option {
     top: auto !important;
     bottom: calc(var(--hand-band-floor, 0px) + 8px) !important;
     left: auto !important;
-    right: calc(21.5rem * var(--screen-scale) + 3rem) !important;
+    right: calc(var(--corner-panel-width) * var(--corner-scale) + 3rem) !important;
     max-height: calc(100dvh - var(--hand-band-floor, 0px) - 24px) !important;
   }
   /* Fit ladder. 1: whose turn becomes a dot. 2: smaller pips, badges, tiles. 3: compact step row. 4: five groups. */
