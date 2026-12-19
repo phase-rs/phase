@@ -2004,6 +2004,37 @@ fn restriction_permits_cast_origin(
     }
 }
 
+/// CR 601.2b + CR 107.3a: each casting restriction's contribution to the
+/// lowest X the caster may announce. Exhaustive: a new restriction variant
+/// must decide its X floor here.
+pub(crate) fn restriction_announced_x_floor(restriction: &CastingRestriction) -> Option<u32> {
+    match restriction {
+        CastingRestriction::MinimumX { value } => Some(*value),
+        // Timing, condition, origin and payment restrictions bound when, where
+        // or how a spell is cast, never which X is announced.
+        CastingRestriction::AsSorcery
+        | CastingRestriction::DuringCombat
+        | CastingRestriction::DuringOpponentsTurn
+        | CastingRestriction::DuringYourTurn
+        | CastingRestriction::DuringYourUpkeep
+        | CastingRestriction::DuringOpponentsUpkeep
+        | CastingRestriction::DuringAnyUpkeep
+        | CastingRestriction::DuringYourEndStep
+        | CastingRestriction::DuringOpponentsEndStep
+        | CastingRestriction::DeclareAttackersStep
+        | CastingRestriction::DeclareBlockersStep
+        | CastingRestriction::BeforeAttackersDeclared
+        | CastingRestriction::BeforeBlockersDeclared
+        | CastingRestriction::AfterBlockersDeclared
+        | CastingRestriction::BeforeCombatDamage
+        | CastingRestriction::AfterCombat
+        | CastingRestriction::RequiresCondition { .. }
+        | CastingRestriction::CantSpendMana
+        | CastingRestriction::SpendOnlyOnX { .. }
+        | CastingRestriction::OnlyFromZones { .. } => None,
+    }
+}
+
 /// CR 109.5 + CR 400.1: whether `origin` lies in the graveyard pool an
 /// `OnlyFromZones` restriction names. "Your graveyard" is the caster's
 /// (CR 109.5: the would-be controller's), and each player has their own

@@ -15,9 +15,10 @@ use engine::types::ability::{
     TargetChoiceTiming, TargetFilter, TargetRef, TypedFilter,
 };
 use engine::types::actions::GameAction;
-use engine::types::game_state::{PersistedGameState, StackEntryKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, StackEntryKind, WaitingFor};
+use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
@@ -2993,37 +2994,172 @@ fn sword_of_the_meek_returns_unattached_when_the_entering_creature_leaves() {
     );
 }
 
-/// Auriok Survivors in P0's hand and a Bonesplitter in P0's graveyard; Survivors
-/// has entered and its enters trigger is pending. Returns `(runner, survivors,
-/// equipment)`.
-fn auriok_survivors_entered() -> (
-    GameRunner,
-    engine::types::identifiers::ObjectId,
-    engine::types::identifiers::ObjectId,
-) {
+/// Bonesplitter `{1}` Artifact — Equipment — verbatim MTGJSON Oracle text.
+const BONESPLITTER_ORACLE: &str = "Equipped creature gets +2/+0.\nEquip {1}";
+
+/// Murder `{1}{B}{B}` Instant — verbatim MTGJSON Oracle text.
+const MURDER_ORACLE: &str = "Destroy target creature.";
+
+/// How an Auriok Survivors row answers its enters trigger.
+#[derive(Clone, Copy)]
+enum SurvivorsCase {
+    /// Accept the return and the attach.
+    AcceptBoth,
+    /// Accept the return, decline the attach.
+    DeclineAttach,
+    /// P1 casts Murder at Survivors in response to its enters trigger; every
+    /// "you may" prompt offered is accepted.
+    MurderedInResponse,
+}
+
+/// What a [`cast_auriok_survivors`] run observed.
+struct SurvivorsRun {
+    runner: GameRunner,
+    survivors: ObjectId,
+    equipment: ObjectId,
+    murder: Option<ObjectId>,
+    optional_prompts: usize,
+    trigger_on_stack_when_murder_cast: bool,
+}
+
+/// CR 601.2 + CR 603.3: cast Auriok Survivors (`{5}{W}`, six Plains) from P0's
+/// hand with Bonesplitter in P0's graveyard, and drive its enters trigger to an
+/// empty stack with public actions only. P0 targets Bonesplitter and answers
+/// the "you may" prompts per `case`; P1 passes, or casts Murder at Survivors
+/// once the stack holds exactly the enters trigger. Any other prompt panics.
+fn cast_auriok_survivors(case: SurvivorsCase) -> SurvivorsRun {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-
+    for _ in 0..6 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
     let equipment = scenario
-        .add_creature_to_graveyard(P0, "Bonesplitter", 0, 0)
-        .as_artifact()
+        .add_artifact_to_graveyard(P0, "Bonesplitter")
+        .from_oracle_text(BONESPLITTER_ORACLE)
         .with_subtypes(vec!["Equipment"])
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![],
+        })
         .id();
     let survivors = scenario
         .add_creature_to_hand(P0, "Auriok Survivors", 4, 6)
         .from_oracle_text(AURIOK_SURVIVORS_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 5,
+            shards: vec![ManaCostShard::White],
+        })
         .id();
-
+    let murder = match case {
+        SurvivorsCase::MurderedInResponse => {
+            for _ in 0..3 {
+                scenario.add_basic_land(P1, ManaColor::Black);
+            }
+            Some(
+                scenario
+                    .add_spell_to_hand_from_oracle(P1, "Murder", true, MURDER_ORACLE)
+                    .with_mana_cost(ManaCost::Cost {
+                        generic: 1,
+                        shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+                    })
+                    .id(),
+            )
+        }
+        SurvivorsCase::AcceptBoth | SurvivorsCase::DeclineAttach => None,
+    };
     let mut runner = scenario.build();
-    let mut etb_events = Vec::new();
-    engine::game::zones::move_to_zone(
-        runner.state_mut(),
-        survivors,
-        Zone::Battlefield,
-        &mut etb_events,
+
+    let card_id = runner.state().objects[&survivors].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: survivors,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P0 casts Auriok Survivors");
+
+    let mut optional_prompts = 0;
+    let mut murder_cast = false;
+    let mut trigger_on_stack_when_murder_cast = false;
+    for _ in 0..64 {
+        let state = runner.state();
+        let action = match &state.waiting_for {
+            WaitingFor::Priority { .. }
+                if state.stack.is_empty() && state.objects[&survivors].zone != Zone::Stack =>
+            {
+                return SurvivorsRun {
+                    runner,
+                    survivors,
+                    equipment,
+                    murder,
+                    optional_prompts,
+                    trigger_on_stack_when_murder_cast,
+                };
+            }
+            WaitingFor::Priority { player } if *player == P0 => GameAction::PassPriority,
+            WaitingFor::Priority { player } if *player == P1 => match murder {
+                Some(murder) if !murder_cast => {
+                    let top = state.stack.last().expect("nonempty stack");
+                    if state.stack.len() == 1
+                        && top.source_id == survivors
+                        && matches!(top.kind, StackEntryKind::TriggeredAbility { .. })
+                    {
+                        murder_cast = true;
+                        trigger_on_stack_when_murder_cast = true;
+                        GameAction::CastSpell {
+                            object_id: murder,
+                            card_id: state.objects[&murder].card_id,
+                            targets: vec![],
+                            payment_mode: CastPaymentMode::Auto,
+                        }
+                    } else {
+                        GameAction::PassPriority
+                    }
+                }
+                Some(_) | None => GameAction::PassPriority,
+            },
+            WaitingFor::TriggerTargetSelection { player, .. }
+            | WaitingFor::TargetSelection { player, .. }
+                if *player == P0 =>
+            {
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(equipment)),
+                }
+            }
+            WaitingFor::TargetSelection { player, .. } if *player == P1 => {
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(survivors)),
+                }
+            }
+            WaitingFor::OptionalEffectChoice { player, .. } if *player == P0 => {
+                optional_prompts += 1;
+                let accept = match case {
+                    SurvivorsCase::AcceptBoth | SurvivorsCase::MurderedInResponse => true,
+                    SurvivorsCase::DeclineAttach => optional_prompts == 1,
+                };
+                GameAction::DecideOptionalEffect { accept }
+            }
+            other => panic!("unexpected prompt while casting Auriok Survivors: {other:?}"),
+        };
+        let label = format!("{action:?}");
+        runner
+            .act(action)
+            .unwrap_or_else(|err| panic!("{label} refused: {err:?}"));
+    }
+    panic!(
+        "the enters trigger did not finish; waiting_for = {:?}",
+        runner.state().waiting_for
     );
-    process_triggers(runner.state_mut(), &etb_events);
-    (runner, survivors, equipment)
+}
+
+/// The final boundary of every Survivors row: P0's priority, empty stack.
+fn assert_settled_at_p0_priority(runner: &GameRunner) {
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert!(runner.state().stack.is_empty());
 }
 
 /// CR 400.7j + CR 201.5 + CR 301.5c: "you may return target Equipment card from
@@ -3035,12 +3171,14 @@ fn auriok_survivors_entered() -> (
 /// Equipment entered unattached.
 #[test]
 fn auriok_survivors_attaches_returned_equipment_to_itself() {
-    let (mut runner, survivors, equipment) = auriok_survivors_entered();
-    let mut observations = DrainObservations::default();
-    drain_priority_preferring_observed(&mut runner, &[equipment], &mut observations);
-
-    // Reach guards: the optional return was offered and the Equipment returned.
-    assert!(observations.saw_optional, "the optional prompt must open");
+    let run = cast_auriok_survivors(SurvivorsCase::AcceptBoth);
+    let (runner, survivors, equipment) = (&run.runner, run.survivors, run.equipment);
+    assert_settled_at_p0_priority(runner);
+    assert_eq!(
+        run.optional_prompts, 2,
+        "the return and the attach are each optional"
+    );
+    assert_eq!(runner.state().objects[&survivors].zone, Zone::Battlefield);
     assert_eq!(
         runner.state().objects[&equipment].zone,
         Zone::Battlefield,
@@ -3058,22 +3196,24 @@ fn auriok_survivors_attaches_returned_equipment_to_itself() {
 
 /// Ruling: "If Auriok Survivors is no longer on the battlefield when its
 /// "enters" ability resolves, the Equipment will return to the battlefield and
-/// remain unattached." CR 400.7: Survivors in the graveyard is a new object, so
-/// "this creature" names nothing and CR 701.3b leaves the Equipment unmoved.
+/// remain unattached." P1 Murders Survivors in response to its enters trigger.
+/// CR 400.7: Survivors in the graveyard is a new object, so "this creature"
+/// names nothing on the battlefield and CR 701.3b leaves the Equipment unmoved.
 #[test]
-fn auriok_survivors_gone_before_resolution_returns_equipment_unattached() {
-    let (mut runner, survivors, equipment) = auriok_survivors_entered();
-    assert_eq!(
-        runner.state().stack.len(),
-        1,
-        "the enters trigger must wait on the stack before Survivors leaves"
+fn auriok_survivors_murdered_in_response_returns_equipment_unattached() {
+    let run = cast_auriok_survivors(SurvivorsCase::MurderedInResponse);
+    let (runner, survivors, equipment) = (&run.runner, run.survivors, run.equipment);
+    assert_settled_at_p0_priority(runner);
+    assert!(
+        run.trigger_on_stack_when_murder_cast,
+        "P1 cast Murder in response to the enters trigger"
     );
-    let mut events = Vec::new();
-    engine::game::zones::move_to_zone(runner.state_mut(), survivors, Zone::Graveyard, &mut events);
-    process_triggers(runner.state_mut(), &events);
-    drain_priority_preferring(&mut runner, &[equipment]);
-
-    // Reach guard: the return still happened.
+    // @@PROMPTS@@
+    assert_eq!(runner.state().objects[&survivors].zone, Zone::Graveyard);
+    assert_eq!(
+        runner.state().objects[&run.murder.expect("Murder")].zone,
+        Zone::Graveyard
+    );
     assert_eq!(
         runner.state().objects[&equipment].zone,
         Zone::Battlefield,
@@ -3084,53 +3224,18 @@ fn auriok_survivors_gone_before_resolution_returns_equipment_unattached() {
         None,
         "with Survivors gone, the returned Equipment stays unattached"
     );
+    assert!(runner.state().objects[&survivors].attachments.is_empty());
 }
 
 /// CR 608.2c + CR 608.2d: "If you do, you may attach it" — accepting the return
 /// but declining the second "you may" leaves the returned Equipment unattached.
 #[test]
 fn auriok_survivors_declined_attach_returns_equipment_unattached() {
-    let (mut runner, survivors, equipment) = auriok_survivors_entered();
-    let mut optional_prompts = 0;
-    for _ in 0..64 {
-        match &runner.state().waiting_for {
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
-            WaitingFor::OptionalEffectChoice { .. } => {
-                optional_prompts += 1;
-                runner
-                    .act(GameAction::DecideOptionalEffect {
-                        accept: optional_prompts == 1,
-                    })
-                    .expect("answer the optional instruction");
-            }
-            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
-                runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Object(equipment)),
-                    })
-                    .expect("target the graveyard Equipment");
-            }
-            WaitingFor::OrderTriggers { .. } => {
-                engine::game::triggers::drain_order_triggers_with_identity(runner.state_mut());
-            }
-            other => {
-                let other = format!("{other:?}");
-                runner
-                    .act(GameAction::PassPriority)
-                    .unwrap_or_else(|err| panic!("stuck at {other}: {err:?}"));
-            }
-        }
-    }
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
-            && runner.state().stack.is_empty(),
-        "the trigger must finish; waiting_for = {:?}",
-        runner.state().waiting_for
-    );
-
-    // Reach guards: both optional instructions were offered and the return ran.
+    let run = cast_auriok_survivors(SurvivorsCase::DeclineAttach);
+    let (runner, survivors, equipment) = (&run.runner, run.survivors, run.equipment);
+    assert_settled_at_p0_priority(runner);
     assert_eq!(
-        optional_prompts, 2,
+        run.optional_prompts, 2,
         "the return and the attach are each optional"
     );
     assert_eq!(runner.state().objects[&equipment].zone, Zone::Battlefield);

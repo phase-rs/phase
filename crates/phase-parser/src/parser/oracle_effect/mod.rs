@@ -4369,6 +4369,7 @@ fn build_when_next_delayed_trigger(
     event_player: Option<TargetFilter>,
     inner: AbilityDefinition,
     or_branch: Option<(crate::types::triggers::TriggerMode, TargetFilter)>,
+    lifetime: DelayedTriggerLifetime,
 ) -> ParsedEffectClause {
     let mut trigger_def = crate::types::ability::TriggerDefinition::new(mode);
     trigger_def.valid_card = Some(valid_card);
@@ -4390,7 +4391,7 @@ fn build_when_next_delayed_trigger(
             DelayedTriggerCondition::WhenNextEvent {
                 trigger: Box::new(trigger_def),
                 or_trigger,
-                lifetime: DelayedTriggerLifetime::ThisTurn,
+                lifetime,
             },
             inner,
             None,
@@ -4407,21 +4408,28 @@ fn build_when_next_delayed_trigger(
 }
 
 /// CR 603.7 + CR 603.4 + CR 701.3d: "When you lose control of that <permanent>
-/// this turn[, if it's attached to <host>], unattach it." — the lose-control
-/// delayed triggered ability (Stolen Uniform's last sentence).
+/// [this turn][, if it's attached to <host>], unattach it." — the lose-control
+/// delayed triggered ability (Stolen Uniform's and Ogre Geargrabber's last
+/// sentences).
 ///
-/// General recognizer in SHAPE — the anaphor type, the `this turn` window, and
-/// the intervening-if are all parameterized (`opt`) so the head/body grammar
-/// covers the whole "lose control of that <permanent> … unattach it" class. But
-/// the runtime unlock is Stolen Uniform ONLY: the "that <permanent>" anaphor
-/// resolves to a declared target slot via `parse_definite_parent_reference`,
-/// which returns `None` on an empty slot registry. Only the dual-target head
-/// parser (`try_parse_two_targets`) populates `ctx.declared_target_slots`;
-/// single-target gain-control cards (Ogre Geargrabber) never register a slot, so
-/// their last sentence stays honestly `Effect::unimplemented` until the front
-/// half registers single-target gain-control slots — deliberately NOT done here,
-/// as it would reopen broad single-target anaphor coverage-regression risk, and
-/// Ogre is out of this tranche.
+/// The "that <permanent>" anaphor binds in one of two ways:
+/// - a declared target slot via `parse_definite_parent_reference`, when the
+///   chain registered slots (the dual-target head `try_parse_two_targets`:
+///   Stolen Uniform's `ParentTargetSlot { index: 1 }`); with slots registered
+///   but no unique match, the recognizer declines rather than guess;
+/// - with an empty slot registry (a single-target chain: Ogre Geargrabber's
+///   "gain control of target Equipment …"), the definite anaphor names the one
+///   object the earlier instruction targeted; it is emitted as `ParentTarget`
+///   and bound at install time to the chain's sole declared object target
+///   (CR 608.2c; `effects/delayed_trigger.rs`). No slot is registered for the
+///   head, so the corpus-wide
+///   single-target anaphor bindings are unchanged.
+///
+/// CR 603.7b: the lifetime follows the stated duration. "this turn" bounds the
+/// watch to the turn (`ThisTurn`); without it the delayed trigger waits for the
+/// next time its event occurs, on any later turn (`Persistent`; Ogre's ruling:
+/// it "triggers the next time you lose control of the Equipment for any
+/// reason").
 ///
 /// CR 603.4 intervening-if FOLD: "if it's attached to a creature you control" is
 /// folded into `UnattachAll.target = Typed{Creature, You}` (the host scope), NOT
@@ -4448,19 +4456,39 @@ fn try_parse_lose_control_delayed_trigger(
     let (head, body) = tp.split_around(", ")?;
 
     // Head: "when you lose control of " + a "that <type>" slot anaphor + optional
-    // " this turn". Reject (None) if the anaphor does not resolve to a declared
-    // slot — no silent guess (empty registry / single-target card ⇒ None).
+    // " this turn". With slots registered, the anaphor must name one of them
+    // (else None, no guess); with an empty registry it falls back to
+    // `ParentTarget`.
     let (after_kw, _) = tag::<_, _, OracleError<'_>>("when you lose control of ")
         .parse(head.lower)
         .ok()?;
     let (valid_card, after_anaphor) =
-        parse_definite_parent_reference(after_kw, &ctx.declared_target_slots)?;
-    let (head_rest, _) = opt(tag::<_, _, OracleError<'_>>(" this turn"))
+        match parse_definite_parent_reference(after_kw, &ctx.declared_target_slots) {
+            Some(bound) => bound,
+            // CR 608.2c: a single-target chain registers no declared slot; its
+            // definite anaphor names the one object the earlier instruction
+            // targeted. It is emitted as `ParentTarget` and bound at install time
+            // to the chain's sole declared object target (Ogre Geargrabber;
+            // `effects/delayed_trigger.rs`).
+            None if ctx.declared_target_slots.is_empty() => {
+                let (rest, _anaphor) = parse_definite_anaphor(after_kw).ok()?;
+                (TargetFilter::ParentTarget, rest)
+            }
+            // Slots are registered but none is uniquely named: never guess.
+            None => return None,
+        };
+    let (head_rest, this_turn) = opt(tag::<_, _, OracleError<'_>>(" this turn"))
         .parse(after_anaphor)
         .ok()?;
     if !head_rest.trim().is_empty() {
         return None;
     }
+    // CR 603.7b: a stated duration ("this turn") bounds the delayed trigger;
+    // without one it triggers only the next time its event occurs.
+    let lifetime = match this_turn {
+        Some(_) => DelayedTriggerLifetime::ThisTurn,
+        None => DelayedTriggerLifetime::Persistent,
+    };
 
     // Body: an optional intervening-if host filter, then "unattach it".
     // CR 603.4 fold: "if it's attached to <host>" → the UnattachAll host scope.
@@ -4494,9 +4522,9 @@ fn try_parse_lose_control_delayed_trigger(
         },
     );
 
-    // CR 603.7 + CR 603.2 + CR 603.10d: a one-shot ThisTurn ChangesController
-    // delayed trigger, `valid_card` bound to the Equipment slot so it fires on the
-    // loss of that specific Equipment.
+    // CR 603.7 + CR 603.2 + CR 603.10d: a one-shot ChangesController delayed
+    // trigger, `valid_card` bound to the Equipment so it fires on the loss of
+    // that specific Equipment, for the stated lifetime (CR 603.7b).
     Some(build_when_next_delayed_trigger(
         TriggerMode::ChangesController {
             side: ControlChangeSide::Loses,
@@ -4505,6 +4533,7 @@ fn try_parse_lose_control_delayed_trigger(
         None,
         inner,
         None,
+        lifetime,
     ))
 }
 
@@ -4727,6 +4756,7 @@ fn try_parse_when_next_event(tp: TextPair) -> Option<ParsedEffectClause> {
             Some(TargetFilter::Controller),
             inner,
             Some((TriggerMode::AbilityActivated, ability_filter)),
+            DelayedTriggerLifetime::ThisTurn,
         );
         clause.history = history;
         clause.head_text = Some(tp.original[..tp.original.len() - effect_text.len()].to_string());
@@ -5109,6 +5139,7 @@ fn try_parse_copy_next_spell_when_cast(tp: TextPair) -> Option<ParsedEffectClaus
         Some(TargetFilter::Controller),
         inner,
         None,
+        DelayedTriggerLifetime::ThisTurn,
     ))
 }
 

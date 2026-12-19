@@ -14412,10 +14412,11 @@ pub(crate) fn announced_x_floor(state: &GameState, pending: &PendingCast) -> u32
         .objects
         .get(&pending.object_id)
         .and_then(|obj| {
-            super::extremum::greatest(obj.casting_restrictions.iter().filter_map(|r| match r {
-                crate::types::ability::CastingRestriction::MinimumX { value } => Some(*value),
-                _ => None,
-            }))
+            super::extremum::greatest(
+                obj.casting_restrictions
+                    .iter()
+                    .filter_map(super::restrictions::restriction_announced_x_floor),
+            )
         })
         .unwrap_or(0);
     ability_floor.max(object_floor)

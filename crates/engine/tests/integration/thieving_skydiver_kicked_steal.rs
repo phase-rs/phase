@@ -23,8 +23,24 @@
 //!     Skydiver announces no X, so the floor never blocks the cast.
 //!   * `mind_grind_keeps_its_spell_floor` — the spell ability's own floor still
 //!     reaches the announcement through the new authority.
-//!   * `thieving_skydiver_kicked_without_mana_for_x_is_reversed` — no legal X:
-//!     the kicker declaration is refused and the kicker choice stays open.
+//!   * `thieving_skydiver_two_islands_casts_unkicked_without_a_kicker_offer` —
+//!     CR 601.2h: with two Islands no legal X (X >= 1) is payable, so the kicker
+//!     is never offered and the cast completes unkicked (before the fix: the
+//!     kicker was offered from a symbolic preview and its payment then failed).
+//!   * `verdeloth_exact_mana_still_offers_kicker_at_x_zero` — negative sibling:
+//!     with no floor the preview stays symbolic and an exact-mana kicker at X = 0
+//!     is still offered.
+//!   * `thieving_skydiver_kicked_x1_under_urzas_incubator_pays_one_island` —
+//!     CR 601.2f: Urza's Incubator naming Merfolk makes the kicked X = 1 total
+//!     {U}; the X ceiling now probes the concrete total (before the fix: the
+//!     clipped symbolic ceiling was 0 and the kicker was refused).
+//!   * `released_v0_147_1_kicked_skydiver_x_prompt_restores_with_its_floor`,
+//!     `released_v0_147_1_kicked_skydiver_x_prompt_without_a_legal_x_is_refused`,
+//!     `released_v0_147_1_kicked_skydiver_announced_x_zero_is_refused` — saves
+//!     written by the released v0.147.1 engine, restored through the card-DB
+//!     rehydrating restore path: an open X prompt is raised to the printed
+//!     floor, and a cast with no legal X or an X already announced below the
+//!     floor is refused with `LegacyXAnnouncementBelowFloor`.
 //!   * `activated_x_ignores_the_objects_spell_floor` — CR 602.2b + CR 107.3k:
 //!     an activated ability's X is independent of the object's spell floor.
 //!
@@ -45,18 +61,26 @@
 //!     artifact is an Equipment" is false for Sol Ring: stolen, nothing attaches.
 //!   * `thieving_skydiver_moves_its_own_equipment_onto_itself` — ruling: an
 //!     artifact you already control may be targeted and is moved onto Skydiver.
-//!   * `thieving_skydiver_gone_before_resolution_leaves_the_equipment_in_place` —
-//!     ruling: Skydiver gone, the control change still happens but the
-//!     Equipment stays on its current host.
+//!   * `thieving_skydiver_murdered_in_response_leaves_the_equipment_on_its_host`
+//!     — ruling: P1 Murders Skydiver in response to its enters trigger; the
+//!     control change still happens but the Equipment stays on the Bears.
 
+use engine::database::CardDatabase;
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
+use engine::game::printed_cards::{
+    rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{CastingRestriction, EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, GameState, PersistedGameState, PersistedRestoreError,
+    PersistedRestoreFinalization, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
@@ -86,6 +110,24 @@ const SHORT_SWORD: &str = "Equipped creature gets +1/+1.\nEquip {1} ({1}: Attach
 /// Sol Ring `{1}` Artifact — verbatim MTGJSON Oracle text.
 const SOL_RING: &str = "{T}: Add {C}{C}.";
 
+/// Murder `{1}{B}{B}` Instant — verbatim MTGJSON Oracle text.
+const MURDER: &str = "Destroy target creature.";
+
+/// Urza's Incubator `{3}` Artifact — verbatim MTGJSON Oracle text.
+const URZAS_INCUBATOR: &str = "As this artifact enters, choose a creature type.\nCreature spells of the chosen type cost {2} less to cast.";
+
+/// Released v0.147.1 saves (see `legacy_saves/v0_147_1.provenance`). Frozen:
+/// never regenerate with a newer engine.
+const RELEASED_THREE_ISLANDS_X_PROMPT: &[u8] = include_bytes!(
+    "../fixtures/legacy_saves/v0_147_1/kicked_skydiver_x_prompt_three_islands.json.gz"
+);
+const RELEASED_TWO_ISLANDS_X_PROMPT: &[u8] = include_bytes!(
+    "../fixtures/legacy_saves/v0_147_1/kicked_skydiver_x_prompt_two_islands.json.gz"
+);
+const RELEASED_ANNOUNCED_X_ZERO: &[u8] = include_bytes!(
+    "../fixtures/legacy_saves/v0_147_1/kicked_skydiver_x_announced_zero_mana_payment.json.gz"
+);
+
 /// Thieving Skydiver in P0's hand, built through the MTGJSON-keyword parser route
 /// (the production card-data route), with `islands` Islands on the battlefield.
 fn skydiver_with_islands(islands: usize) -> (GameRunner, ObjectId) {
@@ -101,6 +143,7 @@ fn skydiver_scenario(islands: usize) -> (GameScenario, ObjectId) {
     let skydiver = scenario
         .add_creature_to_hand(P0, "Thieving Skydiver", 2, 1)
         .from_oracle_text_with_keywords(&["flying", "kicker"], THIEVING_SKYDIVER)
+        .with_subtypes(vec!["Merfolk", "Rogue"])
         .with_mana_cost(ManaCost::Cost {
             generic: 1,
             shards: vec![ManaCostShard::Blue],
@@ -222,7 +265,7 @@ fn verdeloth_kicked_x_may_be_zero() {
 /// `MinimumX` restriction is not a timing gate either).
 #[test]
 fn thieving_skydiver_unkicked_announces_no_x() {
-    let (mut runner, skydiver) = skydiver_with_islands(2);
+    let (mut runner, skydiver) = skydiver_with_islands(3);
     cast_to_kicker_choice(&mut runner, skydiver);
     runner
         .act(GameAction::DecideOptionalCost { index: 1 })
@@ -280,39 +323,198 @@ fn mind_grind_keeps_its_spell_floor() {
     assert!(max >= 1, "reach guard: a legal X exists (max {max})");
 }
 
-/// CR 601.2b + CR 107.3a: kicked, with no mana left for X, Skydiver has no legal
-/// X (min 1 > max 0), so the engine refuses the kicker declaration: no X prompt
-/// is offered, the caster is still at the kicker choice, and declining it
-/// completes the cast unkicked.
+/// F4 DISCRIMINATOR. CR 601.2h + CR 107.3a: with exactly two Islands, Skydiver's
+/// `{1}{U}` leaves no mana for "Kicker {X}. X can't be 0.": the cheapest legal
+/// kicked total is `{2}{U}` (X = 1), which is unpayable, so the kicker is never
+/// offered ("Unpayable costs can't be paid.") and the cast completes unkicked.
+/// Paired positive: `thieving_skydiver_kicked_x_cannot_be_zero` (three Islands)
+/// is offered the kicker and announces X = 1.
 #[test]
-fn thieving_skydiver_kicked_without_mana_for_x_is_reversed() {
+fn thieving_skydiver_two_islands_casts_unkicked_without_a_kicker_offer() {
     let (mut runner, skydiver) = skydiver_with_islands(2);
-    cast_to_kicker_choice(&mut runner, skydiver);
-    let err = runner
-        .act(GameAction::DecideOptionalCost { index: 0 })
-        .expect_err("no legal X: the kicker declaration can't be completed");
-    assert!(
-        format!("{err:?}").contains("Minimum legal X value 1 exceeds maximum payable X value 0"),
-        "unexpected error: {err:?}"
-    );
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::OptionalCostChoice { .. }
-        ),
-        "the reversed declaration offers no X prompt and leaves the kicker choice open, got {:?}",
-        runner.state().waiting_for
-    );
-
-    // Reach guard: the reversed state is live — declining completes the cast.
+    let card_id = runner.state().objects[&skydiver].card_id;
     runner
-        .act(GameAction::DecideOptionalCost { index: 1 })
-        .expect("P0 declines the kicker");
-    assert_eq!(runner.state().objects[&skydiver].zone, Zone::Stack);
+        .act(GameAction::CastSpell {
+            object_id: skydiver,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P0 casts Skydiver");
+    let state = runner.state();
+    assert_eq!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "no kicker payment is offered: the cast completes, got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(state.objects[&skydiver].zone, Zone::Stack);
+    let entry = state.stack.last().expect("Skydiver is on the stack");
+    assert_eq!(entry.source_id, skydiver);
+    // CR 702.33d: the cast's kicker payments and X are stamped on the spell.
+    let spell = &state.objects[&skydiver];
     assert!(
-        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "the unkicked cast completes, got {:?}",
-        runner.state().waiting_for
+        spell.kickers_paid.is_empty(),
+        "the cast is unkicked: {:?}",
+        spell.kickers_paid
+    );
+    assert_eq!(spell.cost_x_paid, None, "no X was announced");
+    assert!(
+        state
+            .battlefield
+            .iter()
+            .filter(|id| state.objects[id].name == "Island")
+            .all(|id| state.objects[id].tapped),
+        "both Islands paid {{1}}{{U}}"
+    );
+}
+
+/// Negative sibling. CR 107.3a: Verdeloth the Ancient's "Kicker {X}" has no
+/// floor, so the declaration preview stays symbolic: with exactly six Forests
+/// (its mana cost) the kicker is still offered and X = 0 is announced.
+#[test]
+fn verdeloth_exact_mana_still_offers_kicker_at_x_zero() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let verdeloth = scenario
+        .add_creature_to_hand(P0, "Verdeloth the Ancient", 4, 7)
+        .from_oracle_text_with_keywords(&["kicker"], VERDELOTH)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 4,
+            shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+        })
+        .id();
+    for _ in 0..6 {
+        scenario.add_basic_land(P0, ManaColor::Green);
+    }
+    let mut runner = scenario.build();
+    cast_to_kicker_choice(&mut runner, verdeloth);
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("P0 pays the kicker");
+    assert_eq!(x_bounds(&runner), (0, 0));
+    runner
+        .act(GameAction::ChooseX { value: 0 })
+        .expect("X = 0 is legal for Verdeloth");
+    assert_eq!(runner.state().objects[&verdeloth].zone, Zone::Stack);
+}
+
+/// F2 DISCRIMINATOR. CR 601.2f: the total is the mana cost plus additional
+/// costs minus reductions. Urza's Incubator naming Merfolk ("Creature spells of
+/// the chosen type cost {2} less to cast.") makes Skydiver kicked at X = 1 cost
+/// `{1}{U}` + `{1}` − `{2}` = `{U}`, which one Island pays (CR 118.3). X = 0 is
+/// refused by "X can't be 0." and X = 2 (`{1}{U}`) is above the concrete
+/// ceiling. Before the fix the ceiling was the clipped symbolic estimate (0),
+/// so the kicker declaration itself was refused.
+#[test]
+fn thieving_skydiver_kicked_x1_under_urzas_incubator_pays_one_island() {
+    let db = CardDatabase::from_integration_fixture().expect("integration card db");
+    let (mut scenario, skydiver) = skydiver_scenario(0);
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Black);
+    }
+    let incubator = scenario
+        .add_artifact_to_hand_from_oracle(P0, "Urza's Incubator", URZAS_INCUBATOR)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 3,
+            shards: vec![],
+        })
+        .id();
+    let island = scenario.add_real_card(P0, "Island", Zone::Hand, &db);
+    let bonesplitter = scenario
+        .add_artifact_from_oracle(P1, "Bonesplitter", BONESPLITTER)
+        .with_subtypes(vec!["Equipment"])
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![],
+        })
+        .id();
+    let mut runner = scenario.build();
+
+    // Urza's Incubator, naming Merfolk.
+    let card_id = runner.state().objects[&incubator].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: incubator,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P0 casts Urza's Incubator");
+    let mut named = false;
+    for _ in 0..16 {
+        let state = runner.state();
+        let action = match &state.waiting_for {
+            WaitingFor::Priority { .. } if state.stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::NamedChoice { player, .. } if *player == P0 => {
+                named = true;
+                GameAction::ChooseOption {
+                    choice: "Merfolk".to_string(),
+                }
+            }
+            other => panic!("unexpected prompt while casting the Incubator: {other:?}"),
+        };
+        runner.act(action).expect("the Incubator resolves");
+    }
+    assert!(named, "reach: Merfolk was named as the Incubator entered");
+    assert_eq!(runner.state().objects[&incubator].zone, Zone::Battlefield);
+
+    let card_id = runner.state().objects[&island].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: island,
+            card_id,
+        })
+        .expect("P0 plays the Island");
+
+    cast_to_kicker_choice(&mut runner, skydiver);
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("the kicker is payable at X = 1 under the Incubator");
+    assert_eq!(x_bounds(&runner), (1, 1));
+    assert!(
+        runner.act(GameAction::ChooseX { value: 0 }).is_err(),
+        "X = 0 must be refused"
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseXValue { .. }
+    ));
+    assert!(
+        runner.act(GameAction::ChooseX { value: 2 }).is_err(),
+        "X = 2 costs {{1}}{{U}}, more than the one Island"
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseXValue { .. }
+    ));
+    runner
+        .act(GameAction::ChooseX { value: 1 })
+        .expect("X = 1 costs {U}");
+
+    let state = runner.state();
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(state.objects[&skydiver].zone, Zone::Stack);
+    let spell = &state.objects[&skydiver];
+    assert_eq!(spell.cost_x_paid, Some(1));
+    assert!(!spell.kickers_paid.is_empty(), "the spell is kicked");
+    assert!(state.objects[&island].tapped, "the Island paid {{U}}");
+    assert_eq!(state.players[0].mana_pool.total(), 0);
+
+    // X = 1 reaches the trigger's "mana value X or less": Bonesplitter (MV 1).
+    drive_to_empty_stack(
+        &mut runner,
+        skydiver,
+        bonesplitter,
+        Departure::Stays,
+        TriggerDrive::default(),
+    );
+    let state = runner.state();
+    assert_eq!(state.objects[&bonesplitter].controller, P0);
+    assert_eq!(
+        state.objects[&bonesplitter].attached_to,
+        Some(AttachTarget::Object(skydiver))
     );
 }
 
@@ -361,6 +563,8 @@ fn activated_x_ignores_the_objects_spell_floor() {
 struct TriggerDrive {
     /// The trigger's target prompt opened and was answered with the named id.
     target_prompt_answered: bool,
+    /// P1 cast Murder while the stack held exactly Skydiver's enters trigger.
+    trigger_on_stack_when_murder_cast: bool,
     events: Vec<GameEvent>,
 }
 
@@ -378,15 +582,24 @@ impl TriggerDrive {
     }
 }
 
+/// Whether Skydiver stays on the battlefield until its enters trigger resolves.
+#[derive(Clone, Copy)]
+enum Departure {
+    Stays,
+    /// P1 casts Murder ("Destroy target creature.") at Skydiver in response to
+    /// its enters trigger.
+    MurderedInResponse {
+        murder: ObjectId,
+    },
+}
+
 /// Cast `skydiver` kicked with X = 1 (CR 702.33a + CR 601.2b), then drive the
-/// enters trigger to an empty stack, choosing `target` by id whenever a target
-/// prompt opens. With `leave_first`, Skydiver is put into the graveyard while
-/// its trigger waits on the stack.
+/// enters trigger to an empty stack (see [`drive_to_empty_stack`]).
 fn drive_kicked_trigger(
     runner: &mut GameRunner,
     skydiver: ObjectId,
     target: ObjectId,
-    leave_first: bool,
+    departure: Departure,
 ) -> TriggerDrive {
     cast_to_kicker_choice(runner, skydiver);
     runner
@@ -400,50 +613,69 @@ fn drive_kicked_trigger(
         .act(GameAction::ChooseX { value: 1 })
         .expect("X = 1 is legal");
     drive.events.extend(result.events);
+    drive_to_empty_stack(runner, skydiver, target, departure, drive)
+}
 
-    let mut left = false;
+/// Drive a cast Skydiver and its enters trigger to an empty stack with public
+/// actions only: P0 answers its trigger's target prompt with `target` and
+/// passes priority; P1 passes, or (`MurderedInResponse`) casts Murder at
+/// Skydiver once the stack holds exactly the enters trigger. Any other prompt
+/// panics.
+fn drive_to_empty_stack(
+    runner: &mut GameRunner,
+    skydiver: ObjectId,
+    target: ObjectId,
+    departure: Departure,
+    mut drive: TriggerDrive,
+) -> TriggerDrive {
+    let mut murder_cast = false;
     for _ in 0..64 {
-        match &runner.state().waiting_for {
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return drive,
-            WaitingFor::Priority { .. }
-                if leave_first
-                    && !left
-                    && runner.state().objects[&skydiver].zone == Zone::Battlefield =>
+        let state = runner.state();
+        let action = match &state.waiting_for {
+            WaitingFor::Priority { .. } if state.stack.is_empty() => return drive,
+            WaitingFor::Priority { player } if *player == P0 => GameAction::PassPriority,
+            WaitingFor::Priority { player } if *player == P1 => match departure {
+                Departure::MurderedInResponse { murder } if !murder_cast => {
+                    let top = state.stack.last().expect("nonempty stack");
+                    if state.stack.len() == 1
+                        && top.source_id == skydiver
+                        && matches!(top.kind, StackEntryKind::TriggeredAbility { .. })
+                    {
+                        murder_cast = true;
+                        drive.trigger_on_stack_when_murder_cast = true;
+                        GameAction::CastSpell {
+                            object_id: murder,
+                            card_id: state.objects[&murder].card_id,
+                            targets: vec![],
+                            payment_mode: CastPaymentMode::Auto,
+                        }
+                    } else {
+                        GameAction::PassPriority
+                    }
+                }
+                Departure::MurderedInResponse { .. } | Departure::Stays => GameAction::PassPriority,
+            },
+            WaitingFor::TriggerTargetSelection { player, .. }
+            | WaitingFor::TargetSelection { player, .. }
+                if *player == P0 =>
             {
-                assert_eq!(
-                    runner.state().stack.len(),
-                    1,
-                    "only the enters trigger waits on the stack"
-                );
-                let mut events = Vec::new();
-                engine::game::zones::move_to_zone(
-                    runner.state_mut(),
-                    skydiver,
-                    Zone::Graveyard,
-                    &mut events,
-                );
-                left = true;
-            }
-            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
-                let result = runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Object(target)),
-                    })
-                    .expect("the named artifact is a legal target");
                 drive.target_prompt_answered = true;
-                drive.events.extend(result.events);
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(target)),
+                }
             }
-            WaitingFor::OrderTriggers { .. } => {
-                engine::game::triggers::drain_order_triggers_with_identity(runner.state_mut());
+            WaitingFor::TargetSelection { player, .. } if *player == P1 => {
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(skydiver)),
+                }
             }
-            other => {
-                let other = format!("{other:?}");
-                let result = runner
-                    .act(GameAction::PassPriority)
-                    .unwrap_or_else(|err| panic!("stuck at {other}: {err:?}"));
-                drive.events.extend(result.events);
-            }
-        }
+            other => panic!("unexpected prompt while driving the enters trigger: {other:?}"),
+        };
+        let label = format!("{action:?}");
+        let result = runner
+            .act(action)
+            .unwrap_or_else(|err| panic!("{label} refused: {err:?}"));
+        drive.events.extend(result.events);
     }
     panic!(
         "the enters trigger did not finish; waiting_for = {:?}",
@@ -482,7 +714,7 @@ fn thieving_skydiver_attaches_stolen_equipment_to_itself() {
     attach_to(runner.state_mut(), bonesplitter, bears);
     attach_to(runner.state_mut(), short_sword, lions);
 
-    let drive = drive_kicked_trigger(&mut runner, skydiver, bonesplitter, false);
+    let drive = drive_kicked_trigger(&mut runner, skydiver, bonesplitter, Departure::Stays);
 
     // Reach guards: the target prompt opened (two legal artifacts) and the
     // GainControl half resolved.
@@ -526,7 +758,7 @@ fn thieving_skydiver_steals_a_non_equipment_without_attaching() {
         .id();
     let mut runner = scenario.build();
 
-    let drive = drive_kicked_trigger(&mut runner, skydiver, sol_ring, false);
+    let drive = drive_kicked_trigger(&mut runner, skydiver, sol_ring, Departure::Stays);
 
     // Reach guard: the GainControl half resolved.
     let state = runner.state();
@@ -565,7 +797,7 @@ fn thieving_skydiver_moves_its_own_equipment_onto_itself() {
     let mut runner = scenario.build();
     attach_to(runner.state_mut(), bonesplitter, ornithopter);
 
-    let drive = drive_kicked_trigger(&mut runner, skydiver, bonesplitter, false);
+    let drive = drive_kicked_trigger(&mut runner, skydiver, bonesplitter, Departure::Stays);
 
     assert!(
         drive.target_prompt_answered,
@@ -590,11 +822,12 @@ fn thieving_skydiver_moves_its_own_equipment_onto_itself() {
 /// because Thieving Skydiver has left the battlefield before its triggered
 /// ability resolves, the Equipment remains attached to whatever it's currently
 /// attached to" and "The control-change effect … doesn't expire if Thieving
-/// Skydiver leaves the battlefield." CR 400.7: the Skydiver in the graveyard is a
-/// new object, so "this creature" names nothing and CR 701.3b leaves the
-/// Equipment where it is.
+/// Skydiver leaves the battlefield." P1 Murders Skydiver in response to its
+/// enters trigger. CR 400.7: the Skydiver in the graveyard is a new object, so
+/// "this creature" names nothing on the battlefield and CR 701.3b leaves the
+/// Equipment on the Bears; the control change still happens.
 #[test]
-fn thieving_skydiver_gone_before_resolution_leaves_the_equipment_in_place() {
+fn thieving_skydiver_murdered_in_response_leaves_the_equipment_on_its_host() {
     let (mut scenario, skydiver) = skydiver_scenario(3);
     let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
     let bonesplitter = scenario
@@ -605,18 +838,210 @@ fn thieving_skydiver_gone_before_resolution_leaves_the_equipment_in_place() {
             shards: vec![],
         })
         .id();
+    let murder = scenario
+        .add_spell_to_hand_from_oracle(P1, "Murder", true, MURDER)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+        })
+        .id();
+    for _ in 0..3 {
+        scenario.add_basic_land(P1, ManaColor::Black);
+    }
     let mut runner = scenario.build();
+    // Board setup before the first action, as in the sibling rows: the
+    // opponent's Bonesplitter starts on its Bears.
     attach_to(runner.state_mut(), bonesplitter, bears);
 
-    drive_kicked_trigger(&mut runner, skydiver, bonesplitter, true);
+    let drive = drive_kicked_trigger(
+        &mut runner,
+        skydiver,
+        bonesplitter,
+        Departure::MurderedInResponse { murder },
+    );
 
-    // Reach guards: Skydiver left first, and the GainControl half still resolved.
+    assert!(
+        drive.trigger_on_stack_when_murder_cast,
+        "P1 cast Murder in response to the enters trigger"
+    );
     let state = runner.state();
     assert_eq!(state.objects[&skydiver].zone, Zone::Graveyard);
-    assert_eq!(state.objects[&bonesplitter].controller, P0);
+    assert_eq!(state.objects[&murder].zone, Zone::Graveyard);
+    assert_eq!(
+        state.objects[&bonesplitter].controller, P0,
+        "the control change still happens"
+    );
     assert_eq!(
         state.objects[&bonesplitter].attached_to,
         Some(AttachTarget::Object(bears)),
         "with Skydiver gone, Bonesplitter stays on the Bears"
     );
+    assert!(state.objects[&skydiver].attachments.is_empty());
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert!(state.stack.is_empty());
+    assert_eq!(state.phase, Phase::PreCombatMain);
+}
+
+fn decode_save(fixture: &[u8]) -> PersistedGameState {
+    serde_json::from_reader(flate2::read::GzDecoder::new(fixture))
+        .expect("decode the released save")
+}
+
+/// The board exactly as the released writer saved it (no rehydration).
+fn released_board(fixture: &[u8]) -> GameState {
+    let PersistedGameState::Trusted(envelope) = decode_save(fixture) else {
+        panic!("the released writer emits a trusted envelope");
+    };
+    envelope.as_ref().clone().into_game_state()
+}
+
+/// The public restore path a host with a card database takes (server-core's
+/// `session::from_persisted`, the wasm restore): prepare, rehydrate printed
+/// faces from the card database, then finalize. `into_game_state()` alone
+/// (Immediate, no card database) keeps the released face, on which the
+/// released `min: 0` is consistent; only the rehydrated face carries the
+/// printed `MinimumX`.
+fn restore_with_card_db(fixture: &[u8]) -> Result<GameState, PersistedRestoreError> {
+    let db = CardDatabase::from_integration_fixture().expect("integration card db");
+    decode_save(fixture)
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)?
+        .finalize_after_rehydration(|state| {
+            rehydrate_game_from_card_db_with_finalization(
+                state,
+                &db,
+                CardDbRehydrationFinalization::Defer,
+            );
+            Ok(())
+        })
+}
+
+fn skydiver_in(state: &GameState) -> ObjectId {
+    let mut ids = state
+        .objects
+        .iter()
+        .filter(|(_, object)| object.name == "Thieving Skydiver")
+        .map(|(id, _)| *id);
+    let id = ids.next().expect("the save holds Thieving Skydiver");
+    assert!(ids.next().is_none(), "one Thieving Skydiver");
+    id
+}
+
+fn open_x_prompt(state: &GameState) -> (u32, u32) {
+    match &state.waiting_for {
+        WaitingFor::ChooseXValue {
+            player, min, max, ..
+        } => {
+            assert_eq!(*player, P0);
+            (*min, *max)
+        }
+        other => panic!("expected the X prompt, got {other:?}"),
+    }
+}
+
+/// F3. CR 601.2b + CR 107.3a: a v0.147.1 save parked at Skydiver's kicked X
+/// prompt (three Islands) stores `min: 0`. Restored through the card-DB path,
+/// the rehydrated face's "X can't be 0." raises the prompt to `min: 1`: X = 0 is
+/// refused and X = 1 completes the cast. Before the fix the stored `min: 0`
+/// survived and the `ChooseX` reducer accepted X = 0.
+#[test]
+fn released_v0_147_1_kicked_skydiver_x_prompt_restores_with_its_floor() {
+    // Reach: the released shape.
+    let released = released_board(RELEASED_THREE_ISLANDS_X_PROMPT);
+    assert_eq!(open_x_prompt(&released), (0, 1));
+    assert!(released.objects[&skydiver_in(&released)]
+        .casting_restrictions
+        .is_empty());
+
+    let restored = restore_with_card_db(RELEASED_THREE_ISLANDS_X_PROMPT)
+        .expect("a legal X remains: the save restores");
+    let skydiver = skydiver_in(&restored);
+    assert_eq!(open_x_prompt(&restored), (1, 1));
+    assert!(restored.objects[&skydiver]
+        .casting_restrictions
+        .contains(&CastingRestriction::MinimumX { value: 1 }));
+
+    let mut runner = GameRunner::from_state(restored);
+    assert!(
+        runner.act(GameAction::ChooseX { value: 0 }).is_err(),
+        "X = 0 must be refused after restore"
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseXValue { .. }
+    ));
+    runner
+        .act(GameAction::ChooseX { value: 1 })
+        .expect("X = 1 is legal");
+    let state = runner.state();
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(state.objects[&skydiver].zone, Zone::Stack);
+    assert_eq!(state.objects[&skydiver].cost_x_paid, Some(1));
+    let islands: Vec<ObjectId> = state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| state.objects[id].name == "Island")
+        .collect();
+    assert_eq!(islands.len(), 3);
+    assert!(
+        islands.iter().all(|id| state.objects[id].tapped),
+        "{{1}}{{U}} + X = 1 taps all three Islands"
+    );
+}
+
+/// F3. CR 601.2b + CR 107.3a: a v0.147.1 save parked at the kicked X prompt
+/// with two Islands stores `min: 0, max: 0`. The printed floor (1) exceeds the
+/// saved maximum, so no legal X remains: the restore is refused with the typed
+/// error. Paired positive: the three-Island save restores.
+#[test]
+fn released_v0_147_1_kicked_skydiver_x_prompt_without_a_legal_x_is_refused() {
+    let released = released_board(RELEASED_TWO_ISLANDS_X_PROMPT);
+    assert_eq!(open_x_prompt(&released), (0, 0));
+
+    let error = restore_with_card_db(RELEASED_TWO_ISLANDS_X_PROMPT)
+        .expect_err("no legal X: the restore is refused");
+    assert!(
+        matches!(error, PersistedRestoreError::LegacyXAnnouncementBelowFloor),
+        "unexpected error: {error:?}"
+    );
+    assert!(error
+        .to_string()
+        .starts_with("RESTORE_INCOMPATIBLE_X_ANNOUNCEMENT:"));
+}
+
+/// F3 sibling. CR 601.2b + CR 107.3a: a v0.147.1 save in which X = 0 was
+/// already announced (the released reader accepted it) and the cast waits at
+/// the mana payment step. The announcement is below the rehydrated printed
+/// floor and cannot be continued from a legal state: the restore is refused
+/// with the same typed error.
+#[test]
+fn released_v0_147_1_kicked_skydiver_announced_x_zero_is_refused() {
+    let released = released_board(RELEASED_ANNOUNCED_X_ZERO);
+    assert!(
+        matches!(released.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "reach: parked at the mana payment step, got {:?}",
+        released.waiting_for
+    );
+    assert_eq!(
+        released
+            .pending_cast
+            .as_ref()
+            .expect("the payment step carries the pending cast")
+            .ability
+            .chosen_x,
+        Some(0)
+    );
+    assert!(released.objects[&skydiver_in(&released)]
+        .casting_restrictions
+        .is_empty());
+
+    let error = restore_with_card_db(RELEASED_ANNOUNCED_X_ZERO)
+        .expect_err("X = 0 was announced below the floor: the restore is refused");
+    assert!(
+        matches!(error, PersistedRestoreError::LegacyXAnnouncementBelowFloor),
+        "unexpected error: {error:?}"
+    );
+    assert!(error
+        .to_string()
+        .starts_with("RESTORE_INCOMPATIBLE_X_ANNOUNCEMENT:"));
 }
