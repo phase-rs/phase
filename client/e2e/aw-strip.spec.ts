@@ -5,7 +5,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
-const OUT = `/tmp/aw-strip`;
+const OUT = `/tmp/aw-r3`;
 const CARDS = JSON.parse(readFileSync(new URL("./fixtures/aw-life-cards.json", import.meta.url), "utf8"));
 const envelope = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
 const native = envelope.data.state;
@@ -75,7 +75,7 @@ const SCENES = [
   ["2_opponent-turn", (s: any) => ({ ...s, active_player: 1, priority_player: 0, waiting_for: { type: "Priority", data: { player: 0 } } })],
   ["3_menu-open", (s: any) => s],
 ] as const;
-for (const strip of [1, 2, 3]) for (const [w, h] of SIZES) {
+for (const strip of [1]) for (const [w, h] of SIZES) {
   for (const [name, tweak] of SCENES) {
     test(`awstrip${strip} ${w}x${h} ${name}`, async ({ browser }) => {
       test.setTimeout(240_000);
