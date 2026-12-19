@@ -1,3 +1,4 @@
+import { OPPONENT_SHARE_OF_EXCESS } from "../../hooks/useHandBandFloor.ts";
 import { memo, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -341,8 +342,9 @@ export const GameBoard = memo(function GameBoard({
             data-focused-opponent=""
             className="relative flex min-h-0 flex-1 flex-col"
             // A basis of twice the tabs' extra height buys the opponent exactly the
-            // height after the split that a larger nameplate would have taken.
-            style={{ flexBasis: "calc(2 * var(--opponent-tabs-height, 0px) * (var(--screen-scale) - 1))" }}
+            // height after the split that a larger nameplate would have taken. The same goes for
+            // most of what the resting hand's minimum adds to the bottom band: the viewer's area gives it.
+            style={{ flexBasis: `calc(2 * var(--opponent-tabs-height, 0px) * (var(--screen-scale) - 1) + ${OPPONENT_SHARE_OF_EXCESS} * var(--hand-band-excess, 0px))` }}
           >
             {/* Keep opponent controls above overflowing command-zone cards.
                 The multiplayer opponent HUD is the table-size-keyed widget —

@@ -1,7 +1,13 @@
 import { useLayoutEffect } from "react";
 
+import { usePreferencesStore } from "../stores/preferencesStore.ts";
+import { screenScale } from "../utils/screenScale.ts";
+
 /** A little clear space above the resting peek, and the playable outline's width. */
 const HAND_CLEAR_PX = 11;
+
+/** How much of the floor's growth over the saved band the focused opponent is given back, out of the viewer's share. */
+export const OPPONENT_SHARE_OF_EXCESS = 0.7;
 
 /** No more than this share of the screen's height, however the page is laid out. */
 const MAX_FLOOR_SHARE = 0.4;
@@ -43,19 +49,30 @@ export function useHandBandFloor(active: boolean): void {
       if (!probe || !row || !slot) {
         root.style.removeProperty("--hand-band-floor");
         root.style.removeProperty("--hand-plate-rise");
+        root.style.removeProperty("--hand-band-excess");
         return;
       }
       const designed = designRise.getBoundingClientRect().height;
       const rise = designed > 0 ? designed : Math.max(0, row.getBoundingClientRect().bottom - slot.getBoundingClientRect().top);
       const peek = probe.getBoundingClientRect().height;
+      const floor = Math.ceil(Math.min(rise + peek + HAND_CLEAR_PX, window.innerHeight * MAX_FLOOR_SHARE));
+      // What the floor adds to the saved band: the viewer's own area, which has room to give, takes most of it so the
+      // focused opponent's rows keep their size (GameBoard reads this).
+      const saved = usePreferencesStore.getState().flexLayout.gridBands.bottom;
+      const savedPx = Math.min((saved.pct / 100) * window.innerHeight, saved.pxCap * screenScale());
+      root.style.setProperty("--hand-band-excess", `${Math.max(0, floor - savedPx)}px`);
       root.style.setProperty("--hand-plate-rise", `${Math.ceil(rise)}px`);
-      root.style.setProperty("--hand-band-floor", `${Math.ceil(Math.min(rise + peek + HAND_CLEAR_PX, window.innerHeight * MAX_FLOOR_SHARE))}px`);
+      root.style.setProperty("--hand-band-floor", `${floor}px`);
     }
     measure();
     // Mounting or unmounting the hand or the plate changes nothing that resizes by itself.
     const mounts = new MutationObserver(measure);
     mounts.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-hand-peek-probe"] });
     window.addEventListener("resize", measure);
+    // A drag of the bottom splitter changes the saved band, and with it what the floor adds.
+    const unsubscribe = usePreferencesStore.subscribe((state, previous) => {
+      if (state.flexLayout.gridBands.bottom !== previous.flexLayout.gridBands.bottom) measure();
+    });
     return () => {
       observer?.disconnect();
       designRise.remove();
@@ -63,6 +80,8 @@ export function useHandBandFloor(active: boolean): void {
       window.removeEventListener("resize", measure);
       root.style.removeProperty("--hand-band-floor");
       root.style.removeProperty("--hand-plate-rise");
+      root.style.removeProperty("--hand-band-excess");
+      unsubscribe();
     };
   }, [active]);
 }
