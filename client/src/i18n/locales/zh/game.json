@@ -2286,6 +2286,25 @@
     "viewBoardThenTarget": "查看{{name}}的战场（再次点击以{{name}}为目标）"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "支付增幅费用 {{cost}}？",
+      "multi": "支付多重增幅费用 {{cost}}？",
+      "kick": "增幅此咒语",
+      "without": "不增幅，继续",
+      "choose": "选择 {{cost}} 增幅",
+      "skip": "跳过此增幅",
+      "too": "同时选择 {{cost}} 增幅",
+      "keep": "只保留 {{cost}} 增幅",
+      "once": "增幅一次",
+      "more_one": "再增幅一次（共 {{count}} 次）",
+      "more_few": "再增幅一次（共 {{count}} 次）",
+      "more_many": "再增幅一次（共 {{count}} 次）",
+      "more_other": "再增幅一次（共 {{count}} 次）",
+      "stop_one": "停在 {{count}} 次",
+      "stop_few": "停在 {{count}} 次",
+      "stop_many": "停在 {{count}} 次",
+      "stop_other": "停在 {{count}} 次"
+    },
     "replicate": {
       "title": "支付复诵费用？",
       "again": "再次支付复诵费用？（已支付{{times}}次）",

@@ -2250,6 +2250,25 @@
     "attachments": "Z: {{names}}"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "Zapłacić podbicie {{cost}}?",
+      "multi": "Zapłacić wielokrotne podbicie {{cost}}?",
+      "kick": "Podbij ten czar",
+      "without": "Kontynuuj bez podbicia",
+      "choose": "Wybierz podbicie {{cost}}",
+      "skip": "Pomiń to podbicie",
+      "too": "Wybierz też podbicie {{cost}}",
+      "keep": "Zachowaj tylko podbicie {{cost}}",
+      "once": "Podbij raz",
+      "more_one": "Podbij jeszcze raz (łącznie {{count}})",
+      "more_few": "Podbij jeszcze raz (łącznie {{count}})",
+      "more_many": "Podbij jeszcze raz (łącznie {{count}})",
+      "more_other": "Podbij jeszcze raz (łącznie {{count}})",
+      "stop_one": "Zatrzymaj się na {{count}}",
+      "stop_few": "Zatrzymaj się na {{count}}",
+      "stop_many": "Zatrzymaj się na {{count}}",
+      "stop_other": "Zatrzymaj się na {{count}}"
+    },
     "replicate": {
       "title": "Zapłacić koszt replikacji?",
       "again": "Ponownie zapłacić koszt replikacji? (Zapłacono {{times}} razy)",

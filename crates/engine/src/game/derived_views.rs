@@ -806,9 +806,29 @@ pub enum LaterStep {
     Draw { player: PlayerRef, count: u32 },
 }
 
+/// CR 702.33b + CR 702.33c: independent and repeated declarations at this offer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum KickerFamily {
+    Single,
+    Independent {
+        position: crate::types::ability::KickerVariant,
+        retained: Option<ManaCost>,
+    },
+    Repeatable {
+        declared: u32,
+        next_total: u32,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceQuestion {
+    /// CR 702.33a: the offered addition, before determining the total cost.
+    PayKicker {
+        cost: ManaCost,
+        family: KickerFamily,
+    },
     /// CR 119.4: optional life payment before entry.
     PayLifeForEntry {
         amount: i32,
@@ -835,6 +855,14 @@ pub enum ChoiceQuestion {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceOutcomeLabel {
+    /// CR 702.33d: declare this kicker.
+    Kick {
+        family: KickerFamily,
+    },
+    /// CR 702.33b + CR 702.33c: preserve prior declarations.
+    DeclineKicker {
+        family: KickerFamily,
+    },
     /// CR 118.11: show totals only when the payment loss is predictable.
     PayLifeForEntry {
         amount: i32,
@@ -979,7 +1007,9 @@ fn choice_default(
     outcomes: &[ChoiceOutcomeView; 2],
 ) -> Option<AutoMayChoice> {
     match question {
-        ChoiceQuestion::Generic { .. } | ChoiceQuestion::PayLifeForEntry { .. } => None,
+        ChoiceQuestion::PayKicker { .. }
+        | ChoiceQuestion::Generic { .. }
+        | ChoiceQuestion::PayLifeForEntry { .. } => None,
         ChoiceQuestion::DiscardLandForEntry { .. } => outcomes
             .iter()
             .find(|o| o.answer == AutoMayChoice::Accept && o.tone == ChoiceOutcomeTone::Safe)
@@ -1128,6 +1158,100 @@ fn entry_payment_presentation(
     })
 }
 
+fn kicker_presentation(
+    state: &GameState,
+    filtered: &GameState,
+    viewer: PlayerId,
+) -> Option<ChoicePresentation> {
+    let (cost, family) = super::casting_costs::kicker_declaration(state)?;
+    let WaitingFor::OptionalCostChoice {
+        player,
+        pending_cast,
+        cost: offer,
+        times_kicked,
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    let WaitingFor::OptionalCostChoice {
+        player: seat,
+        pending_cast: visible,
+        cost: shown,
+        times_kicked: count,
+        ..
+    } = &filtered.waiting_for
+    else {
+        return None;
+    };
+    if player != seat || offer != shown || times_kicked != count {
+        return None;
+    }
+    // CR 400.2 + CR 400.7: an offer alone does not disclose a name. Bind
+    // inspection only to this live incarnation and its visible printed face.
+    let source = (|| {
+        let id = pending_cast.object_id;
+        let spell = state.objects.get(&id)?;
+        let seen = filtered.objects.get(&id)?;
+        let printed = spell.printed_ref.as_ref()?;
+        (id != ObjectId(0)
+            && visible.object_id == id
+            && visible.card_id == pending_cast.card_id
+            && seen.incarnation == spell.incarnation
+            && seen.display_visible_to_viewer
+            && !printed.face_name.is_empty()
+            && printed.face_name != super::visibility::HIDDEN_CARD_NAME
+            && [spell, seen].iter().all(|o| {
+                o.id == id
+                    && o.card_id == pending_cast.card_id
+                    && o.zone == spell.zone
+                    && !o.face_down
+                    && !o.is_copy
+                    && !o.is_token
+                    && o.characteristic_set() == crate::types::ability::CharacteristicSetRef::Own
+                    && o.printed_ref.as_ref() == Some(printed)
+                    && o.base_printed_ref.as_ref() == Some(printed)
+                    && o.name == printed.face_name
+            }))
+        .then(|| ChoiceSourceView {
+            name: seen.name.clone(),
+            object_id: Some(id),
+        })
+    })();
+    let outcome = |answer, label| ChoiceOutcomeView {
+        answer,
+        label,
+        tone: ChoiceOutcomeTone::Neutral,
+        remembered_label: None,
+    };
+    let outcomes = [
+        outcome(
+            AutoMayChoice::Accept,
+            ChoiceOutcomeLabel::Kick {
+                family: family.clone(),
+            },
+        ),
+        outcome(
+            AutoMayChoice::Decline,
+            ChoiceOutcomeLabel::DeclineKicker {
+                family: family.clone(),
+            },
+        ),
+    ];
+    let question = ChoiceQuestion::PayKicker { cost, family };
+    Some(ChoicePresentation {
+        interaction_id: super::interaction::single_prompt_id_for_viewer(state, *player, viewer),
+        source,
+        rules_text: None,
+        trigger_events: vec![],
+        done_steps: vec![],
+        later_steps: vec![],
+        default_answer: choice_default(&question, &outcomes),
+        question,
+        outcomes: outcomes.into(),
+    })
+}
+
 fn choice_presentation(
     state: &GameState,
     filtered: &GameState,
@@ -1137,6 +1261,9 @@ fn choice_presentation(
     use crate::types::resolution::OptionalEffectPromptOwner;
 
     let (player, source_id, name, description, remember, owner) = match &filtered.waiting_for {
+        WaitingFor::OptionalCostChoice { .. } => {
+            return kicker_presentation(state, filtered, viewer)
+        }
         WaitingFor::ReplacementChoice { .. } => {
             return entry_payment_presentation(state, filtered, viewer)
         }
