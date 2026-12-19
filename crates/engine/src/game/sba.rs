@@ -1543,17 +1543,42 @@ pub fn legend_rule_exempt(
     legend_rule_exempt_with_gate(state, permanent_id, has_legend_rule_exemption)
 }
 
+/// Whether any functioning `mode` static or live rule effect can exempt an
+/// object from this SBA. The O(1) `StaticModePresence` gate avoids per-object
+/// filter scans when no such static exists; a transient is also enough to reach
+/// the per-permanent liveness check.
+fn rule_mod_exemption_present(state: &GameState, mode: &StaticMode) -> bool {
+    static_kind_present(state, mode.kind())
+        || super::static_abilities::transient_object_rule_effects(state, mode)
+            .next()
+            .is_some()
+}
+
+/// Per-permanent half of a rule-modification SBA exemption: the object is
+/// exempt when a functioning static of `mode` applies to it (with the
+/// candidate as the target object) or when a live resolved rule effect does.
+fn object_rule_exempt_with_gate(
+    state: &GameState,
+    permanent_id: crate::types::identifiers::ObjectId,
+    mode: &StaticMode,
+    has_exemption: bool,
+) -> bool {
+    if !has_exemption {
+        return false;
+    }
+    super::static_abilities::check_static_ability(
+        state,
+        mode.clone(),
+        &super::static_abilities::StaticCheckContext {
+            target_id: Some(permanent_id),
+            ..Default::default()
+        },
+    ) || super::static_abilities::transient_object_rule_applies(state, permanent_id, mode)
+}
+
 fn legend_rule_exemption_present(state: &GameState) -> bool {
     crate::game::perf_counters::record_legend_rule_mode_gate_scan();
-    // Read the static discriminant from the O(1) `StaticModePresence` index.
-    // A stored transient is also enough to reach the per-permanent liveness check.
-    static_kind_present(state, StaticModeKind::LegendRuleDoesntApply)
-        || super::static_abilities::transient_object_rule_effects(
-            state,
-            &StaticMode::LegendRuleDoesntApply,
-        )
-        .next()
-        .is_some()
+    rule_mod_exemption_present(state, &StaticMode::LegendRuleDoesntApply)
 }
 
 fn legend_rule_exempt_with_gate(
@@ -1561,21 +1586,11 @@ fn legend_rule_exempt_with_gate(
     permanent_id: crate::types::identifiers::ObjectId,
     has_legend_rule_exemption: bool,
 ) -> bool {
-    if !has_legend_rule_exemption {
-        return false;
-    }
-
-    super::static_abilities::check_static_ability(
-        state,
-        StaticMode::LegendRuleDoesntApply,
-        &super::static_abilities::StaticCheckContext {
-            target_id: Some(permanent_id),
-            ..Default::default()
-        },
-    ) || super::static_abilities::transient_object_rule_applies(
+    object_rule_exempt_with_gate(
         state,
         permanent_id,
         &StaticMode::LegendRuleDoesntApply,
+        has_legend_rule_exemption,
     )
 }
 
@@ -2199,13 +2214,18 @@ fn check_world_rule(
     stamp_sba_departures(state, events, &performed_ids);
 }
 
-/// CR 704.5i + CR 306.9: A planeswalker with loyalty 0 is put into its owner's graveyard.
+/// CR 704.5i + CR 306.9: A planeswalker with loyalty 0 is put into its owner's
+/// graveyard, unless a functioning `ZeroLoyaltyGraveyardExemption` static
+/// (Sanctum Lurker) applies to it. The affected filter is evaluated per
+/// planeswalker, relative to the static source's controller.
 fn check_zero_loyalty(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
     battlefield_snapshot: &[ObjectId],
 ) {
+    let has_exemption =
+        rule_mod_exemption_present(state, &StaticMode::ZeroLoyaltyGraveyardExemption);
     let to_destroy: Vec<_> = battlefield_snapshot
         .iter()
         .copied()
@@ -2213,6 +2233,12 @@ fn check_zero_loyalty(
             live_battlefield_object(state, id).is_some_and(|obj| {
                 obj.card_types.core_types.contains(&CoreType::Planeswalker)
                     && obj.loyalty(Reader::Rule).is_some_and(|l| l == 0)
+                    && !object_rule_exempt_with_gate(
+                        state,
+                        *id,
+                        &StaticMode::ZeroLoyaltyGraveyardExemption,
+                        has_exemption,
+                    )
             })
         })
         .collect();
