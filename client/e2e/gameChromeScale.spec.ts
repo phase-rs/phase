@@ -833,7 +833,7 @@ test("eight-seat crowded split keeps wrapped creatures and summary chrome growin
   }
 });
 
-test("eight-seat crowded split at 1440p preserves main's 85px creature floor on the measured board", async ({ page }) => {
+test("eight-seat crowded split at 1440p keeps a 79px creature floor on the measured board", async ({ page }) => {
   await page.setViewportSize({ width: 2560, height: 1440 });
   const { state, creatureIds } = splitFloorBoard();
   await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", restoredState: state });
@@ -3938,7 +3938,7 @@ const MAIN_ATTACHMENT_FIT: Record<string, number[]> = {
 for (const display of ["art_crop", "full_card"] as const) {
   for (const [width, height] of [[2560, 1440], [3840, 2160]] as const) {
     for (const [index, auraCount] of [1, 2, 8].entries()) {
-      test(`${display} ${width}x${height}, ${auraCount} Wild Growth: the focused opponent row fits no tighter than main`, async ({ page }) => {
+      test(`${display} ${width}x${height}, ${auraCount} Wild Growth: the focused opponent row keeps at least 95.5% of main's fit`, async ({ page }) => {
         // Main's fit, less what the hand's own band floor takes from the opponent rows at this size (the
         // floor is 241px against main's 200px at 1440p, 353px against 300px at 2160p: under 4.5% of the fit).
         const expected = MAIN_ATTACHMENT_FIT[`${display} ${width}`][index] * 0.955;
