@@ -32,6 +32,14 @@ vi.mock("../../../components/animation/CardSlamAnimation.tsx", async (importOrig
   const actual = await importOriginal<typeof import("../../../components/animation/CardSlamAnimation.tsx")>();
   return {
     ...actual,
+    applyCombatSlam: vi.fn((_element: HTMLElement, _objectId: number, _x: number, _y: number, _pace: number, _band: unknown, hit: () => void) => {
+      slams.impact = hit;
+      return () => {};
+    }),
+    applyCombatKnockback: vi.fn(() => {
+      slams.knockbacks += 1;
+      return () => {};
+    }),
     applyCardSlam: vi.fn((
       _element: HTMLElement,
       _targetX: number,
@@ -86,6 +94,8 @@ function recordingClassic(
     spawnDeathClone: () => calls.push("deathClone"),
     spawnReveal: () => calls.push("reveal"),
     spawnCastArc: (_from, _to, _snapshot, mode) => calls.push(`castArc:${mode}`),
+    spawnHandDraw: () => calls.push("handDraw"),
+    measureDrawHand: () => new Map(),
     spawnMillReveal: () => calls.push("millReveal"),
     spawnRippleReveal: () => calls.push("rippleReveal"),
     spawnMeldForge: () => calls.push("meldForge"),
@@ -300,7 +310,7 @@ const cases: Case[] = [
     name: "DamageDealt (creature-to-creature slam)",
     effect: slamAtCreature,
     seed: () => seed(gameState(damageSource, damageTarget), gameState(damageSource, damageTarget)),
-    cardElement: () => document.createElement("div"),
+    cardElement: boardObjectElement,
     specKinds: ["blow", "knockback"],
     none: ["particles.slamImpact", "landDamageHit:3:false"],
     accept: ["landDamageHit:3:false"],
@@ -310,7 +320,7 @@ const cases: Case[] = [
     name: "DamageDealt (creature-to-player slam)",
     effect: slamAtPlayer,
     seed: () => seed(gameState(damageSource), gameState(damageSource)),
-    cardElement: () => document.createElement("div"),
+    cardElement: boardObjectElement,
     specKinds: ["blow"],
     none: ["particles.playerDamage", "landDamageHit:3:true"],
     accept: ["landDamageHit:3:true"],
@@ -399,8 +409,126 @@ afterEach(() => {
   useAnimationStore.getState().clearQueue();
   useAnimationStore.getState().setAnimationNewState(null);
   useGameStore.getState().reset();
+  document.body.replaceChildren();
   vi.clearAllMocks();
   vi.useRealTimers();
+});
+
+it("reuses the measured destination and public back when WebGL declines the viewer's draw", () => {
+  const card = buildGameObject({
+    id: X, name: "Llanowar Elves", owner: 0, zone: "Hand", display_visible_to_viewer: false,
+  });
+  seed(gameState({ ...card, zone: "Library" }), gameState(card));
+  const effect = { ...effectFor({ type: "ZoneChanged", data: { from: "Library", to: "Hand", object_id: X } }), drawSound: true as const };
+  const to = { x: 300, y: 40, w: 52, h: 73, angleDeg: 183 };
+  const spawnHandDraw = vi.fn();
+  const layer = layerFor("decline");
+  presentEffect(effect, {
+    stepEffects: [effect],
+    owningStepMs: 450,
+    snapshotSeq: 8,
+    pace: 1,
+    vfxQuality: "full",
+    reduceMotion: false,
+    classic: { ...recordingClassic([]), measureDrawHand: () => new Map([[X, to]]), spawnHandDraw },
+    cardVfx: createCardVfxPresenter(() => layer.handle),
+  });
+  expect(layer.specs).toHaveLength(1);
+  expect(spawnHandDraw).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    objectId: X, ownerId: 0, snapshotSeq: 8, from: null, to, snapshot: null, delayMs: 0,
+  }));
+});
+
+it("flies only the viewer's own draw, not an opponent's disclosed draw", () => {
+  useGameStore.setState({ gameMode: "local" });
+  const ownCard = buildGameObject({
+    id: X, name: "Llanowar Elves", owner: 0, zone: "Library", display_visible_to_viewer: true,
+  });
+  const opponentCard = buildGameObject({
+    id: Y, name: "Grizzly Bears", owner: 1, zone: "Library", display_visible_to_viewer: true,
+  });
+  seed(
+    gameState(ownCard, opponentCard),
+    gameState({ ...ownCard, zone: "Hand" }, { ...opponentCard, zone: "Hand" }),
+  );
+  const to = { x: 300, y: 40, w: 52, h: 73, angleDeg: 0 };
+  const measureDrawHand = vi.fn(() => new Map([[X, to], [Y, to]]));
+  const spawnHandDraw = vi.fn();
+  const layer = layerFor("decline");
+  const classic = { ...recordingClassic([]), measureDrawHand, spawnHandDraw };
+  const contextFor = (stepEffects: StepEffect[]): ChoreographyContext => ({
+    stepEffects, owningStepMs: 450, snapshotSeq: 8, pace: 1, vfxQuality: "full", reduceMotion: false,
+    classic,
+    cardVfx: createCardVfxPresenter(() => layer.handle),
+  });
+  const ownMove = { ...effectFor({ type: "ZoneChanged", data: { object_id: X, from: "Library", to: "Hand" } }), drawSound: true as const };
+  const ownMarker = effectFor({ type: "CardDrawn", data: { object_id: X, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } });
+  const opponentMove = { ...effectFor({ type: "ZoneChanged", data: { object_id: Y, from: "Library", to: "Hand" } }), drawSound: true as const };
+  const opponentMarker = effectFor({ type: "CardDrawn", data: { object_id: Y, player_id: 1, nth_in_turn: 1, nth_in_step: 1 } });
+
+  const opponentEffects = [opponentMove, opponentMarker];
+  expect(presentEffect(opponentMove, contextFor(opponentEffects))).toBe(false);
+  expect(measureDrawHand).not.toHaveBeenCalled();
+  expect(spawnHandDraw).not.toHaveBeenCalled();
+  expect(layer.specs).toHaveLength(0);
+
+  const ownEffects = [ownMove, ownMarker];
+  expect(presentEffect(ownMove, contextFor(ownEffects))).toBe(true);
+  expect(measureDrawHand).toHaveBeenCalledExactlyOnceWith(0);
+  expect(spawnHandDraw).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ objectId: X, ownerId: 0 }));
+  expect(layer.specs).toHaveLength(1);
+});
+
+it("flies Opt's drawn card but not Demonic Tutor's library-to-hand search", () => {
+  useGameStore.setState({ gameMode: "local" });
+  const tutorCard = buildGameObject({
+    id: X, name: "Llanowar Elves", owner: 0, zone: "Library", display_visible_to_viewer: false,
+  });
+  const optCard = buildGameObject({
+    id: Y, name: "Forest", owner: 0, zone: "Library", display_visible_to_viewer: false,
+  });
+  const pre = gameState(tutorCard, optCard);
+  const post = gameState({ ...tutorCard, zone: "Hand" }, { ...optCard, zone: "Hand" });
+  seed(pre, post);
+  const to = { x: 300, y: 40, w: 52, h: 73, angleDeg: 0 };
+  const measureDrawHand = vi.fn(() => new Map([[Y, to]]));
+  const spawnHandDraw = vi.fn();
+  const layer = layerFor("decline");
+  const contextFor = (stepEffects: StepEffect[]): ChoreographyContext => ({
+    stepEffects, owningStepMs: 450, snapshotSeq: 8, pace: 1, vfxQuality: "full", reduceMotion: false,
+    classic: { ...recordingClassic([]), measureDrawHand, spawnHandDraw },
+    cardVfx: createCardVfxPresenter(() => layer.handle),
+  });
+
+  // Demonic Tutor ("Search your library for a card, put that card into your hand, then shuffle.") fetches Llanowar Elves.
+  // No CardDrawn: the move is an ordinary card flight, not a draw.
+  const [tutorStep] = normalizeEvents([
+    { type: "ZoneChanged", data: { object_id: X, from: "Library", to: "Hand" } },
+  ], { preEventState: pre, postEventState: post });
+  const tutorMove = tutorStep.effects[0];
+  expect(tutorMove.drawFlight).toBeUndefined();
+  expect(presentEffect(tutorMove, contextFor([tutorMove]))).toBe(true);
+  expect(measureDrawHand).not.toHaveBeenCalled();
+  expect(spawnHandDraw).not.toHaveBeenCalled();
+  expect(layer.specs).toHaveLength(1);
+  expect(layer.specs[0].kind).toBe("flight");
+  expect(layer.specs[0]).not.toHaveProperty("draw");
+
+  // Opt ("Scry 1. Draw a card.") draws a Forest; its move carries the paired draw treatment.
+  const [optStep] = normalizeEvents([
+    { type: "ZoneChanged", data: { object_id: Y, from: "Library", to: "Hand" } },
+    { type: "CardDrawn", data: { object_id: Y, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } },
+  ], { preEventState: pre, postEventState: post });
+  const optMove = optStep.effects[0];
+  expect(optMove.drawSound).toBe(true);
+  expect(presentEffect(optMove, contextFor([optMove]))).toBe(true);
+  expect(measureDrawHand).toHaveBeenCalledExactlyOnceWith(0);
+  expect(spawnHandDraw).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ objectId: Y, ownerId: 0 }));
+  expect(layer.specs).toHaveLength(2);
+  expect(layer.specs[1]).toMatchObject({
+    kind: "flight",
+    draw: expect.objectContaining({ timing: expect.objectContaining({ slotIndex: 0 }) }),
+  });
 });
 
 describe("event choreographies under both presenters", () => {
@@ -724,11 +852,24 @@ describe("event choreographies under both presenters", () => {
       expect(accept.knockbacks).toBe(testCase.knockbacks?.accept ?? 0);
     });
   }
+
+  it("does not knock back an attacker that is mid in-place swing", () => {
+    const source = boardObjectElement();
+    const target = boardObjectElement();
+    target.setAttribute("data-slamming", "");
+
+    const { knockbacks } = run(slamAtCreature, "decline", {
+      cardElement: (objectId) => (objectId === X ? source : target),
+    });
+
+    expect(knockbacks).toBe(0);
+  });
 });
 
 function boardObjectElement(): HTMLElement {
   const element = document.createElement("div");
   element.getBoundingClientRect = rect;
+  document.body.append(element);
   return element;
 }
 
@@ -806,6 +947,30 @@ describe("a combat pair's returning hit", () => {
     expect(calls).toContain("float:-3:#ef4444");
   });
 
+  it("keeps the burst off the life total a hit changes", () => {
+    const box = (element: HTMLElement, bounds: DOMRect) => {
+      element.getBoundingClientRect = () => bounds;
+      Object.defineProperty(element, "offsetWidth", { configurable: true, value: bounds.width });
+      return element;
+    };
+    const plate = box(document.createElement("div"), new DOMRect(100, 680, 600, 60));
+    plate.dataset.playerHud = "1";
+    const life = box(document.createElement("span"), new DOMRect(200, 700, 40, 20));
+    life.dataset.lifeTotal = "1";
+    plate.append(life);
+    const attacker = box(document.createElement("div"), new DOMRect(170, 100, 100, 75));
+    document.body.append(plate, attacker);
+    try {
+      const { specs } = run(slamAtPlayer, "accept", { cardElement: () => attacker });
+      const blow = specs.find((spec) => spec.kind === "blow");
+      // Above the number, by the radius of the burst's core and ring.
+      expect(blow).toMatchObject({ impactPosition: { x: 220, y: 700 - 56 } });
+    } finally {
+      plate.remove();
+      attacker.remove();
+    }
+  });
+
   it("shows the full hit on a player when the attacker is off screen", () => {
     const { calls, scheduled } = present(() => null, [slamAtPlayer]);
     expect(scheduled).toEqual([]);
@@ -844,7 +1009,7 @@ describe("DamageDealt under reduced motion", () => {
   it("keeps the number and drops the swing, knockback and impact particles", () => {
     seed(gameState(damageSource, damageTarget), gameState(damageSource, damageTarget));
 
-    const still = runStill(slamAtCreature, () => document.createElement("div"));
+    const still = runStill(slamAtCreature, boardObjectElement);
 
     expect(still.calls).toEqual(["landDamageHit:3:false"]);
     expect(still.knockbacks).toBe(0);
@@ -1369,5 +1534,24 @@ describe("a reciprocal pair's lifelink gains, replayed from the engine's report"
     const { published } = replay([0, 1, 2, 3], [], 0, 2);
 
     expect(published).toEqual([[2, 21], [0, 22]]);
+  });
+});
+
+describe("minimal combat presentation", () => {
+  it("keeps the immediate number without a swing, knockback or vignette", () => {
+    const calls: string[] = [];
+    const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => { calls.push("sound"); });
+    try {
+      presentEffect(slamAtPlayer, {
+        stepEffects: [slamAtPlayer], owningStepMs: 900, snapshotSeq: 1,
+        pace: 1, vfxQuality: "minimal", reduceMotion: false,
+        classic: recordingClassic(calls, boardObjectElement),
+        cardVfx: createCardVfxPresenter(() => null),
+      });
+      expect(calls).toEqual(["sound", "float:-3:#ef4444"]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      sfx.mockRestore();
+    }
   });
 });

@@ -34,6 +34,7 @@ function presenter(reduceMotion: boolean | null = false, board?: DOMRect) {
     setReveals: () => {},
     setCastArcs: () => {},
     setMillReveals: () => {},
+    spawnHandDraw: () => {},
     setRippleReveals: () => {},
     setMeldForges: () => {},
     setVignette: () => {},
@@ -70,6 +71,7 @@ beforeEach(() => {
 
 afterEach(() => {
   document.body.replaceChildren();
+  currentSnapshot.clear();
   vi.restoreAllMocks();
 });
 
@@ -323,5 +325,53 @@ describe("the rendered stack's position", () => {
     const position = presenter().stackPosition(9);
 
     expect(position).toEqual({ x: window.innerWidth * 0.75, y: window.innerHeight * 0.4 });
+  });
+});
+
+describe("combat damage anchors", () => {
+  it("aims at the advanced live surface rather than the pre-slide snapshot", () => {
+    currentSnapshot.set(9, new DOMRect(0, 0, 40, 60));
+    nodeAt("data-permanent-card", "9", 400, 170).setAttribute("data-object-id", "9");
+    const classic = presenter();
+    expect(classic.damageTargetPosition({ Object: 9 }, false)).toEqual({ x: 20, y: 30 });
+    expect(classic.damageTargetPosition({ Object: 9 }, true)).toEqual({ x: 420, y: 200 });
+  });
+
+  it.each([0, 1, 2, 3, 7, 11])("uses seat %s's own HUD, including teammates sharing life", (seat) => {
+    nodeAt("data-player-hud", String(seat), seat * 80, 100);
+    nodeAt("data-player-hud", String(seat + 20), 0, 0);
+    expect(presenter().damageTargetPosition({ Player: seat }, true))
+      .toEqual({ x: seat * 80 + 20, y: 130 });
+  });
+
+  it("lands an attack on the player's life total, not on the middle of their plate", () => {
+    const plate = nodeAt("data-player-hud", "0", 200, 700, 600, 60);
+    plate.append(nodeAt("data-life-total", "0", 260, 710));
+    const classic = presenter();
+    expect(classic.damageTargetPosition({ Player: 0 }, true)).toEqual({ x: 280, y: 740 });
+    expect(classic.playerHudPosition(0)).toEqual({ x: 500, y: 730 });
+  });
+
+  it("falls back to the plate of a player who shows no life total", () => {
+    nodeAt("data-player-hud", "2", 0, 0, 0, 0);
+    nodeAt("data-player-hud", "2", 600, 100);
+    expect(presenter().damageTargetPosition({ Player: 2 }, true)).toEqual({ x: 620, y: 130 });
+  });
+
+  it("lands on the edge of the split band for a seat scrolled out of it", () => {
+    const band = nodeAt("data-split-seats", "", 100, 50, 600, 300);
+    band.append(nodeAt("data-player-hud", "3", 900, 100));
+    expect(presenter().damageTargetPosition({ Player: 3 }, true)).toEqual({ x: 700, y: 130 });
+  });
+
+  it("plays a life change on a seat tab in the part of it the split band shows", () => {
+    const seats = nodeAt("data-split-seats", "", 200, 80, 600, 400);
+    seats.append(nodeAt("data-player-hud", "1", 794, 104, 256, 58));
+    expect(presenter().playerHudPosition(1)).toEqual({ x: 797, y: 133 });
+  });
+
+  it("uses the counted battlefield launcher for a non-rendered member", () => {
+    nodeAt("data-grouped-ids", "3 9 12", 500, 170).setAttribute("data-creature-pile-launcher", "");
+    expect(presenter().damageTargetPosition({ Object: 9 }, true)).toEqual({ x: 520, y: 200 });
   });
 });

@@ -256,12 +256,10 @@
     "resolveAll": "Resolver todo",
     "resolveAllTooltip": "Sigue pasando la prioridad mientras se resuelve la pila. Una elección obligatoria o una parada pueden interrumpirlo.",
     "priorityTooltip": "Pasa la prioridad. Si la pila está vacía, esto avanza por la ventana de prioridad actual. Atajo: Espacio.",
-    "pass": "Pasar turno",
+    "endTurn": "Terminar turno",
     "stopPassing": "Dejar de pasar",
-    "passHint": "Pasar prioridad",
-    "spaceKey": "Espacio",
-    "passToEndTooltip": "Pasar automáticamente hasta el paso final a menos que lo interrumpa una elección, una parada o el Control total. Atajo: Intro.",
-    "autoPassing": "Pasando automáticamente al paso final...",
+    "passToEndTooltip": "Sigue pasando la prioridad hasta que termine este turno, a menos que lo interrumpa una elección, una parada o el Control total. Cuando otro jugador lanza un hechizo o activa una habilidad que no sea de maná, recibes la prioridad; con Menos paradas, solo si puedes responder. Atajo: Intro.",
+    "passing": "Pasando…",
     "resolvingStack": "Resolviendo la pila..."
   },
   "cardReport": {
@@ -734,6 +732,9 @@
     "exileLower": "exilio",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "No hay cartas en {{zone}}",
+    "noFilterMatches": "Ninguna carta coincide con este filtro",
+    "organizeGraveyard": "Organizar el cementerio",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} de {{count}})",
     "castFromZone": "Lanzar desde {{zone}}: {{name}}",
     "activateFromZone": "Activar desde {{zone}}: {{name}}",
     "viewCount": "Ver {{count}}",
@@ -1596,6 +1597,8 @@
       "destinationTop": "en la parte superior de tu biblioteca",
       "destinationBattlefield": "en el campo de batalla",
       "destinationHand": "en tu mano",
+      "titleGraveyardOrder": "Ordena las cartas para tu cementerio",
+      "hintGraveyardOrder": "Ordena estas cartas de abajo arriba.",
       "titleSplit": "Reparte las cartas restantes",
       "subtitleSplit_one": "Ordena las cartas: {{count}} va a la parte superior de tu biblioteca; las otras {{remaining}} van al fondo",
       "subtitleSplit_other": "Ordena las cartas: {{count}} van a la parte superior de tu biblioteca; las otras {{remaining}} van al fondo",
@@ -2212,6 +2215,7 @@
     "additionalCollectEvidence": "+ Reunir pruebas {{amount}}",
     "additionalDiscard": "+ Descartar una carta",
     "additionalTapCreatures": "+ Girar criaturas",
+    "additionalUntapCreatures": "+ Enderezar criaturas",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2255,7 +2259,9 @@
       "again": "¿Volver a pagar el coste de reproducir? (Pagado {{times}} veces)",
       "decline": "Listo",
       "tapSubtype": "Gira un {{subtype}} enderezado que controlas",
+      "untapSubtype": "Endereza un {{subtype}} girado que controlas",
       "tapCreature": "Gira una criatura enderezada",
+      "untapCreature": "Endereza una criatura girada",
       "payEnergy": "Paga {{amount}} de energía"
     },
     "gift": {
@@ -2788,6 +2794,13 @@
     "keep": "Conservar"
   },
   "separatePiles": {
+    "faceDown": "Boca abajo",
+    "faceUp": "Boca arriba",
+    "chooseFaceDown": "Elegir boca abajo",
+    "chooseFaceUp": "Elegir boca arriba",
+    "partitionLibrarySubtitle": "Separa las cartas en dos montones. {{chooser}} elegirá uno.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "Un oponente",
     "chooserName": "Jugador {{number}}",
     "partitionTitle": "Separar en dos montones",
     "partitionSubtitle": "Separa tus criaturas en dos montones. {{chooser}} elegirá uno.",
@@ -2869,7 +2882,21 @@
   "advance": {
     "resolve": "Resolver",
     "passPriority": "Pasar prioridad",
-    "toNextTurn": "Próximo turno"
+    "toNextTurn": "Ir al próximo turno",
+    "goTo": {
+      "Untap": "Ir a enderezar",
+      "Upkeep": "Ir a mantenimiento",
+      "Draw": "Ir a robar",
+      "PreCombatMain": "Ir a principal 1",
+      "BeginCombat": "Ir a combate",
+      "DeclareAttackers": "Ir a atacantes",
+      "DeclareBlockers": "Ir a bloqueadores",
+      "CombatDamage": "Ir a daño",
+      "EndCombat": "Ir a fin de combate",
+      "PostCombatMain": "Ir a principal 2",
+      "End": "Ir al paso final",
+      "Cleanup": "Ir a limpieza"
+    }
   },
   "outsideGame": {
     "fromExile": "Desde el exilio",

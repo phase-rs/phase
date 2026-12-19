@@ -7,8 +7,8 @@
 
 import { audioManager } from "../../audio/AudioManager.ts";
 import { applyScreenShake } from "../../components/animation/ScreenShake.tsx";
-import { swingHome } from "../../components/animation/CardSlamAnimation.tsx";
-import { battlefieldSummary, permanentSurface, playerHudSurface, zoneSurface } from "../../components/animation/cardVfx/cardAnchors.ts";
+import { swingHome, travellingCard } from "../../components/animation/CardSlamAnimation.tsx";
+import { battlefieldSummary, creaturePileButton, measureDrawHand, permanentSurface, playerHudSurface, playerStruckRect, zoneSurface } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { visibleRect } from "../../utils/visibleRect.ts";
 import type { ParticleCanvasHandle } from "../../components/animation/ParticleCanvas.tsx";
@@ -23,6 +23,7 @@ import type {
   ActiveRippleReveal,
   ClassicPresenter,
   DeathClone,
+  HandDrawRequest,
   MeldForgeRequest,
   PendingDeath,
   PendingDeathRequest,
@@ -76,6 +77,7 @@ export interface ClassicPresenterDeps {
   setDeathClones: (update: (previous: DeathClone[]) => DeathClone[]) => void;
   setReveals: (update: (previous: ActiveReveal[]) => ActiveReveal[]) => void;
   setCastArcs: (update: (previous: ActiveCastArc[]) => ActiveCastArc[]) => void;
+  spawnHandDraw: (draw: HandDrawRequest) => void;
   setMillReveals: (update: (previous: ActiveMillReveal[]) => ActiveMillReveal[]) => void;
   setRippleReveals: (update: (previous: ActiveRippleReveal[]) => ActiveRippleReveal[]) => void;
   setMeldForges: (update: (previous: ActiveMeldForge[]) => ActiveMeldForge[]) => void;
@@ -99,7 +101,8 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
   const playerHudPosition = (playerId: number): Point => {
     const el = playerHudSurface(playerId);
     if (el) {
-      const rect = el.getBoundingClientRect();
+      // A seat tab scrolled partly out of the split band is aimed at in the part that shows.
+      const rect = visibleRect(el);
       return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     }
     // Fallback: center of screen
@@ -227,6 +230,9 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
       ]);
     },
 
+    spawnHandDraw: deps.spawnHandDraw,
+    measureDrawHand,
+
     spawnMillReveal: (cards, timing, from, to, timeScale) => {
       const id = ++millRevealIdCounter;
       deps.setMillReveals((prev) => [
@@ -300,9 +306,16 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
     playerHudPosition,
     stackPosition,
     damageTargetPosition: (target, combat) => {
-      if ("Player" in target) return playerHudPosition(target.Player);
+      if ("Player" in target) {
+        const rect = playerStruckRect(target.Player);
+        if (!rect) return playerHudPosition(target.Player);
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      }
       const id = target.Object;
       if (!combat) return objectPosition(id) ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+      // A card in flight is hit where it is, not where it left.
+      const moving = travellingCard(id);
+      if (moving) return { x: moving.x, y: moving.y };
       // Focused multiplayer mounts only one opponent's board. The other
       // creatures still belong to their controllers' visible seat tabs.
       const bounds = presentingBounds();
@@ -331,7 +344,8 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
     center: (rect) => ({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }),
     cardElement: (id, combat) => {
       if (!combat) return findCardElement(id);
-      const card = permanentSurface(id);
+      // A pile's members behind its front card swing from the pile's button.
+      const card = permanentSurface(id) ?? creaturePileButton(id);
       return card && visibleCentre(visibleRect(card, swingHome(card)), presentingBounds()) ? card : null;
     },
     pileRect: (pile, seat) =>

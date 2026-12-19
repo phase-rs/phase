@@ -301,21 +301,39 @@ class AudioManager {
   /**
    * Play SFX for an animation step, consolidating same-type effects
    * into a single slightly louder sound.
+   * With `scheduleDraw`, each draw's launch delay goes to the caller, which
+   * plays it on the flight clock; without, the draws consolidate like the rest.
    */
-  playSfxForStep(effects: readonly StepEffect[]): void {
+  playSfxForStep(
+    effects: readonly StepEffect[],
+    scheduleDraw?: (delayMs: number) => void,
+  ): void {
+    let draws = 0;
     const typeCounts = new Map<string, number>();
     for (const effect of effects) {
       if (effect.displayOnly) continue;
-      const sfxKey = this.resolveSfxKey(effect.event);
+      const { event } = effect;
+      if (effect.drawSound || event.type === "CardDrawn") {
+        if (scheduleDraw) scheduleDraw(effect.drawFlight?.delayMs ?? 0);
+        else draws++;
+        continue;
+      }
+      const sfxKey = this.resolveSfxKey(event);
       typeCounts.set(sfxKey, (typeCounts.get(sfxKey) ?? 0) + 1);
     }
 
-    for (const [type, count] of typeCounts) {
-      if (!this.activeTheme.sfxMap[type]) continue;
-      const volume =
-        count > 1 ? Math.min(1.0 + count * 0.15, 1.5) : 1.0;
-      this.playSfx(type, volume);
-    }
+    for (const [type, count] of typeCounts) this.playConsolidated(type, count);
+    this.playDraws(draws);
+  }
+
+  /** The sound of `count` cards drawn at the same moment. */
+  playDraws(count: number): void {
+    if (count > 0) this.playConsolidated("CardDrawn", count);
+  }
+
+  private playConsolidated(type: string, count: number): void {
+    if (!this.activeTheme.sfxMap[type]) return;
+    this.playSfx(type, count > 1 ? Math.min(1.0 + count * 0.15, 1.5) : 1.0);
   }
 
   // ---------------------------------------------------------------------------

@@ -1758,15 +1758,21 @@ fn best_of_three_ceiling_or_bo1(format: Option<GameFormat>) -> MatchType {
 }
 
 /// Project controls from a counter removal prompt's public bounds and draft amounts.
+/// An omitted `min_total` is zero.
 #[wasm_bindgen(js_name = amountAssignmentControls)]
 pub fn amount_assignment_controls(
     rows: JsValue,
     max_total: Option<u32>,
+    min_total: Option<u32>,
 ) -> Result<JsValue, JsValue> {
     let rows: Vec<(u32, u32)> = serde_wasm_bindgen::from_value(rows)
         .map_err(|error| JsValue::from_str(&error.to_string()))?;
     Ok(to_js(
-        &engine::game::interaction::project_amount_assignment_controls(&rows, max_total),
+        &engine::game::interaction::project_amount_assignment_controls(
+            &rows,
+            min_total.unwrap_or(0),
+            max_total,
+        ),
     ))
 }
 
@@ -3257,7 +3263,7 @@ fn submit_action_inner(actor: PlayerId, action: GameAction) -> Result<SubmittedA
             Ok(result) => result,
             Err(rejection) => return SubmittedAction::Rejected { rejection },
         };
-        record_replay_action(is_debug_action, actor, action.clone());
+        record_replay_action(is_debug_action, actor, action.clone(), &result.events);
         invalidate_ai_proposals();
         let (result, takeback) = hosted_record(state, actor, capture, &action, result);
         SubmittedAction::Applied {
@@ -3546,6 +3552,7 @@ fn submit_interaction_inner(
             actor,
             in_priority_window.then_some(applied.semantic_owner),
             applied.action,
+            &result.events,
         );
         invalidate_ai_proposals();
         Ok((result, is_saying))
@@ -3614,14 +3621,19 @@ fn preview_interaction_inner(
 /// Factored out of `submit_action` so it's testable under plain `cargo test`
 /// without going through `to_js`, which requires a JS runtime (see
 /// `handle_debug_create_card`'s doc comment for the same split).
-fn record_replay_action(is_debug_action: bool, actor: PlayerId, action_for_replay: GameAction) {
+fn record_replay_action(
+    is_debug_action: bool,
+    actor: PlayerId,
+    action_for_replay: GameAction,
+    events: &[GameEvent],
+) {
     REPLAY_LOG.with(|cell| {
         if is_debug_action {
             cell.set(None);
         } else {
             let mut log = cell.take();
             if let Some(log) = log.as_mut() {
-                log.push_action(actor, action_for_replay);
+                log.push_action_with_events(actor, action_for_replay, events);
             }
             cell.set(log);
         }
@@ -3631,28 +3643,37 @@ fn record_replay_action(is_debug_action: bool, actor: PlayerId, action_for_repla
 /// Record an owner only for an actual priority pass. The same action also
 /// confirms payment, so the caller supplies an owner only from a pre-action
 /// Priority prompt as classified by the engine before applying the action.
-fn record_owned_action(actor: PlayerId, priority_owner: Option<PlayerId>, action: GameAction) {
+fn record_owned_action(
+    actor: PlayerId,
+    priority_owner: Option<PlayerId>,
+    action: GameAction,
+    events: &[GameEvent],
+) {
     if let (Some(semantic_owner), GameAction::PassPriority) = (priority_owner, &action) {
         REPLAY_LOG.with(|cell| {
             let mut log = cell.take();
             if let Some(log) = log.as_mut() {
-                log.push_owned_priority_pass(actor, semantic_owner);
+                log.push_owned_priority_pass_with_events(actor, semantic_owner, events);
             }
             cell.set(log);
         });
     } else {
-        record_replay_action(false, actor, action);
+        record_replay_action(false, actor, action, events);
     }
 }
 
 /// Record the AI-only verified-pass seam. This has a distinct typed replay
 /// marker because replaying its visible `PassPriority` payload through the
 /// ordinary reducer would omit the retained stack recheck session.
-fn record_verified_ai_priority_pass(actor: PlayerId, semantic_owner: PlayerId) {
+fn record_verified_ai_priority_pass(
+    actor: PlayerId,
+    semantic_owner: PlayerId,
+    events: &[GameEvent],
+) {
     REPLAY_LOG.with(|cell| {
         let mut log = cell.take();
         if let Some(log) = log.as_mut() {
-            log.push_verified_ai_priority_pass(actor, semantic_owner);
+            log.push_verified_ai_priority_pass_with_events(actor, semantic_owner, events);
         }
         cell.set(log);
     });
@@ -4465,6 +4486,97 @@ mod codec_bridge_tests {
             assert!(json.contains("Public"));
             assert!(!json.contains("printed_clause") && !json.contains("private sentinel"));
         }
+        clear_game_state();
+
+        use engine::game::combat::AttackTarget;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::game_state::WaitingFor;
+        use engine::types::phase::Phase;
+
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario
+            .at_phase(Phase::PreCombatMain)
+            .with_library_top(P0, &["Island", "Forest"]);
+        scenario.add_real_card(P0, "Bident of Thassa", Zone::Battlefield, &db);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+        let mut runner = scenario.build();
+        engine::game::install_card_db(runner.state_mut(), std::sync::Arc::new(db));
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(bears, AttackTarget::Player(P1))])
+            .unwrap();
+        runner.advance_to_phase(Phase::DeclareBlockers);
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ) {
+            runner.declare_blockers(&[]).unwrap();
+        }
+        runner.combat_damage();
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.life(P1), 18);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+
+        assert!(state_codec::WireState::from_game_state(runner.state())
+            .unwrap()
+            .as_json()
+            .contains("printed_clause"));
+        GAME_STATE.with(|cell| cell.set(Some(runner.state().clone())));
+        for viewer in [None, Some(0), Some(1), Some(255)] {
+            let json = live_handle(viewer).json_inner();
+            assert!(json.contains("Bident of Thassa"));
+            assert!(!json.contains("printed_clause"));
+
+            let viewer = viewer.map(PlayerId);
+            let mut envelopes =
+                vec![
+                    serde_json::to_value(engine::game::derived_views::ClientGameStateRef::wrap(
+                        runner.state(),
+                        viewer,
+                    ))
+                    .unwrap(),
+                ];
+            // The helpers behind `get_game_state` and `get_viewer_snapshot_js`.
+            if viewer == Some(P0) {
+                envelopes
+                    .push(serde_json::to_value(local_seat_client_state(runner.state())).unwrap());
+            }
+            if let Some(seat @ (P0 | P1)) = viewer {
+                let filtered = filter_state_for_viewer(runner.state(), seat);
+                let snapshot =
+                    serde_json::to_value(viewer_snapshot(runner.state(), &filtered, seat)).unwrap();
+                assert!(!snapshot.to_string().contains("printed_clause"));
+                envelopes.push(snapshot["state"].clone());
+            }
+            for wire in envelopes {
+                assert!(!wire.to_string().contains("printed_clause"));
+                if viewer == Some(P0) {
+                    assert_eq!(
+                        wire["derived"]["choice_presentation"]["rules_text"],
+                        serde_json::json!({
+                            "before": "Whenever a creature you control deals combat damage to a player, ",
+                            "highlighted": "you may draw a card.",
+                            "after": "\n{1}{U}, {T}: Creatures your opponents control attack this turn if able."
+                        })
+                    );
+                } else {
+                    assert!(
+                        wire.pointer("/derived/choice_presentation").is_none(),
+                        "{viewer:?}"
+                    );
+                }
+            }
+        }
+        let top = runner.state().library_of(PlayerId(0))[0];
+        runner
+            .act(engine::types::actions::GameAction::DecideOptionalEffect { accept: true })
+            .unwrap();
+        assert!(runner.state().players[0].hand.contains(&top));
         clear_game_state();
     }
 
@@ -11900,7 +12012,11 @@ fn submit_ai_action_proposal_inner(
         (application, priority_owner)
     }) {
         Ok((AiProposalApplication::AppliedStackPass { result }, _)) => {
-            record_verified_ai_priority_pass(actor, proposal.contract.semantic_owner);
+            record_verified_ai_priority_pass(
+                actor,
+                proposal.contract.semantic_owner,
+                &result.events,
+            );
             invalidate_ai_proposals();
             AiProposalSubmission::Applied {
                 result: Box::new(result),
@@ -11911,6 +12027,7 @@ fn submit_ai_action_proposal_inner(
                 actor,
                 priority_owner,
                 action.stamped_by_host(submitted_at_ms),
+                &result.events,
             );
             invalidate_ai_proposals();
             AiProposalSubmission::Applied {
@@ -14158,7 +14275,7 @@ mod replay_bridge_tests {
                 applied,
                 "passing priority while waiting on it is always legal"
             );
-            record_replay_action(false, player, GameAction::PassPriority);
+            record_replay_action(false, player, GameAction::PassPriority, &[]);
         }
 
         let replay_json =
@@ -14648,7 +14765,7 @@ mod replay_bridge_tests {
             player_id: PlayerId(0),
             count: 1,
         });
-        record_replay_action(true, PlayerId(0), debug_action);
+        record_replay_action(true, PlayerId(0), debug_action, &[]);
 
         assert!(
             !has_replay_recording(),
@@ -17936,7 +18053,7 @@ mod teammate_browser_ai_tests {
         );
 
         REPLAY_LOG.with(|cell| cell.set(Some(prefix)));
-        record_replay_action(false, P1, GameAction::PassPriority);
+        record_replay_action(false, P1, GameAction::PassPriority, &[]);
         let bare = export_replay_log().expect("the bare control exports");
         let length = load_replay_for_playback_inner(&bare).expect("the bare control loads");
         assert_eq!(playback_at(length).priority_passes, BTreeSet::from([P0]));
@@ -17946,7 +18063,7 @@ mod teammate_browser_ai_tests {
             mode,
             boundary: None,
         };
-        record_owned_action(P1, Some(P1), preference.clone());
+        record_owned_action(P1, Some(P1), preference.clone(), &[]);
         let json: serde_json::Value = serde_json::from_str(&export_replay_log().unwrap()).unwrap();
         let recorded = &json["actions"][pass_index + 1];
         assert_eq!(
@@ -17993,6 +18110,12 @@ mod teammate_browser_ai_tests {
                 .collect(),
             ..Default::default()
         };
+        let mut player = deck.clone();
+        if format_config.format.is_archenemy_family() {
+            // An ongoing scheme that affects only creatures keeps this replay
+            // focused on Bolt and avoids the fixture-dependent default deck.
+            player.scheme_deck = vec!["The Very Soil Shall Shake".into()];
+        }
         let header = ReplayHeader {
             accepted_registrations: None,
             format_config,
@@ -18001,7 +18124,7 @@ mod teammate_browser_ai_tests {
             first_player: Some(P0.0),
             seed: 42,
             deck_data: Some(DeckList {
-                player: deck.clone(),
+                player,
                 opponent: deck.clone(),
                 ai_decks: vec![deck; usize::from(player_count - 2)],
                 ..Default::default()

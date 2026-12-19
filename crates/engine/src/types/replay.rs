@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::actions::GameAction;
+use super::events::{GameEvent, LibraryPileDisclosure};
 use super::format::FormatConfig;
 use super::match_config::MatchConfig;
 use super::player::PlayerId;
@@ -35,7 +36,23 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// rejects an older recording that selects Auto-pass, or that holds such a
 /// concession while the game continues; a concession that ends the game replays
 /// as before (CR 104.1). A concession at the opt-in prompt is not covered.
-pub const REPLAY_FORMAT_VERSION: u32 = 11;
+/// Version 12 publishes an explore only once it completes: a nonland explore
+/// after its revealed card's disposition settles, including after a CR 616.1
+/// replacement choice (CR 701.44b); with the explorer's snapshot, its last known
+/// information if it left (CR 701.44c); and a replaced explore triggers nothing
+/// (CR 603.2g). It also collects the observers of a replacement answer that
+/// settles a batch and pauses again, and completes an explore whose chooser
+/// leaves the game (CR 608.2m). Replay format 12 records these explore
+/// semantics; ReplayPlayer rejects a format 2–11 recording at the first step
+/// where they can diverge: while an explore trigger observer is present, a step
+/// with a replaced explore or an explore-kind unless-payment record, a departed
+/// or changed explorer, a nonland reveal, or any explore with a
+/// revealed-card-qualified observer (Nicanzil, Current Conductor); a replacement
+/// answer that settles a batch, pauses again and queues triggers; a departure
+/// that removes an open explore prompt's chooser while the game continues; or
+/// an explore whose counter waits on a replacement order choice (CR 616.1) (see
+/// `EXPLORE_COMPLETION_FORMAT_VERSION`).
+pub const REPLAY_FORMAT_VERSION: u32 = 12;
 
 /// First format version that records the named owner of a priority pass.
 pub const OWNED_PRIORITY_PASS_FORMAT_VERSION: u32 = 9;
@@ -43,6 +60,9 @@ pub const OWNED_PRIORITY_PASS_FORMAT_VERSION: u32 = 9;
 /// First format version with Auto-pass ending at its owner's next turn, and with
 /// the beginning-of-game queue resumed after its chooser concedes.
 pub const AUTO_PASS_EXPIRY_FORMAT_VERSION: u32 = 11;
+
+/// First format version with explore completion publication (CR 701.44b, CR 701.44c, CR 603.2g).
+pub const EXPLORE_COMPLETION_FORMAT_VERSION: u32 = 12;
 
 pub const STICKER_SELECTION_FORMAT_VERSION: u32 = 6;
 
@@ -94,6 +114,21 @@ pub struct RecordedAction {
     /// ordinary-action spelling.
     #[serde(default, skip_serializing_if = "RecordedActionKind::is_submitted")]
     pub kind: RecordedActionKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pile_disclosures: Vec<LibraryPileDisclosure>,
+}
+
+impl RecordedAction {
+    /// A viewer-facing history entry. The authoritative action retained for
+    /// deterministic reconstruction is projected with its emission-time stamp.
+    pub fn for_viewer(&self, viewer: Option<PlayerId>) -> Self {
+        let mut entry = self.clone();
+        for disclosure in &mut entry.pile_disclosures {
+            *disclosure = disclosure.for_viewer(viewer);
+            disclosure.project_action(&mut entry.action);
+        }
+        entry
+    }
 }
 
 /// Replay-time authority for a successfully recorded action. Keeping the AI
@@ -163,12 +198,39 @@ impl ReplayLog {
     /// only record actions after `apply` returned `Ok` — a rejected action
     /// never touched game state and replaying it would desync reconstruction.
     pub fn push_action(&mut self, actor: PlayerId, action: GameAction) {
+        self.push_action_with_events(actor, action, &[]);
+    }
+
+    pub fn push_action_with_events(
+        &mut self,
+        actor: PlayerId,
+        action: GameAction,
+        events: &[GameEvent],
+    ) {
+        self.push_recorded_action(actor, action, RecordedActionKind::Submitted, events);
+    }
+
+    fn push_recorded_action(
+        &mut self,
+        actor: PlayerId,
+        action: GameAction,
+        kind: RecordedActionKind,
+        events: &[GameEvent],
+    ) {
         let seq = self.actions.len() as u32;
+        let pile_disclosures = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::LibraryPileDisclosed(disclosure) => Some(disclosure.as_ref().clone()),
+                _ => None,
+            })
+            .collect();
         self.actions.push(RecordedAction {
             seq,
             actor,
             action,
-            kind: RecordedActionKind::Submitted,
+            kind,
+            pile_disclosures,
         });
     }
 
@@ -177,24 +239,40 @@ impl ReplayLog {
     /// the current decision contract, preserving session/private-state and
     /// revision behavior exactly.
     pub fn push_verified_ai_priority_pass(&mut self, actor: PlayerId, semantic_owner: PlayerId) {
-        let seq = self.actions.len() as u32;
-        self.actions.push(RecordedAction {
-            seq,
+        self.push_verified_ai_priority_pass_with_events(actor, semantic_owner, &[]);
+    }
+
+    pub fn push_verified_ai_priority_pass_with_events(
+        &mut self,
+        actor: PlayerId,
+        semantic_owner: PlayerId,
+        events: &[GameEvent],
+    ) {
+        self.push_recorded_action(
             actor,
-            action: GameAction::PassPriority,
-            kind: RecordedActionKind::VerifiedAiPriorityPass { semantic_owner },
-        });
+            GameAction::PassPriority,
+            RecordedActionKind::VerifiedAiPriorityPass { semantic_owner },
+            events,
+        );
     }
 
     /// Records a named pass without the verified-AI stack continuation.
     pub fn push_owned_priority_pass(&mut self, actor: PlayerId, semantic_owner: PlayerId) {
-        let seq = self.actions.len() as u32;
-        self.actions.push(RecordedAction {
-            seq,
+        self.push_owned_priority_pass_with_events(actor, semantic_owner, &[]);
+    }
+
+    pub fn push_owned_priority_pass_with_events(
+        &mut self,
+        actor: PlayerId,
+        semantic_owner: PlayerId,
+        events: &[GameEvent],
+    ) {
+        self.push_recorded_action(
             actor,
-            action: GameAction::PassPriority,
-            kind: RecordedActionKind::OwnedPriorityPass { semantic_owner },
-        });
+            GameAction::PassPriority,
+            RecordedActionKind::OwnedPriorityPass { semantic_owner },
+            events,
+        );
     }
 
     /// Records the transport-owned consumption of an already-ready Resolve All
