@@ -1286,7 +1286,7 @@ select.select-dark option {
   [data-slim-player-hand] {
     /* An upright screen shows whole cards: clear the fan's deepest arc and the
        bottom corners of its tilted cards. */
-    --hand-card-peek: calc(var(--hand-card-h) + var(--hand-card-w) * 0.13 + var(--hand-fan-max-arc));
+    --hand-card-peek: calc(var(--hand-card-h) * 0.5);
   }
 }
 
@@ -2795,4 +2795,14 @@ select.select-dark option {
   html[data-strip="1"] [data-density="3"] .two-mains-step svg { width: 18px; height: 18px; }
   html[data-strip="1"] [data-density="3"] .two-mains-track, html[data-strip="1"] [data-density="3"] .two-mains-group { gap: 0; }
   .two-mains-group-members .two-mains-step { min-width: 44px; height: 44px; }
+}
+
+/* Refine 3 (scratch): iPad portrait, touch, densest level: the room goes to mana and badges. */
+@media (min-width: 64rem) and (pointer: coarse) {
+  html[data-strip="1"] [data-density="4"] .two-mains-step[data-phase-current] { min-width: 84px; }
+  html[data-strip="1"] [data-density="4"] .two-mains-step[data-phase-current] .two-mains-step-name { font-size: 13px; }
+  html[data-strip="1"] [data-density="4"] .two-mains-life { min-width: 44px; }
+  html[data-strip="1"] [data-density="4"] .two-mains-left, html[data-strip="1"] [data-density="4"] .two-mains-right { gap: 4px; }
+  html[data-strip="1"] [data-density="4"] [data-glide="mana"], html[data-strip="1"] [data-density="4"] [data-plate-badges] { zoom: 0.6; }
+  html[data-strip="1"] [data-density="4"] .two-mains-track { gap: 2px; }
 }

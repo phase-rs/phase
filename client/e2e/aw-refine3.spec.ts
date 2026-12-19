@@ -167,3 +167,19 @@ for (const [label, w, h, touch] of [["click", 1366, 768, false], ["tap", 1366, 1
     await context.close();
   });
 }
+
+test(`awrefine3 group popover ${SIDE}`, async ({ browser }) => {
+  test.setTimeout(300_000);
+  mkdirSync(OUT, { recursive: true });
+  STOPS = SET;
+  const context = await browser.newContext({ viewport: { width: 1024, height: 1366 }, deviceScaleFactor: 1, hasTouch: true });
+  const page = await context.newPage();
+  await load(page, 2, "reduce", (s: any) => s);
+  await away(page);
+  await page.locator('[data-phase-group*="BeginCombat"]').first().tap();
+  await expect(page.getByTestId("two-mains-group-members")).toBeVisible();
+  await away(page);
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: `${OUT}/${SIDE}_2p_1024x1366t_5_group-popover.png` });
+  await context.close();
+});
