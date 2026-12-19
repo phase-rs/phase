@@ -14317,6 +14317,7 @@ fn a_take_over_offered_payment_choices_equals_the_performed_take() {
         .expect("the checked-in fixture holds every card");
     let offer = runner.state().clone();
     assert!(is_offer(&offer), "reach: the board is offered");
+    assert_eq!(stated_until(&offer), Some(2));
     let k = offer.spells_cast_this_turn_by_player[&P0].len() as i32;
     let (taken, counted) = take_both_ways(&offer, 4);
     assert!(counted.applied > 0, "the take applies a repetition");
@@ -15401,6 +15402,7 @@ fn a_draw_replaced_by_a_win_is_counted_to_the_win() {
     );
     assert_eq!(board.offer_at(None), Some(4));
     assert_eq!(board.state().players[0].library.len(), 3);
+    assert_eq!(stated_until(board.state()), Some(2));
     let after = taken(board.state(), 4);
     assert_eq!(winner(&after), Some(P0));
 }
@@ -16984,6 +16986,7 @@ fn a_breach_ritual_escape_is_offered_as_often_as_the_graveyard_pays_for_it() {
         "Cabal Ritual escapes three more times from eleven other cards"
     );
     assert_eq!(breach_reading(runner.state()), (12, 74, 6, 3));
+    assert_eq!(stated_until(runner.state()), Some(2));
 
     let mut by_hand = GameRunner::from_state(runner.state().clone());
     act(&mut by_hand, GameAction::DeclineShortcut);
@@ -19604,8 +19607,8 @@ fn a_mill_board_take_crossing_its_recorded_index_is_held_to_its_twin() {
 
 /// CR 732.2a + CR 401.2: board L with P1's Syr Konrad and P0's Vengeance Mission on two quest
 /// counters, offered a counted 6. The Mission's seventh counter comes in repetition 4, inside the
-/// count, and the Bears milled in repetition 3 cost P0 1 within the first repetition's charge, so
-/// all 6 are delivered: P0 19 to 12 and P1 19 to 10; over all Swamps P0 ends at 13.
+/// count, and the Bears milled in repetition 3 cost P0 1 within that repetition's replayed charge,
+/// so all 6 are delivered: P0 19 to 12 and P1 19 to 10; over all Swamps P0 ends at 13.
 #[test]
 fn a_counted_take_crossing_a_quest_threshold_inside_its_count_is_delivered() {
     let Some(db) = shared_card_db() else { return };
@@ -19652,9 +19655,7 @@ fn a_counted_take_crossing_a_quest_threshold_inside_its_count_is_delivered() {
 /// repetition. Repetition k deals 8 + k with the attack already declared, then declares the next
 /// (CR 500.8). A take of 10 declaring P2 from repetition 1 re-answers there, so the twin holds every
 /// repetition: P1 takes 9 and P2 10 through 18, 200 to 74, and the take ends at its proposed point
-/// (CR 732.2c) with P0 to act. Declaring P1 instead, P1 takes all 10, 192 to 57. A declared seat
-/// that stops being a legal target is refused where it is announced (CR 603.3d + CR 601.2c, CR
-/// 702.11c), whether or not the statement holds that repetition.
+/// (CR 732.2c) with P0 to act. Declaring P1 instead, P1 takes all 10, 192 to 57.
 #[test]
 fn a_first_repetition_defender_the_record_did_not_attack_is_held_to_its_twin() {
     let db = shared_card_db().expect("card db");

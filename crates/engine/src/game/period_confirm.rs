@@ -174,7 +174,7 @@ pub struct ConfirmedPeriod {
     pub(crate) standing: StandingAnswers,
     /// CR 401.2 + CR 732.2a: on a period whose departures the certificate certifies, the keys it
     /// relieves; a take holds each live repetition to the holder's-view replay of it. `None`
-    /// judges nothing.
+    /// relieves no key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     judged: Option<Vec<FiredTrigger>>,
     /// CR 732.2a + CR 732.1b: the first repetition, counted from the offer (1 is its first), that
@@ -4949,7 +4949,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             judged,
             walked_until: None,
         }
-        .stated(stated, stated_until(false, None, &replay)));
+        .stated(stated));
     }
     // A period whose second cycle did not come round has one pair of frames, read as any pair is;
     // CR 800.4a: so has one a seat left in, whose pair spans a board change.
@@ -5523,11 +5523,10 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                     .map(|counted| (reach(&counted.parts), counted));
                 match (&best, counted) {
                     (None, counted) if explained => {
-                        return counted
-                            .map(|(_, counted)| counted.stated(stated_as(None), until()));
+                        return counted.map(|(_, counted)| counted.stated(stated_as(None)));
                     }
                     (Some(kept), Ok((count, counted))) if count > kept.reach && count <= limit => {
-                        return Ok(counted.stated(stated_as(None), until()));
+                        return Ok(counted.stated(stated_as(None)));
                     }
                     _ => {}
                 }
@@ -5555,7 +5554,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         }
         Ok(PeriodSign::Spend) => {
             return count_by_replay(&choices, crate::game::engine::MAX_SHORTCUT_CYCLES)
-                .map(|counted| counted.stated(stated_as(None), until()));
+                .map(|counted| counted.stated(stated_as(None)));
         }
     };
     let added_per_repetition = if bounded.is_none() {
@@ -5588,7 +5587,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 crate::analysis::decision_template::IterationCount::WithoutEnd => 0,
             };
             if reached < budget {
-                return Ok(counted.stated(stated_as(None), until()));
+                return Ok(counted.stated(stated_as(None)));
             }
         }
     }
@@ -5702,9 +5701,9 @@ struct Counted {
 }
 
 impl Counted {
-    /// The confirmation, its statement describing the repetitions before the earlier of
-    /// `stated_until` and the walk's.
-    fn stated(self, stated: StatedRepetition, stated_until: Option<u32>) -> Confirmation {
+    /// The confirmation, its statement describing the repetitions before the earlier of the second
+    /// and the walk's.
+    fn stated(self, stated: StatedRepetition) -> Confirmation {
         let Counted {
             items,
             choices,
@@ -5732,7 +5731,8 @@ impl Counted {
                 receipts: AnswerReceipts::default(),
                 standing: StandingAnswers::default(),
                 judged,
-                stated_until: earlier(stated_until, walked_until),
+                // CR 732.2a: a counted statement describes its first repetition alone.
+                stated_until: earlier(Some(2), walked_until),
                 seats: BTreeSet::new(),
             },
             delta: ResourceVector::period(&pair[0], &pair[1]),
