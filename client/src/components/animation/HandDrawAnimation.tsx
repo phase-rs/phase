@@ -205,9 +205,9 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
         node.setAttribute("data-draw-aim", poseBox(aimed));
         const pose = from ? between(from, aimed, ease(t)) : aimed;
         if (from) {
-          // The arc's lift is gone before the slow tail of a late commit: sin(pi t) alone still
-          // leaves a pixel or two of lift at 99% of the travel, and the card would rest above its slot.
-          const tail = clamp((t - 0.9) / 0.095);
+          // The arc's lift reaches zero, with zero slope, exactly where the approach ends: sin(pi t) alone
+          // keeps falling at full speed when the card arrives, and the card would land still moving down.
+          const tail = clamp((t - 0.6) / 0.4);
           const lift = Math.sin(Math.PI * t) * (1 - tail * tail * (3 - 2 * tail));
           pose.y -= lift * aimed.h * 0.24;
           pose.w *= 1 + lift * 0.14;
