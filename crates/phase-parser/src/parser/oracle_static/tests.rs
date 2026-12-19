@@ -15656,17 +15656,20 @@ fn static_legend_rule_global_exemption() {
 fn static_zero_loyalty_graveyard_exemption_sanctum_lurker() {
     // CR 704.5i: Sanctum Lurker — "Planeswalkers you control aren't put into
     // their owners' graveyards for having 0 loyalty."
-    let text =
-        "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.";
-    let def = parse_static_line(text).unwrap();
-    assert_eq!(def.mode, StaticMode::ZeroLoyaltyGraveyardExemption);
-    assert_eq!(
-        def.affected,
-        Some(TargetFilter::Typed(
-            TypedFilter::new(TypeFilter::Planeswalker).controller(ControllerRef::You)
-        ))
-    );
-    assert_eq!(def.description.as_deref(), Some(text));
+    for text in [
+        "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.",
+        "Planeswalkers you control aren\u{2019}t put into their owners\u{2019} graveyards for having 0 loyalty.",
+    ] {
+        let def = parse_static_line(text).unwrap();
+        assert_eq!(def.mode, StaticMode::ZeroLoyaltyGraveyardExemption);
+        assert_eq!(
+            def.affected,
+            Some(TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Planeswalker).controller(ControllerRef::You)
+            ))
+        );
+        assert_eq!(def.description.as_deref(), Some(text));
+    }
 }
 
 #[test]

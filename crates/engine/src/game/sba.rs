@@ -2214,8 +2214,8 @@ fn check_world_rule(
     stamp_sba_departures(state, events, &performed_ids);
 }
 
-/// CR 704.5i: A planeswalker with loyalty 0 is not put into its owner's
-/// graveyard while a functioning `ZeroLoyaltyGraveyardExemption` static
+/// CR 704.5i + CR 306.9: A planeswalker with loyalty 0 is put into its owner's
+/// graveyard, unless a functioning `ZeroLoyaltyGraveyardExemption` static
 /// (Sanctum Lurker) applies to it. The affected filter is evaluated per
 /// planeswalker, relative to the static source's controller.
 fn check_zero_loyalty(
