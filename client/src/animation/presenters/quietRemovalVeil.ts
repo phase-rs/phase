@@ -57,14 +57,28 @@ export function cancelLaterReturnedQuietRemoval(
   cancel: () => void,
   { departingSurface, departingIncarnation }: Pick<QuietRemovalVeilOptions, "departingSurface" | "departingIncarnation">,
 ): () => void {
-  return useGameStore.subscribe(() => {
+  let stop: () => void = () => {};
+  let stopped = false;
+  const check = () => {
+    if (stopped) return;
     const state = useGameStore.getState();
     if (state.lastCommittedSeq <= snapshotSeq) return;
     const object = state.gameState?.objects[objectId];
     if (object === undefined || object.zone !== departingSurface) return;
     if (departingIncarnation !== undefined && (object.incarnation ?? 0) === departingIncarnation) return;
+    stopped = true;
+    stop();
     cancel();
-  });
+  };
+  stop = useGameStore.subscribe(check);
+  // A commit that landed while the caller waited (e.g. for a face image) is
+  // already in the store: check it once rather than wait for the next write.
+  check();
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    stop();
+  };
 }
 
 /** A quiet removal starts veiling when its own presentation starts, not when

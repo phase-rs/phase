@@ -1976,6 +1976,51 @@ describe("CardVfxLayer exile dissolve", () => {
     expect(dissolve?.cancelled?.()).toBe(true);
   });
 
+  it("releases a quiet dissolve's veil when a later commit returns the card while its face loads", async () => {
+    const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
+    const { present } = await readyLayer();
+    const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene | undefined;
+    if (!scene) throw new Error("no scene");
+    let dissolve: Parameters<CardVfxScene["startDissolve"]>[0] | undefined;
+    const startDissolve = scene.startDissolve.bind(scene);
+    vi.spyOn(scene, "startDissolve").mockImplementation((request) => {
+      dissolve = request;
+      startDissolve(request);
+    });
+
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    addFace(anchor({ "data-permanent-card": String(X), "data-object-incarnation": "4" }, 300, 400));
+    const creature = gameObjectFactory.withId(X).named("Grizzly Bears").creature(2, 2);
+    const before = creature.onBattlefield().params({ incarnation: 4, display_visible_to_viewer: true }).build();
+    const after: GameObject = { ...before, zone: "Exile" };
+    const exile = { type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } } as const;
+    const seq = queuedSeq();
+    const removal = cardVfxSpecFor(exile, {
+      pre: buildGameState({ objects: buildObjectMap(before) }),
+      post: buildGameState({ objects: buildObjectMap(after) }),
+      stepEvents: [exile],
+      pace: 1, owningStepMs: 500, snapshotSeq: seq,
+    });
+
+    const classic = present(removal!);
+    // The departure and a later return commit both land while the face loads.
+    commitEngine();
+    const returned: GameObject = { ...before, incarnation: 6, zone: "Battlefield" };
+    act(() => {
+      useGameStore.setState((state) => ({
+        gameState: buildGameState({ objects: buildObjectMap(returned) }),
+        engineCommitEpoch: state.engineCommitEpoch + 1,
+        lastCommittedSeq: state.lastCommittedSeq + 1,
+      }));
+    });
+    expect(useGameStore.getState().lastCommittedSeq).toBe(seq + 1);
+
+    await loadFace("Grizzly Bears");
+    expect(classic).not.toHaveBeenCalled();
+    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
+    expect(dissolve?.cancelled?.()).toBe(true);
+  });
+
   it("stops a held quiet dissolve and releases its veil when speed turns zero mid-play", async () => {
     const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
     const { present } = await readyLayer();
