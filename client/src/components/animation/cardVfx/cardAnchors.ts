@@ -477,6 +477,7 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
     group: "none",
     query: "",
     playableIds: new Set(Object.keys(actions ?? {}).map(Number)),
+    manaValues: post.derived?.mana_values ?? {},
   }).ordered;
   if (drawer) {
     let reorderStrip: HTMLElement | null = null;
