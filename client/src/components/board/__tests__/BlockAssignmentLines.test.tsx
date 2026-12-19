@@ -459,6 +459,45 @@ describe("BlockAssignmentLines", () => {
     expect(Math.hypot(ends[0].x - ends[1].x, ends[0].y - ends[1].y)).toBeGreaterThanOrEqual(20);
   });
 
+  it("lands two blocks into a pile beside the blocker apart", () => {
+    usePreferencesStore.setState({ vfxQuality: "minimal" });
+    const blocker = buildGameObject({ name: "Arrow Test Permanent", id: 20, controller: 2 });
+    const first = buildGameObject({ name: "Arrow Test Permanent", id: 100, controller: 3 });
+    const second = buildGameObject({ name: "Arrow Test Permanent", id: 101, controller: 3 });
+    const gameState = buildGameState({
+      players: buildPlayers([0, 1, 2, 3]),
+      seat_order: [0, 1, 2, 3],
+      objects: buildObjectMap(blocker, first, second),
+      derived: { blocker_assignment_pairs: [[20, 100], [20, 101]] },
+    });
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+
+    const blockerAnchor = document.createElement("div");
+    blockerAnchor.dataset.objectId = "20";
+    blockerAnchor.getBoundingClientRect = () => new DOMRect(420, 230, 60, 84);
+    // The blocker sits beside the pile, level with it; both attackers resolve to the pile.
+    const pile = new DOMRect(220, 220, 80, 110);
+    for (const id of ["100", "101"]) {
+      const anchor = document.createElement("div");
+      anchor.dataset.objectId = id;
+      anchor.getBoundingClientRect = () => pile;
+      document.body.append(anchor);
+    }
+    document.body.append(blockerAnchor);
+
+    render(<BlockAssignmentLines />);
+    flushAnimationFrames();
+
+    const ends = ["20:100", "20:101"].map((key) => {
+      const path = parseArcRoutePath(
+        document.querySelector(`[data-arrow-key="${key}"] [data-arrow-line]`)?.getAttribute("d") ?? "",
+      );
+      expect(path).not.toBeNull();
+      return path!.to;
+    });
+    expect(Math.hypot(ends[0].x - ends[1].x, ends[0].y - ends[1].y)).toBeGreaterThanOrEqual(20);
+  });
+
   it("arcs a block arrow by at least its least bend with nothing in the way", () => {
     usePreferencesStore.setState({ vfxQuality: "minimal" });
     const blocker = buildGameObject({ name: "Arrow Test Permanent", id: 20, controller: 2 });

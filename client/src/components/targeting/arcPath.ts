@@ -1173,7 +1173,8 @@ export const BLOCK_LANDING_DEPTH = 1 / 3;
  *  head is spread across its middle, `spacing` px or more apart (ordered as the
  *  caller orders the blockers, left to right, so the lines do not cross).
  *  Cards side by side, with no facing top or bottom edge, keep the facing edges
- *  along the line between their centres. */
+ *  along the line between their centres; several heads into one box then spread
+ *  down its side edge, `spacing` px or more apart. */
 export function blockArrowEndpoints(
   from: RectLike,
   to: RectLike,
@@ -1184,7 +1185,19 @@ export function blockArrowEndpoints(
 ): { from: Point; to: Point } {
   const above = to.top + to.height <= from.top;
   const below = to.top >= from.top + from.height;
-  if (!above && !below) return trimArrowEndpoints(from, to, gap, CLOSE_ANCHOR_REACH);
+  if (!above && !below) {
+    // Side by side: the heads arrive through the attacker's side edge, so
+    // several blocks into one box spread down that edge instead of across it.
+    const ends = trimArrowEndpoints(from, to, gap, CLOSE_ANCHOR_REACH);
+    if (count <= 1) return ends;
+    const height = to.outline ? to.outline.height : to.height;
+    const sideStep = Math.max(spacing, (height * 0.6) / (count - 1));
+    const sideSpread = Math.min(sideStep, (height * 0.8) / (count - 1));
+    return {
+      from: ends.from,
+      to: { x: ends.to.x, y: ends.to.y + (index - (count - 1) / 2) * sideSpread },
+    };
+  }
   const direction = above ? -1 : 1;
   const fromCenter = centerOf(from);
   const toCenter = centerOf(to);
