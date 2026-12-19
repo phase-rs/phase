@@ -121,16 +121,18 @@ for (const [width, height] of [[375, 812], [812, 375]] as const) {
       // A choice whose face already lies over a card or a control grows no tap area (it would take
       // that card's or control's taps); it is checked for an uncovered face instead.
       await page.evaluate(installReach);
-      const taps = () => page.locator(`${actionRow} > button`).evaluateAll((buttons) =>
+      const taps = () => page.locator(`${actionRow} > button`).evaluateAll((buttons, choiceName) =>
         buttons.map((button) => ({
+          player: choiceName.test(button.textContent?.trim() ?? ""),
           capped: button.style.getPropertyValue("--board-choice-reach") !== "",
           ...(window as unknown as ReachWindow).reachOf(button),
-        })));
+        })), choiceName);
       expect((await taps()).length).toBeGreaterThan(0);
       await expect.poll(async () => {
         const all = await taps();
         return {
-          uncapped: all.some((tap) => !tap.capped),
+          // A player choice, not Cancel, which reaches down and is never capped.
+          uncapped: all.some((tap) => tap.player && !tap.capped),
           short: all.filter((tap) => !tap.centre || (!tap.capped && !tap.tall)),
         };
       }).toEqual({ uncapped: true, short: [] });
@@ -142,12 +144,12 @@ for (const [width, height] of [[375, 812], [812, 375]] as const) {
 // phone they wrap, and the line gap keeps that area off the choice above.
 test.describe("phone 320x812 with a 10px default font, wrapped choices", () => {
   test.use({ viewport: { width: 320, height: 812 }, hasTouch: true });
-  test("each choice keeps 44px and the upper choice's bottom edge is its own", async ({ page }) => {
+  test("uncapped choices keep 44px and the upper choice's bottom edge is its own", async ({ page }) => {
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Page.setFontSizes", { fontSizes: { standard: 10, fixed: 10 } });
     await loadTargetChoice(page);
     await page.evaluate(installReach);
-    const read = () => page.locator(`${actionRow} > button`).evaluateAll((buttons) => {
+    const read = () => page.locator(`${actionRow} > button`).evaluateAll((buttons, choiceName) => {
       const boxes = buttons.map((button) => button.getBoundingClientRect());
       const lines = [...new Set(boxes.map((box) => Math.round(box.top)))].sort((a, b) => a - b);
       return {
@@ -155,14 +157,14 @@ test.describe("phone 320x812 with a 10px default font, wrapped choices", () => {
         // A choice over a card grows no tap area (see the 44px test); every other keeps 44px.
         reach: buttons.map((button) => ({ capped: button.style.getPropertyValue("--board-choice-reach") !== "", ...(window as unknown as ReachWindow).reachOf(button) }))
           .filter((r) => !r.centre || (!r.tall && !r.capped)).length,
-        uncapped: buttons.some((button) => button.style.getPropertyValue("--board-choice-reach") === ""),
+        uncapped: buttons.some((button) => choiceName.test(button.textContent?.trim() ?? "") && button.style.getPropertyValue("--board-choice-reach") === ""),
         // Each choice on an upper line owns its bottom edge.
         edges: buttons.filter((_button, i) => Math.round(boxes[i].top) < lines[lines.length - 1]).map((button) => {
           const box = button.getBoundingClientRect();
           return button.contains(document.elementFromPoint(box.left + box.width / 2, box.bottom - 0.5));
         }),
       };
-    });
+    }, choiceName);
     await expect.poll(async () => {
       const state = await read();
       return { wrapped: state.lines > 1, short: state.reach, uncapped: state.uncapped, edgesOwn: state.edges.length > 0 && state.edges.every(Boolean) };
@@ -171,11 +173,11 @@ test.describe("phone 320x812 with a 10px default font, wrapped choices", () => {
 });
 
 // A plate the player moved up until it sits just above the choices, where the row has stopped
-// following it (the prompt caps it): every choice still takes 44px, and the plate's own face,
+// following it (the prompt caps it): every choice under it still takes 44px, and the plate's own face,
 // right down to its bottom edge, still takes the tap.
 test.describe("phone 375x812, a plate moved to just above the choices", () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true });
-  test("every choice keeps 44px and the plate keeps its own taps", async ({ page }) => {
+  test("choices under the plate keep 44px and the plate keeps its own taps", async ({ page }) => {
     await loadTargetChoice(page);
     const row = page.locator(actionRow);
     const plateBox = async () => (await page.locator(bottomHud).boundingBox())!;

@@ -938,7 +938,7 @@ select.select-dark option {
       position: absolute;
       z-index: -1;
       /* Upward only: the choices sit just above the hand and plate, which paint over them. */
-      /* No reach where a control already lies under the choice's face (TargetingOverlay). */
+      /* No reach where a card or control already lies under the choice's face (TargetingOverlay). */
       inset: var(--board-choice-reach, min(0px, calc(100% - 44px))) 0 0;
     }
   }
