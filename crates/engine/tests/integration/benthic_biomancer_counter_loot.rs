@@ -10,9 +10,9 @@
 //! public actions only (activate, cast, pass priority, choose the discard):
 //!   - CR 701.46a: Adapt puts a counter only while the creature has none, so a
 //!     second activation puts no counter and triggers nothing.
-//!   - The trigger reads "one or more", so one spell that puts two counters is
-//!     a single trigger event; CR 603.2c: the ability triggers once each time
-//!     that event occurs, so two separate placements are two loots.
+//!   - The trigger reads "one or more", so one placement that puts two
+//!     counters triggers it once; CR 603.2c: the ability triggers once each
+//!     time that event occurs, so two separate placements are two loots.
 //!   - CR 608.2c: the draw happens before the discard, so the discard prompt
 //!     already offers the drawn card.
 //!   - "+1/+1 counters": a -1/-1 counter put on it triggers nothing.
@@ -97,10 +97,21 @@ struct Loot {
 /// started (the card the loot drew). The prompt also offers the card already
 /// in hand, so the choice is real; the driver discards the drawn card, which
 /// does not depend on the order of the offered cards.
+///
+/// The draw and the discard are one resolution, and no player has priority
+/// while an ability resolves (CR 117.2e), so every card drawn so far has been
+/// discarded by the next priority.
 fn resolve_stack(runner: &mut GameRunner) -> Vec<Loot> {
     let library_at_start = library(runner);
     let mut loots = Vec::new();
     for _ in 0..64 {
+        if let WaitingFor::Priority { .. } = runner.state().waiting_for {
+            assert_eq!(
+                library(runner).len() + loots.len(),
+                library_at_start.len(),
+                "CR 117.2e: no priority between the draw and the discard"
+            );
+        }
         match runner.state().waiting_for.clone() {
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return loots,
             WaitingFor::Priority { .. } => {
@@ -110,10 +121,12 @@ fn resolve_stack(runner: &mut GameRunner) -> Vec<Loot> {
                 player,
                 count,
                 cards,
+                up_to,
                 ..
             } => {
                 assert_eq!(player, P0, "the controller loots");
                 assert_eq!(count, 1, "discard exactly one card");
+                assert!(!up_to, "the discard is not optional");
                 let drawn: Vec<ObjectId> = cards
                     .iter()
                     .copied()
