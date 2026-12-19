@@ -1998,6 +1998,89 @@ mod tests {
         code
     }
 
+    #[test]
+    fn legacy_sefris_limit_in_a_detached_sideboard_is_refused_and_retained() {
+        use engine::game::deck_loading::DeckEntry;
+        use engine::types::ability::TriggerConstraint;
+        use std::sync::Arc;
+
+        let db = test_db();
+        let cards = Arc::new(engine::database::CardDatabase::from_integration_fixture().unwrap());
+        let face = cards.get_face_by_name("Sefris of the Hidden Ways").unwrap();
+        let mut pool = pool_named("Forest");
+        pool.current_sideboard = Arc::new(vec![DeckEntry::from_resolved_face(&cards, face, 1)]);
+        pool.registered_sideboard = Arc::clone(&pool.current_sideboard);
+        let save_current =
+            || save_row_with_pools(&db, vec![pool.clone()], AbilityOnsetRecord::Recorded);
+        let current = save_current();
+        let mut rejected = Vec::new();
+        for section in ["current_sideboard", "registered_sideboard"] {
+            for (explicit, without_card) in [(false, false), (true, false), (false, true)] {
+                let code = save_current();
+                let payload = column::<String>(&db, "session_state_json", &code);
+                assert!(!payload.contains(&face.name));
+                let mut pools: serde_json::Value =
+                    serde_json::from_str(&column::<String>(&db, "deck_pools_json", &code)).unwrap();
+                let definition = &mut pools[0][section][0]["card"]["triggers"][0];
+                assert_eq!(
+                    *definition,
+                    serde_json::to_value(&face.triggers[0]).unwrap()
+                );
+                definition["constraint"] = serde_json::json!({"type":"OncePerTurn"});
+                if explicit {
+                    definition["constraint"]["spent_by"] = serde_json::json!("Triggering");
+                }
+                if without_card {
+                    definition["valid_card"]["type_filters"] = serde_json::json!(["Creature"]);
+                }
+                let detached = serde_json::to_string(&pools).unwrap();
+                assert_eq!(
+                    db.conn
+                        .lock()
+                        .unwrap()
+                        .execute(
+                            "UPDATE game_sessions SET deck_pools_json = ?1 WHERE game_code = ?2",
+                            params![detached, code],
+                        )
+                        .unwrap(),
+                    1
+                );
+                rejected.push((code, payload, detached));
+            }
+        }
+        let loaded = db.load_active_full_sessions().unwrap();
+        let snapshot = loaded
+            .iter()
+            .find(|row| row.key.game_code == current)
+            .unwrap();
+        let restored = server_core::session::GameSession::from_persisted(
+            snapshot.persisted.clone(),
+            &cards,
+            &engine::database::ComboTable::default(),
+        )
+        .unwrap();
+        let pool = &restored.state.deck_pools[0];
+        for section in [&pool.current_sideboard, &pool.registered_sideboard] {
+            assert_eq!(section[0].card.name, face.name);
+            assert_eq!(
+                section[0].card.triggers[0].constraint,
+                Some(TriggerConstraint::MaxTimesPerTurn { max: 1 })
+            );
+        }
+        for (code, payload, detached) in rejected {
+            assert!(
+                !loaded.iter().any(|row| row.key.game_code == code),
+                "admitted obsolete Sefris from the detached column"
+            );
+            assert_eq!(
+                PersistedSession::decode_row(&payload, &detached).unwrap_err(),
+                "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
+            );
+            assert_eq!(column::<String>(&db, "session_state_json", &code), payload);
+            assert_eq!(column::<String>(&db, "deck_pools_json", &code), detached);
+        }
+    }
+
     /// CR 611.2e: the detached `deck_pools_json` column passes the same onset
     /// admission as the payload it was lifted from. An unrecorded row whose
     /// only onset-admitting node sits in a sideboard face is refused; a

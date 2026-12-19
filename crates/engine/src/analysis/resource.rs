@@ -13800,19 +13800,17 @@ mod tests {
         );
     }
 
-    /// Inflate one of the real 4p dumps through the PRODUCTION decoder — the same
-    /// chokepoint the server's `from_persisted` and WASM's `decode_restored_game_state`
-    /// funnel through, never a bare `GameState` decode.
-    fn dump_state(gz: &[u8]) -> GameState {
-        use std::io::Read;
-        let mut json = String::new();
-        flate2::read::GzDecoder::new(gz)
-            .read_to_string(&mut json)
-            .expect("fixture .json.gz must inflate to UTF-8 JSON");
+    fn dina_test_scenario() -> serde_json::Value {
+        let dump = include_bytes!("../../tests/fixtures/dina_conqueror_4p.json.gz");
         let mut envelope: serde_json::Value =
-            serde_json::from_str(&json).expect("dump envelope parses as JSON");
-        // Committed pre-onset capture; onset-independent test (see record_captured_onsets).
+            serde_json::from_reader(flate2::read::GzDecoder::new(&dump[..])).unwrap();
         crate::types::game_state::record_captured_onsets(&mut envelope);
+        envelope
+    }
+
+    /// Drive both boards through the production persisted-state decoder.
+    fn dump_state(scenario: TestScenario) -> GameState {
+        let envelope = scenario();
         serde_json::from_value::<crate::types::game_state::PersistedGameState>(
             envelope["gameState"].clone(),
         )
@@ -13879,20 +13877,18 @@ mod tests {
 
     /// The two 4p dumps every row in this module drives with the GENERIC policy
     /// ([`dump_drive_one_beat`]: pass at `Priority`, else the first legal non-terminal action),
-    /// as `(name, gzip)` pairs.
+    /// with their named test scenarios.
     ///
     /// `fantastic_four_bounded_loop_4p.json.gz` is deliberately excluded: the generic policy
     /// never reaches its loop — it prefers `GameAction::SelectTargets` while that dump raises
     /// `GameAction::ChooseTarget` — so rows here would measure nothing on it. Its rows live in
     /// `tests/integration/fantastic_four_bounded_loop.rs`, with the drive policy it requires.
-    const TRACKED_DUMPS: [(&str, &[u8]); 2] = [
-        (
-            "dina",
-            include_bytes!("../../tests/fixtures/dina_conqueror_4p.json.gz"),
-        ),
+    type TestScenario = fn() -> serde_json::Value;
+    const TRACKED_DUMPS: [(&str, TestScenario); 2] = [
+        ("dina", dina_test_scenario),
         (
             "dellian",
-            include_bytes!("../../tests/fixtures/dellian_emblem_conqueror_4p.json.gz"),
+            crate::types::game_state::dellian_loop_test_scenario,
         ),
     ];
 
@@ -24514,8 +24510,8 @@ mod tests {
     fn r17_a_retired_stack_entry_id_never_returns_and_normalization_preserves_it() {
         use std::collections::HashSet;
 
-        for (name, gz) in TRACKED_DUMPS {
-            let mut state = dump_state(gz);
+        for (name, scenario) in TRACKED_DUMPS {
+            let mut state = dump_state(scenario);
             let mut retired: HashSet<ObjectId> = HashSet::new();
             let mut prev: HashSet<ObjectId> = HashSet::new();
             let mut announcements = 0usize;

@@ -7966,6 +7966,14 @@ fn settle_entries_at_boundary(
         instruction_completed = crate::game::triggers::record_boundary_mark(state, ledger_len)
             .expect("a mark at the zone ledger's length past the last mark is always recordable");
     }
+    if instruction_completed {
+        crate::game::triggers::collect_completed_discard_arrivals(
+            state,
+            events,
+            None,
+            completed_through,
+        );
+    }
     if entry_observation_deferred(state, next, completed) {
         return;
     }
@@ -33483,6 +33491,16 @@ fn resolve_chain_body(
                 }
             }
             if let Some(mut after_scope) = after_scope {
+                if is_discard_effect(&scoped_template.effect)
+                    && scoped_template.context.discard_cause == DiscardCause::Effect
+                {
+                    crate::game::triggers::collect_completed_discard_arrivals(
+                        state,
+                        events,
+                        Some(scoped_events_before),
+                        0,
+                    );
+                }
                 bind_resolution_exile_batch_paths(&mut after_scope, &batches.linked_exile);
                 progress = resolve_after_scope_with_created_seats(
                     state,
