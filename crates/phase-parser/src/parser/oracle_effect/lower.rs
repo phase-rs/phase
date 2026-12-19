@@ -8317,8 +8317,9 @@ pub(super) enum FilteredDeclineVerb {
 ///
 /// CR 608.2c: the clause follows the preceding discard/sacrifice instruction
 /// and its `this way` (or implicit anaphor) names what that instruction moved.
-/// CR 608.2e: the per-player instruction is processed for each player in turn
-/// order. CR 109.5: the body's "you" is the printed controller.
+/// CR 608.2e: players make their choices in APNAP order, then the action is
+/// processed simultaneously. CR 109.5: the body's "you" is the player who
+/// activated the ability, or the controller of the spell or trigger.
 /// CR 701.9a: discard moves a card from hand to graveyard; CR 701.9c: a card
 /// discarded into a hidden zone unrevealed has undefined characteristics.
 /// CR 701.21a: sacrifice moves a permanent from battlefield to graveyard.
@@ -8400,7 +8401,7 @@ fn parse_filtered_decline_relative_tail(
 /// Count is a threshold (positive gate `count >= required_count`, negated to
 /// fewer than `required_count`): count-1 `discard`/`sacrifice` keep the exact
 /// existing `Not { ZoneChangedThisWay { filter } }` shape, and threshold counts
-/// > 1 are accepted only for `discard` (lowered to `Not { QuantityCheck {
+/// above 1 are accepted only for `discard` (lowered to `Not { QuantityCheck {
 /// FilteredTrackedSetSize { caused_by: Some(Discarded) } >= required_count }
 /// }`). Thresholded sacrifice is rejected and not claimed because the engine
 /// has no per-seat sacrifice receipt; count-1 sacrifice siblings keep

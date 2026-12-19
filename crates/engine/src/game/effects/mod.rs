@@ -12766,6 +12766,7 @@ fn quantity_expr_counts_population_matching(
 /// - `sub_ability_target_belongs_to_reflexive_context`;
 /// - `detach_after_player_scope_local_chain` via
 ///   [`condition_gates_on_this_way_outcome`] (which adds the receipt gate).
+///
 /// Predicate helper, not rule-implementing code.
 fn condition_depends_on_zone_change_this_way(condition: &AbilityCondition) -> bool {
     match condition {

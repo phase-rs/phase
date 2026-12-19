@@ -42958,7 +42958,8 @@ fn for_each_prefix_peel_reserves_thresholded_decline_tail() {
     );
 }
 
-/// SHAPE: existing sibling decline tails keep their exact
+/// CR 608.2c: existing sibling decline tails read the preceding instruction's
+/// result. SHAPE: they keep their exact
 /// `And[Not{ZoneChangedThisWay{...}}, ScopedPlayerMatches{...}]` gate shape
 /// and `ContinuationStep` linkage through the full Oracle parse path.
 #[test]
@@ -43204,6 +43205,8 @@ fn existing_filtered_decline_siblings_keep_zone_changed_gate() {
     assert!(distract_lose.player_scope.is_none());
 }
 
+/// CR 608.2c + CR 109.5: the gate reads the preceding instruction's result for
+/// the decline clause's own players, and "you" draws.
 /// SHAPE: SYNTHETIC cross-scope sentence — no printed card exhibits parent
 /// `All` + thresholded decline `Opponent` (`Each player discards two cards.
 /// For each opponent who didn't discard two nonland cards this way, you draw a
