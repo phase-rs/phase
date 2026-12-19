@@ -10536,7 +10536,7 @@ fn parse_dealt_damage_to_it_intervening_if(input: &str) -> OracleResult<'_, Trig
     Ok((rest, damage_history_trigger_condition(source)))
 }
 
-/// CR 700.4 + CR 120.1 + CR 608.2i: nom bridge over the shared damage-history
+/// Nom bridge over the shared damage-history
 /// source authority (`oracle_replacement::parse_damage_history_source`) —
 /// `~` / `this creature` / `enchanted creature` / `equipped creature` / typed
 /// "a [type] you controlled" / "a source you control[led]".
@@ -10556,7 +10556,7 @@ fn damage_history_trigger_condition(source: TargetFilter) -> TriggerCondition {
     }
 }
 
-/// CR 700.4 + CR 120.1 + CR 608.2i: the event head of a damage-history death
+/// CR 700.4 + CR 120.1 + CR 603.10a: the event head of a damage-history death
 /// trigger — "when[ever] (a | another) creature dealt damage (by [source] this
 /// turn | this turn by [source]) dies". Returns the dying-creature filter and
 /// the damage source. Both word orders are printed: "dealt damage by
@@ -21661,7 +21661,7 @@ fn try_parse_special_trigger_pattern(lower: &str) -> Option<(TriggerMode, Trigge
         return Some(result);
     }
 
-    // CR 700.4 + CR 120.1 + CR 608.2i: "a creature dealt damage by [source]
+    // CR 700.4 + CR 120.1 + CR 603.10a: "a creature dealt damage by [source]
     // this turn dies" (Sengir Vampire, Scythe of the Wretched, Vampiric
     // Embrace) / "another creature dealt damage this turn by [source] dies"
     // (Shelob, Child of Ungoliant) — a death trigger gated on the dying
