@@ -106,12 +106,14 @@ async function load(
 }
 
 /** Pass priority until the active seat has drawn for the turn, and return its flight and settled card. */
-async function drawForTurn(page: Page, handCard: string, count: number) {
+async function drawForTurn(page: Page, handCard: string, count: number, during?: () => Promise<void>) {
   // An empty hand already matches on the menu: wait for the player's priority.
   await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await expect(page.locator(handCard)).toHaveCount(count);
   await recordFlights(page, handCard, count);
   await page.keyboard.press("Space");
+  // Something the player does while the card is in the air (raise or lower the hand).
+  await during?.();
   await expect(page.locator(handCard)).toHaveCount(count + 1);
   await expect(page.locator("[data-hand-draw-flight]")).toHaveCount(0);
   const card = page.locator(`${handCard} >> nth=${count}`);
@@ -202,6 +204,28 @@ for (const [width, height, hand] of [[1920, 1080, 7], [1366, 768, 7]] as const) 
     await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(1);
     expectSameSlot(flight.parked, slot);
   });
+}
+
+// The flight follows the hand's live pose: raising or lowering the hand while the card is in the air must not leave it
+// parked at the pose it launched with.
+for (const [width, height] of [[1920, 1080], [1366, 768]] as const) {
+  for (const change of ["raised", "lowered"] as const) {
+    test(`a draw still lands in its slot when the hand is ${change} during the flight at ${width}x${height}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await load(page, 7, 0);
+      await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+      const area = (await page.locator("[data-player-hand]").boundingBox())!;
+      const raise = () => page.mouse.click(area.x + 4, area.y + area.height * 0.6);
+      if (change === "lowered") {
+        await raise();
+        await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(1);
+      }
+      const { flight, slot } = await drawForTurn(page, "[data-hand-card]", 7,
+        change === "raised" ? raise : () => page.mouse.move(10, 10));
+      await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(change === "raised" ? 1 : 0);
+      expectSameSlot(flight.parked, slot);
+    });
+  }
 }
 
 test("an opponent's draw flies to its own slot with the log docked left", async ({ page }) => {
