@@ -8402,6 +8402,7 @@ mod tests {
             from: Some(Zone::Library),
             to: Zone::Hand,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 object_id: hidden_card,
                 name: "Secret Card".to_string(),
                 core_types: Vec::new(),

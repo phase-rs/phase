@@ -77,6 +77,7 @@ fn captain_nghathrod_end_step_skips_eliminated_opponent_graveyard() {
         .state_mut()
         .zone_changes_this_turn
         .push_back(ZoneChangeRecord {
+            departed_face_down: None,
             object_id: milled_creature,
             name: "Milled Bear".to_string(),
             core_types: vec![CoreType::Creature],

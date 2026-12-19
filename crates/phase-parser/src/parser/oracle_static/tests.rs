@@ -230,7 +230,7 @@ fn dynamic_power_value(modification: &ContinuousModification) -> Option<&Quantit
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -16629,11 +16629,11 @@ fn parse_compound_static_counter_minimum_variants() {
         .contains(&ContinuousModification::SetPower { value: 2 }));
 }
 
-// ── CR 510.1c: AssignDamageFromToughness (Doran-class) ─────────────
+// ── CR 510.1a + CR 101.1: AssignDamageFrom { basis: Toughness } (Doran-class) ─────────────
 
 #[test]
 fn static_assigns_damage_from_toughness_basic() {
-    // CR 510.1c: "Each creature you control assigns combat damage equal to its toughness"
+    // CR 510.1a + CR 101.1: "Each creature you control assigns combat damage equal to its toughness"
     let def = parse_static_line(
             "Each creature you control assigns combat damage equal to its toughness rather than its power.",
         )
@@ -16647,12 +16647,14 @@ fn static_assigns_damage_from_toughness_basic() {
     );
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
 fn static_assigns_damage_from_toughness_with_defender() {
-    // CR 510.1c: "Each creature you control with defender assigns combat damage..."
+    // CR 510.1a + CR 101.1: "Each creature you control with defender assigns combat damage..."
     let def = parse_static_line(
             "Each creature you control with defender assigns combat damage equal to its toughness rather than its power.",
         )
@@ -16670,12 +16672,14 @@ fn static_assigns_damage_from_toughness_with_defender() {
     );
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
 fn static_assigns_damage_from_toughness_gt_power() {
-    // CR 510.1c: "Each creature you control with toughness greater than its power..."
+    // CR 510.1a + CR 101.1: "Each creature you control with toughness greater than its power..."
     let def = parse_static_line(
             "Each creature you control with toughness greater than its power assigns combat damage equal to its toughness rather than its power.",
         )
@@ -16691,7 +16695,9 @@ fn static_assigns_damage_from_toughness_gt_power() {
     );
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
@@ -16715,7 +16721,9 @@ fn static_enchanted_creature_gets_pt_and_assigns_damage_from_toughness() {
         .contains(&ContinuousModification::AddToughness { value: 2 }));
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
@@ -16747,7 +16755,9 @@ fn static_attached_conditional_assigns_damage_from_toughness() {
         );
         assert!(def
             .modifications
-            .contains(&ContinuousModification::AssignDamageFromToughness));
+            .contains(&ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::Toughness
+            }));
     }
 }
 
@@ -26419,11 +26429,11 @@ fn max_hand_size_set_to_five() {
     );
 }
 
-// --- Group A: AssignDamageFromToughness global and self-referential variants ---
+// --- Group A: AssignDamageFrom { basis: Toughness } global and self-referential variants ---
 
 #[test]
 fn static_assigns_damage_from_toughness_all_creatures() {
-    // CR 510.1c: Global variant without "you control" — affects all creatures.
+    // CR 510.1a + CR 101.1: Global variant without "you control" — affects all creatures.
     let def = parse_static_line(
         "Each creature assigns combat damage equal to its toughness rather than its power.",
     )
@@ -26435,12 +26445,14 @@ fn static_assigns_damage_from_toughness_all_creatures() {
     );
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
 fn static_assigns_damage_from_toughness_all_creatures_during_your_turn() {
-    // CR 510.1c + CR 611.3a: Baldin's global toughness-damage static is
+    // CR 510.1a + CR 101.1 + CR 611.3a: Baldin's global toughness-damage static is
     // active only during its controller's turn.
     let def = parse_static_line(
         "During your turn, each creature assigns combat damage equal to its toughness rather than its power.",
@@ -26453,13 +26465,15 @@ fn static_assigns_damage_from_toughness_all_creatures_during_your_turn() {
     );
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
     assert_eq!(def.condition, Some(StaticCondition::DuringYourTurn));
 }
 
 #[test]
 fn static_assigns_damage_from_toughness_self() {
-    // CR 510.1c: Self-referential variant — "This creature assigns..."
+    // CR 510.1a + CR 101.1: Self-referential variant — "This creature assigns..."
     let def = parse_static_line(
         "This creature assigns combat damage equal to its toughness rather than its power.",
     )
@@ -26468,7 +26482,101 @@ fn static_assigns_damage_from_toughness_self() {
     assert_eq!(def.affected, Some(TargetFilter::SelfRef));
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
+}
+
+#[test]
+fn static_assigns_damage_as_though_positive_power_conditional() {
+    // CR 510.1a + CR 101.1: Loot, the Anomaly.
+    let def = parse_static_line(
+        "If ~'s power is negative, he assigns combat damage as though his power were positive.",
+    )
+    .expect("conditional positive-power assignment must parse");
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(def.affected, Some(TargetFilter::SelfRef));
+    assert!(def
+        .modifications
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::PositivePower
+        }));
+    assert_eq!(def.condition, None);
+}
+
+#[test]
+fn static_assigns_damage_as_though_positive_power_self() {
+    // CR 510.1a + CR 101.1: Zimone the Calculating.
+    let def = parse_static_line("~ assigns combat damage as though her power were positive.")
+        .expect("positive-power assignment must parse");
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(def.affected, Some(TargetFilter::SelfRef));
+    assert!(def
+        .modifications
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::PositivePower
+        }));
+    assert_eq!(def.condition, None);
+}
+
+#[test]
+fn printed_positive_power_cards_route_static_and_leave_no_unimplemented() {
+    use crate::parser::oracle::parse_oracle_text;
+    let loot = parse_oracle_text(
+        "If Loot's power is negative, he assigns combat damage as though his power were positive.\nThreshold \u{2014} Sacrifice another creature or planeswalker: Loot gets -2/-0 until end of turn. Activate only if there are seven or more cards in your graveyard.",
+        "Loot, the Anomaly",
+        &[],
+        &["Creature".to_string()],
+        &["Beast".to_string(), "Horror".to_string()],
+    );
+    assert_eq!(loot.statics.len(), 1, "{:#?}", loot.statics);
+    assert!(loot.statics[0]
+        .modifications
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::PositivePower
+        }));
+    assert_eq!(loot.statics[0].affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        loot.abilities.len(),
+        1,
+        "the activated Threshold ability must remain a non-Unimplemented ability: {:#?}",
+        loot.abilities
+    );
+    assert!(
+        matches!(*loot.abilities[0].effect, Effect::Pump { .. }),
+        "Loot's activated ability must lower to Pump, got {:?}",
+        loot.abilities[0].effect
+    );
+
+    let zimone = parse_oracle_text(
+        "Zimone assigns combat damage as though her power were positive.\nWhenever one or more cards are put into your graveyard from your library, Zimone becomes prepared.",
+        "Zimone the Calculating",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Warlock".to_string()],
+    );
+    assert_eq!(zimone.statics.len(), 1, "{:#?}", zimone.statics);
+    assert!(zimone.statics[0]
+        .modifications
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::PositivePower
+        }));
+    assert_eq!(zimone.statics[0].affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        zimone.triggers.len(),
+        1,
+        "the graveyard trigger must remain parsed: {:#?}",
+        zimone.triggers
+    );
+    let execute = zimone.triggers[0]
+        .execute
+        .as_deref()
+        .expect("prepared trigger execute");
+    assert!(
+        matches!(*execute.effect, Effect::BecomePrepared { .. }),
+        "Zimone's trigger must lower to BecomePrepared, got {:?}",
+        execute.effect
+    );
 }
 
 #[test]
@@ -46670,7 +46778,9 @@ fn lethal_damage_determined_by_power_parses_the_subject_filter() {
     .expect("Doran's static parses");
     assert!(doran
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]

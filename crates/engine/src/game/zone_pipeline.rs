@@ -21,17 +21,18 @@ use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     BatchCompletion, BatchDeliveryStage, ChangeZoneArrangementPlan, EnteringAuraAuthority,
-    ExileLinkKind, GameState, GraveyardArrival, HeldDecisionPrompt, HeldReplacementDecision,
-    LibraryPlacementContinuation, LiminalEntrant, LiminalEntry, LiminalEntryKind,
-    LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome, MassLibraryOrderBatch,
-    MassLibraryOrderMember, MergedCardComponentRoute, PendingBatchDeliveries,
-    PendingBatchZoneChangeCause, PendingBatchZoneMoveRequest, PendingComponentDeliveryParent,
-    PendingCounterPostAction, PendingLiminalEntryResume, PendingReplacement,
-    PendingZoneChangeDelivery, PostReplacementDrainOwner, ReplacementSubtreeBoundary,
-    StagedArrangementPlacement, StagedArrangementStatus, StagedBatchDelivery, StagedBatchMember,
-    StagedBatchMemberState, StagedDestroyOperation, StagedDestroyOuterApproval,
-    StagedLibraryArrangement, StagedMemberOperation, StagedMemberOutcome, WaitingFor,
-    ZoneChangeAnnouncement, ZoneDeliveryExileTracking, ZoneMoveCompletion,
+    ExileLinkKind, FaceState, GameState, GraveyardArrival, HeldDecisionPrompt,
+    HeldReplacementDecision, LibraryPlacementContinuation, LiminalEntrant, LiminalEntry,
+    LiminalEntryKind, LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome,
+    MassLibraryOrderBatch, MassLibraryOrderMember, MergedCardComponentRoute,
+    PendingBatchDeliveries, PendingBatchZoneChangeCause, PendingBatchZoneMoveRequest,
+    PendingComponentDeliveryParent, PendingCounterPostAction, PendingLiminalEntryResume,
+    PendingReplacement, PendingZoneChangeDelivery, PostReplacementDrainOwner,
+    ReplacementSubtreeBoundary, StagedArrangementPlacement, StagedArrangementStatus,
+    StagedBatchDelivery, StagedBatchMember, StagedBatchMemberState, StagedDestroyOperation,
+    StagedDestroyOuterApproval, StagedLibraryArrangement, StagedMemberOperation,
+    StagedMemberOutcome, WaitingFor, ZoneChangeAnnouncement, ZoneDeliveryExileTracking,
+    ZoneMoveCompletion,
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -12486,7 +12487,7 @@ fn deliver_replaced_batch_member(
             }
         }
         if face_down_in_exile.is_face_down() && to == Zone::Exile {
-            zones::mark_face_down_in_exile(state, events, object_id);
+            zones::mark_face_down_in_exile(state, &mut events[delivery_start..], object_id);
             crate::game::exile_links::link_search_look(state, object_id, source_id);
         }
         // CR 730.3e: the survivor split (inside `move_to_zone` above) has consumed
@@ -12562,6 +12563,23 @@ fn deliver_replaced_batch_member(
         if face_down_preflight && !entered_battlefield {
             if let (Some(prior), Some(obj)) = (prior_face_down, state.objects.get_mut(&object_id)) {
                 obj.face_down = prior;
+            }
+        } else if face_down_preflight && entered_battlefield {
+            // CR 400.2 + CR 406.3 + CR 708.3: the pre-flag above turned the live
+            // object face down before the move, so the record the move captured
+            // carries the arrival face as its departure stamp. Restore the face
+            // the card actually had as it left, captured by
+            // `turn_face_down_before_battlefield_entry`: face up out of a
+            // graveyard (Yedora) or a face-up exile (Shorecrasher Elemental), face
+            // down out of a face-down exile pile (Ghastly Conscription, Expose the
+            // Culprit, Jeskai Infiltrator — each pile is exiled face down).
+            if let Some(prior) = prior_face_down {
+                zones::stamp_departed_face_down(
+                    state,
+                    &mut events[delivery_start..],
+                    object_id,
+                    FaceState::from_face_down(prior),
+                );
             }
         }
         // CR 400.7d: restore the cast link immediately after the entry reset —

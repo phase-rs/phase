@@ -6760,6 +6760,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 owner: PlayerId(0),
                 arrival: crate::types::game_state::ArrivalIdentity {
                     owner: PlayerId(0),
@@ -9167,6 +9168,7 @@ mod tests {
             ),
         ] {
             let record = ZoneChangeRecord {
+                departed_face_down: None,
                 controller: PlayerId(1),
                 arrival: crate::types::game_state::ArrivalIdentity {
                     owner: PlayerId(0),
@@ -9220,6 +9222,7 @@ mod tests {
         let suture_priest_id = ObjectId(100);
         let entering_creature_id = ObjectId(200);
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             controller: PlayerId(1),
             arrival: crate::types::game_state::ArrivalIdentity {
                 owner: PlayerId(0),
