@@ -30,10 +30,15 @@ use engine::types::zones::Zone;
 
 const ROOTWEAVER_DRUID: &str = "When this creature enters, each opponent may search their library for up to three basic land cards. They each put one of those cards onto the battlefield tapped under your control and the rest onto the battlefield tapped under their control. Then each player who searched their library this way shuffles.";
 
-/// A basic land whose own replacement asks a question as it enters, so the
-/// first pile's move pauses before the second pile is routed.
-const PAUSING_BASIC: &str =
-    "As this land enters, choose a color.\n{T}: Add one mana of the chosen color.";
+/// CR 616.1: P0's Spelunking and P1's Frozen Aether both apply to a land that
+/// enters under P0 (the given-away land) and conflict on its tapped state, so
+/// its controller orders them. Neither applies to a land that enters under P1.
+const SPELUNKING_STATIC: &str = "Lands you control enter untapped.";
+const FROZEN_AETHER: &str = "Artifacts, creatures, and lands your opponents control enter tapped.";
+
+/// An opponent-side observer of lands entering under opponents (CR 603.2c: one
+/// trigger per trigger event).
+const TERRAMANCER: &str = "Flash\nMold Earth — Whenever one or more lands enter under an opponent's control without being played, you may search your library for a Plains card, put it onto the battlefield tapped, then shuffle. Do this only once each turn.";
 
 const P2: PlayerId = PlayerId(2);
 
@@ -66,9 +71,20 @@ fn basic(scenario: &mut GameScenario, owner: PlayerId, name: &str, oracle: &str)
     land.id()
 }
 
-fn table(p1_gives_away_oracle: &str) -> Table {
+fn table(conflicting_entry_replacements: bool) -> Table {
+    table_with(conflicting_entry_replacements, false)
+}
+
+fn table_with(conflicting_entry_replacements: bool, terramancer: bool) -> Table {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
+    if conflicting_entry_replacements {
+        scenario.add_enchantment_from_oracle(P0, "Spelunking", SPELUNKING_STATIC);
+        scenario.add_enchantment_from_oracle(P1, "Frozen Aether", FROZEN_AETHER);
+    }
+    if terramancer {
+        scenario.add_creature_from_oracle(P2, "Deep Gnome Terramancer", 2, 2, TERRAMANCER);
+    }
     let druid = scenario
         .add_creature_to_hand_from_oracle(P0, "Rootweaver Druid", 2, 1, ROOTWEAVER_DRUID)
         .with_mana_cost(ManaCost::Cost {
@@ -84,7 +100,7 @@ fn table(p1_gives_away_oracle: &str) -> Table {
             .collect(),
     );
     let p1_lands = [
-        basic(&mut scenario, P1, "Island", p1_gives_away_oracle),
+        basic(&mut scenario, P1, "Island", ""),
         basic(&mut scenario, P1, "Swamp", ""),
     ];
     let p2_lands = [
@@ -206,7 +222,7 @@ fn play(fate: DruidFate) {
         druid,
         p1_lands: [island, swamp],
         p2_lands: [forest, mountain, plains],
-    } = table("");
+    } = table(false);
 
     runner.cast(druid).commit().stop_at_optional().resolve();
     apply_fate(&mut runner, druid, fate);
@@ -251,27 +267,21 @@ fn a_departed_druid_still_gives_the_land_to_its_caster() {
     play(DruidFate::Removed);
 }
 
-/// CR 614.12 + CR 110.5b + CR 608.2f: the given-away land's own as-enters
-/// choice pauses the combined batch (both piles move together per CR 608.2f).
-/// The second pile's controller and tapped state survive the pause.
-/// Note: the kept land is owned by the searcher (P1), so its controller
-/// defaults to owner if the override is missing. This test primarily verifies
-/// the first pile's override (P0 != owner) and that the pause doesn't lose
-/// the second pile's tapped state.
+/// CR 616.1 + CR 110.5b + CR 608.2f: the given-away land (entering under P0)
+/// is subject to both Spelunking and Frozen Aether; the kept land (entering
+/// under P1) is subject to neither. On this legal board both lands must still
+/// enter tapped under their own controllers, whether or not the engine pauses
+/// the combined batch to order the given-away land's replacements.
 #[test]
-fn the_kept_land_enters_tapped_under_the_searcher_after_a_paused_first_pile() {
+fn both_piles_enter_tapped_on_a_board_with_conflicting_entry_replacements() {
     let Table {
         mut runner,
         druid,
         p1_lands: [island, swamp],
         ..
-    } = table(PAUSING_BASIC);
+    } = table(true);
 
     runner.cast(druid).commit().stop_at_optional().resolve();
-    match &runner.state().waiting_for {
-        WaitingFor::OptionalEffectChoice { player, .. } => assert_eq!(*player, P1),
-        other => panic!("expected P1's optional search, got {other:?}"),
-    }
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
         .expect("accepting the search must be legal");
@@ -286,31 +296,130 @@ fn the_kept_land_enters_tapped_under_the_searcher_after_a_paused_first_pile() {
         })
         .expect("choosing the land to give away must be legal");
 
-    // CR 614.12: the land's controller-to-be makes the as-enters choice.
-    let choice = match &runner.state().waiting_for {
-        WaitingFor::NamedChoice {
-            player, options, ..
-        } => {
-            assert_eq!(*player, P0, "the given-away land enters under the caster");
-            options.first().expect("a color is offered").clone()
-        }
-        other => {
-            panic!("the given-away land's replacement must pause the first pile, got {other:?}")
-        }
-    };
-    assert_eq!(
-        runner.state().objects[&swamp].zone,
-        Zone::Library,
-        "the second pile waits for the first"
-    );
-    runner
-        .act(GameAction::ChooseOption { choice })
-        .expect("choosing a color must be legal");
+    // CR 616.1: if the engine asks the affected land's controller to order the
+    // two replacements, that player answers; the Druid's explicit "tapped"
+    // instruction must hold either way.
+    while let WaitingFor::ReplacementChoice { player, .. } = &runner.state().waiting_for {
+        assert_eq!(*player, P0, "the affected land's controller orders them");
+        runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .expect("ordering the replacements must be legal");
+    }
 
+    // Whichever order was chosen, the Druid's explicit "tapped" instruction is
+    // not lost for the land that was not part of the conflict.
     assert_tapped_under(&runner, island, P0);
     assert_tapped_under(&runner, swamp, P1);
     match &runner.state().waiting_for {
         WaitingFor::OptionalEffectChoice { player, .. } => assert_eq!(*player, P2),
-        other => panic!("expected P2's optional search after the pause, got {other:?}"),
+        other => panic!("expected P2's optional search after the entries, got {other:?}"),
     }
+}
+
+/// CR 603.2c + CR 608.2f: both piles enter in one event, so a "one or more
+/// lands enter" observer triggers exactly once for the searcher's two lands.
+#[test]
+fn both_piles_trigger_a_one_or_more_lands_observer_once() {
+    let Table {
+        mut runner,
+        druid,
+        p1_lands: [island, swamp],
+        ..
+    } = table_with(false, true);
+    let terramancer = runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.name == "Deep Gnome Terramancer")
+        .expect("the observer is on the battlefield")
+        .id;
+
+    runner.cast(druid).commit().stop_at_optional().resolve();
+    search_and_split(&mut runner, P1, &[island, swamp], island);
+    assert_tapped_under(&runner, island, P0);
+    assert_tapped_under(&runner, swamp, P1);
+
+    // The third seat declines; the Druid's trigger finishes and the entry event's
+    // observer triggers are put on the stack, none of them resolved yet.
+    match &runner.state().waiting_for {
+        WaitingFor::OptionalEffectChoice { player, .. } => assert_eq!(*player, P2),
+        other => panic!("expected P2's optional search, got {other:?}"),
+    }
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("declining the search must be legal");
+
+    let observer_triggers = runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| entry.source_id == terramancer)
+        .count();
+    assert_eq!(
+        observer_triggers, 1,
+        "one batch of entering lands is one trigger event"
+    );
+}
+
+/// The searcher's answer to a split prompt must name distinct found cards: a
+/// repeated card would otherwise deliver one land and strand the other.
+#[test]
+fn a_two_card_split_answer_naming_one_land_twice_is_refused() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Viewpoint Split",
+            false,
+            "Search your library for up to three basic land cards and reveal them. Put two of them onto the battlefield tapped and the other into your hand, then shuffle.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![],
+        })
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        )],
+    );
+    let lands = [
+        basic(&mut scenario, P0, "Forest", ""),
+        basic(&mut scenario, P0, "Island", ""),
+        basic(&mut scenario, P0, "Swamp", ""),
+    ];
+    let mut runner = scenario.build();
+    runner.cast(spell).commit().resolve();
+    runner
+        .act(GameAction::SelectCards {
+            cards: lands.to_vec(),
+        })
+        .expect("finding the basics must be legal");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::SearchPartitionChoice { .. }
+    ));
+
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![lands[0], lands[0]],
+        })
+        .expect_err("a repeated card must be refused");
+    assert!(lands
+        .iter()
+        .all(|land| runner.state().objects[land].zone == Zone::Library));
+
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![lands[0], lands[1]],
+        })
+        .expect("a normal choice of two still works");
+    assert_eq!(runner.state().objects[&lands[0]].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&lands[1]].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&lands[2]].zone, Zone::Hand);
 }

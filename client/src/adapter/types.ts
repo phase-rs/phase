@@ -1099,6 +1099,11 @@ export type TapCreaturesSelectionMode =
   | "VariableX"
   | { Aggregate: TapCreaturesAggregate };
 
+// CR 701.26a + CR 701.26b: mirrors `crate::types::ability::TapStateChange`
+// (`#[serde(tag = "type")]`). The engine owns the direction; absent means Tap
+// for older frames/card data.
+export type TapStateChangeDto = { type: "Tap" | "Untap" };
+
 // CR 118.3 + CR 601.2b + CR 605.3b: which action a `PayCost` selection applies
 // to the chosen objects. Internally tagged (`#[serde(tag = "type")]`).
 export type PayCostKind =
@@ -1126,7 +1131,7 @@ export type PayCostKind =
   // which of the three `TapCreaturesRequirement` selection semantics this
   // payment carries (mirrors `crate::types::game_state::PayCostKind::TapCreatures`'s
   // doc comment). See `TapCreaturesSelectionMode` above.
-  | { type: "TapCreatures"; mode: TapCreaturesSelectionMode }
+  | { type: "TapCreatures"; mode: TapCreaturesSelectionMode; direction?: TapStateChangeDto }
   | { type: "Behold"; action: "ChooseOrReveal" | "ExileChosen" };
 
 // CR 701.59a: resumption context after a `CollectEvidenceChoice`. The frontend
@@ -3026,7 +3031,12 @@ export type AdditionalCost =
   | { type: "Choice"; data: SerializedAbilityCost[] };
 
 /** Mirrors Rust AbilityCost serialization (serde tag = "type"). */
-export type SerializedAbilityCost = { type: string; tap_display?: TapOneDisplay; [key: string]: unknown };
+export type SerializedAbilityCost = {
+  type: string;
+  tap_display?: TapOneDisplay;
+  direction?: TapStateChangeDto;
+  [key: string]: unknown;
+};
 
 export type TapOneDisplay =
   | { type: "ControlledSubtype"; subtype: string }
@@ -4336,7 +4346,7 @@ export type GameEvent =
   | { type: "AbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; kind?: ActivatedAbilityKind; loyalty_counters_removed?: number } }
   | { type: "ExhaustAbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; is_mana_ability: boolean } }
   // `from` is null for an object that enters from no zone (a created token).
-  | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone; record?: { library_pile_seat?: PlayerId } } }
+  | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone; record?: { library_pile_seat?: PlayerId; owner?: PlayerId; arrival?: { owner: PlayerId } } } }
   // `new_total` is the settled displayed total and its projection: shared-side
   // life for a pooled seat, otherwise individual life. `player_id`/`amount`
   // remain individual. Supplied by the engine; absent on old events, which

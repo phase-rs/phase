@@ -6629,4 +6629,47 @@ mod tests {
             assert_no_restated_battlefield_move(name, &nodes);
         }
     }
+
+    /// CR 608.2c: instructions are followed in the order written. Verdant
+    /// Mastery puts a land under an opponent first, then two under your control;
+    /// only the FIRST "put" clause may form a split, and that one is not the
+    /// cultivate-class grammar, so the search carries no split and the put
+    /// clauses stay separate moves in written order.
+    #[test]
+    fn verdant_mastery_is_not_read_as_a_later_put_clause_split() {
+        let parsed = crate::parser::parse_oracle_text(
+            "You may pay {3}{G} rather than pay this spell's mana cost.\nSearch your library for up to four basic land cards and reveal them. Put one of them onto the battlefield tapped under an opponent's control if the {3}{G} cost was paid. Put two of them onto the battlefield tapped under your control and the rest into your hand. Then shuffle.",
+            "Verdant Mastery",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        let nodes = chain_nodes(&parsed.abilities[0]);
+        assert!(
+            nodes.iter().any(|node| matches!(
+                node.effect.as_ref(),
+                Effect::SearchLibrary { split: None, .. }
+            )),
+            "the search is present and carries no split: {nodes:#?}"
+        );
+        assert!(
+            !nodes.iter().any(|node| matches!(
+                node.effect.as_ref(),
+                Effect::SearchLibrary { split: Some(_), .. }
+            )),
+            "no node may carry a split: {nodes:#?}"
+        );
+        // The written order survives: the search is followed by the first
+        // "put" clause as its own move, not by a later clause's split.
+        assert!(
+            matches!(
+                nodes[1].effect.as_ref(),
+                Effect::ChangeZone {
+                    destination: Zone::Battlefield,
+                    ..
+                }
+            ),
+            "the first put clause is the first move after the search: {nodes:#?}"
+        );
+    }
 }

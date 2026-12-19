@@ -1,5 +1,7 @@
 import type { GameEvent, GameState, ReportedLife } from "../adapter/types";
 import type { AnimationEvent, AnimationStep, PacingCategory, StepEffect } from "./types";
+import { cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots } from "./cardDrawFlights.ts";
+import { CLASSIC_DRAW_FLIGHT_MS } from "./cardFlightTiming.ts";
 import {
   type CombatStrikeBand,
   combatStrikeBandForEvent,
@@ -37,7 +39,6 @@ const NON_VISUAL_EVENTS = new Set([
   "ManaAdded",
   "DamageCleared",
   "CardsDrawn",
-  "CardDrawn",
   "PermanentTapped",
   "PermanentUntapped",
   "StackPushed",
@@ -124,6 +125,8 @@ interface NormalizeEventsOptions {
    *  here, and carried on each effect. Omitted by callers that have none
    *  (tests, previews): every combat hit then keeps today's fixed slam. */
   preEventState?: GameState | null;
+  postEventState?: GameState | null;
+  skipDrawMotion?: boolean;
 }
 
 type AnnouncementState = Pick<GameState, "stack" | "has_pending_cast">;
@@ -1053,6 +1056,54 @@ export function normalizeEvents(
   );
   const skipIndices = meldPresentedZoneChanges(events);
   const announcements = pausedSpellAnnouncements(events, options?.announcementState);
+  // Pair a marker to the move it reports, not to an earlier tutor of the same
+  // object. Gallery/replayed batches can also report the marker first.
+  const pendingMoves = new Map<number, GameEvent>();
+  const earlyMarkers = new Map<number, GameEvent>();
+  const pairedMarkers = new Set<GameEvent>();
+  const drawCueMoves = new Set<AnimationEvent>();
+  const dealMoves = new Map<number, GameEvent[]>();
+  const drawPlayers = new Map<number, number>();
+  for (const event of events) {
+    if (isCardDrawMove(event)) {
+      const id = event.data.object_id;
+      const marker = earlyMarkers.get(id);
+      if (marker) {
+        earlyMarkers.delete(id);
+        pairedMarkers.add(marker);
+        drawCueMoves.add(event);
+      } else {
+        pendingMoves.set(id, event);
+        const owner = drawOwner(options?.postEventState, options?.preEventState, id);
+        if (owner !== undefined) {
+          let moves = dealMoves.get(owner);
+          if (!moves) dealMoves.set(owner, moves = []);
+          moves.push(event);
+        }
+      }
+    } else if (event.type === "ZoneChanged") {
+      pendingMoves.delete(event.data.object_id);
+    } else if (event.type === "CardDrawn") {
+      const { object_id, player_id } = event.data;
+      drawPlayers.set(object_id, player_id);
+      const move = pendingMoves.get(object_id);
+      if (move) {
+        pendingMoves.delete(object_id);
+        pairedMarkers.add(event);
+        drawCueMoves.add(move);
+      } else earlyMarkers.set(object_id, event);
+    } else if (event.type === "CardsDrawn") {
+      // Pregame emits one marker after each recipient's last card, not one per card.
+      const moves = dealMoves.get(event.data.player_id);
+      let remaining = event.data.count;
+      while (moves?.length && remaining > 0) {
+        const move = moves.pop()!;
+        if (drawCueMoves.has(move)) continue;
+        drawCueMoves.add(move);
+        remaining--;
+      }
+    }
+  }
   for (const replacement of aggregateReplacements) {
     for (const index of replacement.skipIndices) skipIndices.add(index);
   }
@@ -1082,6 +1133,15 @@ export function normalizeEvents(
     }
 
     const event = events[index];
+    if (event.type === "CardDrawn") {
+      if (!pairedMarkers.has(event)) {
+        const audible: StepEffect = { event, duration: 0 };
+        const step = openStep();
+        if (step) step.effects.push(audible);
+        else steps.push({ effects: [audible], duration: 0 });
+      }
+      continue;
+    }
     const isAnnouncement = event.type === "StackPushed" && announcements.has(event.data.object_id);
     if (isNonVisualEvent(event) && !isAnnouncement) {
       if (event.type === "PhaseChanged" || event.type === "PhaseChangedFor") boundary = steps.length;
@@ -1163,7 +1223,7 @@ export function normalizeEvents(
         ))) {
       const lastStep = openLast;
       lastStep.effects.push(effect);
-      lastStep.duration = stepDuration(lastStep.effects);
+      lastStep.duration = Math.max(lastStep.duration, effect.duration);
       continue;
     }
 
@@ -1208,6 +1268,25 @@ export function normalizeEvents(
     }
 
     steps.push({ effects: [effect], duration: effect.duration });
+  }
+
+  const drawPace = options?.skipDrawMotion ? 0 : pacingMultipliers.effects;
+  for (const step of steps) {
+    for (const effect of step.effects) {
+      if (isCardDrawMove(effect.event) && drawCueMoves.has(effect.event)) effect.drawSound = true;
+    }
+    if (!step.effects.some(isDrawEffect)) continue;
+    const slots = planCardDrawSlots(
+      step.effects,
+      (id) => drawOwner(options?.postEventState, options?.preEventState, id) ?? drawPlayers.get(id),
+    );
+    for (const effect of step.effects) {
+      if (!isDrawEffect(effect)) continue;
+      const slot = slots.get(effect.event);
+      if (slot) effect.drawFlight = cardDrawFlight(slot, drawPace);
+      effect.duration = Math.round(CLASSIC_DRAW_FLIGHT_MS * drawPace) + (effect.drawFlight?.delayMs ?? 0);
+    }
+    step.duration = stepDuration(step.effects);
   }
 
   return holdNamedGainsInReportOrder(steps, options?.preEventState);

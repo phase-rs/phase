@@ -1401,10 +1401,13 @@ where
     None
 }
 
-/// Like `scan_preceded` but only tries the FIRST word-boundary occurrence of the
-/// prefix. Used for split-destination detection where only the first "put "
+/// Like `scan_preceded` but only tries the FIRST word-boundary occurrence of
+/// the prefix. Used for split-destination detection where only the first "put "
 /// clause after a search should be considered (CR 608.2c: instructions are
-/// followed in the order written).
+/// followed in the order written). If `combinator` fails there, no later
+/// occurrence is tried. Shares its word-boundary rule with
+/// [`scan_at_word_boundaries`], and walks characters, so text before the prefix
+/// may contain any character.
 pub fn scan_first_preceded<'a, O, F>(
     text: &'a str,
     prefix: &str,
@@ -1413,27 +1416,13 @@ pub fn scan_first_preceded<'a, O, F>(
 where
     F: FnMut(&'a str) -> nom::IResult<&'a str, O, OracleError<'a>>,
 {
-    // Find the first occurrence of `prefix` at a word boundary.
-    let mut search_start = 0;
-    while let Some(pos) = text[search_start..].find(prefix) {
-        let abs_pos = search_start + pos;
-        // Word boundary check: start of string or preceded by whitespace/punctuation.
-        let is_word_boundary = abs_pos == 0
-            || matches!(text[abs_pos - 1..abs_pos].chars().next(), Some(c) if c.is_whitespace() || c == '.' || c == ',');
-        // The prefix (e.g. "put ") includes its trailing space, so it cannot be
-        // a substring of a longer word. No additional end-boundary check needed.
-        if is_word_boundary {
-            let remaining = &text[abs_pos..];
-            if let Ok((rest, val)) = combinator(remaining) {
-                return Some((&text[..abs_pos], val, rest));
-            }
-            // First valid prefix position found but combinator failed — do not
-            // scan further, per CR 608.2c ordering.
-            return None;
-        }
-        search_start = abs_pos + 1;
-    }
-    None
+    let (offset, candidate) = word_boundary_candidates(text).find(|&(_, candidate)| {
+        tag::<_, _, OracleError<'_>>(prefix)
+            .parse(candidate)
+            .is_ok()
+    })?;
+    let (rest, val) = combinator(candidate).ok()?;
+    Some((&text[..offset], val, rest))
 }
 
 /// Split `input` on the first occurrence of `separator`, returning `(before, after)`.
@@ -1892,6 +1881,30 @@ mod tests {
             tag::<_, _, OracleError<'_>>("dies").parse(i)
         });
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_scan_first_preceded_survives_multibyte_char_before_prefix() {
+        // An em dash (3 bytes) directly before "put " must not be cut mid-character.
+        let (before, _, rest) = scan_first_preceded("find\u{2014}put it there", "put ", |i| {
+            tag::<_, _, OracleError<'_>>("put it").parse(i)
+        })
+        .expect("first put clause");
+        assert_eq!(before, "find\u{2014}");
+        assert_eq!(rest, " there");
+        // An accented letter directly before the prefix is part of a longer word.
+        assert!(scan_first_preceded("caf\u{e9}put it", "put ", |i| {
+            tag::<_, _, OracleError<'_>>("put it").parse(i)
+        })
+        .is_none());
+    }
+
+    #[test]
+    fn test_scan_first_preceded_does_not_try_later_occurrence() {
+        let result = scan_first_preceded("put one there. put two here", "put ", |i| {
+            tag::<_, _, OracleError<'_>>("put two").parse(i)
+        });
+        assert!(result.is_none(), "only the first \"put \" is considered");
     }
 
     #[test]
