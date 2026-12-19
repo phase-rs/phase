@@ -11379,8 +11379,8 @@ fn casting_candidates(
             }
 
             // CR 702.185a: Warp (keyword presence — mirrors the Warp offer block).
-            if obj
-                .keywords
+            // Use effective_spell_keywords to include granted Warp (e.g., from Tannuk / Sliver Weftwinder).
+            if effective_spell_keywords(state, player, object_id)
                 .iter()
                 .any(|k| matches!(k, crate::types::keywords::Keyword::Warp(_)))
             {
@@ -11886,11 +11886,15 @@ fn prepare_spell_cast_announced_inner(
         None
     };
     // Warp: when casting from hand with Keyword::Warp, use the warp mana cost.
+    // Read the *effective* spell keywords so a Warp cost granted by a static
+    // (CR 604.1, e.g., Tannuk / Sliver Weftwinder) is honored, not just printed Warp.
     let warp_cost = if obj.zone == Zone::Hand {
-        obj.keywords.iter().find_map(|k| match k {
-            crate::types::keywords::Keyword::Warp(cost) => Some(cost.clone()),
-            _ => None,
-        })
+        effective_spell_keywords_for(state, player, object_id, is_fuse_variant)
+            .iter()
+            .find_map(|k| match k {
+                crate::types::keywords::Keyword::Warp(cost) => Some(cost.clone()),
+                _ => None,
+            })
     } else {
         None
     };
@@ -22746,12 +22750,16 @@ fn continue_cast_after_face_choice(
 
     // Warp: when a hand card has Keyword::Warp and both costs are affordable,
     // present a choice. Auto-skip when only one cost is viable.
+    // Use effective_spell_keywords to include granted Warp (e.g., from Tannuk / Sliver Weftwinder).
     if let Some(obj) = state.objects.get(&object_id) {
         if obj.zone == Zone::Hand {
-            if let Some(warp_cost) = obj.keywords.iter().find_map(|k| match k {
-                crate::types::keywords::Keyword::Warp(cost) => Some(cost.clone()),
-                _ => None,
-            }) {
+            if let Some(warp_cost) = effective_spell_keywords(state, player, object_id)
+                .iter()
+                .find_map(|k| match k {
+                    crate::types::keywords::Keyword::Warp(cost) => Some(cost.clone()),
+                    _ => None,
+                })
+            {
                 let (normal_cost, normal_affordable) =
                     normal_cast_choice_cost_and_affordability(state, player, object_id, obj);
                 let warp_cost_eff =
