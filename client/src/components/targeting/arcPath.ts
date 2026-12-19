@@ -1,4 +1,11 @@
-import { ARROW_ENDPOINT_GAP } from "./arrowVisuals.ts";
+import {
+  ARROW_ENDPOINT_GAP,
+  ARROW_HEAD_MARKER_HEIGHT,
+  ARROW_HEAD_REF_X,
+  ARROW_HEAD_TIP_PROJECTION,
+  ARROW_QUIET_WIDTH,
+  ARROW_UNDER_STROKE_EXTRA,
+} from "./arrowVisuals.ts";
 
 export interface Point {
   x: number;
@@ -23,6 +30,60 @@ export interface RectLike {
   outline?: RotatedOutline;
 }
 
+/** A rectangle in a card's own (unturned) frame, as shares of the card's width
+ *  and height measured from its top-left corner. */
+export interface CardBand {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** Card-like rectangle an arc should avoid. `id` lets the source and target
+ *  cards be ignored; `ids` lists every object a grouped surface (a collapsed
+ *  pile representative) stands for, so excluding any covered member excludes
+ *  the obstacle too. */
+export interface ArcObstacle extends RectLike {
+  id?: string | number;
+  ids?: readonly (string | number)[];
+  /** Bounds of the card's pile count badge in the card's own frame; protected
+   *  like the name band and P/T corner so an arrow never draws over the
+   *  count control. */
+  countBand?: CardBand;
+  /** True for a count badge measured as its own obstacle (the bottom-row
+   *  overhang badge): it stays protected even when the card it belongs to is
+   *  excluded as an arrow endpoint. */
+  countOnly?: boolean;
+}
+
+/** One other arrow's visible tip, whose painted head this route must avoid. */
+export interface ArrowHeadMark {
+  x: number;
+  y: number;
+  /** That arrow's drawn stroke width, which sizes its head marker. */
+  strokeWidth: number;
+}
+
+export interface RouteArcOptions {
+  /** Object ids at either end of the arrow: never treated as obstacles. */
+  excludeIds?: readonly (string | number)[];
+  /** Drawn stroke width in px (already screen-scaled), used for clearance. */
+  strokeWidth?: number;
+  /** Attack-tail clearance from the source outline in px (already scaled);
+   *  defaults to `ARROW_ENDPOINT_GAP`. */
+  gap?: number;
+  /** Visible rect the drawn curve and its head must stay inside. */
+  bounds?: RectLike;
+  /** The marker's tip projection past the path end, so scoring can test the
+   *  trimmed path that is actually drawn (see `ArrowRouteRequest`). */
+  tipProjection?: number;
+  /** Visible tips of the OTHER arrows in the same overlay; each becomes a
+   *  protected head footprint. Heads whose tip lies within one head length of
+   *  this arrow's own tip are skipped so converging arrows do not shove each
+   *  other. */
+  otherHeads?: readonly ArrowHeadMark[];
+}
+
 function controlPoint(from: Point, to: Point, dist: number, offset: number, side: 1 | -1): Point {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
@@ -36,6 +97,38 @@ function controlPoint(from: Point, to: Point, dist: number, offset: number, side
 
 function pathFromControl(from: Point, to: Point, control: Point): string {
   return `M ${from.x} ${from.y} Q ${control.x} ${control.y} ${to.x} ${to.y}`;
+}
+
+/** Side of the square footprint of an arrow's painted head, in px. */
+export function arrowHeadFootprintSize(strokeWidth: number): number {
+  return ARROW_HEAD_MARKER_HEIGHT * strokeWidth;
+}
+
+/** The other arrows' heads that are far enough from `tip` to be obstacles.
+ *  Heads converging on the same point (within one head length) are skipped. */
+export function visibleOtherArrowHeads(
+  tip: Point,
+  strokeWidth: number,
+  heads: readonly ArrowHeadMark[],
+): ArrowHeadMark[] {
+  if (heads.length === 0) return [];
+  const ownLength = arrowHeadFootprintSize(strokeWidth);
+  const visible: ArrowHeadMark[] = [];
+  for (const head of heads) {
+    const reach = Math.max(ownLength, arrowHeadFootprintSize(head.strokeWidth));
+    if (Math.hypot(head.x - tip.x, head.y - tip.y) <= reach) continue;
+    visible.push(head);
+  }
+  return visible;
+}
+
+/** The base path of every combat arrow: a straight line, expressed as a
+ *  quadratic whose control point sits at the chord midpoint. */
+export function straightArrowPath(from: Point, to: Point): string {
+  return pathFromControl(from, to, {
+    x: (from.x + to.x) / 2,
+    y: (from.y + to.y) / 2,
+  });
 }
 
 export function getArcPath(from: Point, to: Point): string {
@@ -52,6 +145,736 @@ export function getArcPath(from: Point, to: Point): string {
   // Perpendicular offset for curve — proportional to distance
   const control = controlPoint(from, to, dist, Math.min(80, dist * 0.3), 1);
   return pathFromControl(from, to, control);
+}
+
+/** Share of a card's height at the top that holds its name bar. */
+const NAME_BAND_SHARE = 0.2;
+/** Bottom-right corner that holds the P/T box. */
+const PT_LEFT_SHARE = 0.6;
+const PT_TOP_SHARE = 0.76;
+
+const SCORE_SAMPLE_SPACING = 2;
+const MAX_SCORE_SAMPLES = 320;
+const SAMPLE_SEGMENTS = 32;
+const MAX_SAMPLE_CAPACITY = MAX_SCORE_SAMPLES + 8;
+const NEAR_TAIL_DISTANCES = [0, 2, 4, 8] as const;
+/** Points of the arrowhead triangle tested against protected bands: its three
+ *  vertices, the three edge midpoints and the centroid, as barycentric weights
+ *  of (tip, back corner A, back corner B). */
+const HEAD_BAND_POINTS: readonly (readonly [number, number, number])[] = [
+  [1, 0, 0],
+  [0, 1, 0],
+  [0, 0, 1],
+  [0.5, 0.5, 0],
+  [0.5, 0, 0.5],
+  [0, 0.5, 0.5],
+  [1 / 3, 1 / 3, 1 / 3],
+];
+
+interface ObstacleScore {
+  /** Samples or painted-head points inside a protected band (a card's name
+   *  bar, its P/T box, a pile's count badge or another arrow's head); must be
+   *  zero for a route to be clear. Ordinary card art never scores. */
+  band: number;
+  /** How far the drawn curve or head leaves the visible bounds, grown to
+   *  contain the route's endpoints; zero when it fits. The target tip is
+   *  unavoidable and measured against the grown box, while the head's back
+   *  corners are measured against the original bounds because they depend on
+   *  the arrival angle. Crossing art outranks leaving the board; a band
+   *  crossing outranks both. */
+  out: number;
+}
+
+function isBetterScore(candidate: ObstacleScore, best: ObstacleScore | null): boolean {
+  if (best === null) return true;
+  if (candidate.band !== best.band) return candidate.band < best.band;
+  return candidate.out < best.out;
+}
+
+function isClearScore(score: ObstacleScore): boolean {
+  return score.band === 0 && score.out === 0;
+}
+
+function copyScore(target: ObstacleScore, source: ObstacleScore): void {
+  target.band = source.band;
+  target.out = source.out;
+}
+
+// Reused sample buffers: a candidate scores up to 165 points against every
+// active obstacle, and allocating arrays per candidate dominated routing.
+const sampleX = new Float64Array(MAX_SAMPLE_CAPACITY);
+const sampleY = new Float64Array(MAX_SAMPLE_CAPACITY);
+const sampleDistances = new Float64Array(MAX_SAMPLE_CAPACITY);
+const vertexX = new Float64Array(SAMPLE_SEGMENTS + 1);
+const vertexY = new Float64Array(SAMPLE_SEGMENTS + 1);
+const vertexDistance = new Float64Array(SAMPLE_SEGMENTS + 1);
+let sampleCount = 0;
+let sampleMinX = 0;
+let sampleMaxX = 0;
+let sampleMinY = 0;
+let sampleMaxY = 0;
+
+/** Fills the reused sample buffers with roughly equal arc-length points along
+ *  a quadratic, tail included, plus explicit looks at the first few pixels
+ *  after the tail. Also records the curve's bounding box for pruning. */
+function fillQuadraticSamples(from: Point, controlX: number, controlY: number, to: Point): void {
+  vertexX[0] = from.x;
+  vertexY[0] = from.y;
+  vertexDistance[0] = 0;
+  let previousX = from.x;
+  let previousY = from.y;
+  let total = 0;
+  for (let index = 1; index <= SAMPLE_SEGMENTS; index++) {
+    const t = index / SAMPLE_SEGMENTS;
+    const inv = 1 - t;
+    const x = inv * inv * from.x + 2 * inv * t * controlX + t * t * to.x;
+    const y = inv * inv * from.y + 2 * inv * t * controlY + t * t * to.y;
+    total += Math.hypot(x - previousX, y - previousY);
+    vertexX[index] = x;
+    vertexY[index] = y;
+    vertexDistance[index] = total;
+    previousX = x;
+    previousY = y;
+  }
+  if (total === 0) {
+    sampleCount = 1;
+    sampleX[0] = from.x;
+    sampleY[0] = from.y;
+    sampleMinX = from.x;
+    sampleMaxX = from.x;
+    sampleMinY = from.y;
+    sampleMaxY = from.y;
+    return;
+  }
+  const count = Math.min(
+    MAX_SCORE_SAMPLES,
+    Math.max(24, Math.ceil(total / SCORE_SAMPLE_SPACING)),
+  );
+  // Two-way merge of the uniform samples and near-tail samples keeps the
+  // distance list sorted without an allocating Array.sort per candidate.
+  let uniformIndex = 0;
+  let nearIndex = 0;
+  let distanceCount = 0;
+  let lastDistance = -1;
+  const uniformStep = total / count;
+  while (uniformIndex <= count || (nearIndex < NEAR_TAIL_DISTANCES.length && NEAR_TAIL_DISTANCES[nearIndex] < total)) {
+    const uniformDistance = uniformIndex <= count ? uniformStep * uniformIndex : Infinity;
+    const nearDistance = nearIndex < NEAR_TAIL_DISTANCES.length && NEAR_TAIL_DISTANCES[nearIndex] < total
+      ? NEAR_TAIL_DISTANCES[nearIndex]
+      : Infinity;
+    let distance: number;
+    if (nearDistance <= uniformDistance) {
+      distance = nearDistance;
+      nearIndex += 1;
+    } else {
+      distance = uniformDistance;
+      uniformIndex += 1;
+    }
+    if (!Number.isFinite(distance)) break;
+    if (distance - lastDistance < 0.5) continue;
+    lastDistance = distance;
+    if (distanceCount >= MAX_SAMPLE_CAPACITY) break;
+    sampleDistances[distanceCount++] = distance;
+  }
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let segment = 0;
+  for (let index = 0; index < distanceCount; index++) {
+    const distance = sampleDistances[index];
+    while (segment + 1 < SAMPLE_SEGMENTS && vertexDistance[segment + 1] < distance) {
+      segment += 1;
+    }
+    const next = Math.min(segment + 1, SAMPLE_SEGMENTS);
+    const span = vertexDistance[next] - vertexDistance[segment];
+    const share = span > 0 ? (distance - vertexDistance[segment]) / span : 0;
+    const x = vertexX[segment] + (vertexX[next] - vertexX[segment]) * share;
+    const y = vertexY[segment] + (vertexY[next] - vertexY[segment]) * share;
+    sampleX[index] = x;
+    sampleY[index] = y;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  sampleCount = distanceCount;
+  sampleMinX = minX;
+  sampleMaxX = maxX;
+  sampleMinY = minY;
+  sampleMaxY = maxY;
+}
+
+/** Half the widest stroke drawn: the main line plus the dark under-stroke.
+ *  The under-stroke adds ARROW_UNDER_STROKE_EXTRA at the narrowest base
+ *  stroke, so bounding its share from the scaled strokeWidth is conservative
+ *  for both quiet and concerning arrows. */
+function strokeEnvelope(strokeWidth: number): number {
+  return (strokeWidth + ARROW_UNDER_STROKE_EXTRA * (strokeWidth / ARROW_QUIET_WIDTH)) / 2;
+}
+
+interface BoundsField {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  insetLeft: number;
+  insetTop: number;
+  insetRight: number;
+  insetBottom: number;
+}
+
+function activeBounds(bounds: RectLike | undefined, strokeWidth: number): BoundsField | null {
+  if (!bounds || bounds.width <= 0 || bounds.height <= 0) return null;
+  const right = bounds.left + bounds.width;
+  const bottom = bounds.top + bounds.height;
+  const inset = strokeEnvelope(strokeWidth);
+  return {
+    left: bounds.left,
+    top: bounds.top,
+    right,
+    bottom,
+    insetLeft: bounds.left + inset,
+    insetTop: bounds.top + inset,
+    insetRight: right - inset,
+    insetBottom: bottom - inset,
+  };
+}
+
+function outsideDistance(
+  x: number,
+  y: number,
+  left: number,
+  top: number,
+  right: number,
+  bottom: number,
+): number {
+  const dx = x < left ? left - x : x > right ? x - right : 0;
+  const dy = y < top ? top - y : y > bottom ? y - bottom : 0;
+  return dx === 0 ? dy : dy === 0 ? dx : Math.hypot(dx, dy);
+}
+
+/** The visible bounds grown to include the points an arrow cannot avoid
+ *  occupying — its tail and its target point — so `out` measures only
+ *  excursions the router could have avoided. Both are grown by the stroke
+ *  allowance too, because the curve is tested against the inset centerline
+ *  box. The head's back corners are deliberately not included: they depend on
+ *  the arrival angle and are checked against the original bounds. */
+function expandedBounds(
+  bounds: BoundsField,
+  from: Point,
+  to: Point,
+): BoundsField {
+  const inset = bounds.insetLeft - bounds.left;
+  const left = Math.min(bounds.left, from.x - inset, to.x - inset);
+  const top = Math.min(bounds.top, from.y - inset, to.y - inset);
+  const right = Math.max(bounds.right, from.x + inset, to.x + inset);
+  const bottom = Math.max(bounds.bottom, from.y + inset, to.y + inset);
+  if (
+    left === bounds.left && top === bounds.top
+    && right === bounds.right && bottom === bounds.bottom
+  ) {
+    return bounds;
+  }
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    insetLeft: left + inset,
+    insetTop: top + inset,
+    insetRight: right - inset,
+    insetBottom: bottom - inset,
+  };
+}
+
+/** Count badge bounds in card-local coordinates relative to the card center. */
+interface LocalCountBand {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** An obstacle with its center, rotation and name-band/P-T/count-badge bounds
+ *  resolved once. Bands live in the card's own frame: the name bar is the top
+ *  of the card before rotation, so a quarter-turned (tapped) card has its name
+ *  band on the matching side, its P/T corner at the matching corner and its
+ *  count badge at the matching corner. Any other tilt uses the same inverse
+ *  rotation, so the in-card test follows the true outline rather than the
+ *  axis-aligned bounds. */
+interface ObstacleBand {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  centerX: number;
+  centerY: number;
+  cos: number;
+  sin: number;
+  halfWidth: number;
+  halfHeight: number;
+  /** Local y (relative to the card center) of the name band's bottom edge. */
+  nameBandBottom: number;
+  /** Local x/y (relative to the card center) of the P/T box's top-left. */
+  ptLeft: number;
+  ptTop: number;
+  /** Local bounds of the pile count badge, or null when the card has none. */
+  countBand: LocalCountBand | null;
+}
+
+function activeObstacles(
+  obstacles: readonly ArcObstacle[],
+  options: RouteArcOptions,
+  tip: Point,
+): ObstacleBand[] {
+  const excluded = new Set((options.excludeIds ?? []).map(String));
+  const active: ObstacleBand[] = [];
+  for (const obstacle of obstacles) {
+    if (obstacle.width <= 0 || obstacle.height <= 0) continue;
+    if (!obstacle.countOnly) {
+      if (obstacle.id !== undefined && excluded.has(String(obstacle.id))) continue;
+      if (obstacle.ids !== undefined && obstacle.ids.some((id) => excluded.has(String(id)))) continue;
+    }
+    const { left, top, width, height, outline } = obstacle;
+    const radians = outline ? (outline.angleDeg * Math.PI) / 180 : 0;
+    const halfWidth = (outline ? outline.width : width) / 2;
+    const halfHeight = (outline ? outline.height : height) / 2;
+    const cardWidth = halfWidth * 2;
+    const cardHeight = halfHeight * 2;
+    const countBand: LocalCountBand | null = obstacle.countBand
+      ? {
+        left: -halfWidth + cardWidth * obstacle.countBand.left,
+        top: -halfHeight + cardHeight * obstacle.countBand.top,
+        right: -halfWidth + cardWidth * obstacle.countBand.right,
+        bottom: -halfHeight + cardHeight * obstacle.countBand.bottom,
+      }
+      : null;
+    active.push({
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+      centerX: left + width / 2,
+      centerY: top + height / 2,
+      cos: Math.cos(radians),
+      sin: Math.sin(radians),
+      halfWidth,
+      halfHeight,
+      nameBandBottom: -halfHeight + cardHeight * NAME_BAND_SHARE,
+      ptLeft: -halfWidth + cardWidth * PT_LEFT_SHARE,
+      ptTop: -halfHeight + cardHeight * PT_TOP_SHARE,
+      countBand,
+    });
+  }
+  const strokeWidth = options.strokeWidth ?? ARROW_QUIET_WIDTH;
+  for (const head of visibleOtherArrowHeads(tip, strokeWidth, options.otherHeads ?? [])) {
+    const half = arrowHeadFootprintSize(head.strokeWidth) / 2;
+    active.push({
+      left: head.x - half,
+      top: head.y - half,
+      right: head.x + half,
+      bottom: head.y + half,
+      centerX: head.x,
+      centerY: head.y,
+      cos: 1,
+      sin: 0,
+      halfWidth: half,
+      halfHeight: half,
+      // The whole head square is one protected band.
+      nameBandBottom: half,
+      ptLeft: half,
+      ptTop: half,
+      countBand: null,
+    });
+  }
+  return active;
+}
+
+/** Score one candidate curve into `out`. Returns false when `limit` already
+ *  proves the candidate cannot beat the kept route. Samples are drawn from the
+ *  shared buffers and obstacles whose expanded bounds miss the curve's bounding
+ *  box are skipped outright. */
+function quadraticObstacleScore(
+  from: Point,
+  controlX: number,
+  controlY: number,
+  to: Point,
+  obstacles: readonly ObstacleBand[],
+  bounds: BoundsField | null,
+  strokeWidth: number,
+  tipProjection: number,
+  out: ObstacleScore,
+  limit: ObstacleScore | null,
+): boolean {
+  if (obstacles.length === 0 && bounds === null) {
+    out.band = 0;
+    out.out = 0;
+    return true;
+  }
+  // `to` is the visible tip when the caller passes a projection; the drawn
+  // path ends this far back along its end tangent, and the marker reaches
+  // from that path end to `to`.
+  let sampleTo = to;
+  const tangentX = to.x - controlX;
+  const tangentY = to.y - controlY;
+  const tangentLength = Math.hypot(tangentX, tangentY);
+  const ux = tangentLength > 0 ? tangentX / tangentLength : 1;
+  const uy = tangentLength > 0 ? tangentY / tangentLength : 0;
+  if (tipProjection > 0 && tangentLength > tipProjection) {
+    sampleTo = {
+      x: to.x - ux * tipProjection,
+      y: to.y - uy * tipProjection,
+    };
+  }
+  fillQuadraticSamples(from, controlX, controlY, sampleTo);
+  const count = sampleCount;
+  const minX = sampleMinX;
+  const maxX = sampleMaxX;
+  const minY = sampleMinY;
+  const maxY = sampleMaxY;
+  // The head marker extends perpendicular to the end tangent and along it.
+  // With a tip projection `to` is the visible tip of the trimmed head; without
+  // one the path ends at `to` and the marker projects past it.
+  const nx = -uy;
+  const ny = ux;
+  const half = (ARROW_HEAD_MARKER_HEIGHT / 2) * strokeWidth;
+  const pathEndX = to.x - ux * (tipProjection > 0 ? tipProjection : 0);
+  const pathEndY = to.y - uy * (tipProjection > 0 ? tipProjection : 0);
+  const tipX = pathEndX + ux * ARROW_HEAD_TIP_PROJECTION * strokeWidth;
+  const tipY = pathEndY + uy * ARROW_HEAD_TIP_PROJECTION * strokeWidth;
+  const baseAX = pathEndX - ux * ARROW_HEAD_REF_X * strokeWidth + nx * half;
+  const baseAY = pathEndY - uy * ARROW_HEAD_REF_X * strokeWidth + ny * half;
+  const baseBX = pathEndX - ux * ARROW_HEAD_REF_X * strokeWidth - nx * half;
+  const baseBY = pathEndY - uy * ARROW_HEAD_REF_X * strokeWidth - ny * half;
+  const headMinX = Math.min(tipX, baseAX, baseBX);
+  const headMaxX = Math.max(tipX, baseAX, baseBX);
+  const headMinY = Math.min(tipY, baseAY, baseBY);
+  const headMaxY = Math.max(tipY, baseAY, baseBY);
+  let outside = 0;
+  if (bounds !== null) {
+    const scoredBounds = expandedBounds(bounds, from, to);
+    for (let index = 0; index < count; index++) {
+      const distance = outsideDistance(
+        sampleX[index],
+        sampleY[index],
+        scoredBounds.insetLeft,
+        scoredBounds.insetTop,
+        scoredBounds.insetRight,
+        scoredBounds.insetBottom,
+      );
+      if (distance > outside) outside = distance;
+    }
+    // The tip is unavoidable: when `to` itself is outside, the grown box
+    // already contains it, so it never penalises every candidate.
+    const tipDistance = outsideDistance(
+      tipX, tipY, scoredBounds.left, scoredBounds.top, scoredBounds.right, scoredBounds.bottom,
+    );
+    if (tipDistance > outside) outside = tipDistance;
+    // The back corners depend on the arrival angle, so a steep arrival whose
+    // head leaves the board scores worse than a flatter one that keeps it in.
+    // When the target point itself is off the board the head cannot be kept
+    // in, so the corners are not scored and the smallest offset decides.
+    const toInside = to.x >= bounds.left && to.x <= bounds.right
+      && to.y >= bounds.top && to.y <= bounds.bottom;
+    const backCorners: readonly [number, number][] = toInside ? [
+      [baseAX, baseAY],
+      [baseBX, baseBY],
+    ] : [];
+    for (const [x, y] of backCorners) {
+      const distance = outsideDistance(
+        x, y, bounds.left, bounds.top, bounds.right, bounds.bottom,
+      );
+      if (distance > outside) outside = distance;
+    }
+  }
+  const scanMinX = Math.min(minX, headMinX);
+  const scanMaxX = Math.max(maxX, headMaxX);
+  const scanMinY = Math.min(minY, headMinY);
+  const scanMaxY = Math.max(maxY, headMaxY);
+  let band = 0;
+  // The drawn stroke has width: a centreline within half a stroke of a
+  // protected band overlaps it, so the band is expanded by the stroke radius
+  // before testing.
+  const margin = Math.max(1, strokeWidth / 2);
+  for (let obstacleIndex = 0; obstacleIndex < obstacles.length; obstacleIndex++) {
+    const obstacle = obstacles[obstacleIndex];
+    if (
+      obstacle.left - margin > scanMaxX || obstacle.right + margin < scanMinX
+      || obstacle.top - margin > scanMaxY || obstacle.bottom + margin < scanMinY
+    ) {
+      continue;
+    }
+    const {
+      centerX, centerY, cos, sin, halfWidth, halfHeight, nameBandBottom, ptLeft, ptTop, countBand,
+    } = obstacle;
+    const expandedHalfWidth = halfWidth + margin;
+    const expandedHalfHeight = halfHeight + margin;
+    for (let index = 0; index < count; index++) {
+      const dx = sampleX[index] - centerX;
+      const dy = sampleY[index] - centerY;
+      const localX = dx * cos + dy * sin;
+      const localY = -dx * sin + dy * cos;
+      if (Math.abs(localX) > expandedHalfWidth || Math.abs(localY) > expandedHalfHeight) continue;
+      const inNameBand = localY <= nameBandBottom + margin;
+      const inPtBox = localX >= ptLeft - margin && localY >= ptTop - margin;
+      const inCountBand = countBand !== null
+        && localX >= countBand.left - margin && localX <= countBand.right + margin
+        && localY >= countBand.top - margin && localY <= countBand.bottom + margin;
+      if (inNameBand || inPtBox || inCountBand) band += 1;
+    }
+    // The painted head can sit over a protected band even when the centreline
+    // misses it; test the marker footprint too.
+    for (let headIndex = 0; headIndex < HEAD_BAND_POINTS.length; headIndex++) {
+      const point = HEAD_BAND_POINTS[headIndex];
+      const headX = tipX * point[0] + baseAX * point[1] + baseBX * point[2];
+      const headY = tipY * point[0] + baseAY * point[1] + baseBY * point[2];
+      const dx = headX - centerX;
+      const dy = headY - centerY;
+      const localX = dx * cos + dy * sin;
+      const localY = -dx * sin + dy * cos;
+      if (Math.abs(localX) > expandedHalfWidth || Math.abs(localY) > expandedHalfHeight) continue;
+      const inNameBand = localY <= nameBandBottom + margin;
+      const inPtBox = localX >= ptLeft - margin && localY >= ptTop - margin;
+      const inCountBand = countBand !== null
+        && localX >= countBand.left - margin && localX <= countBand.right + margin
+        && localY >= countBand.top - margin && localY <= countBand.bottom + margin;
+      if (inNameBand || inPtBox || inCountBand) band += 1;
+    }
+    if (
+      limit !== null
+      && (band > limit.band || (band === limit.band && outside >= limit.out))
+    ) {
+      out.band = band;
+      out.out = outside;
+      return false;
+    }
+  }
+  out.band = band;
+  out.out = outside;
+  return true;
+}
+
+/** A gentle bend never offsets the control point past this share of the
+ *  chord: one quadratic on one side, never an S-curve. */
+const MAX_BEND_SHARE = 0.3;
+/** Resolution of the smallest-clearing-offset search between 0 and the cap. */
+const BEND_STEPS = 32;
+
+/**
+ * Combat-arrow path: straight unless a protected band forces one gentle bend.
+ *
+ * The base path is `straightArrowPath` (control at the chord midpoint). It is
+ * kept whenever the straight line's centreline and painted head cross no
+ * protected band — a card's name bar, its P/T box, a pile's count badge or
+ * another arrow's head — and stay inside `bounds`. Ordinary card art is not a
+ * reason to bend. When blocked, perpendicular control offsets are tried from
+ * small to {@link MAX_BEND_SHARE} of the chord on both sides; the smallest
+ * offset that clears every band and the bounds wins. If none clears, the
+ * fewest band crossings wins, then in-bounds, then the smaller offset.
+ * Endpoints are never moved — `trimArrowEndpoints` stays the single authority
+ * for where an arrow starts and stops (for a tail that may move along the
+ * source's edge see {@link routeAttackArrow}).
+ */
+export function routeArc(
+  from: Point,
+  to: Point,
+  obstacles: readonly ArcObstacle[] = [],
+  options: RouteArcOptions = {},
+): string {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dist = Math.sqrt(dx * dx + dy * dy);
+  if (dist === 0) {
+    return `M ${from.x} ${from.y} L ${to.x} ${to.y}`;
+  }
+  const active = activeObstacles(obstacles, options, to);
+  const strokeWidth = options.strokeWidth ?? ARROW_QUIET_WIDTH;
+  const bounds = activeBounds(options.bounds, strokeWidth);
+  if (active.length === 0 && bounds === null) return straightArrowPath(from, to);
+
+  const tipProjection = options.tipProjection ?? 0;
+  const candidateScore: ObstacleScore = { band: 0, out: 0 };
+  const bestScore: ObstacleScore = { band: 0, out: 0 };
+  const straight = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+  quadraticObstacleScore(
+    from, straight.x, straight.y, to, active, bounds, strokeWidth, tipProjection,
+    candidateScore, null,
+  );
+  copyScore(bestScore, candidateScore);
+  let bestControlX = straight.x;
+  let bestControlY = straight.y;
+  if (isClearScore(bestScore)) return pathFromControl(from, to, straight);
+
+  const cap = dist * MAX_BEND_SHARE;
+  for (let step = 1; step <= BEND_STEPS; step++) {
+    const offset = (cap * step) / BEND_STEPS;
+    for (const side of [1, -1] as const) {
+      const control = controlPoint(from, to, dist, offset, side);
+      if (!quadraticObstacleScore(
+        from, control.x, control.y, to, active, bounds, strokeWidth, tipProjection,
+        candidateScore, bestScore,
+      )) {
+        continue;
+      }
+      if (!isBetterScore(candidateScore, bestScore)) continue;
+      copyScore(bestScore, candidateScore);
+      bestControlX = control.x;
+      bestControlY = control.y;
+      if (isClearScore(bestScore)) return pathFromControl(from, to, control);
+    }
+  }
+  return pathFromControl(from, to, { x: bestControlX, y: bestControlY });
+}
+
+/** Result of routing an attack arrow: the SVG path and where its tail starts. */
+export interface AttackArrowRoute {
+  d: string;
+  from: Point;
+}
+
+/** Where an attack arrow may leave its source box: the aimed tail the line
+ *  used before, plus the source's other lower edges, each `gap` outside the
+ *  visible outline (the turned card when it has one, not its axis-aligned
+ *  bounds). */
+function attackTailCandidates(source: RectLike, to: Point, gap: number): Point[] {
+  const centerX = source.left + source.width / 2;
+  const centerY = source.top + source.height / 2;
+  const outline = source.outline;
+  const halfWidth = (outline ? outline.width : source.width) / 2;
+  const halfHeight = (outline ? outline.height : source.height) / 2;
+  const radians = outline ? (outline.angleDeg * Math.PI) / 180 : 0;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  const onOutline = (localX: number, localY: number): Point => outline
+    ? { x: centerX + localX * cos - localY * sin, y: centerY + localX * sin + localY * cos }
+    : { x: centerX + localX, y: centerY + localY };
+  const candidates: Point[] = [
+    trimArrowToPoint(source, to, gap).from,
+    onOutline(0, halfHeight + gap),
+    onOutline(-halfWidth - gap, 0),
+    onOutline(halfWidth + gap, 0),
+    onOutline(-halfWidth - gap, halfHeight + gap),
+    onOutline(halfWidth + gap, halfHeight + gap),
+  ];
+  const unique: Point[] = [];
+  for (const point of candidates) {
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+    if (unique.some((seen) => Math.hypot(seen.x - point.x, seen.y - point.y) < 1)) continue;
+    unique.push(point);
+  }
+  return unique;
+}
+
+/**
+ * Attack-arrow route that also chooses where the tail leaves its source box.
+ *
+ * Every candidate tail (the aimed edge point, the bottom-centre, the left and
+ * right edges at mid-height and the bottom corners, all one
+ * `ARROW_ENDPOINT_GAP` outside the visible outline) is tried with the same
+ * straight-first, one-gentle-bend rule as {@link routeArc}. A straight line
+ * from the aimed tail returns at once when it is clear; otherwise the first
+ * clear tail (straight before any bend) wins, and among non-clear routes the
+ * fewest band crossings, then in-bounds, then the smallest control offset
+ * wins. Any route with no protected-band crossing beats every route with one.
+ */
+export function routeAttackArrow(
+  source: RectLike,
+  to: Point,
+  obstacles: readonly ArcObstacle[] = [],
+  options: RouteArcOptions = {},
+): AttackArrowRoute {
+  const tails = attackTailCandidates(source, to, options.gap ?? ARROW_ENDPOINT_GAP);
+  const active = activeObstacles(obstacles, options, to);
+  if (tails.length === 0) {
+    const from = { x: source.left + source.width / 2, y: source.top + source.height / 2 };
+    return { d: `M ${from.x} ${from.y} L ${to.x} ${to.y}`, from };
+  }
+  const strokeWidth = options.strokeWidth ?? ARROW_QUIET_WIDTH;
+  const bounds = activeBounds(options.bounds, strokeWidth);
+  const tipProjection = options.tipProjection ?? 0;
+  const candidateScore: ObstacleScore = { band: 0, out: 0 };
+  const bestScore: ObstacleScore = { band: 0, out: 0 };
+  let hasBest = false;
+  let bestFrom: Point | null = null;
+  let bestControlX = 0;
+  let bestControlY = 0;
+  let bestOffset = Number.POSITIVE_INFINITY;
+  let bestClearOffset = Number.POSITIVE_INFINITY;
+
+  const geometries: { from: Point; dist: number }[] = [];
+  for (const from of tails) {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+    if (dist === 0) continue;
+    geometries.push({ from, dist });
+  }
+
+  // Phase 1: every tail's straight line (control at the chord midpoint). The
+  // first clear one wins, so the aimed tail wins whenever its line is clear.
+  for (const { from } of geometries) {
+    const controlX = (from.x + to.x) / 2;
+    const controlY = (from.y + to.y) / 2;
+    quadraticObstacleScore(
+      from, controlX, controlY, to, active, bounds, strokeWidth, tipProjection,
+      candidateScore, null,
+    );
+    if (isClearScore(candidateScore)) {
+      return { d: pathFromControl(from, to, { x: controlX, y: controlY }), from };
+    }
+    if (!hasBest || isBetterScore(candidateScore, bestScore)) {
+      hasBest = true;
+      copyScore(bestScore, candidateScore);
+      bestFrom = from;
+      bestControlX = controlX;
+      bestControlY = controlY;
+      bestOffset = 0;
+    }
+  }
+
+  // Phase 2: no straight tail is clear. Search gentle bends on every tail,
+  // smallest control offset first; once a clear bend is found, only smaller
+  // offsets can beat it.
+  for (const { from, dist } of geometries) {
+    const cap = dist * MAX_BEND_SHARE;
+    let cleared = false;
+    for (let step = 1; step <= BEND_STEPS && !cleared; step++) {
+      const offset = (cap * step) / BEND_STEPS;
+      if (offset >= bestClearOffset) break;
+      for (const side of [1, -1] as const) {
+        const control = controlPoint(from, to, dist, offset, side);
+        quadraticObstacleScore(
+          from, control.x, control.y, to, active, bounds, strokeWidth, tipProjection,
+          candidateScore, null,
+        );
+        const clear = isClearScore(candidateScore);
+        if (
+          !hasBest
+          || isBetterScore(candidateScore, bestScore)
+          || (candidateScore.band === bestScore.band
+            && candidateScore.out === bestScore.out
+            && offset < bestOffset)
+        ) {
+          hasBest = true;
+          copyScore(bestScore, candidateScore);
+          bestFrom = from;
+          bestControlX = control.x;
+          bestControlY = control.y;
+          bestOffset = offset;
+        }
+        if (clear) {
+          bestClearOffset = offset;
+          cleared = true;
+          break;
+        }
+      }
+    }
+  }
+  if (!hasBest || bestFrom === null) {
+    return { d: straightArrowPath(tails[0], to), from: tails[0] };
+  }
+  return { d: pathFromControl(bestFrom, to, { x: bestControlX, y: bestControlY }), from: bestFrom };
 }
 
 /** How far a centred box of `width`×`height` travels along the unit direction
@@ -160,20 +983,6 @@ function trimAlongLine(
 
 /** How far from each anchor's centre, as a share of the way to its edge, an
  *  arrow between two nearly touching anchors starts and ends. */
-/** A combat arrow as a straight line from `from` to the visible tip `to`, as on
- *  main and in the approved mock-up. The path ends `tipProjection` short of the
- *  tip so the arrowhead's point lands on `to`. Written as a quadratic with its
- *  control point at the middle so it reads like every other arrow path. */
-export function straightArrowPath(from: Point, to: Point, tipProjection = 0): string {
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-  const length = Math.hypot(dx, dy);
-  const pull = length > 0 ? Math.min(tipProjection, length / 2) / length : 0;
-  const end = { x: to.x - dx * pull, y: to.y - dy * pull };
-  const control = { x: (from.x + end.x) / 2, y: (from.y + end.y) / 2 };
-  return `M ${from.x} ${from.y} Q ${control.x} ${control.y} ${end.x} ${end.y}`;
-}
-
 export const CLOSE_ANCHOR_REACH = 0.25;
 
 /**
