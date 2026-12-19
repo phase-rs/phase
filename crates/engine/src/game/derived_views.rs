@@ -4947,11 +4947,19 @@ fn trigger_event_display_with_record(
         }
         // CR 400.7: neither event pins its permanent or records its controller.
         // Preserve the recorded count without attributing it to a later object.
-        GameEvent::VehicleCrewed { creatures, .. } | GameEvent::Saddled { creatures, .. } => {
-            let action = if matches!(event, GameEvent::VehicleCrewed { .. }) {
-                "A vehicle was crewed"
-            } else {
-                "A permanent was saddled"
+        GameEvent::VehicleCrewed {
+            vehicle_id: id,
+            creatures,
+        }
+        | GameEvent::Saddled {
+            mount_id: id,
+            creatures,
+        } => {
+            let action = match (event, id) {
+                (GameEvent::VehicleCrewed { .. }, Some(_)) => "A vehicle was crewed",
+                (GameEvent::VehicleCrewed { .. }, None) => "The crew cost was paid",
+                (_, Some(_)) => "A permanent was saddled",
+                (_, None) => "The saddle cost was paid",
             };
             let label = match creatures.len() {
                 0 => action.to_owned(),

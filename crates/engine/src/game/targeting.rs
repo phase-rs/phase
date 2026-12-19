@@ -1618,6 +1618,20 @@ pub(crate) fn resolve_event_referent(
     ) {
         return EventReferentBinding::NotNamed;
     }
+    // CR 400.7 + CR 608.2k: a missing Vehicle or Mount cannot be replaced
+    // by the paying creature or an attached host.
+    if matches!(
+        filter,
+        TargetFilter::ParentTarget | TargetFilter::TriggeringSource
+    ) && matches!(
+        event,
+        GameEvent::VehicleCrewed {
+            vehicle_id: None,
+            ..
+        } | GameEvent::Saddled { mount_id: None, .. }
+    ) {
+        return EventReferentBinding::Unfindable;
+    }
     match resolve_event_context_target_for_event_or_state(
         state,
         filter,
@@ -3454,15 +3468,10 @@ pub(crate) fn resolve_event_context_target_for_event_or_state(
                     crate::types::events::GameEvent::Stationed { creature_id, .. } => {
                         return Some(TargetRef::Object(*creature_id));
                     }
-                    // CR 702.122: "that Vehicle" on a crews trigger is the crewed
-                    // Vehicle (Tiana, Angelic Mechanic).
-                    crate::types::events::GameEvent::VehicleCrewed { vehicle_id, .. } => {
-                        return Some(TargetRef::Object(*vehicle_id));
-                    }
-                    // CR 702.171: "that Mount" on a saddles trigger is the saddled Mount.
-                    crate::types::events::GameEvent::Saddled { mount_id, .. } => {
-                        return Some(TargetRef::Object(*mount_id));
-                    }
+                    // CR 608.2k: "that Vehicle" or "that Mount" names only the
+                    // permanent the creature crewed or saddled.
+                    GameEvent::VehicleCrewed { vehicle_id: id, .. }
+                    | GameEvent::Saddled { mount_id: id, .. } => return id.map(TargetRef::Object),
                     // CR 603.2 + CR 608.2c: "that [creature/permanent]" on a zone-change
                     // trigger (Captain America, Team Leader's "that Hero") is the entering
                     // object when it is not the trigger source itself (Abigale's "that

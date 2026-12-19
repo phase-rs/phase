@@ -4606,20 +4606,14 @@ fn expire_end_of_turn_replacement_definitions(
     );
 }
 
-/// CR 702.171b: "Once a permanent has become saddled, it stays saddled until
-/// the end of the turn or it leaves the battlefield." Clear the designation
-/// at cleanup (CR 514).
-/// Objects that are not saddled are not written, so they stay shared with
-/// clones of the state.
+/// CR 702.171b + CR 514.2: both the designation and this turn's rider
+/// history expire at cleanup, even if only one was present.
 fn clear_saddled_designations(state: &mut GameState) {
     state.objects.update_where(
-        |_, obj| obj.is_saddled,
+        |_, obj| obj.is_saddled || !obj.saddled_by.is_empty(),
         |_, obj| {
-            if obj.is_saddled {
-                // CR 702.171b: the designation (and the saddling-creature record) ends at end of turn.
-                obj.is_saddled = false;
-                obj.saddled_by.clear();
-            }
+            obj.is_saddled = false;
+            obj.saddled_by.clear();
         },
     );
 }
@@ -17138,13 +17132,11 @@ mod object_sweep_sharing_tests {
 
     // ---- S10: clear_saddled_designations ----
 
-    /// BASE-shaped unguarded saddle clear.
+    /// CR 514.2: unguarded reference for clearing both turn-limited values.
     fn reference_clear_saddled_designations(state: &mut GameState) {
         for obj in state.objects.iter_mut().map(|(_, v)| v) {
-            if obj.is_saddled {
-                obj.is_saddled = false;
-                obj.saddled_by.clear();
-            }
+            obj.is_saddled = false;
+            obj.saddled_by.clear();
         }
     }
 
@@ -17178,7 +17170,7 @@ mod object_sweep_sharing_tests {
     fn saddle_clear_matches_unguarded_sweep() {
         let (mut state, ids) = battlefield_fixture();
         saddle(&mut state, ids[0], ids[2]);
-        saddle(&mut state, ids[1], ids[3]);
+        object_mut(&mut state, ids[1]).saddled_by.push(ids[3]);
         assert_sweep_matches_reference(
             &state,
             &[ids[0], ids[1]],
@@ -17406,11 +17398,14 @@ mod object_sweep_sharing_tests {
         state.active_player = P0;
         state.turn_number = 1;
         saddle(&mut state, ids[0], ids[2]);
+        // CR 514.2 + CR 702.26d: rider history also expires without a designation.
+        object_mut(&mut state, ids[2]).saddled_by.push(ids[0]);
         push_live(&mut state, ids[1], expiring(RestrictionExpiry::EndOfTurn));
         push_base(&mut state, ids[1], expiring(RestrictionExpiry::EndOfTurn));
         let mut events = Vec::new();
         let _ = execute_cleanup(&mut state, &mut events);
         assert!(!state.objects[&ids[0]].is_saddled);
+        assert!(state.objects[&ids[2]].saddled_by.is_empty());
         assert!(state.objects[&ids[1]].replacement_definitions.is_empty());
         assert!(state.objects[&ids[1]]
             .base_replacement_definitions

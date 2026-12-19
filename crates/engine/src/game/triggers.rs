@@ -15907,8 +15907,13 @@ pub(crate) fn seed_event_context_parent_targets(
             (Some(*object_id), Some(pin))
         }
         GameEvent::Stationed { creature_id, .. } => (Some(*creature_id), None),
-        GameEvent::VehicleCrewed { vehicle_id, .. } => (Some(*vehicle_id), None),
-        GameEvent::Saddled { mount_id, .. } => (Some(*mount_id), None),
+        GameEvent::VehicleCrewed { vehicle_id: id, .. }
+        | GameEvent::Saddled { mount_id: id, .. } => {
+            // CR 400.7 + CR 608.2k: replace an implicit self reference even
+            // when the original Vehicle or Mount can no longer be found.
+            ability.set_unpinned_targets(id.iter().copied().map(TargetRef::Object).collect());
+            return;
+        }
         // CR 701.17c: "that card" on a mill trigger is the milled card. Seeded
         // pinless, like the three arms above: `Milled` carries no
         // `ZoneChangeRecord`, and duplicating one onto it would be invisible to
@@ -51558,7 +51563,7 @@ pub mod tests {
         trig_def.constraint = Some(TriggerConstraint::OnlyDuringYourMainPhase);
 
         let event = GameEvent::VehicleCrewed {
-            vehicle_id: ObjectId(42),
+            vehicle_id: Some(ObjectId(42)),
             creatures: vec![ObjectId(5)],
         };
         assert!(check_trigger_constraint(
@@ -51581,7 +51586,7 @@ pub mod tests {
         trig_def.constraint = Some(TriggerConstraint::OnlyDuringYourMainPhase);
 
         let event = GameEvent::VehicleCrewed {
-            vehicle_id: ObjectId(42),
+            vehicle_id: Some(ObjectId(42)),
             creatures: vec![ObjectId(5)],
         };
         assert!(check_trigger_constraint(
@@ -51604,7 +51609,7 @@ pub mod tests {
         trig_def.constraint = Some(TriggerConstraint::OnlyDuringYourMainPhase);
 
         let event = GameEvent::VehicleCrewed {
-            vehicle_id: ObjectId(42),
+            vehicle_id: Some(ObjectId(42)),
             creatures: vec![ObjectId(5)],
         };
         assert!(!check_trigger_constraint(
@@ -51629,7 +51634,7 @@ pub mod tests {
         trig_def.constraint = Some(TriggerConstraint::OnlyDuringYourMainPhase);
 
         let event = GameEvent::VehicleCrewed {
-            vehicle_id: ObjectId(42),
+            vehicle_id: Some(ObjectId(42)),
             creatures: vec![ObjectId(5)],
         };
         assert!(!check_trigger_constraint(

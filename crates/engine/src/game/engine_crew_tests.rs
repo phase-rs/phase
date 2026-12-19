@@ -224,7 +224,7 @@ fn test_crew_resolution_single_creature_meets_threshold() {
     assert!(resolve.events.iter().any(|e| matches!(
         e,
         GameEvent::VehicleCrewed {
-            vehicle_id: vid,
+            vehicle_id: Some(vid),
             creatures,
         } if *vid == vehicle_id && creatures == &[creature_a]
     )));

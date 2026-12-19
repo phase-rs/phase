@@ -2135,10 +2135,10 @@ pub enum GameEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         targeter: Option<Targeter>,
     },
-    /// CR 702.122e: A Vehicle's crew ability resolved.
-    /// Carries creature list for trigger conditions that reference "creatures that crewed it".
+    /// CR 702.122b + CR 702.122e: the crew ability resolved. The creatures
+    /// paid the cost even if the original Vehicle is no longer present.
     VehicleCrewed {
-        vehicle_id: ObjectId,
+        vehicle_id: Option<ObjectId>,
         creatures: Vec<ObjectId>,
     },
     /// CR 702.184a: A Spacecraft's station ability resolved.
@@ -2152,13 +2152,10 @@ pub enum GameEvent {
         creature_id: ObjectId,
         counters_added: u32,
     },
-    /// CR 702.171a: A Mount's saddle ability resolved.
-    /// Fires the `TriggerMode::Saddled` / `TriggerMode::BecomesSaddled` events
-    /// for triggers that care about the act of being saddled. Carries the
-    /// tapped creatures so trigger conditions referencing "creatures that
-    /// saddled it" can resolve against last-known information.
+    /// CR 702.171b + CR 702.171c: only a present permanent can become saddled.
+    /// The payer list survives its absence. An effect-granted saddle has no payers.
     Saddled {
-        mount_id: ObjectId,
+        mount_id: Option<ObjectId>,
         creatures: Vec<ObjectId>,
     },
     ReplacementApplied {

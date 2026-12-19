@@ -3,6 +3,7 @@
 
 use crate::support::shared_card_db;
 use engine::game::engine::{crew_pending_on_stack, crew_resolved_this_turn_contains};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, KeywordAction};
@@ -14,6 +15,7 @@ use engine::types::game_state::{
     PersistedGameState, PersistedRestoreError, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -35,6 +37,14 @@ enum Activation {
     Station,
 }
 
+struct PendingActivation {
+    runner: GameRunner,
+    source: ObjectId,
+    payer: ObjectId,
+    entry_id: ObjectId,
+    original: u64,
+}
+
 impl Activation {
     fn action(self, source: ObjectId, payer: Option<ObjectId>) -> GameAction {
         match self {
@@ -53,17 +63,12 @@ impl Activation {
         }
     }
 
-    fn check(self, response: Response) {
+    fn activate(self, name: &str, payer_name: &str, response: Response) -> PendingActivation {
         let db = shared_card_db().expect("printed integration cards");
         let mut s = GameScenario::new();
         s.at_phase(Phase::PreCombatMain);
-        let name = match self {
-            Self::Crew => "Smuggler's Copter",
-            Self::Saddle => "Drover Grizzly",
-            Self::Station => "Inspirit, Flagship Vessel",
-        };
         let source = s.add_real_card(P0, name, Zone::Battlefield, db);
-        let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        let payer = s.add_real_card(P0, payer_name, Zone::Battlefield, db);
         let island = s.add_basic_land(P0, ManaColor::Blue);
         let second = s.add_basic_land(P0, ManaColor::Blue);
         let mut float = Vec::new();
@@ -123,10 +128,10 @@ impl Activation {
             (_, prompt) => panic!("unexpected {self:?} prompt: {prompt:?}"),
         };
         assert_eq!(*id, source);
-        assert_eq!(eligible, &[bears]);
-        assert!(!r.state().objects[&bears].tapped);
-        r.act(self.action(source, Some(bears))).unwrap();
-        assert!(r.state().objects[&bears].tapped);
+        assert_eq!(eligible, &[payer]);
+        assert!(!r.state().objects[&payer].tapped);
+        r.act(self.action(source, Some(payer))).unwrap();
+        assert!(r.state().objects[&payer].tapped);
         assert_eq!(r.state().waiting_for, WaitingFor::Priority { player: P0 });
         assert_eq!(r.state().stack.len(), 1);
         let entry = &r.state().stack[0];
@@ -134,12 +139,27 @@ impl Activation {
         let StackEntryKind::KeywordAction { action } = &entry.kind else {
             panic!("expected keyword activation");
         };
-        assert!(matches!(
-            (self, action),
-            (Self::Crew, KeywordAction::Crew { .. })
-                | (Self::Saddle, KeywordAction::Saddle { .. })
-                | (Self::Station, KeywordAction::Station { .. })
-        ));
+        match (self, action) {
+            (
+                Self::Crew,
+                KeywordAction::Crew {
+                    paid_creature_ids, ..
+                },
+            )
+            | (
+                Self::Saddle,
+                KeywordAction::Saddle {
+                    paid_creature_ids, ..
+                },
+            ) => assert_eq!(paid_creature_ids, &[payer]),
+            (
+                Self::Station,
+                KeywordAction::Station {
+                    paid_creature_id, ..
+                },
+            ) => assert_eq!(*paid_creature_id, payer),
+            _ => panic!("unexpected activation: {action:?}"),
+        }
         let entry_id = entry.id;
         let original = r.state().objects[&source].incarnation;
         if matches!(self, Self::Crew) {
@@ -192,6 +212,28 @@ impl Activation {
                 }
             }
         }
+        PendingActivation {
+            runner: r,
+            source,
+            payer,
+            entry_id,
+            original,
+        }
+    }
+
+    fn check(self, response: Response) {
+        let name = match self {
+            Self::Crew => "Smuggler's Copter",
+            Self::Saddle => "Drover Grizzly",
+            Self::Station => "Inspirit, Flagship Vessel",
+        };
+        let PendingActivation {
+            runner: mut r,
+            source,
+            payer: bears,
+            entry_id,
+            original,
+        } = self.activate(name, "Grizzly Bears", response);
         let applied = matches!(response, Response::None | Response::TakeControl);
         if matches!(response, Response::None | Response::Flicker) {
             let raw = serde_json::to_value(r.state()).unwrap();
@@ -274,7 +316,7 @@ impl Activation {
         assert!(r.state().stack.is_empty());
         assert!(r.state().objects[&bears].tapped);
         let permanent = &r.state().objects[&source];
-        let (kind, success) = match self {
+        let (kind, expected) = match self {
             // CR 702.122a: this permanent becomes an artifact creature.
             Self::Crew => {
                 let types = &permanent.card_types.core_types;
@@ -287,10 +329,10 @@ impl Activation {
                 assert_eq!(crew_resolved_this_turn_contains(r.state(), source), applied);
                 (
                     EffectKind::Crew,
-                    GameEvent::VehicleCrewed {
-                        vehicle_id: source,
+                    Some(GameEvent::VehicleCrewed {
+                        vehicle_id: applied.then_some(source),
                         creatures: vec![bears],
-                    },
+                    }),
                 )
             }
             // CR 702.171a: only this permanent becomes saddled.
@@ -298,31 +340,40 @@ impl Activation {
                 assert_eq!(permanent.is_saddled, applied, "Drover designation");
                 assert_eq!(
                     permanent.saddled_by,
-                    if applied { vec![bears] } else { vec![] }
+                    // CR 702.26d: a phased-out Mount retains the turn's rider history.
+                    if applied || permanent.is_phased_out() {
+                        vec![bears]
+                    } else {
+                        vec![]
+                    }
                 );
                 (
                     EffectKind::Saddle,
-                    GameEvent::Saddled {
-                        mount_id: source,
+                    Some(GameEvent::Saddled {
+                        mount_id: applied.then_some(source),
                         creatures: vec![bears],
-                    },
+                    }),
                 )
             }
             // CR 702.184a: Bears has power two throughout the activation.
             Self::Station => {
                 let charge = CounterType::Generic("charge".into());
                 assert_eq!(
-                    permanent.counters.get(&charge).copied().unwrap_or(0),
+                    permanent
+                        .counters(Reader::Outside)
+                        .get(&charge)
+                        .copied()
+                        .unwrap_or(0),
                     if applied { 2 } else { 0 },
                     "Inspirit charge counters"
                 );
                 (
                     EffectKind::Station,
-                    GameEvent::Stationed {
+                    applied.then_some(GameEvent::Stationed {
                         spacecraft_id: source,
                         creature_id: bears,
                         counters_added: 2,
-                    },
+                    }),
                 )
             }
         };
@@ -331,7 +382,7 @@ impl Activation {
             source_id: source,
             subject: None
         }));
-        let successes = events.iter().filter(|e| {
+        let reports = events.iter().filter(|e| {
             matches!(
                 e,
                 GameEvent::VehicleCrewed { .. }
@@ -339,12 +390,16 @@ impl Activation {
                     | GameEvent::Stationed { .. }
             )
         });
-        assert!(successes.eq(applied.then_some(&success)), "{events:?}");
+        assert!(reports.eq(expected.as_ref()), "{events:?}");
     }
 }
 
-// CR 117.4 + CR 117.3b: two passes resolve just the top entry and return priority to P0.
-fn resolve(r: &mut GameRunner, entry: ObjectId, [first, second]: [PlayerId; 2]) -> Vec<GameEvent> {
+// CR 117.4: two consecutive passes resolve the top entry.
+fn resolve_to_prompt(
+    r: &mut GameRunner,
+    entry: ObjectId,
+    [first, second]: [PlayerId; 2],
+) -> Vec<GameEvent> {
     assert_eq!(
         r.state().waiting_for,
         WaitingFor::Priority { player: first }
@@ -365,8 +420,149 @@ fn resolve(r: &mut GameRunner, entry: ObjectId, [first, second]: [PlayerId; 2]) 
         }]),
         "{events:?}"
     );
+    events
+}
+
+// CR 117.3b: the active player receives priority after resolution.
+fn resolve(r: &mut GameRunner, entry: ObjectId, order: [PlayerId; 2]) -> Vec<GameEvent> {
+    let events = resolve_to_prompt(r, entry, order);
     assert_eq!(r.state().waiting_for, WaitingFor::Priority { player: P0 });
     events
+}
+
+fn check_payer_trigger(
+    activation: Activation,
+    name: &str,
+    flicker: bool,
+) -> (GameRunner, ObjectId, ObjectId) {
+    let source_name = match activation {
+        Activation::Crew => "Getaway Car",
+        Activation::Saddle => "Drover Grizzly",
+        Activation::Station => unreachable!(),
+    };
+    let response = if flicker {
+        Response::Flicker
+    } else {
+        Response::None
+    };
+    let PendingActivation {
+        runner: mut r,
+        source,
+        payer,
+        entry_id,
+        ..
+    } = activation.activate(source_name, name, response);
+
+    // CR 702.122b + CR 702.171c: the creature paid the cost even if the
+    // permanent it crewed or saddled has since left the battlefield.
+    resolve(&mut r, entry_id, [P0, P1]);
+    assert_eq!(r.state().stack.len(), 1, "{name} {activation:?}");
+    let trigger = &r.state().stack[0];
+    assert_eq!(trigger.source_id, payer);
+    assert_eq!(trigger.controller, P0);
+    let StackEntryKind::TriggeredAbility {
+        trigger_event: Some(event),
+        ..
+    } = &trigger.kind
+    else {
+        panic!("expected {name}'s triggered ability");
+    };
+    let (recipient, creatures) = match (activation, event) {
+        (
+            Activation::Crew,
+            GameEvent::VehicleCrewed {
+                vehicle_id,
+                creatures,
+            },
+        ) => (vehicle_id, creatures),
+        (
+            Activation::Saddle,
+            GameEvent::Saddled {
+                mount_id,
+                creatures,
+            },
+        ) => (mount_id, creatures),
+        _ => panic!("unexpected trigger event: {event:?}"),
+    };
+    assert_eq!(creatures, &[payer]);
+    assert_eq!(*recipient, (!flicker).then_some(source));
+    let log =
+        engine::game::log::resolve_log_entries(std::slice::from_ref(event), r.state(), r.state());
+    assert_eq!(log.len(), usize::from(!flicker));
+    if flicker {
+        let views = engine::game::derived_views::derive_views(r.state(), Some(P0));
+        let context = &views.stack_entry_details[&trigger.id].trigger_context;
+        assert_eq!(context.len(), 1);
+        assert_eq!(
+            context[0].label,
+            match activation {
+                Activation::Crew => "The crew cost was paid by 1 creature",
+                Activation::Saddle => "The saddle cost was paid by 1 creature",
+                Activation::Station => unreachable!(),
+            }
+        );
+    }
+    let trigger_id = trigger.id;
+    resolve(&mut r, trigger_id, [P0, P1]);
+    assert!(r.state().stack.is_empty());
+
+    // CR 400.7 + CR 608.2k: neither the effect of the activation nor
+    // the payer's reference to that permanent follows it through exile.
+    let permanent = &r.state().objects[&source];
+    match activation {
+        Activation::Crew => assert_eq!(
+            permanent
+                .card_types
+                .core_types
+                .contains(&CoreType::Creature),
+            !flicker
+        ),
+        Activation::Saddle => assert_eq!(permanent.is_saddled, !flicker),
+        Activation::Station => unreachable!(),
+    }
+    (r, source, payer)
+}
+
+// These trigger and activation controls also pass before the fix.
+// The pre-existing missing keyword grants are outside their scope.
+#[test]
+fn payer_trigger_controls() {
+    check_payer_trigger(Activation::Crew, "Gearshift Ace", false);
+    check_payer_trigger(Activation::Crew, "Canyon Vaulter", false);
+    check_payer_trigger(Activation::Saddle, "Canyon Vaulter", false);
+}
+
+#[test]
+fn payer_trigger_gearshift_ace_after_flicker() {
+    let (r, car, _) = check_payer_trigger(Activation::Crew, "Gearshift Ace", true);
+    assert!(!r.state().objects[&car].has_keyword(&Keyword::FirstStrike));
+}
+
+#[test]
+fn payer_trigger_canyon_vaulter_after_crew_flicker() {
+    let (r, car, vaulter) = check_payer_trigger(Activation::Crew, "Canyon Vaulter", true);
+    assert!(!r.state().objects[&car].has_keyword(&Keyword::Flying));
+    assert!(!r.state().objects[&vaulter].has_keyword(&Keyword::Flying));
+}
+
+#[test]
+fn payer_trigger_canyon_vaulter_after_saddle_flicker() {
+    let (r, mount, vaulter) = check_payer_trigger(Activation::Saddle, "Canyon Vaulter", true);
+    assert!(!r.state().objects[&mount].has_keyword(&Keyword::Flying));
+    assert!(!r.state().objects[&vaulter].has_keyword(&Keyword::Flying));
+}
+
+#[test]
+fn payer_trigger_tiana_only_modifies_the_original_vehicle() {
+    for flicker in [false, true] {
+        let (r, car, tiana) =
+            check_payer_trigger(Activation::Crew, "Tiana, Angelic Mechanic", flicker);
+        assert_eq!(
+            r.state().objects[&car].perpetual_mods.len(),
+            usize::from(!flicker)
+        );
+        assert!(r.state().objects[&tiana].perpetual_mods.is_empty());
+    }
 }
 
 // Each unchanged-source control also passes before the fix.
@@ -396,6 +592,163 @@ fn source_presence() {
         activation.check(Response::PhaseOut);
     }
     Activation::Saddle.check(Response::TakeControl);
+}
+
+fn check_phased_beaver(cleanup: bool) {
+    use engine::game::combat::AttackTarget;
+    use engine::types::ability::TargetRef;
+
+    fn resolve_ability(r: &mut GameRunner, source: ObjectId) {
+        let entry = r.state().stack.back().expect("ability on stack");
+        assert_eq!(entry.source_id, source);
+        let id = entry.id;
+        resolve(r, id, [P0, P1]);
+    }
+
+    let db = shared_card_db().expect("printed integration cards");
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let beaver = s.add_real_card(P0, "Giant Beaver", Zone::Battlefield, db);
+    let rider = s.add_real_card(P0, "Hill Giant", Zone::Battlefield, db);
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let matrix = s.add_real_card(P0, "Guidelight Matrix", Zone::Battlefield, db);
+    s.add_real_card(P0, "Vedalken Orrery", Zone::Battlefield, db);
+    let prison = s.add_real_card(P0, "Oubliette", Zone::Hand, db);
+    let disenchant = s.add_real_card(P0, "Disenchant", Zone::Hand, db);
+    let reversal = s.add_real_card(P0, "Dramatic Reversal", Zone::Hand, db);
+    for color in [ManaColor::Black, ManaColor::White, ManaColor::Blue] {
+        for _ in 0..4 {
+            s.add_basic_land(P0, color);
+        }
+    }
+    let mut r = s.build();
+    let original = r.state().objects[&beaver].incarnation;
+    r.act(Activation::Saddle.action(beaver, None)).unwrap();
+    assert!(matches!(&r.state().waiting_for,
+        WaitingFor::SaddleMount { player: P0, mount_id, eligible_creatures, .. }
+            if *mount_id == beaver && eligible_creatures == &[rider, bears]));
+    r.act(Activation::Saddle.action(beaver, Some(rider)))
+        .unwrap();
+    assert!(r.state().objects[&rider].tapped);
+    assert!(!r.state().objects[&bears].tapped);
+    assert_eq!(r.state().stack.len(), 1);
+    let saddle = r.state().stack[0].id;
+    r.cast(prison).commit();
+    resolve_to_prompt(&mut r, prison, [P0, P1]);
+    // CR 603.3d: choose the target while placing Oubliette's trigger on the stack.
+    let WaitingFor::TriggerTargetSelection {
+        player: P0,
+        source_id: Some(id),
+        target_slots,
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!(
+            "expected Oubliette trigger, got {:?}",
+            r.state().waiting_for
+        );
+    };
+    assert_eq!(*id, prison);
+    assert_eq!(target_slots.len(), 1);
+    assert_eq!(target_slots[0].legal_targets.len(), 3);
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(beaver)),
+    })
+    .unwrap();
+    resolve_ability(&mut r, prison);
+    assert!(r.state().objects[&beaver].is_phased_out());
+    resolve(&mut r, saddle, [P0, P1]);
+    assert!(r.state().stack.is_empty());
+
+    // CR 702.26b + CR 702.26d: the same permanent is absent when Saddle resolves.
+    let mount = &r.state().objects[&beaver];
+    assert!(mount.is_phased_out());
+    assert_eq!(mount.incarnation, original);
+    assert!(!mount.is_saddled);
+    if cleanup {
+        // CR 514.2: even an absent permanent loses its rider history at cleanup.
+        assert_eq!(mount.saddled_by, [rider]);
+        r.advance_to_combat();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::DeclareAttackers { player: P0, .. }
+        ));
+        r.declare_attackers(&[]).unwrap();
+        r.advance_to_upkeep();
+        assert_eq!(r.state().phase, Phase::Upkeep);
+        assert_eq!(r.state().active_player, P1);
+        assert!(r.state().objects[&beaver].is_phased_out());
+        assert!(r.state().objects[&beaver].saddled_by.is_empty());
+        return;
+    }
+
+    r.cast(disenchant).target_object(prison).commit();
+    resolve(&mut r, disenchant, [P0, P1]);
+    assert_eq!(r.state().objects[&prison].zone, Zone::Graveyard);
+    resolve_ability(&mut r, prison);
+    let mount = &r.state().objects[&beaver];
+    assert!(mount.is_phased_in() && mount.tapped);
+    assert_eq!(mount.incarnation, original);
+    assert!(!mount.is_saddled);
+    r.cast(reversal).commit();
+    resolve(&mut r, reversal, [P0, P1]);
+    assert!(!r.state().objects[&beaver].tapped);
+
+    // CR 702.171b + CR 702.171c: the Matrix adds the designation without another rider.
+    r.act(GameAction::ActivateAbility {
+        source_id: matrix,
+        ability_index: 0,
+        payment_mode: Default::default(),
+    })
+    .unwrap();
+    assert_eq!(r.state().waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(r.state().stack.len(), 1);
+    assert!(
+        matches!(&r.state().stack[0].kind, StackEntryKind::ActivatedAbility {source_id, ability}
+        if *source_id == matrix && ability.targets == [TargetRef::Object(beaver)])
+    );
+    resolve_ability(&mut r, matrix);
+    assert!(r.state().objects[&beaver].is_saddled);
+
+    // CR 508.3a + CR 702.26d: on attack the original rider is the only legal target.
+    r.advance_to_combat();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::DeclareAttackers { player: P0, .. }
+    ));
+    r.declare_attackers(&[(beaver, AttackTarget::Player(P1))])
+        .unwrap();
+    assert_eq!(r.state().waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(
+        r.state().stack.len(),
+        1,
+        "Giant Beaver must have a legal rider"
+    );
+    assert!(
+        matches!(&r.state().stack[0].kind, StackEntryKind::TriggeredAbility {source_id, ability, ..}
+        if *source_id == beaver && ability.targets == [TargetRef::Object(rider)])
+    );
+    resolve_ability(&mut r, beaver);
+    assert!(r.state().stack.is_empty());
+    assert_eq!(
+        r.state().objects[&rider]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
+    assert!(!r.state().objects[&bears]
+        .counters(Reader::Outside)
+        .contains_key(&CounterType::Plus1Plus1));
+}
+
+#[test]
+fn phased_beaver_keeps_rider_for_attack() {
+    check_phased_beaver(false);
+}
+
+#[test]
+fn phased_beaver_forgets_rider_at_cleanup() {
+    check_phased_beaver(true);
 }
 
 const MISSING_SOURCE: PersistedRestoreError = PersistedRestoreError::UnsupportedStackObject(

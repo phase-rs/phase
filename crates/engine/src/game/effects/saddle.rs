@@ -10,7 +10,7 @@
 //!
 //! CR 702.171c records the creatures that *saddle* a permanent (tapped to pay
 //! the cost). An effect-granted saddle has no such creatures, so `saddled_by`
-//! is left empty and the `Saddled` event carries an empty creature list.
+//! is unchanged and the `Saddled` event carries an empty creature list.
 
 use crate::types::ability::{
     Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
@@ -20,19 +20,9 @@ use crate::types::game_state::GameState;
 use crate::types::identifiers::ObjectId;
 use crate::types::zones::Zone;
 
-/// CR 702.171b: single authority for granting the saddled designation. Sets
-/// `is_saddled = true` on a battlefield permanent, records the saddling
-/// creatures (CR 702.171c) without duplicates, and emits `GameEvent::Saddled`
-/// so any "becomes saddled" trigger fires. The event is emitted only on the
-/// false→true transition: a permanent that is already saddled stays saddled
-/// until end of turn (CR 702.171b), so re-saddling it never re-fires the
-/// trigger. Used both by the Saddle keyword resolution (with the paid creatures)
-/// and the `BecomeSaddled` effect (with an empty creature list — no cost was
-/// paid).
-///
-/// No-op (and no event) when the target is no longer on the battlefield, so the
-/// designation never lands on an object that has left play (CR 702.171b: only
-/// permanents can be or become saddled).
+/// CR 702.171b + CR 702.171c: retain this turn's riders and grant the
+/// designation only to a present permanent. An effect that grants the
+/// designation directly supplies no riders.
 pub fn mark_saddled(
     state: &mut GameState,
     mount_id: ObjectId,
@@ -45,11 +35,6 @@ pub fn mark_saddled(
     if mount.zone != Zone::Battlefield {
         return;
     }
-    // CR 702.171b: "becomes saddled" is a false→true transition. A permanent
-    // that is already saddled stays saddled until end of turn, so re-saddling it
-    // must not re-fire "whenever ~ becomes saddled" triggers.
-    let already_saddled = mount.is_saddled;
-    mount.is_saddled = true;
     // CR 702.171c: record the creatures that saddled this permanent (deduped,
     // accumulated across same-turn saddles). Empty for effect-granted saddles.
     for creature_id in &saddling_creatures {
@@ -57,11 +42,22 @@ pub fn mark_saddled(
             mount.saddled_by.push(*creature_id);
         }
     }
-    // CR 702.171b: only emit the "becomes saddled" event on the false→true
-    // transition so the trigger fires exactly once per turn.
-    if !already_saddled {
+    // CR 702.26b + CR 702.26d: a phased-out Mount keeps its history
+    // but cannot become saddled. Only the paying creatures can trigger.
+    if mount.is_phased_out() {
+        if !saddling_creatures.is_empty() {
+            events.push(GameEvent::Saddled {
+                mount_id: None,
+                creatures: saddling_creatures,
+            });
+        }
+        return;
+    }
+    // CR 702.171b: only a new designation triggers "becomes saddled".
+    if !mount.is_saddled {
+        mount.is_saddled = true;
         events.push(GameEvent::Saddled {
-            mount_id,
+            mount_id: Some(mount_id),
             creatures: saddling_creatures,
         });
     }
@@ -194,7 +190,7 @@ mod tests {
         // CR 702.171c: an effect-granted saddle records no saddling creatures.
         assert!(state.objects[&mount].saddled_by.is_empty());
         assert!(events.iter().any(
-            |e| matches!(e, GameEvent::Saddled { mount_id, creatures } if *mount_id == mount && creatures.is_empty())
+            |e| matches!(e, GameEvent::Saddled { mount_id, creatures } if *mount_id == Some(mount) && creatures.is_empty())
         ));
     }
 
@@ -274,7 +270,9 @@ mod tests {
         // if the transition guard in `mark_saddled` is removed.
         let saddled_events = events
             .iter()
-            .filter(|e| matches!(e, GameEvent::Saddled { mount_id, .. } if *mount_id == mount))
+            .filter(
+                |e| matches!(e, GameEvent::Saddled { mount_id, .. } if *mount_id == Some(mount)),
+            )
             .count();
         assert_eq!(saddled_events, 1);
     }

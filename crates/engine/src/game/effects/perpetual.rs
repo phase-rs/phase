@@ -27,8 +27,8 @@ pub(in crate::game) fn parent_object_from_trigger_event(
 ) -> Option<crate::types::identifiers::ObjectId> {
     match event? {
         GameEvent::Stationed { creature_id, .. } => Some(*creature_id),
-        GameEvent::VehicleCrewed { vehicle_id, .. } => Some(*vehicle_id),
-        GameEvent::Saddled { mount_id, .. } => Some(*mount_id),
+        GameEvent::VehicleCrewed { vehicle_id, .. } => *vehicle_id,
+        GameEvent::Saddled { mount_id, .. } => *mount_id,
         // CR 608.2k: "it" on a SpellCast trigger is the cast spell
         // (one-time boons: "when you cast a creature spell, it perpetually
         // gets …" — Rothga, Bonded Engulfer; Dragonborn Immolator; Mephit's

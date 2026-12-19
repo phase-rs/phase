@@ -1,5 +1,5 @@
 use crate::analysis::repetition_delta::{position_eq, tally_members, JournalLengths};
-use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{ObjectIdentityBindingExt, ObjectIncarnationRefExt};
 use crate::game::object_reads::Reader;
 use crate::game::period_batch::{apply_slice_settling, with_tally};
 use crate::types::ability::{
@@ -19,7 +19,9 @@ use crate::types::game_state::{
     PendingCounterPostAction, PendingSpellResolution, StackEntry, StackEntryKind,
     StackPaidSnapshot, TargetSelectionSlot, TriggerSourceContext, WaitingFor,
 };
-use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TriggerFiring};
+use crate::types::identifiers::{
+    ObjectId, ObjectIdentityBinding, ObjectIncarnationRef, TriggerFiring,
+};
 use crate::types::player::PlayerId;
 use crate::types::resolution::ResolutionFrame;
 use crate::types::resolved_commands::{
@@ -4820,7 +4822,8 @@ fn resolve_keyword_action(
             paid_creature_ids,
         } => {
             let vehicle_id = source.object_id;
-            if let Some(controller) = source_controller(source) {
+            let controller = source_controller(source);
+            if let Some(controller) = controller {
                 state.add_transient_continuous_effect(
                     vehicle_id,
                     controller,
@@ -4833,11 +4836,12 @@ fn resolve_keyword_action(
                 );
                 // CR 702.122e: only this Vehicle becomes crewed.
                 crate::game::engine::record_crew_resolution(state, vehicle_id);
-                events.push(GameEvent::VehicleCrewed {
-                    vehicle_id,
-                    creatures: paid_creature_ids,
-                });
             }
+            // CR 702.122b: losing the Vehicle does not undo the crew payment.
+            events.push(GameEvent::VehicleCrewed {
+                vehicle_id: controller.map(|_| vehicle_id),
+                creatures: paid_creature_ids,
+            });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::Crew,
                 source_id: vehicle_id,
@@ -4852,13 +4856,16 @@ fn resolve_keyword_action(
             paid_creature_ids,
         } => {
             let mount_id = source.object_id;
-            if source_controller(source).is_some() {
-                crate::game::effects::saddle::mark_saddled(
-                    state,
-                    mount_id,
-                    paid_creature_ids,
-                    events,
-                );
+            // CR 400.7 + CR 702.26d: phasing preserves the Mount's history.
+            // A new permanent at the same id inherits no riders.
+            if ObjectIdentityBinding::new(source, Zone::Battlefield).is_current(state) {
+                effects::saddle::mark_saddled(state, mount_id, paid_creature_ids, events);
+            } else {
+                // CR 702.171c: the creatures still paid the saddle cost.
+                events.push(GameEvent::Saddled {
+                    mount_id: None,
+                    creatures: paid_creature_ids,
+                });
             }
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::Saddle,
