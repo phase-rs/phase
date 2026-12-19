@@ -163,7 +163,7 @@ fn dockhand_at_tap_prompt(db: &CardDatabase) -> (GameRunner, ObjectId, Vec<Objec
         &runner.state().waiting_for,
         WaitingFor::PayCost {
             player: P0,
-            kind: PayCostKind::TapCreatures { mode: Fixed },
+            kind: PayCostKind::TapCreatures { mode: Fixed, .. },
             count: 2,
             min_count: 2,
             choices,
@@ -211,7 +211,7 @@ fn dockhand_historical_card_costs_restore_as_exact_announced_payment() {
             cancelled.state().waiting_for,
             WaitingFor::PayCost {
                 player: P0,
-                kind: PayCostKind::TapCreatures { mode: Fixed },
+                kind: PayCostKind::TapCreatures { mode: Fixed, .. },
                 count: 2,
                 min_count: 2,
                 ..
@@ -278,7 +278,7 @@ fn dockhand_historical_card_costs_restore_as_exact_announced_payment() {
             legacy_restored.state().waiting_for,
             WaitingFor::PayCost {
                 player: P0,
-                kind: PayCostKind::TapCreatures { mode: Fixed },
+                kind: PayCostKind::TapCreatures { mode: Fixed, .. },
                 count: 2,
                 min_count: 2,
                 ..
@@ -364,7 +364,7 @@ fn battlesphere_historical_resolution_cost_and_checkpoint_allow_underfill() {
             &runner.state().waiting_for,
             WaitingFor::PayCost {
                 player: P0,
-                kind: PayCostKind::TapCreatures { mode: VariableX },
+                kind: PayCostKind::TapCreatures { mode: VariableX, .. },
                 count: 3,
                 min_count: 0,
                 resume: CostResume::Resolution,
@@ -501,7 +501,7 @@ fn hazel_round_trips_the_announcement_and_the_bound_tap_cursor() {
 
     let WaitingFor::PayCost {
         player: P0,
-        kind: PayCostKind::TapCreatures { mode: Fixed },
+        kind: PayCostKind::TapCreatures { mode: Fixed, .. },
         min_count: 2,
         count: 2,
         choices,

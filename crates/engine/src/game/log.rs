@@ -17,6 +17,7 @@ use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
 use crate::types::resolved_commands::{PlayerLeaveMove, ResolvedRulesJournal};
 use crate::types::stickers::StickerKind;
+use crate::types::triggers::ExploredCard;
 use crate::types::zones::Zone;
 
 /// Resolve a batch of events into structured log entries.
@@ -468,6 +469,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::PermanentTapped { .. }
         | GameEvent::CreatureExerted { .. }
         | GameEvent::CreatureEnlisted { .. }
+        | GameEvent::Explored { .. }
         | GameEvent::Foretold { .. }
         | GameEvent::BecameForetold { .. }
         | GameEvent::MulliganStarted
@@ -482,6 +484,8 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. }
+        // A cast cancellation has no narrated log entry.
+        | GameEvent::SpellCastCancelled { .. }
         // CR 714.2: bookkeeping the engine publishes so meta-triggers can
         // observe a chapter ability finishing; the chapter's own effects carry
         // the player-visible signal.
@@ -600,6 +604,7 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::CreatureEnlisted { .. }
         | GameEvent::SpeedChanged { .. }
         | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Explored { .. }
         | GameEvent::DieRolled { .. }
         | GameEvent::DieRollIgnored { .. }
         | GameEvent::CoinFlipped { .. }
@@ -655,6 +660,8 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. }
+        // CR 733.1: undoing a cast is neutral bookkeeping, not damage or loss.
+        | GameEvent::SpellCastCancelled { .. }
         // CR 714.2: neither good nor bad news on its own — the drain or token
         // the observing trigger produces is what carries tone.
         | GameEvent::SagaChapterAbilityResolved { .. }
@@ -784,6 +791,8 @@ fn should_exclude_event(event: &GameEvent) -> bool {
         GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. } => true,
+        // CR 733.1: a cancelled cast is not narrated; its undo has no log line.
+        GameEvent::SpellCastCancelled { .. } => true,
         // ReplacementApplied is engine bookkeeping. The resulting life,
         // counter, zone, or damage event carries the player-facing outcome.
         GameEvent::ReplacementApplied { .. } => true,
@@ -1010,6 +1019,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::StackResolved { .. }
         // CR 714.2: a chapter ability finishing resolution is a stack event.
         | GameEvent::SagaChapterAbilityResolved { .. }
+        | GameEvent::SpellCastCancelled { .. }
         | GameEvent::SpellCountered { .. } => LogCategory::Stack,
 
         GameEvent::AttackersDeclared { .. }
@@ -1089,7 +1099,9 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::Augmented { .. }
         | GameEvent::BecomesPlotted { .. } => LogCategory::State,
 
-        GameEvent::SpeedChanged { .. } | GameEvent::ArmyAmassed { .. } => LogCategory::Special,
+        GameEvent::SpeedChanged { .. }
+        | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Explored { .. } => LogCategory::Special,
 
         GameEvent::TokenCreated { .. } | GameEvent::ObjectConjured { .. } => LogCategory::Token,
         GameEvent::CardCopyCreated { .. } => LogCategory::Token,
@@ -1352,6 +1364,19 @@ fn format_segments_inner(
             vec![card_seg(state, *object_id), text(" is amassed")]
         }
 
+        // CR 701.44a + CR 701.44b: name the branch the revealed card took. A
+        // snapshot dropped from a viewer's copy (CR 400.2) names no card.
+        GameEvent::Explored { explorer, revealed } => explorer
+            .as_deref()
+            .map(|explorer| card_seg(state, explorer.identity.object_id))
+            .into_iter()
+            .chain(std::iter::once(text(match revealed {
+                Some(ExploredCard::Land) => " explores a land card",
+                Some(ExploredCard::Nonland) => " explores a nonland card",
+                None => " explores",
+            })))
+            .collect(),
+
         GameEvent::StackPushed { object_id } => {
             vec![card_seg(state, *object_id), text(" added to stack")]
         }
@@ -1377,6 +1402,9 @@ fn format_segments_inner(
             text(" counters "),
             card_seg(state, *object_id),
         ],
+
+        // A cast cancellation has no narrated log entry.
+        GameEvent::SpellCastCancelled { .. } => vec![],
 
         GameEvent::Attached {
             attachment_id,
@@ -4660,6 +4688,38 @@ mod counter_count_log_tests {
             "Astral Cornucopia".to_string(),
             Zone::Battlefield,
         )
+    }
+
+    /// CR 701.44a + CR 701.44b: the explore log line names the explorer and the
+    /// branch the revealed card took; an explore that revealed nothing says so
+    /// by naming no card.
+    #[test]
+    fn explored_event_names_the_revealed_branch() {
+        let mut state = GameState::new_two_player(7);
+        let explorer = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Merfolk Branchwalker".to_string(),
+            Zone::Battlefield,
+        );
+        let snapshot = state.capture_event_object_snapshot(explorer).map(Box::new);
+        for (revealed, tail) in [
+            (Some(ExploredCard::Land), " explores a land card"),
+            (Some(ExploredCard::Nonland), " explores a nonland card"),
+            (None, " explores"),
+        ] {
+            assert_eq!(
+                format_segments(
+                    &GameEvent::Explored {
+                        explorer: snapshot.clone(),
+                        revealed,
+                    },
+                    &state
+                ),
+                vec![card_seg(&state, explorer), text(tail)]
+            );
+        }
     }
 
     /// CR 107.1 + CR 122.1: a count above `i32::MAX` logs its exact value as

@@ -8398,10 +8398,14 @@ fn batch_completion_matches(
                         if definition_chain_matches(winner_effect, query)
                 )
         }
+        // CR 701.44b + CR 608.2c: a settled explore resumes whatever its
+        // disposition deferred.
+        BatchCompletion::ExploreSettled { then, .. } => then
+            .as_deref()
+            .is_some_and(|inner| batch_completion_matches(inner, query)),
         BatchCompletion::RecordInstructionZoneResult { .. }
         | BatchCompletion::PublishPausedZoneResult { .. }
         | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
-        | BatchCompletion::ExploreLandDeliveryComplete { .. }
         | BatchCompletion::CloakExileDeliveryComplete { .. }
         | BatchCompletion::ExileFaceDownPileDeliveryComplete { .. }
         | BatchCompletion::ExileFaceDownPileReturnComplete { .. }
@@ -26384,6 +26388,7 @@ fn collect_settled_discards(
             | GameEvent::CreatureExerted { .. }
             | GameEvent::CreatureEnlisted { .. }
             | GameEvent::ArmyAmassed { .. }
+            | GameEvent::Explored { .. }
             | GameEvent::Foretold { .. }
             | GameEvent::BecameForetold { .. }
             | GameEvent::PlayerLost { .. }
@@ -26408,6 +26413,8 @@ fn collect_settled_discards(
             | GameEvent::DamageDealt { .. }
             | GameEvent::DamagePrevented { .. }
             | GameEvent::SpellCountered { .. }
+            // CR 733.1: a cancelled cast is an undone action, not a discard.
+            | GameEvent::SpellCastCancelled { .. }
             | GameEvent::CounterAdded { .. }
             | GameEvent::SagaChapterAbilityResolved { .. }
             | GameEvent::ObjectIntensified { .. }
@@ -42010,6 +42017,50 @@ mod tests {
         LibraryInstructionActor, LibraryPosition, ParentTargetMissingReason,
         SearchSelectionConstraint, SpentColor, UNION_DEPTH_BUDGET,
     };
+
+    /// CR 701.44b + CR 608.2c: a settled explore answers a later-instruction
+    /// query with the chain its `then` wraps; with no `then` it has no chain.
+    #[test]
+    fn explore_settled_matches_through_the_chain_its_then_wraps() {
+        use crate::types::game_state::{BatchCompletion, ExploreCompletion};
+        let chain_completion = |onset: ContinuousEffectOnset| {
+            let mut ability = ResolvedAbility::new(Effect::Explore, vec![], ObjectId(7), P0);
+            ability.entry_onset = onset;
+            BatchCompletion::CastFromZoneExileDeliveryComplete {
+                ability: Box::new(ability),
+                in_place_ids: vec![],
+                exile_delivery_ids: vec![],
+            }
+        };
+        let wrap = |then: Option<BatchCompletion>| BatchCompletion::ExploreSettled {
+            explored: ExploreCompletion {
+                explorer: crate::types::identifiers::ObjectIncarnationRef::of(ObjectId(7), 3),
+                revealed: Some(crate::types::triggers::ExploredCard::Nonland),
+            },
+            then: then.map(Box::new),
+        };
+        let query = LaterInstructionQuery::AppliesWithEntry;
+        for onset in [
+            ContinuousEffectOnset::WithEntry,
+            ContinuousEffectOnset::WhenFollowed,
+        ] {
+            let inner = chain_completion(onset);
+            assert_eq!(
+                batch_completion_matches(&wrap(Some(inner.clone())), query),
+                batch_completion_matches(&inner, query),
+                "the wrapper answers with its wrapped chain, onset {onset:?}"
+            );
+        }
+        // Reach-guard: the positive inner chain really matches.
+        assert!(batch_completion_matches(
+            &wrap(Some(chain_completion(ContinuousEffectOnset::WithEntry))),
+            query
+        ));
+        assert!(
+            !batch_completion_matches(&wrap(None), query),
+            "a settled explore alone carries no chain"
+        );
+    }
 
     fn continuation_die_context_fixture(effect: Effect) -> (GameState, ObjectId, GameEvent) {
         let mut state = GameState::new_two_player(42);
