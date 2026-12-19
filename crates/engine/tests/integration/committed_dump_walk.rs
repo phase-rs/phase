@@ -188,8 +188,8 @@ fn legacy_could_produce_tags_restore_as_any_produceable_by() {
 /// snapshot carries one table-wide total of the previous turn; for a nonzero total the split between
 /// players is unrecoverable, so production restore refuses it. The dumps stay byte-for-byte as
 /// recorded (evidence). Unlike the ignored whole-population walk below, this runs in every build and
-/// pins each nonzero dump: refused with the legacy message, and restorable once the total is
-/// declared absent (paired, so the refusal is the total's and nothing else's).
+/// retries each dump refused for the total with that field absent. Dellian also carries Sand Scout's
+/// obsolete trigger limit, so its separate loop scenario supplies the positive control.
 #[test]
 fn every_committed_dump_with_a_nonzero_legacy_spells_cast_total_is_refused() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -223,10 +223,21 @@ fn every_committed_dump_with_a_nonzero_legacy_spells_cast_total_is_refused() {
     }
     // Reach: the refusal population is the one the ticket measured, not an empty walk.
     assert!(refused.len() >= 14, "refused dumps: {refused:#?}");
+    let dellian = PathBuf::from("engine/tests/fixtures/dellian_emblem_conqueror_4p.json.gz");
+    assert!(refused.contains(&dellian), "refused dumps: {refused:#?}");
     for relative in &refused {
-        // The positive control: with the total declared absent the dump restores. Any restore
-        // error, the legacy one or an unrelated one, means the total alone is not the refusal.
-        if let Err(error) = restore_committed(&root.join(relative)) {
+        let path = root.join(relative);
+        let paired = restore_committed(&path);
+        if relative == &dellian {
+            assert_eq!(
+                paired.err().as_deref(),
+                Some("incompatible graveyard trigger limit: legacy once-per-turn firing ledger")
+            );
+            let scenario = engine::types::game_state::dellian_loop_test_scenario();
+            assert!(scenario["gameState"].get("spells_cast_last_turn").is_none());
+            restore_document(&path, scenario, false)
+                .expect("the Dellian loop scenario restores without either legacy ledger");
+        } else if let Err(error) = paired {
             panic!(
                 "{}: the paired restore without the total must succeed, but failed: {error}",
                 relative.display()
