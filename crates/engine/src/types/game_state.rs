@@ -27408,21 +27408,26 @@ impl GameState {
             return Ok(());
         };
         let floor = crate::game::casting::announced_x_floor(self, pending_cast);
-        let WaitingFor::ChooseXValue {
-            min,
-            max,
-            x_cost_previews,
-            ..
-        } = &mut self.waiting_for
-        else {
+        let WaitingFor::ChooseXValue { min, max, .. } = &self.waiting_for else {
             return Ok(());
         };
         if floor > *max {
             return Err(PersistedRestoreError::LegacyXAnnouncementBelowFloor);
         }
         if floor > *min {
-            *min = floor;
-            x_cost_previews.retain(|(x, _)| *x >= floor);
+            // The prompt's one writer, as `migrate_restored_replacement_choice_kind` uses at
+            // this same restore boundary.
+            self.edit_waiting_for(|prompt| {
+                if let WaitingFor::ChooseXValue {
+                    min,
+                    x_cost_previews,
+                    ..
+                } = prompt
+                {
+                    *min = floor;
+                    x_cost_previews.retain(|(x, _)| *x >= floor);
+                }
+            });
         }
         Ok(())
     }
