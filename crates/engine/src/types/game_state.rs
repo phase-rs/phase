@@ -9902,6 +9902,16 @@ pub struct PendingPerCategoryZoneChoice {
 /// interactive body has not yet been resolved. Created when the first
 /// ballot's ChooseFromZone parks WaitingFor::ChooseFromZoneChoice; drained
 /// after each choice resolves until all voters are processed.
+///
+/// Departure policy (CR 800.4a + CR 800.4i): the vote is over by the time this
+/// frame exists, so `remaining_voters` lists ballots already cast, not players
+/// still to act. A ballot cast by a player who has since left the game still
+/// counts (CR 800.4i: an effect can find actions taken by a player who left),
+/// so a departure never prunes this list or invents a replacement ballot; the
+/// per-ballot body runs with the departed voter as its referent and finds what
+/// is left of theirs (CR 800.4a: nothing they owned). The current ballot's
+/// interactive choice is its own `WaitingFor` family, settled by that family's
+/// departure reconciliation before this frame drains the remaining ballots.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingVoteBallotIteration {
     /// The ability template to instantiate for each remaining voter.

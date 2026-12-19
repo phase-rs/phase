@@ -1424,6 +1424,19 @@ pub(crate) fn eliminate_players(
                 }
             };
 
+        // CR 800.4a + CR 701.38a + CR 701.38d: an open vote carries its whole
+        // unresolved tally, ballot ledger and voter queue on its prompt. A
+        // departed voter casts no ballot: queued ones are pruned, a departed
+        // current voter's (or delegated labeler's) ballot is skipped and the
+        // next live voter is asked, or the vote is finalized from the ballots
+        // already cast. Placed before the generic dead-actor repoint, which
+        // would otherwise discard that state.
+        let vote_choice = super::engine_resolution_choices::settle_vote_choice_after_departure(
+            state,
+            events,
+            departure_triggers,
+        );
+
         // CR 800.4a: The departed holders' libraries no longer take part.
         if let WaitingFor::LibraryTopArrangement { chooser, mut sets } = state.waiting_for.clone() {
             sets.retain(|set| !leaving_set.contains(&set.holder));
@@ -1893,6 +1906,10 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    vote_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     private_pile_settlement,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -1970,6 +1987,7 @@ pub(crate) fn eliminate_players(
                 resolution_object_choice,
                 entry_attack_choice,
                 resolution_player_choice,
+                vote_choice,
                 private_pile_settlement,
                 departed_seat_zone_choice,
                 departed_seat_optional_offer,
