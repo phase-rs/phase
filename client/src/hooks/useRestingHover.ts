@@ -4,8 +4,6 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 const PASSING_PX_PER_MS = 3;
 /** No movement for this long (one frame) means the pointer has stopped; a slow arrival lifts at once. */
 const STOPPED_MS = 16;
-/** The span a first sample's reported step is taken over. */
-const FIRST_SAMPLE_MS = 8;
 
 export interface RestingPointer { x: number; y: number }
 
@@ -95,13 +93,9 @@ export function useRestingHover(
     const sample = { x: event.clientX, y: event.clientY, time: event.timeStamp };
     const previous = last.current;
     last.current = sample;
-    // The first sample on the element has no history: judge it by the step the
-    // browser reports for it, over one 120 Hz frame, so a slow arrival lifts at once.
-    const elapsed = previous ? sample.time - previous.time : FIRST_SAMPLE_MS;
-    const distance = previous
-      ? Math.hypot(sample.x - previous.x, sample.y - previous.y)
-      : Math.hypot(event.movementX ?? 0, event.movementY ?? 0);
-    const slow = elapsed > 0 && distance / elapsed < PASSING_PX_PER_MS;
+    const elapsed = previous ? sample.time - previous.time : 0;
+    const slow = previous !== null && elapsed > 0
+      && Math.hypot(sample.x - previous.x, sample.y - previous.y) / elapsed < PASSING_PX_PER_MS;
     if (slow) settle();
     else timer.current = window.setTimeout(settle, STOPPED_MS);
   };
