@@ -97,12 +97,11 @@ fn settle(runner: &mut GameRunner) -> Vec<GameEvent> {
 
 struct SandScoutCast {
     offers: Vec<ObjectId>,
-    events: Vec<GameEvent>,
 }
 
 /// Cast Sand Scout from hand through the production pipeline and answer the
-/// ETB search prompt when the condition is true. Returns the full offer list
-/// and the settling events, or `None` when no search prompt was offered.
+/// ETB search prompt when the condition is true. Returns the full offer list,
+/// or `None` when no search prompt was offered.
 fn cast_sand_scout(
     runner: &mut GameRunner,
     scout: ObjectId,
@@ -115,12 +114,11 @@ fn cast_sand_scout(
             offers.contains(&pick),
             "CR 701.23a: the chosen Desert must be a legal search candidate; got {offers:?}"
         );
-        let result = runner
+        runner
             .act(GameAction::SelectCards { cards: vec![pick] })
             .expect("selecting the Desert is accepted");
-        let mut events = result.events;
-        events.extend(settle(runner));
-        Some(SandScoutCast { offers, events })
+        settle(runner);
+        Some(SandScoutCast { offers })
     } else {
         None
     }
@@ -253,14 +251,74 @@ fn etb_outcome(p0_lands: usize, p1_lands: usize, pick: &str) -> EtbOutcome {
         "Painted Bluffs" => painted_bluffs,
         other => panic!("unexpected search pick {other}"),
     };
-    let cast = cast_sand_scout(&mut runner, scout, chosen);
-    let (search_offers, events) = match cast {
-        Some(cast) => (Some(cast.offers), cast.events),
-        None => (None, Vec::new()),
+    // Drive the cast only to the trigger window, so the stack is read after
+    // Sand Scout has entered and its spell has left the stack, but before any
+    // Sand Scout trigger can resolve (CR 603.4, CR 603.2).
+    let mut cast = runner.cast(scout).commit();
+    let mut events = cast.events().to_vec();
+    let mut reached_trigger_window = false;
+    for _ in 0..16 {
+        match cast.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(cast.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                let state = cast.state();
+                let scout_on_battlefield = state.objects[&scout].zone == Zone::Battlefield;
+                let scout_spell_on_stack = state.stack.iter().any(|entry| {
+                    entry.source_id == scout && matches!(entry.kind, StackEntryKind::Spell { .. })
+                });
+                if scout_on_battlefield && !scout_spell_on_stack {
+                    reached_trigger_window = true;
+                    break;
+                }
+                let result = cast
+                    .act(GameAction::PassPriority)
+                    .expect("passing priority while Sand Scout resolves is accepted");
+                events.extend(result.events);
+            }
+            other => {
+                panic!("unexpected prompt while reaching Sand Scout's trigger window: {other:?}")
+            }
+        }
+    }
+    assert!(
+        reached_trigger_window,
+        "Sand Scout must be on the battlefield with its spell off the stack"
+    );
+    let (scout_on_battlefield, sand_scout_trigger_on_stack) = {
+        let state = cast.state();
+        let scout_on_battlefield = state.objects[&scout].zone == Zone::Battlefield;
+        let sand_scout_trigger_on_stack = state.stack.iter().any(|entry| {
+            entry.source_id == scout
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        });
+        (scout_on_battlefield, sand_scout_trigger_on_stack)
+    };
+    let (mut resolved_events, search_prompted) = settle_recording_search(&mut runner);
+    events.append(&mut resolved_events);
+    let search_offers = if search_prompted {
+        let offers = match &runner.state().waiting_for {
+            WaitingFor::SearchChoice { cards, .. } => cards.clone(),
+            other => panic!("settle_recording_search returned a SearchChoice, got {other:?}"),
+        };
+        assert!(
+            offers.contains(&chosen),
+            "CR 701.23a: the chosen Desert must be a legal search candidate; got {offers:?}"
+        );
+        let result = runner
+            .act(GameAction::SelectCards {
+                cards: vec![chosen],
+            })
+            .expect("selecting the Desert is accepted");
+        events.extend(result.events);
+        events.extend(settle(&mut runner));
+        Some(offers)
+    } else {
+        None
     };
     let state = runner.state();
     let painted_obj = &state.objects[&painted_bluffs];
-    let scout_obj = &state.objects[&scout];
     EtbOutcome {
         search_offers,
         desert_zone: state.objects[&desert].zone,
@@ -272,11 +330,8 @@ fn etb_outcome(p0_lands: usize, p1_lands: usize, pick: &str) -> EtbOutcome {
         desert_id: desert,
         painted_bluffs_id: painted_bluffs,
         island_id: island,
-        scout_on_battlefield: scout_obj.zone == Zone::Battlefield,
-        sand_scout_trigger_on_stack: state.stack.iter().any(|entry| {
-            entry.source_id == scout
-                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
-        }),
+        scout_on_battlefield,
+        sand_scout_trigger_on_stack,
         events,
     }
 }
