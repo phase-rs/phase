@@ -17,6 +17,19 @@ interface ZoneSplitterProps {
   top: number;
 }
 
+/** The hand's own minimum for the bottom band, in screen pixels (0 where no hand sets one). */
+function handBandFloorPx(): number {
+  return Number.parseFloat(document.documentElement.style.getPropertyValue("--hand-band-floor")) || 0;
+}
+
+/** The bottom band as it is on screen (the saved share or the hand's minimum, whichever is larger), as a track
+ *  a drag can start from: the grip is drawn at the real edge, so the drag must start there. */
+function liveBottomTrack(boundaryTop: number): CappedTrack {
+  const live = Math.max(0, window.innerHeight - boundaryTop);
+  const scale = screenScale();
+  return { pct: (live / window.innerHeight) * 100, pxCap: live / scale };
+}
+
 /**
  * A thin horizontal grabber on a board row boundary. Dragging it resizes the
  * adjacent {@link CappedTrack} via {@link resizeBand}; the `1fr` middle row
@@ -25,7 +38,7 @@ interface ZoneSplitterProps {
  */
 export function ZoneSplitter({ side, top }: ZoneSplitterProps) {
   const setFlexBand = usePreferencesStore((s) => s.setFlexBand);
-  const startRef = useRef<{ y: number; track: CappedTrack; pointerId: number } | null>(null);
+  const startRef = useRef<{ y: number; track: CappedTrack; pointerId: number; livePx: number } | null>(null);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     // Only the primary button (a finger or pen contact reports it too) starts or takes over a drag.
@@ -34,7 +47,8 @@ export function ZoneSplitter({ side, top }: ZoneSplitterProps) {
     startRef.current = {
       y: e.clientY,
       pointerId: e.pointerId,
-      track: usePreferencesStore.getState().flexLayout.gridBands[side],
+      livePx: side === "bottom" ? window.innerHeight - top : 0,
+      track: side === "bottom" ? liveBottomTrack(top) : usePreferencesStore.getState().flexLayout.gridBands[side],
     };
   };
 
@@ -48,7 +62,8 @@ export function ZoneSplitter({ side, top }: ZoneSplitterProps) {
     }
     const dragY = e.clientY - start.y;
     // Top boundary grows downward; bottom boundary grows upward.
-    const deltaPx = side === "top" ? dragY : -dragY;
+    // The bottom band never goes below the hand's own minimum: the drag stops there instead of saving a height nothing shows.
+    const deltaPx = side === "top" ? dragY : Math.max(-dragY, handBandFloorPx() - start.livePx);
     setFlexBand(side, resizeBand(start.track, deltaPx, window.innerHeight, DEFAULT_BANDS[side], screenScale()));
   };
 

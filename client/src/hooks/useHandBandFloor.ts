@@ -3,13 +3,18 @@ import { useLayoutEffect } from "react";
 /** A little clear space above the resting peek, and the playable outline's width. */
 const HAND_CLEAR_PX = 11;
 
+/** No more than this share of the screen's height, however the page is laid out. */
+const MAX_FLOOR_SHARE = 0.4;
+
 /**
- * Publishes `--hand-plate-rise` (the plate's top above the row's bottom, which the
+ * Publishes `--hand-plate-rise` (the plate's docked top above the row's bottom, which the
  * hand band sits on) and `--hand-band-floor`: the height the bottom band needs to hold the
- * resting peeking hand (the plate's rise above the row's bottom, the hand's own
- * painted peek and a little clear space). The grid's bottom track never goes
- * below it, so the hand never covers the field. It reads only the hand and the
- * plate, so nothing the stack or the board does changes it.
+ * resting peeking hand (that rise, the hand's own painted peek and a little clear space).
+ * The grid's bottom track never goes below it, so the hand never covers the field. It reads
+ * only the hand and the plate's slot, so nothing the stack or the board does changes it, and
+ * the player's own drag of the plate (a transform on the plate, not on its slot) changes
+ * nothing either. It reserves the peek only while the fan shows a card: the hand marks its
+ * probe only then.
  */
 export function useHandBandFloor(active: boolean): void {
   useLayoutEffect(() => {
@@ -20,28 +25,29 @@ export function useHandBandFloor(active: boolean): void {
     function measure() {
       const probe = document.querySelector<HTMLElement>("[data-hand-peek-probe]");
       const row = document.querySelector<HTMLElement>('[data-flex-zone="player-row"]');
-      const plate = document.querySelector<HTMLElement>("[data-player-bar-slot] [data-player-bar-layout]");
+      // The slot is where the plate is docked; the plate itself moves with the player's saved offset.
+      const slot = document.querySelector<HTMLElement>("[data-player-bar-slot]");
       // The hand and the plate mount after this page does: watch each once it exists.
-      for (const node of [probe, row, plate?.closest("[data-player-bar-slot]") ?? null]) {
+      for (const node of [probe, row, slot]) {
         if (node && !watched.has(node)) {
           watched.add(node);
           observer?.observe(node);
         }
       }
-      if (!probe || !row || !plate) {
+      if (!probe || !row || !slot) {
         root.style.removeProperty("--hand-band-floor");
         root.style.removeProperty("--hand-plate-rise");
         return;
       }
-      const rise = Math.max(0, row.getBoundingClientRect().bottom - plate.getBoundingClientRect().top);
+      const rise = Math.max(0, row.getBoundingClientRect().bottom - slot.getBoundingClientRect().top);
       const peek = probe.getBoundingClientRect().height;
       root.style.setProperty("--hand-plate-rise", `${Math.ceil(rise)}px`);
-      root.style.setProperty("--hand-band-floor", `${Math.ceil(rise + peek + HAND_CLEAR_PX)}px`);
+      root.style.setProperty("--hand-band-floor", `${Math.ceil(Math.min(rise + peek + HAND_CLEAR_PX, window.innerHeight * MAX_FLOOR_SHARE))}px`);
     }
     measure();
     // Mounting or unmounting the hand or the plate changes nothing that resizes by itself.
     const mounts = new MutationObserver(measure);
-    mounts.observe(document.body, { childList: true, subtree: true });
+    mounts.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-hand-peek-probe"] });
     window.addEventListener("resize", measure);
     return () => {
       observer?.disconnect();

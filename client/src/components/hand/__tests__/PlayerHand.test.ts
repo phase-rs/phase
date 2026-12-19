@@ -16,7 +16,6 @@ import {
   HAND_SLIM_MIN_SPACING_PX,
   handDropZone,
   handFanGeometry,
-  handFanReach,
   handFanVerticalMetrics,
   handHoldPatchGeometry,
   insideHandDropZone,
@@ -50,15 +49,6 @@ describe("player hand fan presentation", () => {
       expect(cap).toBeGreaterThanOrEqual(spread + seams + edge - 1);
       expect(cap - paintedSpread(count, runs)).toBeLessThan(0.001);
     }
-  });
-
-  it("reserves the highest painted card, including a lifted edge and expanded row", () => {
-    expect(handFanReach(0, 100, 140, false, false, "resting")).toBe(0);
-    expect(handFanReach(1, 100, 140, true, false, "resting")).toBe(-24);
-    expect(handFanReach(1, 100, 140, true, false, "hover")).toBeCloseTo(140 * 0.04 - 19);
-    expect(handFanReach(7, 100, 140, false, false, "resting")).toBe(-48);
-    const edge = 1.08 * (140 * Math.cos(Math.PI / 15) + 100 * Math.sin(Math.PI / 15));
-    expect(handFanReach(8, 100, 140, false, true, "lifted")).toBeCloseTo(50 + 36 + 32 + (edge - 140) / 2);
   });
 
   it("budgets a whole card at the start of every run in the row", () => {

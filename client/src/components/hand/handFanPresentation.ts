@@ -434,37 +434,6 @@ export function paintedSpread(totalCards: number, sections: number): number {
   return spread + edgeReserve(totalCards);
 }
 
-/** Distance above the untransformed top edge (negative when all the cards
- * sit below it). The card with the most tilt need not be the highest card. */
-export function handFanReach(
-  count: number,
-  width: number,
-  height: number,
-  compact: boolean,
-  expanded: boolean,
-  pose: "resting" | "hover" | "lifted",
-): number {
-  if (!count) return 0;
-  const metrics = handFanVerticalMetrics(compact);
-  const fan = handFanGeometry(count, "--hand-card-w", metrics.arcScale);
-  let reach = -Infinity;
-  for (let index = 0; index < count; index++) {
-    const arc = fan.arc(index);
-    const y = pose === "lifted" ? -arc - 36 : (pose === "hover" ? metrics.hoverY : metrics.restingY) + arc;
-    const box = rotatedCardSize(width, height, fan.rotation(index), pose === "resting" ? 1 : 1.08);
-    reach = Math.max(reach, (box.height - height) / 2 - y);
-  }
-  return reach + (expanded ? 50 : 0);
-}
-
-export interface HandDemand {
-  count: number;
-  cardHeight: number;
-  reach: number;
-  organizer: boolean;
-  peekHeight?: number;
-}
-
 /** A slim fan's painted width in card widths, apart from the spacing between
  *  its cards: one whole card plus the tilt of both end cards. */
 function slimHandEndsWidth(rotation: number): string {
