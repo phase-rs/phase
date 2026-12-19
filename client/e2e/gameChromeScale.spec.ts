@@ -3,6 +3,7 @@
 /// <reference lib="dom" />
 /// <reference lib="es2024.promise" />
 import { GAME_Z } from "../src/constants/ui.ts";
+import { ARROW_HEAD_TIP_PROJECTION } from "../src/components/targeting/arrowVisuals.ts";
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectBandsFillPanel, expectCleanPanel, labelled, measureCornerPanel } from "./cornerPanelAudit.ts";
@@ -1097,6 +1098,14 @@ test.describe("tablet chrome hit areas", () => {
         const css = getComputedStyle(element);
         return Math.max(Math.abs(box.width - parseFloat(css.width)), Math.abs(box.height - parseFloat(css.height)));
       })).toBeLessThan(0.05);
+      // The seat takes its fitted size a moment after the cards mount: the baseline is where the card comes to rest.
+      let resting = "";
+      await expect.poll(async () => {
+        const now = JSON.stringify(await area.locator('[data-permanent-card="104"]').boundingBox());
+        const still = now === resting;
+        resting = now;
+        return still;
+      }, { intervals: [1_000] }).toBe(true);
       const before = await area.locator('[data-permanent-card="104"]').boundingBox();
       expect(before).not.toBeNull();
 
@@ -1327,7 +1336,7 @@ test("compact command dock: the fallback card name scales once, 9px at 1080p to 
   save.state.command_zone.push(900);
   save.state.next_object_id = Math.max(save.state.next_object_id, 901);
   await loadBoard(page, { seats: 2, scene: "dock-badges", commandZoneDisplay: "compact", dismissedHints: ["flow", "sandbox", "report"], restoredState: save });
-  const name = page.getByTestId("player-area-0").locator('[data-command-dock="player"] [data-testid="card-art-fallback"] [role="img"]').first();
+  const name = page.locator('[data-command-dock="player"] [data-testid="card-art-fallback"] [role="img"]').first();
   await expect(name).toBeVisible({ timeout: 30_000 });
   const lineHeight = async () => (await name.boundingBox())!.height;
   const base = await lineHeight();
@@ -1474,7 +1483,10 @@ test("a carried commander paints over the leader beside it", async ({ page }) =>
     dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
   });
   // The fixture seats a commander of its own, so take the first two leaders as the row draws them.
-  const frames = page.locator('[data-commander-cast-frame="900"]').locator("xpath=..").locator("[data-commander-cast-frame]");
+  // The leaders' row: the nearest ancestor holding both frames (in the rail's home each frame has
+  // its cost above it in a wrapper of its own).
+  const frames = page.locator('[data-commander-cast-frame="900"]')
+    .locator("xpath=ancestor::*[count(.//*[@data-commander-cast-frame]) >= 2][1]").locator("[data-commander-cast-frame]");
   const first = frames.first().locator("[data-command-card]");
   await first.hover();
   const from = (await first.boundingBox())!;
@@ -1493,7 +1505,7 @@ test("a carried commander paints over the leader beside it", async ({ page }) =>
 test("4K compact command dock keeps an emblem and two-digit commander damage separate", async ({ page }) => {
   await page.setViewportSize({ width: 3840, height: 2160 });
   await loadBoard(page, { seats: 2, scene: "dock-badges", commandZoneDisplay: "compact", dismissedHints: ["flow", "sandbox", "report"] });
-  const dock = page.getByTestId("player-area-0").locator('[data-command-dock="player"]');
+  const dock = page.locator('[data-command-dock="player"]');
   const emblem = dock.getByText("✦1", { exact: true });
   const damage = dock.getByText("10", { exact: true });
   await expect(emblem).toBeVisible();
@@ -3426,6 +3438,36 @@ async function expectArrowAtVisibleTarget(arrow: Locator, target: Locator) {
   }).toBeLessThan(0.75);
 }
 
+/** An attack arrow's visible tip (the path end plus the marker tip's projection along the end tangent) ends on the visible part of its target, or at most ARROW_ENDPOINT_GAP (6px at scale 1) short of it. */
+async function expectAttackArrowAtVisibleTarget(arrow: Locator, target: Locator) {
+  await expect(arrow).toBeVisible();
+  const targetId = await target.getAttribute("data-permanent-card");
+  await expect.poll(async () => {
+    const g = await targetGeometry(target);
+    const { x, y, left, right } = await arrow.evaluate((element, { id, tipProjection }) => {
+      if (!(element instanceof SVGPathElement)) throw new Error("Not an SVG arrow");
+      const length = element.getTotalLength();
+      const pathEnd = element.getPointAtLength(length);
+      const before = element.getPointAtLength(Math.max(0, length - 1));
+      const dx = pathEnd.x - before.x;
+      const dy = pathEnd.y - before.y;
+      const magnitude = Math.hypot(dx, dy) || 1;
+      const strokeWidth = Number.parseFloat(getComputedStyle(element).strokeWidth);
+      const projection = tipProjection * strokeWidth;
+      const box = document.querySelector(`[data-permanent-card="${id}"]`)!.getBoundingClientRect();
+      return {
+        x: pathEnd.x + (dx / magnitude) * projection,
+        y: pathEnd.y + (dy / magnitude) * projection,
+        left: box.left,
+        right: box.right,
+      };
+    }, { id: targetId, tipProjection: ARROW_HEAD_TIP_PROJECTION });
+    const top = Math.min(Math.max(g.top, g.bandTop), g.bandBottom);
+    const bottom = Math.max(Math.min(g.bottom, g.bandBottom), g.bandTop);
+    return Math.hypot(Math.max(left - x, 0, x - right), Math.max(top - y, 0, y - bottom));
+  }).toBeLessThanOrEqual(6.75);
+}
+
 async function partiallyClipTarget(rows: Locator, targetId: number, edge: "top" | "bottom") {
   await rows.evaluate((element, { targetId, edge }) => {
     const target = element.querySelector(`[data-permanent-card="${targetId}"]`);
@@ -3481,23 +3523,23 @@ test("compact opponent: Bears attacking their controller's Siege track the visib
   const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
   const target = area.locator('[data-permanent-card="131"]');
   const arrows = page.locator('path[marker-end="url(#attack-arrow-head)"]');
-  await expect(arrows).toHaveCount(2); // Black underlay and red committed-attack path.
+  await expect(arrows).toHaveCount(1); // The committed-attack path; the dark under-stroke has no head.
   await expect(area.locator('[data-permanent-card="102"]')).toBeVisible();
   await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
   await expect.poll(async () => {
     const g = await targetGeometry(target);
     return g.bandTop - g.bottom;
   }).toBeGreaterThan(1);
-  await expectArrowAtVisibleTarget(arrows.last(), target);
+  await expectAttackArrowAtVisibleTarget(arrows.last(), target);
 
   await partiallyClipTarget(rows, 131, "top");
   const partial = await targetGeometry(target);
   expect(partial.visibleHeight).toBeGreaterThan(0);
   expect(partial.visibleHeight).toBeLessThan(partial.height);
   expect(Math.abs(partial.rawY - partial.y)).toBeGreaterThan(2);
-  await expectArrowAtVisibleTarget(arrows.last(), target);
+  await expectAttackArrowAtVisibleTarget(arrows.last(), target);
   await rows.evaluate((element) => { element.scrollTop = 0; });
-  await expectArrowAtVisibleTarget(arrows.last(), target);
+  await expectAttackArrowAtVisibleTarget(arrows.last(), target);
 });
 
 async function supportIsPainted(target: Locator) {
@@ -3953,6 +3995,25 @@ for (const display of ["art_crop", "full_card"] as const) {
       });
     }
   }
+}
+
+for (const motion of ["normal", "reduced"] as const) {
+  test(`2 seats: an attacking face stays clear of the opposite creature name bar with ${motion} motion`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await loadBoard(page, { seats: 2, scene: "combat", withBattle: true, motion });
+    const attacker = page.getByTestId("player-area-1").locator('[data-permanent-card="102"]');
+    const defender = page.getByTestId("player-area-0").locator('[data-permanent-card="101"]');
+    await expect(attacker.locator("[data-attack-arrow]")).toBeVisible();
+    await expect.poll(async () => {
+      const a = (await attacker.boundingBox())!;
+      const d = (await defender.boundingBox())!;
+      return a.y + a.height - d.y;
+    }).toBeLessThanOrEqual(0.6);
+    for (const card of [attacker, defender]) {
+      const face = card.locator('[class*="h-[var(--card-h)]"]').first();
+      await expect.poll(() => face.evaluate(element => parseFloat(getComputedStyle(element).height))).toBe(150);
+    }
+  });
 }
 
 // The focused opponent's command dock sits under their piles, drawn at the inline dock's own size,
@@ -4515,6 +4576,31 @@ for (const { width, height, touch } of [
         half: document.querySelector('[data-play-surface="1"]')!.getBoundingClientRect().bottom,
       }));
       expect(Math.abs(bounds.half - bounds.bottom), "the dock stops at the bottom of the opponent's half").toBeLessThanOrEqual(1);
+      // The viewer's commander home stays out of the opponent's half; where its cost above the card
+      // would raise it there, the cost sits on the card's top area, inside the card and the outline.
+      const home = await page.evaluate(() => {
+        const rect = (el: Element | null) => el?.getBoundingClientRect() ?? null;
+        const outline = rect(document.querySelector(".commander-rail-tab"));
+        const half = rect(document.querySelector('[data-play-surface="1"]'))!;
+        const onCard = Array.from(document.querySelectorAll("[data-commander-home] [data-commander-cost-on-card] > .game-scaled-chrome"));
+        const inside = (inner: DOMRect, outer: DOMRect) => inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5
+          && inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
+        return {
+          shown: !!outline,
+          clearOfHalf: !outline || outline.left >= half.right || outline.right <= half.left || outline.top >= half.bottom - 0.5,
+          onCard: onCard.length,
+          pipsInside: onCard.every((pips) => {
+            const card = pips.closest("[data-commander-cast-frame]")!.getBoundingClientRect();
+            return inside(pips.getBoundingClientRect(), card) && !!outline && inside(pips.getBoundingClientRect(), outline);
+          }),
+        };
+      });
+      expect(home.clearOfHalf, "the commander's home stays out of the opponent's half").toBe(true);
+      if (height <= 520) {
+        expect(home.shown, "on a short screen the commander's outline is drawn").toBe(true);
+        expect(home.onCard, "on a short screen the cost sits on the card").toBeGreaterThan(0);
+        expect(home.pipsInside, "the cost on the card stays inside the card and its outline").toBe(true);
+      }
       if (width < 1280) {
         // The seat tabs give up the dock's width, so the badges are no wider than the card needs
         // (4.75rem, 76px here, when the card is narrower than that).

@@ -319,21 +319,21 @@ describe("RemoveCountersModal", () => {
       expect(dialog.queryAllByText("Tapped")).toHaveLength(attacking ? 2 : Number(firstTapped));
       expect(screen.getAllByRole("img", { name: "Card back" })).toHaveLength(2);
       if (attacking) {
-        expect(tappedPermanent?.querySelector(".ring-teal-300")).toBeInTheDocument();
-        expect(untappedPermanent?.querySelector(".ring-teal-300")).toBeInTheDocument();
+        expect(tappedPermanent?.querySelector(".ring-orange-400")).toBeInTheDocument();
+        expect(untappedPermanent?.querySelector(".ring-orange-400")).toBeInTheDocument();
       }
       expect(screen.queryByText(HIDDEN_CARD_NAME)).not.toBeInTheDocument();
 
       fireEvent.pointerEnter(tapped, { pointerType: "mouse" });
       expect(useUiStore.getState().inspectedObjectId).toBe(7);
       expect(tappedPermanent?.querySelector("[data-removal-highlight]")).toHaveTextContent("Object #7");
-      if (attacking) expect(tappedPermanent?.querySelector(".ring-teal-300")).toBeInTheDocument();
+      if (attacking) expect(tappedPermanent?.querySelector(".ring-orange-400")).toBeInTheDocument();
       expect(untappedPermanent?.querySelector("[data-removal-highlight]")).not.toBeInTheDocument();
       fireEvent.pointerLeave(tapped, { pointerType: "mouse" });
       fireEvent.pointerEnter(untapped, { pointerType: "mouse" });
       expect(useUiStore.getState().inspectedObjectId).toBe(9);
       expect(untappedPermanent?.querySelector("[data-removal-highlight]")).toHaveTextContent("Object #9");
-      if (attacking) expect(untappedPermanent?.querySelector(".ring-teal-300")).toBeInTheDocument();
+      if (attacking) expect(untappedPermanent?.querySelector(".ring-orange-400")).toBeInTheDocument();
       expect(tappedPermanent?.querySelector("[data-removal-highlight]")).not.toBeInTheDocument();
 
       const firstIncrement = await screen.findByRole("button", { name: "+ Object #7 +1/+1" });
@@ -409,7 +409,7 @@ describe("RemoveCountersModal", () => {
         expect(within(permanent).getByText(label)).toBeVisible();
         expect(within(permanent).getByRole("img", { name: "Card back" })).toBeVisible();
         expect(within(permanent).getAllByRole("img")).toHaveLength(1);
-        expect(permanent.querySelector(".ring-teal-300")).toBeVisible();
+        expect(permanent.querySelector(".ring-orange-400")).toBeVisible();
       }
 
       await activate(restore);

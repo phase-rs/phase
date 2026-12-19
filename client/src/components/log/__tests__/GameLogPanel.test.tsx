@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,7 +12,20 @@ import {
   buildLegalActionsResult,
   buildPriorityWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
+import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { GameLogPanel } from "../GameLogPanel.tsx";
+
+vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
+  useCardImage: () => ({ src: "card.png", isLoading: false, isRotated: false, isFlip: false }),
+}));
+
+vi.mock("../../../hooks/useEngineCardData.ts", () => ({
+  useEngineCardData: () => null,
+  useCardParseDetails: () => null,
+  useCardRulings: () => [],
+}));
 
 function entry(
   seq: number,
@@ -547,6 +560,94 @@ describe("GameLogPanel", () => {
       inspectedCardName: "Pithing Needle",
       previewSticky: true,
     });
+  });
+
+  function renderDoubleFacedLogCard() {
+    setViewportWidth(1440);
+    usePreferencesStore.setState({ cardPreviewMode: "follow", showCardPreviewFooter: true });
+    const land = buildGameObject({
+      id: 42,
+      name: "Bala Ged Sanctuary",
+      zone: "Battlefield",
+      tapped: true,
+      transformed: true,
+      card_types: { supertypes: [], core_types: ["Land"], subtypes: [] },
+      printed_ref: { oracle_id: "bala-ged", face_name: "Bala Ged Sanctuary" },
+      back_face: {
+        name: "Bala Ged Recovery",
+        power: null,
+        toughness: null,
+        card_types: { supertypes: [], core_types: ["Sorcery"], subtypes: [] },
+        mana_cost: { type: "Cost", shards: ["Green"], generic: 2 },
+        keywords: [],
+        abilities: [],
+        color: ["Green"],
+        printed_ref: { oracle_id: "bala-ged", face_name: "Bala Ged Recovery" },
+      },
+    });
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(land), battlefield: [land.id] }),
+      logHistory: [entry(0, "", {
+        category: "Zone",
+        segments: [
+          { type: "PlayerName", value: { player_id: 0, name: "Player 1" } },
+          { type: "Text", value: " plays " },
+          { type: "CardName", value: { object_id: land.id, name: land.name } },
+        ],
+      })],
+    });
+    render(<><GameLogPanel /><GameCardPreview /></>);
+
+    return { land, link: screen.getByRole("button", { name: land.name }) };
+  }
+
+  it("reveals Flip for a touch on a log card during a refusal", () => {
+    const { link } = renderDoubleFacedLogCard();
+    const touch = { pointerId: 1, pointerType: "touch" };
+    act(() => useUiStore.getState().suppressCardReturnPreview("return"));
+    try {
+      fireEvent.pointerDown(link, touch);
+      fireEvent.pointerUp(link, touch);
+      fireEvent(link, new PointerEvent("click", { bubbles: true, detail: 1, pointerType: "mouse" }));
+      expect(document.querySelector("[data-card-preview]")).toBeNull();
+    } finally {
+      act(() => useUiStore.getState().releaseCardReturnPreview("return"));
+    }
+    expect(screen.getByRole("button", { name: /Flip/ })).toBeInTheDocument();
+  });
+
+  it.each(["mouse", "keyboard"])("keeps a desktop log preview non-blocking after %s activation", async (input) => {
+    const user = userEvent.setup();
+    const { land, link } = renderDoubleFacedLogCard();
+    if (input === "keyboard") {
+      // An unconsumed finger lift must not supply the native button's Enter click.
+      const touch = { pointerId: 1, pointerType: "touch" };
+      fireEvent.pointerDown(link, touch);
+      fireEvent.pointerUp(link, touch);
+      act(() => link.focus());
+      await user.keyboard("{Enter}");
+    } else {
+      await user.click(link);
+    }
+
+    const preview = (await screen.findByRole("img", { name: land.name })).closest<HTMLElement>("[data-card-preview]")!;
+    expect(useUiStore.getState().previewInput).toBe("other");
+    // jsdom doesn't hit-test the viewport. Check the surface's pointer-event
+    // contract, then exercise the permitted click through the dismiss listener.
+    expect(preview).toHaveClass("pointer-events-none");
+    expect(within(preview).getByText("Land")).toBeInTheDocument();
+    await user.keyboard("{Control>}");
+    expect(within(preview).getByRole("img", { name: "Bala Ged Recovery" })).toBeInTheDocument();
+    await user.keyboard("{/Control}");
+    expect(within(preview).getByRole("img", { name: land.name })).toBeInTheDocument();
+
+    const closeLog = screen.getByRole("button", { name: "Close game log" });
+    vi.spyOn(preview, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 100, 300, 420));
+    const hitTest = vi.spyOn(document, "elementFromPoint").mockReturnValue(closeLog);
+    await user.pointer({ keys: "[MouseLeft]", target: closeLog, coords: { clientX: 1300, clientY: 30 } });
+    await waitFor(() => expect(useUiStore.getState().inspectedObjectId).toBeNull());
+    expect(hitTest).toHaveBeenCalledWith(1300, 30);
+    expect(useUiStore.getState().logPanelOpen).toBe(false);
   });
 
   it("copies filtered entries with their translated context and announces success", async () => {
