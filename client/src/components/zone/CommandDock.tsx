@@ -47,7 +47,7 @@ function useFocusFollowsDock(root: React.RefObject<HTMLElement | null>) {
           .find((candidate) => candidate !== dock && candidate.getClientRects().length > 0);
         if (!next) return;
         const scope = id ? next.querySelector<HTMLElement>(`[data-object-id='${CSS.escape(id)}']`) ?? next : next;
-        const focusable = "button, [tabindex]:not([tabindex='-1'])";
+        const focusable = "button, [tabindex='0']";
         const same = label ? Array.from(scope.querySelectorAll<HTMLElement>(focusable)).find((el) => el.getAttribute("aria-label") === label) : undefined;
         (same ?? (scope.matches(focusable) ? scope : scope.querySelector<HTMLElement>(focusable)))?.focus();
       });
