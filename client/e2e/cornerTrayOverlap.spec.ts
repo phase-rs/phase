@@ -962,6 +962,21 @@ for (const touch of [false, true]) test.describe(`commander home (${touch ? "tou
     }).toEqual({ railOverlaps: [], inHome: true, outlined: true, overlaps: [] });
     const after = await readHome(page);
     checkHome(after, "with Undo", key);
+    // Undo floats over the board: it covers no card, on the board, in a command cell or in the hand.
+    // Points across Undo are read through every layer, so a turned hand card counts by its own shape.
+    await expect.poll(() => page.evaluate(() => {
+      const undo = document.querySelector("[data-undo-button]")!.getBoundingClientRect();
+      const covered = new Set<string>();
+      for (let i = 0; i <= 12; i++) for (let j = 0; j <= 6; j++) {
+        const x = undo.left + 1 + (undo.width - 2) * i / 12;
+        const y = undo.top + 1 + (undo.height - 2) * j / 6;
+        for (const hit of document.elementsFromPoint(x, y)) {
+          const card = hit.closest("[data-permanent-card], [data-command-dock] [data-object-id], [data-hand-card]");
+          if (card) covered.add(`${card.hasAttribute("data-hand-card") ? "hand" : "board"} card ${card.getAttribute("data-object-id")}`);
+        }
+      }
+      return [...covered];
+    }), `${key}: Undo covers no card`).toEqual([]);
     for (const field of ["x", "y", "width", "height"] as const) {
       expect(Math.abs(after.card[field] - before.card[field]), `${key} with Undo: commander ${field} moved`).toBeLessThanOrEqual(2);
     }
