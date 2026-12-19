@@ -17,9 +17,19 @@ interface ZoneSplitterProps {
   top: number;
 }
 
-/** The hand's own minimum for the bottom band, in screen pixels (0 where no hand sets one). */
+/** The hand's own minimum for the bottom band, in screen pixels (0 where no hand sets one). It comes from the page's
+ *  inline style while a slim hand is mounted and from the stylesheet on an upright tablet, so it is read the way the grid
+ *  reads it: as a length the browser resolves. */
 function handBandFloorPx(): number {
-  return Number.parseFloat(document.documentElement.style.getPropertyValue("--hand-band-floor")) || 0;
+  const probe = document.createElement("div");
+  probe.setAttribute("aria-hidden", "true");
+  probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;width:0;height:var(--hand-band-floor, 0px)";
+  document.body.appendChild(probe);
+  const px = probe.getBoundingClientRect().height;
+  probe.remove();
+  // A page without layout (a test DOM) draws the probe nowhere: fall back to the inline pixel value.
+  const inline = Number.parseFloat(document.documentElement.style.getPropertyValue("--hand-band-floor")) || 0;
+  return Math.max(Number.isFinite(px) ? px : 0, inline);
 }
 
 /** The track a bottom drag starts from: the saved one, unless the hand's minimum holds the band higher on screen, in
