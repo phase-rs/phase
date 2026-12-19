@@ -65,6 +65,7 @@ describe("AttackTargetLines", () => {
     const gameState = buildGameState({
       players: buildPlayers(players), seat_order: players,
       objects: buildObjectMap(buildGameObject({ name: "Arrow Test Attacker", id: 100, controller: 1 })),
+      derived: { attack_targets: { "100": { type: "Player", data: 0 } } },
       combat: { attackers: [{ object_id: 100, defending_player: 0, attack_target: { type: "Player", data: 0 } }],
         blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [],
         pending_blocker_declaration_events: [], damage_assignments: {}, first_strike_done: false,
@@ -85,7 +86,10 @@ describe("AttackTargetLines", () => {
     const gameState = buildGameState({
       players: buildPlayers([0, 1, 2, 3]), seat_order: [0, 1, 2, 3],
       format_config: buildFormatConfig({ format: "TwoHeadedGiant", team_based: true }),
-      derived: { teammates: { 0: [1], 1: [0], 2: [3], 3: [2] } },
+      derived: {
+        teammates: { 0: [1], 1: [0], 2: [3], 3: [2] },
+        attack_targets: { "100": { type: "Player", data: 0 } },
+      },
       objects: buildObjectMap(buildGameObject({ name: "Arrow Test Attacker", id: 100, controller: 2 })),
       combat: { attackers: [{ object_id: 100, defending_player: 0, attack_target: { type: "Player", data: 0 } }],
         blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [],
@@ -109,6 +113,7 @@ describe("AttackTargetLines", () => {
       players: buildPlayers([0, 1, 2]),
       seat_order: [0, 1, 2],
       objects: buildObjectMap(attacker),
+      derived: { attack_targets: { "100": { type: "Player", data: 0 } } },
       combat: {
         attackers: [
           {
@@ -153,6 +158,7 @@ describe("AttackTargetLines", () => {
       players: buildPlayers([0, 1, 2]),
       seat_order: [0, 1, 2],
       objects: buildObjectMap(attacker),
+      derived: { attack_targets: { "100": { type: "Player", data: 0 } } },
       combat: {
         attackers: [
           {
@@ -211,6 +217,7 @@ describe("AttackTargetLines", () => {
       players: buildPlayers([0, 1, 2]),
       seat_order: [0, 1, 2],
       objects: buildObjectMap(attacker, blocker),
+      derived: { attack_targets: { "100": { type: "Player", data: 0 } } },
       combat: {
         attackers: [
           {
@@ -256,6 +263,7 @@ describe("AttackTargetLines", () => {
       players: buildPlayers([0, 1, 2]),
       seat_order: [0, 1, 2],
       objects: buildObjectMap(attacker),
+      derived: { attack_targets: { "100": { type: "Player", data: 2 } } },
       combat: {
         attackers: [
           {
@@ -301,6 +309,7 @@ describe("AttackTargetLines", () => {
       players: buildPlayers([0, 1, 2]),
       seat_order: [0, 1, 2],
       objects: buildObjectMap(attacker),
+      derived: { attack_targets: { "100": { type: "Player", data: 0 } } },
       combat: {
         attackers: [
           {
@@ -348,6 +357,7 @@ describe("AttackTargetLines", () => {
       players: buildPlayers([0, 1, 2]),
       seat_order: [0, 1, 2],
       objects: buildObjectMap(attacker),
+      derived: { attack_targets: { "100": { type: "Player", data: 0 } } },
       combat: {
         attackers: [
           {
@@ -395,6 +405,7 @@ describe("AttackTargetLines", () => {
       players: buildPlayers([0, 1, 2]),
       seat_order: [0, 1, 2],
       objects: buildObjectMap(attacker, walker),
+      derived: { attack_targets: { "100": { type: "Planeswalker", data: 200 } } },
       combat: {
         attackers: [
           {
@@ -444,6 +455,7 @@ describe("AttackTargetLines", () => {
       ...gameState, active_player: 2,
       objects: buildObjectMap({ ...attacker, controller: 2, name: "Arrow Test Bear",
         card_types: { core_types: ["Creature"], subtypes: ["Bear"], supertypes: [] } }, siege),
+      derived: { attack_targets: { "100": { type: "Battle", data: 200 } } },
       combat: { ...gameState.combat!, attackers: [{
         object_id: 100, defending_player: 0, attack_target: { type: "Battle", data: 200 },
       }] },
@@ -451,6 +463,55 @@ describe("AttackTargetLines", () => {
     act(() => { rafCallbacks.splice(0).forEach(frame => frame(16)); });
     expect(document.querySelector('[data-arrow-key="100->o200"] [data-arrow-line]'))
       .toHaveAttribute("stroke-width", "6");
+  });
+
+  it.each(["planeswalker", "battle"] as const)("draws no arrow for an attacker whose %s left combat (CR 506.4c)", (kind) => {
+    const attacker = buildGameObject({ name: "Grizzly Bears", id: 100, controller: 1 });
+    const target = kind === "planeswalker"
+      ? { type: "Planeswalker" as const, data: 200 }
+      : { type: "Battle" as const, data: 200 };
+    const targetPermanent = kind === "planeswalker"
+      ? buildGameObject({
+        id: 200, controller: 2, name: "Ashiok, Nightmare Muse",
+        card_types: { supertypes: [], core_types: ["Planeswalker"], subtypes: ["Ashiok"] },
+      })
+      : buildGameObject({
+        id: 200, controller: 2, name: "Invasion of Kamigawa",
+        card_types: { supertypes: [], core_types: ["Battle"], subtypes: ["Siege"] },
+      });
+    const gameState = buildGameState({
+      players: buildPlayers([0, 1, 2]),
+      seat_order: [0, 1, 2],
+      objects: buildObjectMap(attacker, targetPermanent),
+      // The engine omits an ended relation from derived.attack_targets; the
+      // declaration target on combat.attackers is stale and must not be read.
+      combat: {
+        attackers: [{ object_id: 100, defending_player: 2, attack_target: target }],
+        blocker_assignments: {},
+        blocker_to_attacker: {},
+        blockers_declared_by: [],
+        pending_blocker_declaration_events: [],
+        damage_assignments: {},
+        first_strike_done: false,
+        damage_step_index: null,
+        pending_damage: [],
+        regular_damage_done: false,
+      },
+    });
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+
+    const attackerAnchor = document.createElement("div");
+    attackerAnchor.dataset.objectId = "100";
+    const defenderHud = document.createElement("div");
+    defenderHud.dataset.playerHud = "2";
+    document.body.append(attackerAnchor, defenderHud);
+
+    render(<AttackTargetLines />);
+    act(() => {
+      rafCallbacks.shift()?.(0);
+    });
+    expect(document.querySelector("[data-arrow-key]")).toBeNull();
+    expect(document.querySelector("[data-arrow-line]")).toBeNull();
   });
 
   // CR 723.1 / CR 723.3: turn control moves the RENDERED bottom seat to the
@@ -470,6 +531,7 @@ describe("AttackTargetLines", () => {
       const gameState = buildGameState({
         ...turnControlSeat,
         objects: buildObjectMap(attacker),
+        derived: { attack_targets: { "100": { type: "Player", data: 3 } } },
         combat: {
           attackers: [
             {
@@ -515,6 +577,7 @@ describe("AttackTargetLines", () => {
       const gameState = buildGameState({
         ...turnControlSeat,
         objects: buildObjectMap(attacker),
+        derived: { attack_targets: { "100": { type: "Player", data: 1 } } },
         combat: {
           attackers: [
             {
@@ -564,6 +627,7 @@ describe("AttackTargetLines", () => {
       players: buildPlayers([0, 1, 2]),
       seat_order: [0, 1, 2],
       objects: buildObjectMap(attacker),
+      derived: { attack_targets: { "100": { type: "Player", data: 0 } } },
       combat: {
         attackers: [
           {

@@ -112,6 +112,9 @@ export function usePermanentCardObstacles(enabled: boolean): readonly ArcObstacl
           height: rect.height,
           ...(rect.outline ? { outline: rect.outline } : {}),
           countBand: { left: 0, top: 0, right: 1, bottom: 1 },
+          // The card body is excluded when this pile is an arrow endpoint, but
+          // its overhanging count badge must still keep tails off the control.
+          countOnly: true,
         });
         continue;
       }

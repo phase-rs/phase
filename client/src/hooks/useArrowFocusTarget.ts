@@ -73,22 +73,31 @@ function anchorOf(node: EventTarget | null): ArrowFocusTarget | null {
  * leave the board before the browser ever reports `pointerout`; `pointerup` and
  * `pointercancel` therefore release a touch focus so every arrow returns to
  * full opacity.
+ *
+ * Pointer and keyboard focus are tracked separately and only the owning input
+ * clears its own target, so the pointer leaving a hovered card restores the
+ * keyboard-focused card (and blurring the keyboard leaves a hovered card lit).
  */
 export function useArrowFocusTarget(enabled = true): ArrowFocusTarget | null {
-  const [target, setTarget] = useState<ArrowFocusTarget | null>(null);
+  const [pointerTarget, setPointerTarget] = useState<ArrowFocusTarget | null>(null);
+  const [keyboardTarget, setKeyboardTarget] = useState<ArrowFocusTarget | null>(null);
 
   useEffect(() => {
     if (!enabled) {
-      setTarget(null);
+      setPointerTarget(null);
+      setKeyboardTarget(null);
       return;
     }
-    const update = (next: ArrowFocusTarget | null) => {
-      setTarget((previous) => (sameFocus(previous, next) ? previous : next));
+    const updatePointer = (next: ArrowFocusTarget | null) => {
+      setPointerTarget((previous) => (sameFocus(previous, next) ? previous : next));
+    };
+    const updateKeyboard = (next: ArrowFocusTarget | null) => {
+      setKeyboardTarget((previous) => (sameFocus(previous, next) ? previous : next));
     };
 
     const onPointerOver = (event: PointerEvent) => {
       const next = anchorOf(event.target);
-      if (next != null) update(next);
+      if (next != null) updatePointer(next);
     };
     const onPointerOut = (event: PointerEvent) => {
       const leaving = anchorOf(event.target);
@@ -96,20 +105,20 @@ export function useArrowFocusTarget(enabled = true): ArrowFocusTarget | null {
       // Moving between children of the same card is still that card's hover.
       const entering = anchorOf(event.relatedTarget);
       if (sameFocus(leaving, entering)) return;
-      update(null);
+      updatePointer(null);
     };
     // Touch has no hover-out. The tap that dims the arrows also usually casts
     // or activates the card, so the pointer-up itself must release the dim —
     // often before the clicked surface is removed from the board.
     const onPointerUp = (event: PointerEvent) => {
-      if (event.pointerType === "touch") update(null);
+      if (event.pointerType === "touch") updatePointer(null);
     };
-    const onPointerCancel = () => update(null);
-    const onFocusIn = (event: FocusEvent) => update(anchorOf(event.target));
+    const onPointerCancel = () => updatePointer(null);
+    const onFocusIn = (event: FocusEvent) => updateKeyboard(anchorOf(event.target));
     const onFocusOut = () => {
       // `focusin` for the next anchor follows; clearing here never leaves a
       // stale dim behind when focus leaves the window entirely.
-      update(null);
+      updateKeyboard(null);
     };
 
     document.addEventListener("pointerover", onPointerOver, true);
@@ -128,5 +137,5 @@ export function useArrowFocusTarget(enabled = true): ArrowFocusTarget | null {
     };
   }, [enabled]);
 
-  return target;
+  return pointerTarget ?? keyboardTarget;
 }

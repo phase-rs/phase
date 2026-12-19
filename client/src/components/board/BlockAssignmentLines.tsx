@@ -17,6 +17,7 @@ import {
 import { ArrowHeadMarker, CombatArrow } from "../targeting/CombatArrow.tsx";
 import {
   ARROW_CONCERNING_WIDTH,
+  ARROW_HEAD_TIP_PROJECTION,
   ARROW_QUIET_WIDTH,
   ARROW_TONE_COLORS,
   arrowIsDimmed,
@@ -78,8 +79,6 @@ export function BlockAssignmentLines() {
     () => pairs.map(([blockerId, attackerId]) => {
       const blockerController = objects?.[blockerId]?.controller;
       const attackerController = objects?.[attackerId]?.controller;
-      const concerning = blockerController === perspectivePlayerId
-        || attackerController === perspectivePlayerId;
       return {
         key: `${blockerId}:${attackerId}`,
         from: [
@@ -90,10 +89,9 @@ export function BlockAssignmentLines() {
           ...objectAnchorSelectors(attackerId),
           ...(attackerController != null ? playerAnchorSelectors(attackerController) : []),
         ],
-        strokeWidth: (concerning ? ARROW_CONCERNING_WIDTH : ARROW_QUIET_WIDTH) * scale,
       };
     }),
-    [pairs, objects, perspectivePlayerId, scale],
+    [pairs, objects],
   );
   const positions = useRafPositions(lines, scale);
   const focus = useArrowFocusTarget(pairs.length > 0);
@@ -120,13 +118,16 @@ export function BlockAssignmentLines() {
       const attackerController = objects?.[attackerId]?.controller;
       const concerning = blockerController === perspectivePlayerId
         || attackerController === perspectivePlayerId;
+      const strokeWidth = (concerning ? ARROW_CONCERNING_WIDTH : ARROW_QUIET_WIDTH) * scale;
       requests.push({
         key: pairKey,
         from: pos.from,
         to: pos.to,
         obstacles,
         excludeIds: [blockerId, attackerId],
-        strokeWidth: (concerning ? ARROW_CONCERNING_WIDTH : ARROW_QUIET_WIDTH) * scale,
+        strokeWidth,
+        // The router places the visible tip along the route's end tangent.
+        tipProjection: ARROW_HEAD_TIP_PROJECTION * strokeWidth,
         bounds,
       });
     }

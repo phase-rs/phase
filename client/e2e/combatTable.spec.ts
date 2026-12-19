@@ -103,21 +103,27 @@ interface CombatTableFixture {
   } | null;
 }
 
-async function load(page: Page, seats: 2 | 4, scene: Scene = "priority", duplicate = false, display: "art_crop" | "full_card" = "art_crop", motion = false, crowd = 8, prepare?: (state: CombatTableFixture) => void) {
-  await page.emulateMedia({ reducedMotion: motion ? "no-preference" : "reduce" });
+type LoadMotion = { reducedMotion: boolean; animationSpeed: number };
+const MOTION_OFF: LoadMotion = { reducedMotion: true, animationSpeed: 0 };
+const MOTION_ON: LoadMotion = { reducedMotion: false, animationSpeed: 1 };
+async function load(page: Page, seats: 2 | 4, scene: Scene = "priority", duplicate = false, display: "art_crop" | "full_card" = "art_crop", motion: boolean | Partial<LoadMotion> = false, crowd = 8, prepare?: (state: CombatTableFixture) => void) {
+  const settings: LoadMotion = typeof motion === "boolean"
+    ? (motion ? MOTION_ON : MOTION_OFF)
+    : { ...MOTION_OFF, ...motion };
+  await page.emulateMedia({ reducedMotion: settings.reducedMotion ? "reduce" : "no-preference" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
-  await page.addInitScript(({ display, motion }) => {
+  await page.addInitScript(({ display, animationSpeed }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 42, state: {
       language: "en", cardSize: "medium", multiplayerBoardLayout: "split", multiplayerSplitLayoutNudgeDismissed: true,
-      battlefieldCardDisplay: display, tapRotation: "mtga", animationSpeedMultiplier: motion ? 1 : 0,
+      battlefieldCardDisplay: display, tapRotation: "mtga", animationSpeedMultiplier: animationSpeed,
       masterVolume: 0, sfxVolume: 0, musicVolume: 0, cardPreviewMode: "side", boardBackground: "none",
       nativeEngineEnabled: false, priorityPassingMode: "FullControl", logPanelLastChoice: "closed",
       dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true, telemetryEnabled: false,
     } }));
-  }, { display, motion });
+  }, { display, animationSpeed: settings.animationSpeed });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   const state = board(seats, scene, duplicate, crowd);
@@ -347,7 +353,8 @@ for (const touch of [false, true]) {
       }
       await outlined(card(page, 100), "sky-400");
       await point(page, card(page, 100), touch);
-      await point(page, pile(page), touch);
+      const pileTotal = page.getByTestId("player-area-1").locator("[data-pile-total]");
+      await point(page, pileTotal, touch);
       await expect(drawer(page)).toBeVisible();
       await settle(page);
       // 207 is absent from the board's single front card, but is a real attack
@@ -530,9 +537,47 @@ for (const mode of ["partial", "different targets", "uniform"] as const) {
     }));
     expect(measured.every(member => !member.overlaps)).toBe(true);
     expect(measured.every(member => member.dy <= member.room + 1)).toBe(true);
+    if (mode === "uniform") expect(measured.every(member => member.dy > 0), "the uniform pile steps toward the table").toBe(true);
     expect(measured.find(member => member.id === 200)!.ringed).toBe(true);
     if (mode === "partial") expect(measured.filter(member => member.id !== 200).every(member => !member.ringed && Math.abs(member.dy) < .5)).toBe(true);
     if (mode === "different targets") expect(measured.every(member => member.ringed)).toBe(true);
+  });
+}
+
+for (const [label, settings] of [
+  ["reduced motion alone", { reducedMotion: true, animationSpeed: 1 }],
+  ["game speed zero alone", { reducedMotion: false, animationSpeed: 0 }],
+] as const) {
+  test(`art crop: a counted attacker pile steps straight to its final position with ${label}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await load(page, 4, "attack", false, "art_crop", settings, 5, state => {
+      for (const id of ids(0)) state.objects[id].counters = {};
+    });
+    const visual = page.getByTestId("player-area-0").locator("[data-group-visual]");
+    await expect(visual).toHaveCount(1);
+    await page.evaluate(() => {
+      const element = document.querySelector<HTMLElement>('[data-testid="player-area-0"] [data-group-visual]')!;
+      const frames: number[] = [];
+      const holder = window as unknown as { pileSteps: number[] };
+      holder.pileSteps = frames;
+      const started = performance.now();
+      const look = () => {
+        const transform = getComputedStyle(element).transform;
+        frames.push(transform === "none" ? 0 : new DOMMatrixReadOnly(transform).f);
+        if (performance.now() - started < 1200) requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    });
+    await point(page, page.getByRole("button", { name: "Attack with All", exact: true }));
+    await page.waitForTimeout(400);
+    const samples = await page.evaluate(() => {
+      const holder = window as unknown as { pileSteps: number[] };
+      return holder.pileSteps.slice();
+    });
+    const final = samples.at(-1) ?? 0;
+    expect(final, "premise: the counted pile steps toward the table").not.toBe(0);
+    expect(samples.some(dy => Math.abs(dy) > 0.5), "the pile moved when the attackers were picked").toBe(true);
+    expect(samples.filter(dy => Math.abs(dy) > 0.5 && Math.abs(dy - final) > 0.5), "no frame shows a slide between rest and final").toEqual([]);
   });
 }
 

@@ -733,6 +733,18 @@ describe("event choreographies under both presenters", () => {
       expect(accept.knockbacks).toBe(testCase.knockbacks?.accept ?? 0);
     });
   }
+
+  it("does not knock back an attacker that is mid in-place swing", () => {
+    const source = boardObjectElement();
+    const target = boardObjectElement();
+    target.setAttribute("data-slamming", "");
+
+    const { knockbacks } = run(slamAtCreature, "decline", {
+      cardElement: (objectId) => (objectId === X ? source : target),
+    });
+
+    expect(knockbacks).toBe(0);
+  });
 });
 
 function boardObjectElement(): HTMLElement {

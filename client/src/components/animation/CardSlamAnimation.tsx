@@ -530,6 +530,22 @@ function combatCardCopy(source: HTMLElement): HTMLElement {
   return copy;
 }
 
+/** The card in `launcher`'s row that stands for `objectId`, if any. A
+ *  counted pile's front card carries every id it stands for in
+ *  `data-grouped-ids`; a fitted row can instead put other groups behind the
+ *  same launcher, whose first card must not be borrowed for those members. */
+function representedCardInRow(launcher: HTMLElement, objectId: number): HTMLElement | null {
+  const row = launcher.closest("[data-battlefield-row]");
+  if (!row) return null;
+  const id = String(objectId);
+  for (const card of row.querySelectorAll<HTMLElement>("[data-permanent-card]")) {
+    if (card.getAttribute("data-permanent-card") === id) return card;
+    const grouped = card.getAttribute("data-grouped-ids");
+    if (grouped != null && grouped.split(/\s+/).includes(id)) return card;
+  }
+  return null;
+}
+
 /** A complete member swings in viewport space, outside clipped or turned piles.
  * The original keeps its layout; concurrent members of a counted pile do not
  * hide the representative that still stands for its remaining members.
@@ -547,10 +563,11 @@ export function applyCombatSlam(
 ): (() => void) | null {
   // `null`: no swing started, so the caller lands the hit itself.
   if (signal?.aborted || !element.isConnected || !(pace > 0)) return null;
-  // A counted launcher supplies the origin, not the image: borrow the front
-  // card's face and dimensions while leaving both the card and button in place.
+  // A counted launcher supplies the origin, not the image: borrow only a card
+  // that actually represents this member, leaving both the card and button in
+  // place. Otherwise no card swings and the hit lands on its own clock.
   const source = element.hasAttribute("data-creature-pile-launcher")
-    ? element.closest("[data-battlefield-row]")?.querySelector<HTMLElement>("[data-permanent-card]")
+    ? representedCardInRow(element, objectId)
     : element;
   if (!source) return null;
   const { pose, opacity } = measureSurface(source, { left: 0, top: 0 } as DOMRectReadOnly);

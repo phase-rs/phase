@@ -7,7 +7,9 @@ import { useMediaQuery } from "./useMediaQuery.ts";
 export function useArrowMotionScale(): number {
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
   const pace = usePreferencesStore(s => s.animationSpeedMultiplier);
-  return reduced || pace === 0 ? 0 : Math.max(1, pace);
+  // Positive multipliers below 1 are faster than normal and must survive;
+  // only zero and reduced motion take the no-animation path.
+  return reduced || !(pace > 0) ? 0 : pace;
 }
 
 /** Growth duration, easing and stagger from the approved mock-up's `drawArrows`. */

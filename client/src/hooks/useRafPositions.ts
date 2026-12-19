@@ -5,11 +5,7 @@ import {
   trimArrowEndpoints,
   type Point,
 } from "../components/targeting/arcPath.ts";
-import {
-  ARROW_ENDPOINT_GAP,
-  ARROW_HEAD_TIP_PROJECTION,
-  ARROW_QUIET_WIDTH,
-} from "../components/targeting/arrowVisuals.ts";
+import { ARROW_ENDPOINT_GAP } from "../components/targeting/arrowVisuals.ts";
 import { screenScale } from "../utils/screenScale.ts";
 import {
   useLiveElementRects,
@@ -22,9 +18,6 @@ export interface ArrowLine {
   key: string;
   from: AnchorSelectors;
   to: AnchorSelectors;
-  /** Drawn stroke width (already screen-scaled), used to pull the target end
-   *  back for the head marker's tip projection. */
-  strokeWidth?: number;
 }
 
 export interface LinePosition {
@@ -66,11 +59,11 @@ export function useRafPositions(
       const fromRect = rects.get(fromKey);
       const toRect = rects.get(toKey);
       if (!fromRect || !toRect) continue;
-      const strokeWidth = line.strokeWidth ?? ARROW_QUIET_WIDTH * scale;
-      const tipProjection = ARROW_HEAD_TIP_PROJECTION * strokeWidth;
+      // `to` is the visible tip's target; the router pulls the path end back
+      // along the chosen route's actual end tangent by the head projection.
       positions.set(
         line.key,
-        trimArrowEndpoints(fromRect, toRect, gap, CLOSE_ANCHOR_REACH, tipProjection),
+        trimArrowEndpoints(fromRect, toRect, gap, CLOSE_ANCHOR_REACH),
       );
     }
     return positions;

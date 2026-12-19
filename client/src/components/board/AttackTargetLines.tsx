@@ -93,6 +93,11 @@ export function AttackTargetLines() {
   const gameState = useGameStore((s) => s.gameState);
   const combat = gameState?.combat ?? null;
   const objects = gameState?.objects;
+  // CR 506.4c: the engine publishes each attacker's current target, omitting an
+  // attacker whose planeswalker or battle left combat even though it remains
+  // an attacking creature. A missing entry means no target — never a stale
+  // declaration target from combat.attackers.
+  const attackTargets = gameState?.derived?.attack_targets;
   const vfxQuality = usePreferencesStore((s) => s.vfxQuality);
   // Emphasis follows the seat the board RENDERS at the bottom, not the seat
   // this client physically occupies: under a turn-control effect the two
@@ -117,12 +122,13 @@ export function AttackTargetLines() {
     if (!combat) return [];
     const out: AttackerArrow[] = [];
     for (const attacker of combat.attackers) {
+      const t = attackTargets?.[String(attacker.object_id)];
+      if (t == null) continue;
       const attackerController = objects?.[attacker.object_id]?.controller;
       const fromSelectors = [
         ...objectAnchorSelectors(attacker.object_id),
         ...(attackerController != null ? playerAnchorSelectors(attackerController) : []),
       ];
-      const t = attacker.attack_target;
       switch (t.type) {
         case "Player": {
           if (!isMultiplayer) break;
@@ -168,7 +174,7 @@ export function AttackTargetLines() {
       }
     }
     return out;
-  }, [combat, isMultiplayer, perspectivePlayerId, objects]);
+  }, [combat, isMultiplayer, perspectivePlayerId, objects, attackTargets]);
 
   const positions = useAttackerArrowPositions(arrows);
   const focus = useArrowFocusTarget(arrows.length > 0);
@@ -178,10 +184,10 @@ export function AttackTargetLines() {
     [positions, blockedAttackerIds],
   );
 
-  // Every attack in game state declares an arrow, including one whose anchor is
+  // Every live attack declaration draws an arrow, including one whose anchor is
   // currently a seat plate: moving between the creature and HUD forms never
   // ends the declaration, so it is never retired and never grows again on the
-  // way back.
+  // way back. An attacker with no live target (CR 506.4c) draws none.
   const declarationKeys = useMemo(
     () => arrows.map((arrow) => attackerArrowKey(arrow.attackerId, arrow.target)),
     [arrows],

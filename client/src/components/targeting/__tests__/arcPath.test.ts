@@ -317,6 +317,47 @@ describe("routeArc", () => {
       && (point.x < card.left + card.width * 0.6 || point.y < card.top + card.height * 0.76)
     ))).toBe(true);
   });
+
+  it("counts the painted arrowhead over a protected band even when the centreline misses it", () => {
+    const start = { x: 0, y: 100 };
+    const end = { x: 400, y: 100 };
+    const strokeWidth = 1;
+    const base = getArcPath(start, end);
+    const values = base.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+    const [, , controlX, controlY, tipX, tipY] = values;
+    const tangentX = tipX - controlX;
+    const tangentY = tipY - controlY;
+    const tangentLength = Math.hypot(tangentX, tangentY);
+    const ux = tangentX / tangentLength;
+    const uy = tangentY / tangentLength;
+    const nx = -uy;
+    const ny = ux;
+    const half = (ARROW_HEAD_MARKER_HEIGHT / 2) * strokeWidth;
+    const back = ARROW_HEAD_REF_X * strokeWidth;
+    // The painted head's back corner, outside the centreline's path.
+    const corner = {
+      x: tipX - ux * back + nx * half,
+      y: tipY - uy * back + ny * half,
+    };
+    const badge = {
+      id: "badge",
+      left: corner.x - 0.25,
+      top: corner.y - 0.25,
+      width: 0.5,
+      height: 0.5,
+      countBand: { left: 0, top: 0, right: 1, bottom: 1 },
+    };
+    // Reach guard: the centreline misses the badge; only the painted head
+    // crosses it.
+    expect(sampleArc(base, 400).some((point) => (
+      point.x >= badge.left && point.x <= badge.left + badge.width
+      && point.y >= badge.top && point.y <= badge.top + badge.height
+    ))).toBe(false);
+
+    const routed = routeArc(start, end, [badge], { strokeWidth });
+
+    expect(routed).not.toBe(base);
+  });
 });
 
 describe("routeAttackArrow", () => {
@@ -361,6 +402,49 @@ describe("routeAttackArrow", () => {
 
     expect(route.from).toEqual(aimed);
     expect(route.d).toBe(getArcPath(aimed, target));
+  });
+
+  it("keeps an endpoint pile's overhanging count badge protected when the card body is excluded", () => {
+    const pile = { id: "20", ids: ["20", "21"], left: 300, top: 400, width: 60, height: 84 };
+    const overhang = {
+      id: "20",
+      ids: ["20", "21"],
+      left: 288,
+      top: 388,
+      width: 32,
+      height: 32,
+      countBand: { left: 0, top: 0, right: 1, bottom: 1 },
+      countOnly: true,
+    };
+    const target = { x: 100, y: 100 };
+    const gap = 6;
+    const aimed = trimArrowToPoint(pile, target, gap).from;
+    // Reach guard: the aimed tail starts on the overhanging badge.
+    expect(aimed.x).toBeGreaterThanOrEqual(overhang.left);
+    expect(aimed.x).toBeLessThanOrEqual(overhang.left + overhang.width);
+    expect(aimed.y).toBeGreaterThanOrEqual(overhang.top);
+    expect(aimed.y).toBeLessThanOrEqual(overhang.top + overhang.height);
+
+    const route = routeAttackArrow(pile, target, [pile, overhang], {
+      excludeIds: ["20"],
+      strokeWidth: 4,
+      gap,
+    });
+
+    expect(route.from).not.toEqual(aimed);
+    const tailOnBadge = route.from.x >= overhang.left
+      && route.from.x <= overhang.left + overhang.width
+      && route.from.y >= overhang.top
+      && route.from.y <= overhang.top + overhang.height;
+    expect(tailOnBadge).toBe(false);
+
+    // An unrelated pile's badge stays protected for an arrow that excludes
+    // only its own endpoints.
+    const unrelated = { ...overhang, id: "30", ids: ["30"], left: 185, top: 128, width: 40, height: 40 };
+    const from = { x: 0, y: 100 };
+    const to = { x: 400, y: 100 };
+    expect(routeArc(from, to, [unrelated], { excludeIds: ["20"], strokeWidth: 4 }))
+      .not.toBe(getArcPath(from, to));
   });
 
   it("threads the 1024×768 three-player land row without crossing a name band or P/T corner", () => {

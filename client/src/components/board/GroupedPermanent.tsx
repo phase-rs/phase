@@ -53,6 +53,8 @@ interface GroupedPermanentProps {
   pileAttack?: "advancing" | "stationary";
   /** This row is the viewer's lowest battlefield row, the one against the hand strip. */
   viewerBottomRow?: boolean;
+  /** The player's own expansion is open and may be collapsed right now. */
+  canCollapse?: boolean;
   onExpand: () => void;
 }
 
@@ -115,6 +117,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   representativeId = group.ids[0],
   pileAttack = "advancing",
   viewerBottomRow = false,
+  canCollapse = true,
   onExpand,
 }: GroupedPermanentProps) {
   const { t } = useTranslation("game");
@@ -148,6 +151,8 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   const perspectivePlayerId = usePerspectivePlayerId();
   const compact = isCompactHeight;
   const reduced = useReducedMotion() === true;
+  const animationSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
+  const pileStill = reduced || !(animationSpeed > 0);
   const pileObject = gameObjects?.[representativeId];
   // The viewer's own bottom row sits against the hand strip: draw main's overhanging badge above the card there,
   // and keep the on-art badge everywhere else (opponents' rows, the viewer's higher rows, creature piles).
@@ -325,17 +330,20 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
         ))}
         {/* Collapse affordance anchored to the same screen position the
             expand badge occupied before expansion, so users return to a
-            stacked group via the spot they clicked to expand it. */}
-        <button
-          type="button"
-          onClick={onExpand}
-          style={KEEP_SCALED_TAP_SIZE}
-          className={`${countTouchClass} game-scaled-chrome absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white ring-1 ring-gray-500 transition-colors hover:bg-black`}
-          aria-label={t("permanent.collapseGroup", { name: group.name })}
-          title={t("permanent.collapseGroup", { name: group.name })}
-        >
-          {group.isUnboundedPile ? "∞" : group.count}
-        </button>
+            stacked group via the spot they clicked to expand it. Combat can
+            force a group open; then there is no manual expansion to close. */}
+        {canCollapse && (
+          <button
+            type="button"
+            onClick={onExpand}
+            style={KEEP_SCALED_TAP_SIZE}
+            className={`${countTouchClass} game-scaled-chrome absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white ring-1 ring-gray-500 transition-colors hover:bg-black`}
+            aria-label={t("permanent.collapseGroup", { name: group.name })}
+            title={t("permanent.collapseGroup", { name: group.name })}
+          >
+            {group.isUnboundedPile ? "∞" : group.count}
+          </button>
+        )}
       </div>
     );
   }
@@ -367,7 +375,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
     return (
       <div ref={collapsedAnchorRef} data-group-shell="" className={`relative ${canOpenPicker ? "z-40" : ""}`} data-board-surface="">
         <div ref={setPileVisual} data-group-visual="" className="relative flex"
-          style={{ transform: pileTransform, transition: reduced ? "none" : "transform 220ms cubic-bezier(.3,.8,.3,1)" }}>
+          style={{ transform: pileTransform, transition: pileStill ? "none" : "transform 220ms cubic-bezier(.3,.8,.3,1)" }}>
           <PermanentCard
             objectId={representativeId}
             coveredIds={group.ids}

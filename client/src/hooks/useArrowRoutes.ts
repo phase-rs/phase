@@ -141,6 +141,9 @@ const SETTLE_DELAY_MS = 80;
 const NOMINAL_FRAME_MS = 16;
 /** Ceiling on one frame-clock delta, so a stalled tab cannot skip a glide. */
 const MAX_FRAME_DELTA_MS = 100;
+/** Full route searches allowed in one render pass. Arrows over this budget
+ *  draw the plain arc at once and are routed on later frames. */
+export const MAX_FULL_ROUTES_PER_RENDER = 4;
 
 interface FrameClock {
   time: number;
@@ -163,6 +166,7 @@ function obstacleSignature(obstacles: readonly ArcObstacle[]): string {
       signature += `+${Math.round(band.left * 1000)},${Math.round(band.top * 1000)}`
         + `,${Math.round(band.right * 1000)},${Math.round(band.bottom * 1000)}`;
     }
+    if (obstacle.countOnly) signature += "c";
     signature += `#${obstacle.id ?? ""}:${obstacle.ids?.join(",") ?? ""};`;
   }
   obstacleSignatures.set(obstacles, signature);
@@ -604,8 +608,10 @@ function presentRoute(
  * - a per-arrow-key cache of the last full route keyed by rounded inputs (box,
  *   endpoints, stroke width, obstacle rects and excluded ids), so re-renders
  *   and sub-pixel card movement do not re-search;
- * - a new arrow always gets its full route immediately, even while other
- *   things animate (the pile dedupe still keeps that to one search per pile);
+ * - new or changed arrows draw the plain arc at once over a small per-render
+ *   search budget (at most {@link MAX_FULL_ROUTES_PER_RENDER} searches);
+ *   the remaining arrows are routed on later frames (the pile dedupe still
+ *   keeps a pile to one search);
  * - an existing arrow while cards are moving reuses its cached route if its
  *   endpoints moved less than a few pixels, otherwise draws the base arc; the
  *   full search runs once after movement settles, and a settled route
@@ -621,7 +627,7 @@ export function useCachedArrowRoutes(
 ): ReadonlyMap<string, string> {
   const motionScale = useArrowMotionScale();
   const reduceMotion = motionScale === 0;
-  const glideDuration = ARROW_ROUTE_GLIDE_MS * Math.max(1, motionScale);
+  const glideDuration = ARROW_ROUTE_GLIDE_MS * motionScale;
   const cacheRef = useRef<Map<string, RouteCacheEntry>>(new Map());
   const frameClockRef = useRef<FrameClock>({ time: 0, lastTimestamp: null });
   const [settleTick, setSettleTick] = useState(0);
@@ -638,6 +644,27 @@ export function useCachedArrowRoutes(
   const passBase = new Map<string, string>();
   const seen = new Set<string>();
   let stalePending = false;
+  let routeQueuePending = false;
+  let fullSearchCount = 0;
+
+  const baseWithinPass = (request: ArrowRouteRequest, geometry: string): string => {
+    let base = passBase.get(geometry);
+    if (base === undefined) {
+      base = getArcPath(request.from, request.to);
+      passBase.set(geometry, base);
+    }
+    return base;
+  };
+
+  const routedWithinBudget = (request: ArrowRouteRequest, geometry: string): string | null => {
+    const cached = passFull.get(geometry);
+    if (cached !== undefined) return cached;
+    if (fullSearchCount >= MAX_FULL_ROUTES_PER_RENDER) return null;
+    fullSearchCount += 1;
+    const d = routeFull(request, router);
+    passFull.set(geometry, d);
+    return d;
+  };
 
   for (const request of requests) {
     seen.add(request.key);
@@ -677,13 +704,20 @@ export function useCachedArrowRoutes(
     const isGrowing = growing.has(request.key);
     if (!isGrowing) entry.hold = null;
 
-    // A new arrow has nothing to hold onto: route it fully at once, even in
-    // the middle of another animation. One search per pile geometry per pass.
+    // A new arrow has nothing to hold onto; it is routed within this pass's
+    // search budget, or draws the plain arc now and is routed on a later
+    // frame. One search per pile geometry per pass.
     if (entry.cachedD === null) {
-      let d = passFull.get(geometry);
-      if (d === undefined) {
-        d = routeFull(request, router);
-        passFull.set(geometry, d);
+      const d = routedWithinBudget(request, geometry);
+      if (d === null) {
+        routeQueuePending = true;
+        const base = baseWithinPass(request, geometry);
+        const form = formFromPath(base, request, { kind: "from" });
+        entry.stale = false;
+        const displayed = setDisplayed(entry, request, form, base);
+        entry.hold = isGrowing ? form : null;
+        routes.set(request.key, displayed);
+        continue;
       }
       const form = formFromPath(d, request);
       entry.cachedD = d;
@@ -747,11 +781,7 @@ export function useCachedArrowRoutes(
       if (reusable && entry.cachedForm !== null) {
         frameD = setDisplayed(entry, request, entry.cachedForm, entry.cachedD ?? undefined);
       } else {
-        let base = passBase.get(geometry);
-        if (base === undefined) {
-          base = getArcPath(request.from, request.to);
-          passBase.set(geometry, base);
-        }
+        const base = baseWithinPass(request, geometry);
         frameD = setDisplayed(
           entry,
           request,
@@ -764,10 +794,16 @@ export function useCachedArrowRoutes(
       continue;
     }
 
-    let d = passFull.get(geometry);
-    if (d === undefined) {
-      d = routeFull(request, router);
-      passFull.set(geometry, d);
+    const d = routedWithinBudget(request, geometry);
+    if (d === null) {
+      routeQueuePending = true;
+      entry.stale = true;
+      entry.glide = null;
+      const base = baseWithinPass(request, geometry);
+      const form = formFromPath(base, request, { kind: "from" });
+      if (isGrowing) entry.hold = form;
+      routes.set(request.key, setDisplayed(entry, request, form, base));
+      continue;
     }
     entry.cachedD = d;
     entry.cachedForm = formFromPath(d, request);
@@ -804,23 +840,23 @@ export function useCachedArrowRoutes(
   // throttled frame loop still advances them deterministically. Going idle
   // forgets the last timestamp so the next wake counts as one nominal frame.
   useEffect(() => {
-    if (!glidePending) {
-      frameClockRef.current.lastTimestamp = null;
-      return;
-    }
+    if (!glidePending) frameClockRef.current.lastTimestamp = null;
+    if (!glidePending && !routeQueuePending) return;
     const frame = window.requestAnimationFrame((timestamp) => {
-      const clock = frameClockRef.current;
-      if (clock.lastTimestamp === null) {
-        clock.time += NOMINAL_FRAME_MS;
-      } else {
-        const delta = Math.min(MAX_FRAME_DELTA_MS, Math.max(0, timestamp - clock.lastTimestamp));
-        clock.time += delta;
+      if (glidePending) {
+        const clock = frameClockRef.current;
+        if (clock.lastTimestamp === null) {
+          clock.time += NOMINAL_FRAME_MS;
+        } else {
+          const delta = Math.min(MAX_FRAME_DELTA_MS, Math.max(0, timestamp - clock.lastTimestamp));
+          clock.time += delta;
+        }
+        clock.lastTimestamp = timestamp;
       }
-      clock.lastTimestamp = timestamp;
       setFrameTick((tick) => tick + 1);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [requests, frameTick, glidePending, growing]);
+  }, [requests, frameTick, glidePending, routeQueuePending, growing]);
 
   return routes;
 }

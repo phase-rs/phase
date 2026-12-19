@@ -208,6 +208,77 @@ const gap = (a: Box, boxes: Box[]) => Math.min(...boxes.map((b) => {
   return x > 0 && y > 0 ? Math.hypot(x, y) : Math.max(x, y);
 }));
 
+/** The visible arrowhead tip of every attack arrow: the path end plus the
+ *  marker tip's projection along the end tangent. */
+const arrowTips = (page: Page) => page.evaluate((tipProjection) => Array.from(
+  document.querySelectorAll<SVGPathElement>('path[marker-end="url(#attack-arrow-head)"]'),
+  (path) => {
+    const length = path.getTotalLength();
+    const transform = path.getScreenCTM()!;
+    const end = path.getPointAtLength(length).matrixTransform(transform);
+    const before = path.getPointAtLength(Math.max(0, length - 1)).matrixTransform(transform);
+    const dx = end.x - before.x;
+    const dy = end.y - before.y;
+    const magnitude = Math.hypot(dx, dy) || 1;
+    const strokeWidth = Number.parseFloat(getComputedStyle(path).strokeWidth);
+    const projection = tipProjection * strokeWidth;
+    return {
+      x: end.x + (dx / magnitude) * projection,
+      y: end.y + (dy / magnitude) * projection,
+    };
+  },
+), ARROW_HEAD_TIP_PROJECTION);
+
+/** Move the opponent's life total by a few pixels inside its own HUD plate. */
+const moveLifeInsidePlate = (page: Page, seat: number) => page.evaluate((seat) => {
+  const clip = (element: Element, box: DOMRect) => {
+    let [left, top, right, bottom] = [
+      Math.max(0, box.left), Math.max(0, box.top), Math.min(innerWidth, box.right), Math.min(innerHeight, box.bottom),
+    ];
+    for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
+      const css = getComputedStyle(node);
+      const frame = node.getBoundingClientRect();
+      if (css.overflowX === "auto" || css.overflowX === "scroll") {
+        left = Math.max(left, frame.left);
+        right = Math.min(right, frame.right);
+      }
+      if (css.overflowY === "auto" || css.overflowY === "scroll") {
+        top = Math.max(top, frame.top);
+        bottom = Math.min(bottom, frame.bottom);
+      }
+    }
+    return { left, top, right, bottom };
+  };
+  const selectors = [`div[data-player-hud="${seat}"]`, `button[data-player-hud="${seat}"]`, `[data-player-hud="${seat}"]`];
+  for (const selector of selectors) {
+    for (const plate of Array.from(document.querySelectorAll<HTMLElement>(selector))) {
+      const raw = plate.getBoundingClientRect();
+      if (raw.width <= 0 || raw.height <= 0 || raw.right <= 0 || raw.bottom <= 0 || raw.left >= innerWidth || raw.top >= innerHeight) continue;
+      const plateBox = clip(plate, raw);
+      if (plateBox.right <= plateBox.left || plateBox.bottom <= plateBox.top) continue;
+      const life = plate.querySelector<HTMLElement>(`[data-life-total="${seat}"]`);
+      const lifeRaw = life?.getBoundingClientRect();
+      if (!life || !lifeRaw || lifeRaw.width <= 0 || lifeRaw.height <= 0) continue;
+      const lifeBox = clip(life, lifeRaw);
+      const roomLeft = lifeBox.left - plateBox.left - 4;
+      const roomRight = plateBox.right - lifeBox.right - 4;
+      const dx = roomRight >= roomLeft ? Math.min(24, roomRight) : -Math.min(24, roomLeft);
+      if (Math.abs(dx) >= 4) {
+        life.style.translate = `${dx}px 0px`;
+        return { x: dx, y: 0 };
+      }
+      const roomTop = lifeBox.top - plateBox.top - 4;
+      const roomBottom = plateBox.bottom - lifeBox.bottom - 4;
+      const dy = roomBottom >= roomTop ? Math.min(16, roomBottom) : -Math.min(16, roomTop);
+      if (Math.abs(dy) >= 4) {
+        life.style.translate = `0px ${dy}px`;
+        return { x: 0, y: dy };
+      }
+    }
+  }
+  return { x: 0, y: 0 };
+}, seat);
+
 const cases = [
   { seats: 2, layout: "focused", width: 1024, height: 768, log: "closed" },
   { seats: 4, layout: "focused", width: 1366, height: 1024, log: "closed" },
@@ -240,27 +311,7 @@ for (const { seats, layout, width, height, log, ...rest } of cases) {
       const life = await shownLife(page, defending);
       expect(life.length, "the attacked player's life total shows").toBeGreaterThan(0);
       const target = await arrowTarget(page, defending);
-      // Measure the visible arrowhead tip: the path end plus the marker tip's
-      // projection along the end tangent (the marker reference sits at the
-      // path end, tip x=5 versus refX=4.2 stroke widths).
-      const tips = await page.evaluate((tipProjection) => Array.from(
-        document.querySelectorAll<SVGPathElement>('path[marker-end="url(#attack-arrow-head)"]'),
-        (path) => {
-          const length = path.getTotalLength();
-          const transform = path.getScreenCTM()!;
-          const end = path.getPointAtLength(length).matrixTransform(transform);
-          const before = path.getPointAtLength(Math.max(0, length - 1)).matrixTransform(transform);
-          const dx = end.x - before.x;
-          const dy = end.y - before.y;
-          const magnitude = Math.hypot(dx, dy) || 1;
-          const strokeWidth = Number.parseFloat(getComputedStyle(path).strokeWidth);
-          const projection = tipProjection * strokeWidth;
-          return {
-            x: end.x + (dx / magnitude) * projection,
-            y: end.y + (dy / magnitude) * projection,
-          };
-        },
-      ), ARROW_HEAD_TIP_PROJECTION);
+      const tips = await arrowTips(page);
       await followSwing(page);
       await page.keyboard.press("Space");
       await expect.poll(() => page.evaluate(() => (window as unknown as { swing: Frame[] }).swing.length), { timeout: 12_000 }).toBeGreaterThan(0);
@@ -300,6 +351,33 @@ for (const { seats, layout, width, height, log, ...rest } of cases) {
             const edge = gap(point, [plate]);
             expect.soft(edge, "px from the opponent arrow's tip to the plate edge").toBeGreaterThan(0);
             expect.soft(edge, "px from the opponent arrow's tip to the plate edge").toBeLessThanOrEqual(ARROW_ENDPOINT_GAP * scale + 2);
+          }
+        }
+        if (defending !== 0) {
+          // An arrow aimed at the middle of the plate would not move when the
+          // life total moves inside that same plate.
+          const restTips = await arrowTips(page);
+          expect(restTips, "the opponent's attack arrow is drawn before the life total moves").toHaveLength(tips.length);
+          const shift = await moveLifeInsidePlate(page, defending);
+          expect(shift.x !== 0 || shift.y !== 0, "premise: the opponent's life total moves inside its plate").toBe(true);
+          await expect.poll(async () => {
+            const moved = await arrowTips(page);
+            return moved.length === restTips.length && moved.every((tip, index) =>
+              Math.abs(tip.x - restTips[index].x) > 0.5 || Math.abs(tip.y - restTips[index].y) > 0.5);
+          }, { timeout: 5_000 }).toBe(true);
+          await page.waitForTimeout(300);
+          const movedTips = await arrowTips(page);
+          const movedTarget = await arrowTarget(page, defending);
+          expect(movedTarget?.life, "the moved life total still shows").not.toBeNull();
+          for (const [index, tip] of movedTips.entries()) {
+            const before = restTips[index] ?? restTips[0];
+            const moved = { x: tip.x - before.x, y: tip.y - before.y };
+            expect.soft(moved.x * shift.x + moved.y * shift.y, "the arrow tip follows the moved life total").toBeGreaterThan(0);
+            const point = { left: tip.x, right: tip.x, top: tip.y, bottom: tip.y };
+            expect.soft(gap(point, [movedTarget!.life!]), "px from the moved opponent arrow's tip to the life number").toBeGreaterThan(0);
+            const edge = gap(point, [movedTarget!.plate]);
+            expect.soft(edge, "px from the moved opponent arrow's tip to the plate edge").toBeGreaterThan(0);
+            expect.soft(edge, "px from the moved opponent arrow's tip to the plate edge").toBeLessThanOrEqual(ARROW_ENDPOINT_GAP * scale + 2);
           }
         }
       }

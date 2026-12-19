@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AttackerInfo, GameObject } from "../../../adapter/types.ts";
+import type { AttackTarget, AttackerInfo, GameObject } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
@@ -33,10 +33,11 @@ function bear(id: number, overrides: Partial<GameObject> = {}) {
   });
 }
 
-function row(objects: GameObject[], attackers: AttackerInfo[] = [], fitted = false, laneSize = { width: 1200, height: 600 }, targets: number[] = []) {
+function row(objects: GameObject[], attackers: AttackerInfo[] = [], fitted = false, laneSize = { width: 1200, height: 600 }, targets: number[] = [], attackTargets: Record<string, AttackTarget> = Object.fromEntries(attackers.map(attacker => [String(attacker.object_id), attacker.attack_target] as const))) {
   const state = buildGameState({
     players: buildPlayers([0, 1, 2, 3, 4, 5, 6, 7]),
     objects: buildObjectMap(...objects), battlefield: objects.map(object => object.id),
+    derived: { attack_targets: attackTargets },
     combat: {
       attackers, blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [],
       pending_blocker_declaration_events: [], damage_assignments: {}, first_strike_done: false,
@@ -93,6 +94,47 @@ describe("truthful combat piles", () => {
     const { container } = row(objects, attackers, fitted);
     expect(container.querySelectorAll("[data-permanent-card]")).toHaveLength(5);
     expect(container.querySelector("[data-group-visual]")).toBeNull();
+  });
+
+  it("keeps attacking creatures together when their planeswalker or battle targets left combat (CR 506.4c)", () => {
+    const bears = Array.from({ length: 5 }, (_, i) => bear(i + 1));
+    const attackers: AttackerInfo[] = bears.map((object, index): AttackerInfo => ({
+      object_id: object.id, defending_player: 2,
+      // Two different stale declaration targets: Ashiok, Nightmare Muse (50)
+      // and Invasion of Kamigawa (51). Both left combat, so derived omits them.
+      attack_target: index < 2
+        ? { type: "Planeswalker", data: 50 }
+        : { type: "Battle", data: 51 },
+    }));
+    const { container } = row(bears, attackers, false, undefined, [], {});
+    expect(container.querySelectorAll("[data-permanent-card]")).toHaveLength(1);
+    const visual = container.querySelector<HTMLElement>("[data-group-visual]");
+    expect(visual).not.toBeNull();
+    expect(visual?.style.transform).toContain("translateY(-30px)");
+    expect(visual?.querySelector("[data-pile-ring]")).toHaveClass("ring-orange-400");
+  });
+
+  it("hides collapse and regroup on a pile combat opened for mixed targets, and it closes after combat", () => {
+    const objects = Array.from({ length: 5 }, (_, i) => bear(i + 1));
+    const attackers: AttackerInfo[] = objects.map((object, index): AttackerInfo => ({
+      object_id: object.id, defending_player: index === 0 ? 1 : 7,
+      attack_target: { type: "Player", data: index === 0 ? 1 : 7 },
+    }));
+    const { container } = row(objects, attackers);
+    expect(container.querySelectorAll("[data-permanent-card]")).toHaveLength(5);
+    expect(screen.queryByRole("button", { name: "Collapse Grizzly Bears group" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Regroup duplicate creature groups" })).toBeNull();
+
+    // Once combat ends nothing the player pressed can have left the pile open.
+    const state = useGameStore.getState().gameState!;
+    act(() => useGameStore.setState({
+      gameState: {
+        ...state,
+        combat: { ...state.combat!, attackers: [] },
+        derived: { ...(state.derived ?? {}), attack_targets: {} },
+      },
+    }));
+    expect(container.querySelectorAll("[data-permanent-card]")).toHaveLength(1);
   });
 
   it("keeps a uniform committed pile moving as one representative", () => {

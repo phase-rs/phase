@@ -155,4 +155,43 @@ describe("useArrowFocusTarget", () => {
 
     expect(result.current).toBeNull();
   });
+
+  it("restores keyboard focus when the pointer leaves another card", () => {
+    const focused = mountCard("7");
+    const hovered = mountCard("8");
+    const { result } = renderHook(() => useArrowFocusTarget());
+
+    dispatchFocus(focused, "focusin");
+    expect(result.current).toEqual({ kind: "object", id: "7" });
+
+    dispatchPointer(hovered, "pointerover");
+    expect(result.current).toEqual({ kind: "object", id: "8" });
+
+    dispatchPointer(hovered, "pointerout");
+    expect(result.current).toEqual({ kind: "object", id: "7" });
+  });
+
+  it("lets keyboard blur, pointer leave and touch release end only their own focus", () => {
+    const focused = mountCard("7");
+    const hovered = mountCard("8");
+    const { result } = renderHook(() => useArrowFocusTarget());
+
+    dispatchFocus(focused, "focusin");
+    dispatchPointer(hovered, "pointerover");
+    expect(result.current).toEqual({ kind: "object", id: "8" });
+
+    // Blurring the keyboard card leaves the hovered card lit.
+    dispatchFocus(focused, "focusout");
+    expect(result.current).toEqual({ kind: "object", id: "8" });
+
+    dispatchPointer(hovered, "pointerout");
+    expect(result.current).toBeNull();
+
+    // A touch release drops the pointer focus but keeps the keyboard card.
+    dispatchFocus(focused, "focusin");
+    dispatchPointerType(hovered, "pointerover", "touch");
+    expect(result.current).toEqual({ kind: "object", id: "8" });
+    dispatchPointerType(hovered, "pointerup", "touch");
+    expect(result.current).toEqual({ kind: "object", id: "7" });
+  });
 });

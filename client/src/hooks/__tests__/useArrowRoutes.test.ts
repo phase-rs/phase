@@ -20,6 +20,7 @@ import {
   projectArcRouteShape,
 } from "../arrowRouteGlide.ts";
 import {
+  MAX_FULL_ROUTES_PER_RENDER,
   useCachedArrowRoutes,
   type ArrowRouteRequest,
   type ArrowRouteRouter,
@@ -753,6 +754,116 @@ describe("useCachedArrowRoutes", () => {
     expect(mid.control.y).toBeLessThan(60);
 
     flushAnimationFrames(GLIDE_FRAMES - HALF_GLIDE_FRAMES);
+    expect(result.current.get("a")).toBe(newRoute);
+  });
+
+  it("caps full route searches per render and routes every arrow over later frames", () => {
+    const count = 30;
+    const routedPath = (request: ArrowRouteRequest): string => {
+      const { from, to } = request;
+      const dx = to.x - from.x;
+      const dy = to.y - from.y;
+      const controlX = (from.x + to.x) / 2 + dy * 0.5;
+      const controlY = (from.y + to.y) / 2 - dx * 0.5;
+      return `M ${from.x} ${from.y} Q ${controlX} ${controlY} ${to.x} ${to.y}`;
+    };
+    let requests: ArrowRouteRequest[] = Array.from({ length: count }, (_, index) => ({
+      key: `arrow-${index}`,
+      from: { x: index * 10, y: 100 },
+      to: { x: index * 10 + 300, y: 120 + index },
+      obstacles: [],
+      excludeIds: [],
+      strokeWidth: 4,
+    }));
+    const routeArcSpy = vi.fn((from: Point, to: Point) => routedPath({
+      key: "",
+      from,
+      to,
+      obstacles: [],
+      excludeIds: [],
+      strokeWidth: 4,
+    }));
+    const router = {
+      routeArc: routeArcSpy,
+      routeAttackArrow: vi.fn(routeAttackArrow),
+    } as unknown as ArrowRouteRouter;
+    const { result, rerender } = renderHook(() =>
+      useCachedArrowRoutes(requests, NO_GROWING, router));
+
+    // The first render searches at most the budget; the rest draw the plain
+    // arc at once and are routed on later frames.
+    expect(routeArcSpy).toHaveBeenCalledTimes(MAX_FULL_ROUTES_PER_RENDER);
+    expect(result.current.size).toBe(count);
+    requests.forEach((request, index) => {
+      expect(result.current.get(request.key)).toBe(
+        index < MAX_FULL_ROUTES_PER_RENDER
+          ? routedPath(request)
+          : getArcPath(request.from, request.to),
+      );
+    });
+
+    const drain = (totalSearches: number) => {
+      let previous = routeArcSpy.mock.calls.length;
+      const allRouted = () => routeArcSpy.mock.calls.length === totalSearches
+        && requests.every((request) => result.current.get(request.key) === routedPath(request));
+      for (let frame = 0; frame < 60 && !allRouted(); frame++) {
+        flushAnimationFrame();
+        const searches = routeArcSpy.mock.calls.length;
+        expect(searches - previous).toBeLessThanOrEqual(MAX_FULL_ROUTES_PER_RENDER);
+        previous = searches;
+      }
+      expect(routeArcSpy).toHaveBeenCalledTimes(totalSearches);
+      for (const request of requests) {
+        expect(result.current.get(request.key)).toBe(routedPath(request));
+      }
+      expect(rafCallbacks.size).toBe(0);
+    };
+    drain(count);
+
+    // The same cap applies when every existing arrow's geometry changes at
+    // once after movement settles.
+    act(() => { vi.advanceTimersByTime(100); });
+    requests = requests.map((request, index) => ({
+      ...request,
+      from: { x: request.from.x + 20, y: request.from.y - 15 },
+      to: { x: request.to.x + 25 + index, y: request.to.y + 12 },
+    }));
+    const beforeChange = routeArcSpy.mock.calls.length;
+    rerender();
+    expect(routeArcSpy.mock.calls.length - beforeChange).toBe(MAX_FULL_ROUTES_PER_RENDER);
+    requests.forEach((request, index) => {
+      if (index >= MAX_FULL_ROUTES_PER_RENDER) {
+        expect(result.current.get(request.key)).toBe(getArcPath(request.from, request.to));
+      }
+    });
+    drain(count * 2);
+  });
+
+  it("glides at a faster animation setting below 1", () => {
+    act(() => { usePreferencesStore.setState({ animationSpeedMultiplier: 0.5 }); });
+    const oldRoute = "M 10 20 Q 60 80 110 20";
+    const newRoute = "M 10 30 Q 60 0 110 30";
+    const queuedRoutes = [oldRoute, newRoute];
+    const routeArcSpy = vi.fn(() => queuedRoutes.shift() ?? newRoute);
+    const router = {
+      routeArc: routeArcSpy,
+      routeAttackArrow: vi.fn(routeAttackArrow),
+    } as unknown as ArrowRouteRouter;
+    const initial = arcRequest("a");
+    const moved = arcRequest("a", { x: 10, y: 30 }, { x: 110, y: 30 });
+    const { result, rerender } = renderHook(
+      ({ requests }: { requests: ArrowRouteRequest[] }) =>
+        useCachedArrowRoutes(requests, NO_GROWING, router),
+      { initialProps: { requests: [initial] } },
+    );
+    act(() => { vi.advanceTimersByTime(100); });
+    rerender({ requests: [moved] });
+    expect(result.current.get("a")).toBe(glidePath(oldRoute, newRoute, 0, moved));
+
+    const fastFrames = Math.ceil((ARROW_ROUTE_GLIDE_MS * 0.5) / FRAME_MS);
+    flushAnimationFrames(fastFrames - 1);
+    expect(result.current.get("a")).not.toBe(newRoute);
+    flushAnimationFrame();
     expect(result.current.get("a")).toBe(newRoute);
   });
 

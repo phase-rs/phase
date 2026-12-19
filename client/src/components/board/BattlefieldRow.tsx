@@ -148,7 +148,10 @@ export function BattlefieldRow({
       Number(b.ids.some(id => combatParticipants.has(id))) - Number(a.ids.some(id => combatParticipants.has(id))));
   }, [groups, rowType, fixedSize, combatParticipants]);
   const gameObjects = useGameStore((s) => s.gameState?.objects);
-  const attackers = useGameStore((s) => s.gameState?.combat?.attackers);
+  // CR 506.4c: committed targets come from the engine's live map; an attacker
+  // whose planeswalker or battle left combat has no entry and must not fall
+  // back to its stale declaration target.
+  const derivedAttackTargets = useGameStore((s) => s.gameState?.derived?.attack_targets);
   const containerRef = useRef<HTMLDivElement>(null);
   const [containerSize, setContainerSize] = useState<{ width: number; height: number; besideRail: boolean } | null>(null);
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<number>>(() => new Set());
@@ -346,8 +349,9 @@ export function BattlefieldRow({
     const attackingIds = group.ids.filter(id => committedAttackerIds.has(id)
       || (combatMode === "attackers" && selectedAttackers.includes(id)));
     const targets = new Set(attackingIds.map(id => {
-      const target = attackers?.find(attacker => attacker.object_id === id)?.attack_target
-        ?? (combatMode === "attackers" ? attackTargetAssignments.get(id) : undefined);
+      const target = committedAttackerIds.has(id)
+        ? derivedAttackTargets?.[String(id)]
+        : combatMode === "attackers" ? attackTargetAssignments.get(id) : undefined;
       return target ? `${target.type}:${target.data}` : null;
     }));
     // A representative must never carry a nonattacker forward or conceal
@@ -359,7 +363,7 @@ export function BattlefieldRow({
       containsBlockableAttackerDuringBlockers,
     });
     return { group, manualExpanded, renderMode, forcedExpanded };
-  }), [orderedGroups, expandedGroupIds, rowType, combatMode, blockableAttackerIds, committedAttackerIds, selectedAttackers, attackers, attackTargetAssignments]);
+  }), [orderedGroups, expandedGroupIds, rowType, combatMode, blockableAttackerIds, committedAttackerIds, selectedAttackers, derivedAttackTargets, attackTargetAssignments]);
 
   if (!hasGroups) return null;
   const totalVisibleCardSlots = renderedGroups.reduce(
@@ -586,7 +590,10 @@ export function BattlefieldRow({
     else next.add(id);
     return next;
   });
-  const regroup = rowType === "creatures" && expandedGroupIds.size > 0 ? (
+  // Regroup only closes piles the player can actually close right now; a
+  // combat-forced expansion has no manual setting to clear.
+  const hasClosableExpandedGroup = renderedGroups.some(({ manualExpanded, forcedExpanded }) => manualExpanded && !forcedExpanded);
+  const regroup = rowType === "creatures" && hasClosableExpandedGroup ? (
     <div className="contents [@media(pointer:coarse)]:order-first [@media(pointer:coarse)]:flex [@media(pointer:coarse)]:w-full [@media(pointer:coarse)]:shrink-0 [@media(pointer:coarse)]:justify-end">
       <button type="button"
         className="absolute right-1 top-1 z-50 flex h-7 w-7 items-center justify-center rounded-full bg-black/85 text-white ring-1 ring-white/70 shadow-[0_2px_8px_rgba(0,0,0,0.7)] transition-transform hover:scale-105 hover:bg-slate-800 [@media(pointer:coarse)]:static [@media(pointer:coarse)]:h-[44px] [@media(pointer:coarse)]:w-[44px] [@media(pointer:coarse)]:shrink-0 [@media(pointer:coarse)]:hover:scale-100"
@@ -665,7 +672,7 @@ export function BattlefieldRow({
           where the tilted card would otherwise slide through a neighbour that had already jumped. */}
       <InstantMovesContext.Provider value={creatureWrap && tapAngleNow > 45}>
       <LayoutGroup>
-      {renderedGroups.map(({ group, renderMode }, index) => (
+      {renderedGroups.map(({ group, renderMode, manualExpanded, forcedExpanded }, index) => (
         <Fragment key={group.ids[0]}>
           {index === dividerBeforeIndex && <div aria-hidden className="mx-1 w-px self-stretch rounded bg-white/15" />}
           <GroupedPermanentDisplay
@@ -673,6 +680,7 @@ export function BattlefieldRow({
             rowType={rowType}
             renderMode={renderMode}
             viewerBottomRow={viewerBottomRow}
+            canCollapse={manualExpanded && !forcedExpanded}
             onExpand={() => toggleGroup(group.ids[0])}
           />
         </Fragment>
@@ -687,6 +695,7 @@ export function BattlefieldRow({
 interface RowEntry {
   group: GroupedPermanent;
   renderMode: GroupRenderMode;
+  manualExpanded?: boolean;
   forcedExpanded?: boolean;
 }
 
@@ -836,6 +845,7 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
   const isPhone = useIsPhoneScreen();
   const probe = useRef<HTMLSpanElement>(null);
   const rowRef = useRef<HTMLDivElement>(null);
+  const launcherRef = useRef<HTMLSpanElement | null>(null);
   const tapAngle = permanentTapAngle(compact, tapRotation);
   useTiltClearance(rowRef, tapAngle <= 45, !isPhone);
   const ink = useGroupOutsets(probe, entries);
@@ -952,6 +962,7 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
   const display = (entry: RowEntry, representativeId?: number) => <GroupedPermanentDisplay group={entry.group} rowType="creatures"
     renderMode={entry.renderMode} representativeId={representativeId}
     pileAttack={entry.forcedExpanded ? "stationary" : "advancing"}
+    canCollapse={Boolean(entry.manualExpanded) && !entry.forcedExpanded}
     onExpand={() => onExpand(entry.group.ids[0])} />;
 
   const plain = lane && height > 0
@@ -1027,12 +1038,31 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
         } as React.CSSProperties}>
           <div className="relative flex">
             {display(entry, representativeId)}
-            {/* The whole pile's size, on the card as in the token-group mock-up; the launcher carries the accessible count. */}
-            {total > entry.group.count && <span aria-hidden data-pile-total="" className="pointer-events-none absolute -bottom-1 -left-1 z-[60] rounded-md bg-gradient-to-b from-[#26304f] to-[#0a0f20] px-1.5 text-[clamp(9px,calc(var(--art-crop-h)*0.14),24px)] font-bold tabular-nums leading-snug text-[#f6c453] shadow-[0_0_0_1px_#f6c453,0_3px_6px_rgba(0,0,0,0.55)]">×{total}</span>}
+            {/* The whole pile's size, on the card as in the token-group mock-up; the launcher carries the accessible count.
+                Pressing the visible total opens the same drawer as the launcher. */}
+            {total > entry.group.count && (
+              <button
+                type="button"
+                aria-hidden="true"
+                tabIndex={-1}
+                data-pile-total=""
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  launcherRef.current?.querySelector<HTMLButtonElement>("button")?.click();
+                }}
+                className="absolute -bottom-1 -left-1 z-[60] cursor-pointer rounded-md bg-gradient-to-b from-[#26304f] to-[#0a0f20] px-1.5 text-[clamp(9px,calc(var(--art-crop-h)*0.14),24px)] font-bold tabular-nums leading-snug text-[#f6c453] shadow-[0_0_0_1px_#f6c453,0_3px_6px_rgba(0,0,0,0.55)]"
+              >
+                ×{total}
+              </button>
+            )}
           </div>
         </div>
       </div>}
-      <div className={`relative z-20 min-w-0 ${stacked || buttonOnly ? "flex max-w-full shrink-0 flex-col items-center gap-2" : "max-w-[max(50%,88px)] [@media(pointer:coarse)]:flex [@media(pointer:coarse)]:flex-col [@media(pointer:coarse)]:gap-2"}`}>{overflow}{regroup}</div>
+      <div className={`relative z-20 min-w-0 ${stacked || buttonOnly ? "flex max-w-full shrink-0 flex-col items-center gap-2" : "max-w-[max(50%,88px)] [@media(pointer:coarse)]:flex [@media(pointer:coarse)]:flex-col [@media(pointer:coarse)]:gap-2"}`}>
+        {overflow != null && <span ref={launcherRef} className="contents">{overflow}</span>}
+        {regroup}
+      </div>
     </div></>;
   }
   const h = fit?.height;

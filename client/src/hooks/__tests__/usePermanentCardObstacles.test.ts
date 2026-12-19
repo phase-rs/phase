@@ -88,7 +88,11 @@ describe("usePermanentCardObstacles", () => {
       width: 32,
       height: 32,
       countBand: { left: 0, top: 0, right: 1, bottom: 1 },
+      // The badge stays protected when the card body is an excluded endpoint.
+      countOnly: true,
     }));
+    // The card body itself still follows the endpoint exclusion.
+    expect(result.current.find((obstacle) => obstacle.countOnly !== true)?.countOnly).toBeUndefined();
   });
 
   it("carries a collapsed pile's count badge as a band in the card frame", () => {

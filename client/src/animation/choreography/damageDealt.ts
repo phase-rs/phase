@@ -44,7 +44,8 @@ const presentCombatDamage: Choreography = (effect, context) => {
   const sourceAt = rect && source ? classic.center(rect) : classic.objectPosition(source_id);
   let knockBack = () => {
     if (signal?.aborted || !targetNode?.isConnected || still || paired
-        || context.vfxQuality === "minimal" || ("Object" in target && travellingCard(target.Object))) return;
+        || context.vfxQuality === "minimal" || targetNode?.hasAttribute("data-slamming")
+        || ("Object" in target && travellingCard(target.Object))) return;
     // Object recoil belongs to the New presenter; Classic keeps its impact burst.
     if ("Object" in target && !objectRecoil) return;
     const at = classic.damageTargetPosition(target, true);

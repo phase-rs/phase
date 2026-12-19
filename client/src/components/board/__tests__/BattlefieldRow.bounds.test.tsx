@@ -406,8 +406,9 @@ describe("measured creature fitting", () => {
     expect(container.querySelector("button")).toBeNull();
     box = new DOMRect(0, 0, 120, 90);
     deliver();
-    expect(container.querySelectorAll("button")).toHaveLength(1);
-    expect(container.querySelector("button")?.textContent).toBe("Creatures · 8");
+    // The launcher is the one control; the on-card pile total opens the same drawer.
+    expect(container.querySelectorAll("button:not([data-pile-total])")).toHaveLength(1);
+    expect(container.querySelector("button:not([data-pile-total])")?.textContent).toBe("Creatures · 8");
     box = new DOMRect(0, 0, 1200, 500);
     deliver();
     expect(container.querySelectorAll("[data-row-unit]")).toHaveLength(8);

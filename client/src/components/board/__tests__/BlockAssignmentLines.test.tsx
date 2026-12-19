@@ -6,6 +6,15 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { GAME_Z_LAYER } from "../../../constants/ui.ts";
+import { parseArcRoutePath } from "../../../hooks/arrowRouteGlide.ts";
+import {
+  CLOSE_ANCHOR_REACH,
+  trimArrowEndpoints,
+} from "../../targeting/arcPath.ts";
+import {
+  ARROW_ENDPOINT_GAP,
+  ARROW_HEAD_TIP_PROJECTION,
+} from "../../targeting/arrowVisuals.ts";
 import {
   buildGameObject,
   buildObjectMap,
@@ -327,6 +336,69 @@ describe("BlockAssignmentLines", () => {
       expect(keys.sort()).toEqual(["20:100", "21:100"]);
     });
   });
+
+  it.each([1, 2])(
+    "lands a bent block arrow's visible tip on its intended point at screen scale %i",
+    (scale) => {
+      const widthDescriptor = Object.getOwnPropertyDescriptor(window, "innerWidth");
+      const heightDescriptor = Object.getOwnPropertyDescriptor(window, "innerHeight");
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1920 * scale });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 1080 * scale });
+      try {
+        usePreferencesStore.setState({ vfxQuality: "minimal" });
+        const blocker = buildGameObject({ name: "Arrow Test Permanent", id: 20, controller: 2 });
+        const attacker = buildGameObject({ name: "Arrow Test Permanent", id: 100, controller: 3 });
+        const gameState = buildGameState({
+          players: buildPlayers([0, 1, 2, 3]),
+          seat_order: [0, 1, 2, 3],
+          objects: buildObjectMap(blocker, attacker),
+          derived: { blocker_assignment_pairs: [[20, 100]] },
+        });
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+
+        const fromRect = new DOMRect(120, 220, 60, 84);
+        const toRect = new DOMRect(420, 220, 60, 84);
+        const blockerAnchor = document.createElement("div");
+        blockerAnchor.dataset.objectId = "20";
+        blockerAnchor.getBoundingClientRect = () => fromRect;
+        const attackerAnchor = document.createElement("div");
+        attackerAnchor.dataset.objectId = "100";
+        attackerAnchor.getBoundingClientRect = () => toRect;
+        document.body.append(blockerAnchor, attackerAnchor);
+
+        render(<BlockAssignmentLines />);
+        act(() => {
+          rafCallbacks.shift()?.(0);
+        });
+
+        const path = parseArcRoutePath(
+          document.querySelector('[data-arrow-key="20:100"] [data-arrow-line]')?.getAttribute("d") ?? "",
+        );
+        expect(path).not.toBeNull();
+        expect(Math.abs(path!.control.y - path!.to.y)).toBeGreaterThan(10);
+        const strokeWidth = 4 * scale;
+        const tipProjection = ARROW_HEAD_TIP_PROJECTION * strokeWidth;
+        const dx = path!.to.x - path!.control.x;
+        const dy = path!.to.y - path!.control.y;
+        const length = Math.hypot(dx, dy);
+        const drawnTip = {
+          x: path!.to.x + (dx / length) * tipProjection,
+          y: path!.to.y + (dy / length) * tipProjection,
+        };
+        const intended = trimArrowEndpoints(
+          fromRect,
+          toRect,
+          ARROW_ENDPOINT_GAP * scale,
+          CLOSE_ANCHOR_REACH,
+        ).to;
+        expect(drawnTip.x).toBeCloseTo(intended.x, 2);
+        expect(drawnTip.y).toBeCloseTo(intended.y, 2);
+      } finally {
+        if (widthDescriptor) Object.defineProperty(window, "innerWidth", widthDescriptor);
+        if (heightDescriptor) Object.defineProperty(window, "innerHeight", heightDescriptor);
+      }
+    },
+  );
 
   it("keeps another pair's block at the quiet weight with no glow or flow", () => {
     usePreferencesStore.setState({ vfxQuality: "full" });

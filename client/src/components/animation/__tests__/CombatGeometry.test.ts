@@ -146,6 +146,8 @@ describe("combat surface geometry", () => {
     row.dataset.battlefieldRow = "creatures";
     document.body.append(row);
     const card = surface(row);
+    // A true counted group: the front card stands for every covered member.
+    card.dataset.groupedIds = "1 2 3 4 5";
     const launcher = document.createElement("button");
     launcher.type = "button";
     launcher.dataset.creaturePileLauncher = "";
@@ -172,6 +174,31 @@ describe("combat surface geometry", () => {
     vi.advanceTimersByTime(band.returnMs);
     expect(document.querySelectorAll("[data-combat-strike]")).toHaveLength(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not swing an unrelated creature's face from an overflow launcher", () => {
+    const row = document.createElement("div");
+    row.dataset.battlefieldRow = "creatures";
+    document.body.append(row);
+    // Grizzly Bears is the row's visible front card; Hill Giant (5) sits
+    // behind the same launcher.
+    const grizzly = surface(row);
+    const launcher = document.createElement("button");
+    launcher.type = "button";
+    launcher.dataset.creaturePileLauncher = "";
+    launcher.dataset.groupedIds = "1 5 6";
+    launcher.getBoundingClientRect = () => new DOMRect(400, 300, 80, 24);
+    row.append(launcher);
+    const impact = vi.fn();
+
+    expect(applyCombatSlam(launcher, 5, 700, 400, 1, band, impact)).toBeNull();
+
+    expect(document.querySelector("[data-combat-strike]")).toBeNull();
+    expect(document.querySelector('[data-combat-strike="5"]')).toBeNull();
+    expect(grizzly).not.toHaveAttribute("data-swing-original");
+    expect(travellingCard(5)).toBeUndefined();
+    expect(launcher.style.visibility).toBe("");
+    expect(impact).not.toHaveBeenCalled();
   });
 
   it("keeps a singleton veiled until all concurrent strikes release it", () => {

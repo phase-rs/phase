@@ -138,6 +138,27 @@ describe("useArrowGrowth", () => {
     }
   });
 
+  it("honors a faster animation setting below 1 for combat arrows", () => {
+    const prior = usePreferencesStore.getState().animationSpeedMultiplier;
+    try {
+      act(() => usePreferencesStore.setState({ animationSpeedMultiplier: 0.5 }));
+      let keys: string[] = [];
+      const { result, rerender } = render(() => keys);
+      keys = ["a"];
+      rerender();
+      expect(animate).toHaveBeenCalledTimes(2);
+      for (const [, options] of animate.mock.calls) {
+        expect(options).toMatchObject({ duration: ARROW_GROW_MS * 0.5, delay: 0 });
+      }
+      expect(result.current.has("a")).toBe(true);
+      act(() => { vi.advanceTimersByTime(ARROW_GROW_MS * 0.5); });
+      rerender();
+      expect(result.current.has("a")).toBe(false);
+    } finally {
+      act(() => usePreferencesStore.setState({ animationSpeedMultiplier: prior }));
+    }
+  });
+
   it("does not accelerate the emphasis for a large declaration", () => {
     const keys = Array.from({ length: 10 }, (_, index) => `k${index}`);
     const svg = buildContainer(keys);

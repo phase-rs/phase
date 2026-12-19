@@ -33,6 +33,12 @@ vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
 }));
 
+const motionState = vi.hoisted(() => ({ reduced: false }));
+vi.mock("framer-motion", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("framer-motion")>();
+  return { ...actual, useReducedMotion: () => motionState.reduced };
+});
+
 // The rooms ride in the prompt (`block_draft_rooms`) and are bound by `seedBlockRooms` or ActionButton's own hook; nothing here loads a real engine.
 vi.mock("../../../adapter/wasm-adapter", () => ({
   getSharedAdapter: () => ({ query: () => new Promise(() => {}) }),
@@ -176,16 +182,38 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
       selectedCardIds: [],
       pendingAbilityChoice: null,
     });
+    motionState.reduced = false;
     usePreferencesStore.setState({
       battlefieldCardDisplay: "full_card",
       showKeywordStrip: false,
       tapRotation: "classic",
+      animationSpeedMultiplier: 1,
     });
     vi.mocked(dispatchAction).mockClear();
   });
 
   afterEach(() => {
     cleanup();
+    motionState.reduced = false;
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  });
+
+  it.each([
+    { label: "reduced motion", reduced: true, speed: 1 },
+    { label: "game speed zero", reduced: false, speed: 0 },
+  ])("puts a counted pile straight at its final position with $label alone", ({ reduced, speed }) => {
+    motionState.reduced = reduced;
+    usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+    const { container } = renderGroup({ committedAttackerIds: new Set([1, 2, 3, 4, 5]) });
+    const visual = container.querySelector<HTMLElement>("[data-group-visual]")!;
+    expect(visual.style.transform).toBe("translateY(-30px)");
+    expect(visual.style.transition).toBe("none");
+  });
+
+  it("keeps the counted pile transition when motion is enabled", () => {
+    const { container } = renderGroup({ committedAttackerIds: new Set([1, 2, 3, 4, 5]) });
+    const visual = container.querySelector<HTMLElement>("[data-group-visual]")!;
+    expect(visual.style.transition).toContain("transform 220ms");
   });
 
   it("marks a collapsed pile that may be declared as attackers with a dashed orange outline", () => {
@@ -676,14 +704,14 @@ describe("BattlefieldRow render mode during blocker declaration", () => {
     expect(cards[0].getAttribute("data-grouped-ids")).toBe(ids.join(" "));
   });
 
-  it("expands a small blockable attacker group during blocker declaration", () => {
+  it("expands a small blockable attacker group during blocker declaration without offering a collapse it cannot close", () => {
     const ids = [1, 2, 3];
     const { container } = renderRowWithContext(makeGroup(ids), {
       blockableAttackerIds: new Set(ids),
     });
 
     expect(container.querySelectorAll("[data-object-id]")).toHaveLength(3);
-    expect(screen.getByRole("button", { name: "Collapse Saproling group" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Collapse Saproling group" })).not.toBeInTheDocument();
   });
 
   it("does not expand a small group whose attackers this player cannot block", () => {
@@ -804,6 +832,9 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
       battlefield: [...PILE_IDS, 100, 101],
       players: buildPlayers([{ id: 0 }, { id: 1 }]),
       waiting_for: waitingFor,
+      derived: {
+        attack_targets: Object.fromEntries(attackers.map(attacker => [String(attacker.object_id), attacker.attack_target] as const)),
+      },
       combat: {
         attackers,
         blocker_assignments: {},

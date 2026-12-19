@@ -2444,8 +2444,14 @@ select.select-dark option {
 
 /* useFitSeatZoom measures where cards sit in the layout, for one synchronous look: no tilt, attack slide or travel. */
 [data-seat-fit-probe] [data-permanent-card],
+/* The counted pile wrapper carries knockback in translate/rotate/scale and
+   animates its attack step with a transition; the fit probe must see it at rest. */
 [data-seat-fit-probe] [data-group-visual] {
   transform: none !important;
+  translate: none !important;
+  scale: none !important;
+  rotate: none !important;
+  transition: none !important;
 }
 
 /* Repeating decorations of the command-zone guide. */

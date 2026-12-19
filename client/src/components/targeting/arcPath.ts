@@ -50,6 +50,10 @@ export interface ArcObstacle extends RectLike {
    *  like the name band and P/T corner so an arrow never draws over the
    *  count control. */
   countBand?: CardBand;
+  /** True for a count badge measured as its own obstacle (the bottom-row
+   *  overhang badge): it stays protected even when the card it belongs to is
+   *  excluded as an arrow endpoint. */
+  countOnly?: boolean;
 }
 
 export interface RouteArcOptions {
@@ -113,6 +117,18 @@ const NEAR_TAIL_DISTANCES = [0, 2, 4, 8] as const;
  *  arrival zone, where near-band/cover penalties are ignored so a route that
  *  is clean everywhere else still exits early. */
 const ARRIVAL_ZONE_PX = 24;
+/** Points of the arrowhead triangle tested against protected bands: its three
+ *  vertices, the three edge midpoints and the centroid, as barycentric weights
+ *  of (tip, back corner A, back corner B). */
+const HEAD_BAND_POINTS: readonly (readonly [number, number, number])[] = [
+  [1, 0, 0],
+  [0, 1, 0],
+  [0, 0, 1],
+  [0.5, 0.5, 0],
+  [0.5, 0, 0.5],
+  [0, 0.5, 0.5],
+  [1 / 3, 1 / 3, 1 / 3],
+];
 
 interface ObstacleScore {
   /** Samples inside a name band, P/T corner or pile count badge; must be zero
@@ -390,8 +406,10 @@ function activeObstacles(
   const active: ObstacleBand[] = [];
   for (const obstacle of obstacles) {
     if (obstacle.width <= 0 || obstacle.height <= 0) continue;
-    if (obstacle.id !== undefined && excluded.has(String(obstacle.id))) continue;
-    if (obstacle.ids !== undefined && obstacle.ids.some((id) => excluded.has(String(id)))) continue;
+    if (!obstacle.countOnly) {
+      if (obstacle.id !== undefined && excluded.has(String(obstacle.id))) continue;
+      if (obstacle.ids !== undefined && obstacle.ids.some((id) => excluded.has(String(id)))) continue;
+    }
     const { left, top, width, height, outline } = obstacle;
     const radians = outline ? (outline.angleDeg * Math.PI) / 180 : 0;
     const halfWidth = (outline ? outline.width : width) / 2;
@@ -471,23 +489,26 @@ function quadraticObstacleScore(
   const maxX = sampleMaxX;
   const minY = sampleMinY;
   const maxY = sampleMaxY;
+  // The head marker extends perpendicular to the end tangent and along it.
+  // With a tip projection `to` is the visible tip of the trimmed head; without
+  // one the path ends at `to` and the marker projects past it.
+  const nx = -uy;
+  const ny = ux;
+  const half = (ARROW_HEAD_MARKER_HEIGHT / 2) * strokeWidth;
+  const pathEndX = to.x - ux * (tipProjection > 0 ? tipProjection : 0);
+  const pathEndY = to.y - uy * (tipProjection > 0 ? tipProjection : 0);
+  const tipX = pathEndX + ux * ARROW_HEAD_TIP_PROJECTION * strokeWidth;
+  const tipY = pathEndY + uy * ARROW_HEAD_TIP_PROJECTION * strokeWidth;
+  const baseAX = pathEndX - ux * ARROW_HEAD_REF_X * strokeWidth + nx * half;
+  const baseAY = pathEndY - uy * ARROW_HEAD_REF_X * strokeWidth + ny * half;
+  const baseBX = pathEndX - ux * ARROW_HEAD_REF_X * strokeWidth - nx * half;
+  const baseBY = pathEndY - uy * ARROW_HEAD_REF_X * strokeWidth - ny * half;
+  const headMinX = Math.min(tipX, baseAX, baseBX);
+  const headMaxX = Math.max(tipX, baseAX, baseBX);
+  const headMinY = Math.min(tipY, baseAY, baseBY);
+  const headMaxY = Math.max(tipY, baseAY, baseBY);
   let outside = 0;
   if (bounds !== null) {
-    // The head marker extends perpendicular to the end tangent and along it.
-    // With a tip projection `to` is the visible tip of the trimmed head;
-    // without one the path ends at `to` and the marker projects past it.
-    const nx = -uy;
-    const ny = ux;
-    const half = (ARROW_HEAD_MARKER_HEIGHT / 2) * strokeWidth;
-    const back = (tipProjection > 0
-      ? ARROW_HEAD_REF_X + ARROW_HEAD_TIP_PROJECTION
-      : ARROW_HEAD_REF_X) * strokeWidth;
-    const tipX = tipProjection > 0
-      ? to.x
-      : to.x + ux * ARROW_HEAD_TIP_PROJECTION * strokeWidth;
-    const tipY = tipProjection > 0
-      ? to.y
-      : to.y + uy * ARROW_HEAD_TIP_PROJECTION * strokeWidth;
     const scoredBounds = expandedBounds(bounds, from, to);
     for (let index = 0; index < count; index++) {
       const distance = outsideDistance(
@@ -513,8 +534,8 @@ function quadraticObstacleScore(
     const toInside = to.x >= bounds.left && to.x <= bounds.right
       && to.y >= bounds.top && to.y <= bounds.bottom;
     const backCorners: readonly [number, number][] = toInside ? [
-      [to.x - ux * back + nx * half, to.y - uy * back + ny * half],
-      [to.x - ux * back - nx * half, to.y - uy * back - ny * half],
+      [baseAX, baseAY],
+      [baseBX, baseBY],
     ] : [];
     for (const [x, y] of backCorners) {
       const distance = outsideDistance(
@@ -523,14 +544,18 @@ function quadraticObstacleScore(
       if (distance > outside) outside = distance;
     }
   }
+  const scanMinX = Math.min(minX, headMinX);
+  const scanMaxX = Math.max(maxX, headMaxX);
+  const scanMinY = Math.min(minY, headMinY);
+  const scanMaxY = Math.max(maxY, headMaxY);
   let band = 0;
   let nearBand = 0;
   let cover = 0;
   for (let obstacleIndex = 0; obstacleIndex < obstacles.length; obstacleIndex++) {
     const obstacle = obstacles[obstacleIndex];
     if (
-      obstacle.left - clearance > maxX || obstacle.right + clearance < minX
-      || obstacle.top - clearance > maxY || obstacle.bottom + clearance < minY
+      obstacle.left - clearance > scanMaxX || obstacle.right + clearance < scanMinX
+      || obstacle.top - clearance > scanMaxY || obstacle.bottom + clearance < scanMinY
     ) {
       continue;
     }
@@ -565,6 +590,25 @@ function quadraticObstacleScore(
         && localX >= countBand.left - clearance && localX <= countBand.right + clearance
         && localY >= countBand.top - clearance && localY <= countBand.bottom + clearance;
       if (nearNameBand || nearPtBox || nearCountBand) nearBand += 1;
+    }
+    // The painted head can sit over a protected band even when the centreline
+    // misses it; test the marker footprint too. The arrival-zone exemption
+    // still applies to ordinary art coverage, never to these bands.
+    for (let headIndex = 0; headIndex < HEAD_BAND_POINTS.length; headIndex++) {
+      const point = HEAD_BAND_POINTS[headIndex];
+      const headX = tipX * point[0] + baseAX * point[1] + baseBX * point[2];
+      const headY = tipY * point[0] + baseAY * point[1] + baseBY * point[2];
+      const dx = headX - centerX;
+      const dy = headY - centerY;
+      const localX = dx * cos + dy * sin;
+      const localY = -dx * sin + dy * cos;
+      if (Math.abs(localX) > halfWidth || Math.abs(localY) > halfHeight) continue;
+      const inNameBand = localY <= nameBandBottom;
+      const inPtBox = localX >= ptLeft && localY >= ptTop;
+      const inCountBand = countBand !== null
+        && localX >= countBand.left && localX <= countBand.right
+        && localY >= countBand.top && localY <= countBand.bottom;
+      if (inNameBand || inPtBox || inCountBand) band += 1;
     }
     if (
       limit !== null

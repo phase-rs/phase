@@ -1,6 +1,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { AttackTarget } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
@@ -8,6 +9,7 @@ import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts"
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { AttackTargetLines } from "../AttackTargetLines.tsx";
 import { BlockAssignmentLines } from "../BlockAssignmentLines.tsx";
+import { ARROW_CONCERNING_WIDTH, ARROW_HEAD_TIP_PROJECTION } from "../../targeting/arrowVisuals.ts";
 
 // Mount each independently wired production reader. Only browser layout and
 // RAF delivery are controlled; visibleRect, hooks, stores and SVGs are real.
@@ -67,22 +69,26 @@ describe.each(["blocker pair", "attacker HUD", "blocker HUD"] as const)("%s clip
         card_types: { core_types: ["Battle"], subtypes: ["Siege"] }, counters: { Defense: 4 },
         chosen_attributes: [{ type: "Player", value: 0 }],
       }).build();
+    const attackTarget: AttackTarget = reader === "attacker HUD"
+      ? { type: "Battle", data: 131 }
+      : { type: "Player", data: reader === "blocker HUD" ? 2 : 0 };
     const gameState = gameStateFactory.withPlayers(0, 1, 2, 3).withObjects(attacker, blocker, battle)
       .activePlayer(reader === "attacker HUD" ? 2 : 1).priority(0).inPhase("DeclareBlockers").params({
         combat: {
           attackers: [{
             object_id: 100,
             defending_player: reader === "attacker HUD" ? 0 : reader === "blocker HUD" ? 2 : 0,
-            attack_target: reader === "attacker HUD"
-              ? { type: "Battle", data: 131 }
-              : { type: "Player", data: reader === "blocker HUD" ? 2 : 0 },
+            attack_target: attackTarget,
           }],
           blocker_assignments: reader === "attacker HUD" ? {} : { 100: [20] },
           blocker_to_attacker: reader === "attacker HUD" ? {} : { 20: [100] },
           blockers_declared_by: [], pending_blocker_declaration_events: [], damage_assignments: {},
           first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
         },
-        derived: { blocker_assignment_pairs: reader === "attacker HUD" ? [] : [[20, 100]] },
+        derived: {
+          blocker_assignment_pairs: reader === "attacker HUD" ? [] : [[20, 100]],
+          attack_targets: { 100: attackTarget },
+        },
       }).build();
     act(() => { useGameStore.setState({ gameState, waitingFor: gameState.waiting_for }); });
 
@@ -143,6 +149,7 @@ describe.each(["blocker pair", "attacker HUD", "blocker HUD"] as const)("%s clip
     act(() => { scrollport.dispatchEvent(new Event("scroll", { bubbles: false })); });
     settlePolling();
     expect(endpoint().toY).toBeGreaterThanOrEqual(90);
-    expect(endpoint().toY).toBeLessThanOrEqual(100);
+    // The path ends one head projection short of the visible tip, which sits on the clipped edge.
+    expect(endpoint().toY).toBeLessThanOrEqual(100 + ARROW_HEAD_TIP_PROJECTION * ARROW_CONCERNING_WIDTH);
   });
 });
