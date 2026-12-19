@@ -129,8 +129,8 @@ fn sand_warrior_tokens(state: &GameState) -> Vec<ObjectId> {
         .objects
         .values()
         .filter(|obj| {
-            // CR 111.4: a token's identity is its token status and characteristics,
-            // not its name.
+            // Found by subtype, not by name: CR 111.4 gives this token a default
+            // name, which the engine does not spell the way the rule does.
             obj.is_token
                 && obj.zone == Zone::Battlefield
                 && obj.controller == P0
@@ -337,9 +337,10 @@ fn etb_outcome(p0_lands: usize, p1_lands: usize, pick: &str) -> EtbOutcome {
 }
 
 /// B1 (CR 603.4, CR 603.6a): opponent controls more lands at entry -> search
-/// the library for a Desert card, put it onto the battlefield tapped, then
-/// shuffle. Only the two Desert cards are offered; the picked Desert (Painted
-/// Bluffs, a differently named Desert) enters tapped under P0.
+/// the library for a Desert card and put it onto the battlefield tapped. Only
+/// the two Desert cards are offered; the picked Desert (Painted Bluffs, a
+/// differently named Desert) enters tapped under P0. P0 shuffles exactly once;
+/// the test does not check that the shuffle comes after the move.
 #[test]
 fn b1_etb_condition_true_searches_desert_tapped_and_shuffles() {
     let outcome = etb_outcome(1, 3, "Painted Bluffs");
