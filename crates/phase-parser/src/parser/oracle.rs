@@ -5164,6 +5164,7 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
                             PrintedProducer::Spell(printed_ability_slot),
                             &ability_ir.body.clauses,
                             &def,
+                            None,
                         ));
                     }
                     host_reference_candidates.abilities.push((
@@ -5243,6 +5244,7 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
                                 PrintedProducer::Trigger(result.triggers.len()),
                                 &chain_ir.clauses,
                                 root,
+                                Some(&def),
                             ));
                         }
                         host_reference_candidates.triggers.push((
