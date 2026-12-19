@@ -12,6 +12,7 @@ import type {
   GameState,
   Phase,
   PlayerId,
+  StackEntry,
 } from "../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../adapter/types.ts";
 import { normalizeEvents } from "../../animation/eventNormalizer.ts";
@@ -96,14 +97,29 @@ const ANCHOR_TOP = 200;
 // permanent. Return that card to the battlefield under its owner's control at
 // the beginning of the next end step." Its enters trigger exiles Llanowar
 // Elves (the trigger's target was chosen through the trigger-target-selection
-// prompt), and the delayed trigger returns that card at the beginning of the
-// next End step. Player 0 cast it in their second main phase. The engine's
-// events and snapshots are scripted through the adapter; the dispatch
-// pipeline, event normalizer, director, stores and CardVfxLayer are real.
+// prompt). At the beginning of the next End step the delayed ability triggers,
+// and it returns that card when it resolves. Player 0 cast Flickerwisp in their
+// second main phase. The zone and phase events and the snapshots are scripted
+// through the adapter; the dispatch pipeline, event normalizer, director,
+// stores and CardVfxLayer are real.
 //
 // CR 117.4: the top of the stack resolves, or an empty stack ends the step,
 // once both players pass in succession. Every action here is such a pass.
 const PASS: GameAction = { type: "PassPriority" };
+
+function flickerwispTrigger(id: number, description: string): StackEntry {
+  return buildStackEntry({
+    id,
+    source_id: FLICKERWISP,
+    controller: 0,
+    kind: {
+      type: "TriggeredAbility",
+      data: { source_id: FLICKERWISP, ability: { targets: [{ Object: ELVES }] }, description },
+    },
+  });
+}
+const ENTERS_EXILE = flickerwispTrigger(9, "Exile another target permanent.");
+const DELAYED_RETURN = flickerwispTrigger(10, "Return that card to the battlefield under its owner's control.");
 
 /** Llanowar Elves in `zone` with the given incarnation. */
 function llanowar(zone: "Battlefield" | "Exile", incarnation: number): GameObject {
@@ -115,25 +131,25 @@ function llanowar(zone: "Battlefield" | "Exile", incarnation: number): GameObjec
   }).build();
 }
 
-/** Player 0's turn, with `priority` to pass next. `trigger` puts the named
- *  Flickerwisp ability on the stack. */
-function stateWith(elves: GameObject, phase: Phase, priority: PlayerId, trigger?: string): GameState {
+/** Player 0's turn. Player 1 has priority only after player 0 has passed. */
+function stateWith(elves: GameObject, phase: Phase, priority: 0 | 1, ...stack: StackEntry[]): GameState {
   const flickerwisp = gameObjectFactory.creature(3, 1).withId(FLICKERWISP).named("Flickerwisp").build();
-  const state = gameStateFactory
+  return gameStateFactory
     .withPlayers({ id: 0, hand: [], library: [], graveyard: [] }, 1)
     .withObjects(elves, flickerwisp)
+    .withStack(...stack)
     .activePlayer(0)
     .inPhase(phase)
     .priority(priority)
     .params({
+      priority_player: priority,
+      priority_pass_count: priority,
       battlefield: elves.zone === "Battlefield" ? [FLICKERWISP, ELVES] : [FLICKERWISP],
       exile: elves.zone === "Exile" ? [ELVES] : [],
-    });
-  return (trigger === undefined ? state : state.withStack(buildStackEntry({
-    source_id: FLICKERWISP,
-    controller: 0,
-    kind: { type: "TriggeredAbility", data: { source_id: FLICKERWISP, ability: { targets: [] }, description: trigger } },
-  }))).build();
+      // The delayed ability takes its ID when the End step begins.
+      next_object_id: phase === "End" ? DELAYED_RETURN.id + 1 : DELAYED_RETURN.id,
+    })
+    .build();
 }
 
 /** Llanowar Elves' board surface: the node CardVfxLayer measures, hidden by
@@ -214,20 +230,19 @@ describe("dispatch with a quiet departure that outlives its commit", () => {
     const seqExile = nextSnapshotSeq();
     const legal = buildLegalActionsResult({ actions: [] });
     // Player 0 has passed with the enters trigger on the stack.
-    const before = stateWith(llanowar("Battlefield", 4), "PostCombatMain", 1, "Exile another target permanent.");
+    const before = stateWith(llanowar("Battlefield", 4), "PostCombatMain", 1, ENTERS_EXILE);
     // CR 400.7: each zone change makes a new object, so the engine bumps the incarnation.
     const exiled = stateWith(llanowar("Exile", 5), "PostCombatMain", 0);
-    const delayedReturn = "Return that card to the battlefield under its owner's control.";
     // The passes between the exile and the one that resolves the return.
     const passes: { player: PlayerId; events: GameEvent[]; state: GameState; seq: number }[] = [
       { player: 0, events: [], state: stateWith(llanowar("Exile", 5), "PostCombatMain", 1), seq: nextSnapshotSeq() },
       {
         player: 1,
         events: [{ type: "PhaseChanged", data: { phase: "End" } }],
-        state: stateWith(llanowar("Exile", 5), "End", 0, delayedReturn),
+        state: stateWith(llanowar("Exile", 5), "End", 0, DELAYED_RETURN),
         seq: nextSnapshotSeq(),
       },
-      { player: 0, events: [], state: stateWith(llanowar("Exile", 5), "End", 1, delayedReturn), seq: nextSnapshotSeq() },
+      { player: 0, events: [], state: stateWith(llanowar("Exile", 5), "End", 1, DELAYED_RETURN), seq: nextSnapshotSeq() },
     ];
     const returned = stateWith(llanowar("Battlefield", 6), "End", 0);
     const seqReturn = nextSnapshotSeq();
