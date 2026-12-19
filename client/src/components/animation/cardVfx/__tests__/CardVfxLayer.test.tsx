@@ -299,6 +299,10 @@ function faceLoader(cardName = "Llanowar Elves") {
   return document.querySelector<HTMLImageElement>(`img[src="${cardName}.png"]`);
 }
 
+function faceLoaders(cardName = "Llanowar Elves") {
+  return [...document.querySelectorAll<HTMLImageElement>(`img[src="${cardName}.png"]`)];
+}
+
 async function renderLayer({ tier = "full", strict = false }: { tier?: "full" | "reduced"; strict?: boolean } = {}) {
   const ref = createRef<CardVfxLayerHandle>();
   const tree = <CardVfxLayer ref={ref} tier={tier} />;
@@ -3120,6 +3124,127 @@ it.each(["face loads", "deadline passes"] as const)(
       await frames(2);
 
       expect(classic).not.toHaveBeenCalled();
+      expect(flightRenders()).toHaveLength(0);
+      expect(veiled(X)).toBe(false);
+      expect(onLanded).toHaveBeenCalledTimes(1);
+    } finally {
+      usePreferencesStore.setState({ animationSpeedMultiplier: previous });
+    }
+  },
+);
+
+it.each(["tile loads", "deadline passes"] as const)(
+  "settles a quiet graveyard flight during its battlefield tile wait when speed turns zero (%s)",
+  async (outcome) => {
+    const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
+    const { present } = await readyLayer();
+    const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene | undefined;
+    if (!scene) throw new Error("no scene");
+    const startCardFlight = vi.spyOn(scene, "startCardFlight");
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    // Toxic Deluge: "All creatures get -X/-X until end of turn." Llanowar Elves dies (a quiet departure).
+    addFace(anchor({ "data-permanent-card": String(X) }, 300, 400));
+    anchor({ "data-graveyard-pile": "0", "data-grouped-ids": String(X) }, 40, 700);
+    anchor({ "data-player-hud": "0" }, 700, 100);
+    const onLanded = vi.fn();
+    const request: CardFlightSpec = {
+      ...spec(X, { from: "Battlefield", to: "Graveyard", ownerId: 0 },
+        { startFace: face(X, "Llanowar Elves"), endFace: face(X, "Llanowar Elves") }),
+      delayMs: QUIET_REMOVAL_LEAD_MS,
+      removal: { onLanded, departingZone: "Battlefield" },
+      drain: {
+        delayMs: 0, durationMs: QUIET_REMOVAL_DRAIN_MS, riseMs: QUIET_REMOVAL_LIFT_MS,
+        grow: QUIET_REMOVAL_GROW, risePx: QUIET_REMOVAL_LIFT_PX,
+      },
+    };
+    const classic = present(request);
+    const covered = present({ kind: "covered", objectId: X });
+    const loaders = faceLoaders();
+    expect(loaders).toHaveLength(2);
+    const faceLoad = loaders[0];
+    if (!faceLoad) throw new Error("no face loader");
+    // Load the flight's card face; the board tile request is still pending.
+    await act(async () => { fireEvent.load(faceLoad); });
+    expect(faceLoaders()).toHaveLength(1);
+    expect(onLanded).not.toHaveBeenCalled();
+
+    const previous = usePreferencesStore.getState().animationSpeedMultiplier;
+    try {
+      usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+      act(() => cancelPresentationTails());
+      expect(onLanded).toHaveBeenCalledTimes(1);
+
+      if (outcome === "tile loads") {
+        const tile = faceLoaders()[0];
+        if (!tile) throw new Error("no tile loader");
+        await act(async () => { fireEvent.load(tile); });
+      } else {
+        await advance(CARD_FLIGHT_FACE_READY_MAX_MS);
+      }
+      await frames(2);
+
+      expect(classic).not.toHaveBeenCalled();
+      expect(covered).toHaveBeenCalledTimes(1);
+      expect(startCardFlight).not.toHaveBeenCalled();
+      expect(flightRenders()).toHaveLength(0);
+      expect(veiled(X)).toBe(false);
+      expect(onLanded).toHaveBeenCalledTimes(1);
+    } finally {
+      usePreferencesStore.setState({ animationSpeedMultiplier: previous });
+    }
+  },
+);
+
+it.each(["face loads", "deadline passes"] as const)(
+  "settles a quiet graveyard flight during its face wait when speed turns zero after the battlefield tile loaded (%s)",
+  async (outcome) => {
+    const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
+    const { present } = await readyLayer();
+    const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene | undefined;
+    if (!scene) throw new Error("no scene");
+    const startCardFlight = vi.spyOn(scene, "startCardFlight");
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    addFace(anchor({ "data-permanent-card": String(X) }, 300, 400));
+    anchor({ "data-graveyard-pile": "0", "data-grouped-ids": String(X) }, 40, 700);
+    anchor({ "data-player-hud": "0" }, 700, 100);
+    const onLanded = vi.fn();
+    const request: CardFlightSpec = {
+      ...spec(X, { from: "Battlefield", to: "Graveyard", ownerId: 0 },
+        { startFace: face(X, "Llanowar Elves"), endFace: face(X, "Llanowar Elves") }),
+      delayMs: QUIET_REMOVAL_LEAD_MS,
+      removal: { onLanded, departingZone: "Battlefield" },
+      drain: {
+        delayMs: 0, durationMs: QUIET_REMOVAL_DRAIN_MS, riseMs: QUIET_REMOVAL_LIFT_MS,
+        grow: QUIET_REMOVAL_GROW, risePx: QUIET_REMOVAL_LIFT_PX,
+      },
+    };
+    const classic = present(request);
+    const loaders = faceLoaders();
+    expect(loaders).toHaveLength(2);
+    const tileLoad = loaders[1];
+    if (!tileLoad) throw new Error("no tile loader");
+    // Load the board tile first; the flight's card face stays pending.
+    await act(async () => { fireEvent.load(tileLoad); });
+    expect(faceLoaders()).toHaveLength(1);
+    expect(onLanded).not.toHaveBeenCalled();
+
+    const previous = usePreferencesStore.getState().animationSpeedMultiplier;
+    try {
+      usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+      act(() => cancelPresentationTails());
+      expect(onLanded).toHaveBeenCalledTimes(1);
+
+      if (outcome === "face loads") {
+        const faceRequest = faceLoaders()[0];
+        if (!faceRequest) throw new Error("no face loader");
+        await act(async () => { fireEvent.load(faceRequest); });
+      } else {
+        await advance(CARD_FLIGHT_FACE_READY_MAX_MS);
+      }
+      await frames(2);
+
+      expect(classic).not.toHaveBeenCalled();
+      expect(startCardFlight).not.toHaveBeenCalled();
       expect(flightRenders()).toHaveLength(0);
       expect(veiled(X)).toBe(false);
       expect(onLanded).toHaveBeenCalledTimes(1);

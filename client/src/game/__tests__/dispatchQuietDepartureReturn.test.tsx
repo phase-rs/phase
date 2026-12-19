@@ -10,6 +10,7 @@ import type {
   GameEvent,
   GameObject,
   GameState,
+  Phase,
 } from "../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../adapter/types.ts";
 import { normalizeEvents } from "../../animation/eventNormalizer.ts";
@@ -89,12 +90,20 @@ const CARD_H = 88;
 const ANCHOR_LEFT = 300;
 const ANCHOR_TOP = 200;
 
-// Final Judgment: "Exile all creatures." and Ephemerate: "Exile target
-// creature you control. Return it to the battlefield under its owner's
-// control." Only their fates are scripted through the engine adapter; the
-// dispatch pipeline, event normalizer, director, stores and CardVfxLayer are real.
-const FINAL_JUDGMENT: GameAction = { type: "CastSpell", data: { object_id: ELVES, card_id: 100, targets: [] } };
-const EPHEMERATE: GameAction = { type: "CastSpell", data: { object_id: ELVES, card_id: 101, targets: [] } };
+// Flickerwisp: "Flying. When this creature enters, exile another target
+// permanent. Return that card to the battlefield under its owner's control at
+// the beginning of the next end step." Its enters trigger exiles Llanowar
+// Elves (the trigger's target was chosen through the trigger-target-selection
+// prompt), and the delayed trigger returns that card at the beginning of the
+// next End step. Only the resulting ZoneChanged events are scripted through
+// the engine adapter; the dispatch pipeline, event normalizer, director,
+// stores and CardVfxLayer are real.
+//
+// A priority pass that lets Flickerwisp's enters trigger resolve off the stack.
+const FLICKERWISP_ETB_EXILE: GameAction = { type: "PassPriority" };
+// A priority pass at the beginning of the next End step that lets the delayed
+// return trigger resolve.
+const FLICKERWISP_DELAYED_RETURN: GameAction = { type: "PassPriority" };
 
 /** Llanowar Elves in `zone` with the given incarnation. */
 function llanowar(zone: "Battlefield" | "Exile", incarnation: number): GameObject {
@@ -106,12 +115,12 @@ function llanowar(zone: "Battlefield" | "Exile", incarnation: number): GameObjec
   }).build();
 }
 
-function stateWith(elves: GameObject): GameState {
+function stateWith(elves: GameObject, phase: Phase): GameState {
   return gameStateFactory
     .withPlayers({ id: 0, hand: [], library: [], graveyard: [] }, 1)
     .withObjects(elves)
     .activePlayer(0)
-    .inPhase("PreCombatMain")
+    .inPhase(phase)
     .priority(0)
     .build();
 }
@@ -189,14 +198,15 @@ afterEach(() => {
 });
 
 describe("dispatch with a quiet departure that outlives its commit", () => {
-  it("shows the returned Llanowar Elves when a later dispatch commits its return while the exile dissolve is still live", async () => {
+  it("shows Llanowar Elves when Flickerwisp's delayed return commits while the exile dissolve is still live", async () => {
     const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
     const seqExile = nextSnapshotSeq();
     const seqReturn = nextSnapshotSeq();
     const legal = buildLegalActionsResult({ actions: [] });
-    const before = stateWith(llanowar("Battlefield", 4));
-    const exiled = stateWith(llanowar("Exile", 4));
-    const returned = stateWith(llanowar("Battlefield", 6));
+    const before = stateWith(llanowar("Battlefield", 4), "PreCombatMain");
+    const exiled = stateWith(llanowar("Exile", 4), "PreCombatMain");
+    // The delayed trigger returns the card at the beginning of the next End step.
+    const returned = stateWith(llanowar("Battlefield", 6), "End");
     const exileEvent: GameEvent = {
       type: "ZoneChanged",
       data: { object_id: ELVES, from: "Battlefield", to: "Exile" },
@@ -278,7 +288,8 @@ describe("dispatch with a quiet departure that outlives its commit", () => {
     expect(useAnimationStore.getState().activeStep).toBeNull();
     expect(useAnimationStore.getState().cardVfxReady).toBe(true);
 
-    // (1)+(2) Final Judgment exiles Llanowar Elves through the REAL dispatchAction.
+    // (1)+(2) Flickerwisp's enters trigger exiles Llanowar Elves through the
+    // REAL dispatchAction in PreCombatMain.
     // cardVfxReady makes dispatch ask normalizeEvents for the "webgl" quiet
     // removal presentation. A Battlefield->Exile quiet removal registers no
     // landing, so its 400 ms step ends, director.play resolves, the snapshot
@@ -286,7 +297,7 @@ describe("dispatch with a quiet departure that outlives its commit", () => {
     // own tail and Battlefield veil are still live.
     let first!: Promise<void>;
     await act(async () => {
-      first = dispatchAction(FINAL_JUDGMENT, 0);
+      first = dispatchAction(FLICKERWISP_ETB_EXILE, 0);
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(0);
     });
@@ -317,7 +328,8 @@ describe("dispatch with a quiet departure that outlives its commit", () => {
     expect(dissolve?.cancelled?.()).toBe(false);
     expect(flightVeilCovers(useAnimationStore.getState(), ELVES, "Battlefield")).toBe(true);
 
-    // (3)+(4) Ephemerate returns the Elves with a new incarnation through the
+    // (3)+(4) At the beginning of the next End step, Flickerwisp's delayed
+    // trigger returns the exiled Elves with a new incarnation through the
     // REAL dispatchAction while the first departure is still playing. Both
     // steps last 400 ms, well under the dissolve's 1.4 s arrival, so only a
     // later commit that cancels the old departure can release the veil.
@@ -325,7 +337,7 @@ describe("dispatch with a quiet departure that outlives its commit", () => {
     expect(QUIET_REMOVAL_BOX_MS + returnStepMs).toBeLessThan(1400);
     let second!: Promise<void>;
     await act(async () => {
-      second = dispatchAction(EPHEMERATE, 0);
+      second = dispatchAction(FLICKERWISP_DELAYED_RETURN, 0);
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(0);
     });

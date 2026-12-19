@@ -86,9 +86,24 @@ export function measureUnclippedCardPose(
   return measureCardSurface(el, origin, { kind: "unclipped", bounds })?.pose ?? null;
 }
 
-/** A quiet removal's departure pose: a hand card is clipped only by the
- *  viewport and needs enough of itself visible; every other zone must fit
- *  wholly inside `bounds`. */
+/** The clip a quiet-removal hand card must show through: the viewport, and for
+ *  a card in the mobile hand drawer, also the drawer's scroll grid it lies in. */
+function quietRemovalHandClip(el: HTMLElement): PresentingBounds {
+  const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  const grid = isDrawerHandCard(el) ? el.closest<HTMLElement>("[data-draw-drawer-hand]") : null;
+  if (!grid) return viewport;
+  const box = grid.getBoundingClientRect();
+  return {
+    left: Math.max(viewport.left, box.left),
+    top: Math.max(viewport.top, box.top),
+    right: Math.min(viewport.right, box.right),
+    bottom: Math.min(viewport.bottom, box.bottom),
+  };
+}
+
+/** A quiet removal's departure pose: a hand card is clipped by the viewport
+ *  (and, inside the mobile drawer, by its grid) and needs enough of itself
+ *  visible; every other zone must fit wholly inside `bounds`. */
 export function measureQuietRemovalCardPose(
   el: HTMLElement,
   origin: DOMRectReadOnly,
@@ -96,10 +111,7 @@ export function measureQuietRemovalCardPose(
   bounds: PresentingBounds,
 ): CardPose | null {
   return from === "Hand"
-    ? measureCardSurface(el, origin, {
-        kind: "visible",
-        clip: { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight },
-      })?.pose ?? null
+    ? measureCardSurface(el, origin, { kind: "visible", clip: quietRemovalHandClip(el) })?.pose ?? null
     : measureUnclippedCardPose(el, origin, bounds);
 }
 
