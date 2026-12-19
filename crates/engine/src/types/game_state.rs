@@ -34,9 +34,9 @@ use super::ability::{
     KickerVariant, LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
     ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
     SearchOrderingHint, SearchSelectionConstraint, StackAbilityKind, StaticCondition,
-    TapCreaturesSelectionMode, TargetFilter, TargetRef, ThisWayCause, TriggerBaseSetInstanceRef,
-    TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef,
-    TriggerEntry, TriggerGrantProducerKey, TriggerProducerOrigin,
+    TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef, ThisWayCause,
+    TriggerBaseSetInstanceRef, TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef,
+    TriggerDefinitionRef, TriggerEntry, TriggerGrantProducerKey, TriggerProducerOrigin,
 };
 use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
@@ -19701,24 +19701,28 @@ pub enum PayCostKind {
         #[serde(default)]
         selection: CounterCostSelection,
     },
-    /// CR 601.2b: Tap creatures as a cost. `mode` is the single authority for
-    /// which of the three `TapCreaturesRequirement` selection semantics this
-    /// payment carries (CR 107.3a + CR 208.1), computed once at registration
-    /// time via `TapCreaturesRequirement::selection_mode`: `Fixed` is the
-    /// fixed-count form (player taps exactly `WaitingFor::PayCost` `count`
-    /// creatures; Conspire/Convoke), `VariableX` is the "Tap X untapped … you
-    /// control" X-sentinel form whose chosen count *defines* the ability's X,
-    /// and `Aggregate(aggregate)` is the "tap any number satisfying the
-    /// constraint" form (Crew CR 702.122a / Saddle CR 702.171a / Teamwork
+    /// CR 601.2b + CR 701.26a + CR 701.26b: Tap or untap permanents as a cost.
+    /// `mode` is the single authority for which of the three
+    /// `TapCreaturesRequirement` selection semantics this payment carries
+    /// (CR 107.3a + CR 208.1), computed once at registration time via
+    /// `TapCreaturesRequirement::selection_mode`: `Fixed` is the fixed-count
+    /// form (player taps or untaps exactly `WaitingFor::PayCost` `count`
+    /// permanents; Conspire/Convoke/Halo Fountain), `VariableX` is the "Tap X
+    /// untapped … you control" X-sentinel form whose chosen count *defines* the
+    /// ability's X, and `Aggregate(aggregate)` is the "tap any number satisfying
+    /// the constraint" form (Crew CR 702.122a / Saddle CR 702.171a / Teamwork
     /// CR 702.194a) — the chosen set may be any size whose total positive power
     /// (CR 208.1) satisfies `aggregate`'s comparator vs its value. Carrying the
     /// full `TapCreaturesAggregate` inside the variant (not just a threshold
     /// int) keeps the payment validator honoring the advertised comparator
     /// instead of hard-coding `>=`; carrying the mode rather than an
     /// `Option<TapCreaturesAggregate>` keeps `Fixed` and `VariableX` from
-    /// collapsing into one indistinguishable `None`.
+    /// collapsing into one indistinguishable `None`. `direction` is carried
+    /// verbatim from the cost; absent legacy direction decodes as `Tap`.
     TapCreatures {
         mode: TapCreaturesSelectionMode,
+        #[serde(default, skip_serializing_if = "TapStateChange::is_tap")]
+        direction: TapStateChange,
     },
     Behold {
         action: BeholdCostAction,
@@ -66735,12 +66739,76 @@ mod tests {
     /// particular legacy payload, and specifically that an aggregate-shaped
     /// legacy payload cannot be silently admitted as a `Fixed` decode.
     #[test]
+    fn tap_creatures_direction_serde_defaults_to_tap_and_roundtrips_untap() {
+        // Legacy wire payload without `direction` decodes as Tap (CR 701.26a)
+        // and re-serializes without the new field.
+        let legacy = serde_json::json!({
+            "type": "TapCreatures",
+            "mode": "Fixed",
+        });
+        let kind: PayCostKind = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            kind,
+            PayCostKind::TapCreatures {
+                mode: TapCreaturesSelectionMode::Fixed,
+                direction: TapStateChange::Tap,
+            }
+        );
+        let tap_json = serde_json::to_value(&kind).unwrap();
+        assert!(
+            tap_json.get("direction").is_none(),
+            "Tap must omit direction: {tap_json}"
+        );
+
+        // CR 701.26b: Untap direction is carried and round-trips.
+        let untap = PayCostKind::TapCreatures {
+            mode: TapCreaturesSelectionMode::Fixed,
+            direction: TapStateChange::Untap,
+        };
+        let untap_json = serde_json::to_value(&untap).unwrap();
+        assert_eq!(
+            untap_json["direction"],
+            serde_json::json!({"type": "Untap"})
+        );
+        assert_eq!(
+            serde_json::from_value::<PayCostKind>(untap_json).unwrap(),
+            untap
+        );
+
+        // Malformed direction is rejected, not defaulted.
+        assert!(serde_json::from_value::<PayCostKind>(serde_json::json!({
+            "type": "TapCreatures",
+            "mode": "Fixed",
+            "direction": {"type": "Sideways"},
+        }))
+        .is_err());
+
+        // WaitingFor::PayCost carries the Untap prompt through serde and
+        // round-trips without loss.
+        let waiting = WaitingFor::PayCost {
+            player: PlayerId(0),
+            kind: untap,
+            choices: vec![ObjectId(1)],
+            count: 1,
+            min_count: 0,
+            resume: CostResume::Resolution,
+        };
+        let wire = serde_json::to_value(&waiting).unwrap();
+        assert_eq!(
+            wire["data"]["kind"]["direction"],
+            serde_json::json!({"type": "Untap"})
+        );
+        assert_eq!(serde_json::from_value::<WaitingFor>(wire).unwrap(), waiting);
+    }
+
+    #[test]
     fn tap_creatures_pre_mode_wire_shape_is_rejected() {
         let mut state = GameState::new_two_player(42);
         state.waiting_for = WaitingFor::PayCost {
             player: PlayerId(0),
             kind: PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::Fixed,
+                direction: TapStateChange::Tap,
             },
             choices: vec![ObjectId(1)],
             count: 1,
@@ -66822,6 +66890,7 @@ mod tests {
                 player: PlayerId(0),
                 kind: PayCostKind::TapCreatures {
                     mode: TapCreaturesSelectionMode::Fixed,
+                    direction: TapStateChange::Tap,
                 },
                 choices: vec![ObjectId(1)],
                 count: 1,
@@ -79922,6 +79991,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             player: PlayerId(0),
             kind: PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::Fixed,
+                direction: TapStateChange::Tap,
             },
             choices: vec![ObjectId(1)],
             count: 1,
