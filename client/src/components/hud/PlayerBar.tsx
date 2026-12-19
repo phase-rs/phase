@@ -354,7 +354,8 @@ export function PlayerBar({
 
   // The row stays centred on the hand's centre line in every state: it grows
   // from the middle and `useRowGlide` carries the move.
-  useRowGlide(frameRef);
+  const snapGlideRef = useRef(false);
+  useRowGlide(frameRef, snapGlideRef);
 
   // The strip's face hugs the row: its width is the row's width plus even padding (index.css reads --strip-hug), so
   // there is no dead tail when the controls are fewer than the room.
@@ -411,13 +412,18 @@ export function PlayerBar({
       lastWidth = width;
       // A resize callback runs after layout and before paint, but React would schedule these updates after the paint:
       // the first frame at a new width would show the old fit. Flushing makes the whole ladder settle before that frame.
-      flushSync(() => {
-        setLayout("full");
-        setCapStep(0);
-        setFold(0);
-        setDensity(0);
-        bumpMeasureRevision((revision) => revision + 1);
-      });
+      snapGlideRef.current = true;
+      try {
+        flushSync(() => {
+          setLayout("full");
+          setCapStep(0);
+          setFold(0);
+          setDensity(0);
+          bumpMeasureRevision((revision) => revision + 1);
+        });
+      } finally {
+        snapGlideRef.current = false;
+      }
     };
     const onWindowResize = () => remeasure(true);
     window.addEventListener("resize", onWindowResize);

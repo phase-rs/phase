@@ -57,7 +57,7 @@ interface GlideItem {
  * resize, and whenever the game did not move forward by a step or a turn (a
  * load, an undo, a reconnect).
  */
-export function useRowGlide(frameRef: RefObject<HTMLElement | null>) {
+export function useRowGlide(frameRef: RefObject<HTMLElement | null>, snapRef?: RefObject<boolean>) {
   const turn = useGameStore((s) => s.gameState?.turn_number ?? 0);
   const steps = useGameStore((s) =>
     Object.values(s.gameState?.steps_started_this_turn ?? {}).reduce((sum, count) => sum + (count ?? 0), 0));
@@ -80,7 +80,9 @@ export function useRowGlide(frameRef: RefObject<HTMLElement | null>) {
     const moved = before !== null
       && before.viewport === viewport
       && (before.turn === turn ? steps >= before.steps : turn === before.turn + 1);
-    const animate = moved && pace > 0 && !reducedMotion && !document.hidden
+    // `snapRef` is set while the bar re-fits to a new width: the passes of that ladder are layout, not a step change, and a
+    // glide started by one would make the next pass read the row as moving.
+    const animate = moved && pace > 0 && !reducedMotion && !document.hidden && snapRef?.current !== true
       && typeof frame.animate === "function";
 
     const origin = frame.getBoundingClientRect();
