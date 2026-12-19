@@ -21467,7 +21467,8 @@ pub(crate) fn gate_binding_diverges(condition: &AbilityCondition, reader: Bindin
             signal: EffectOutcomeSignal::CurrentScopeSucceeded
                 | EffectOutcomeSignal::Guessed { .. }
                 | EffectOutcomeSignal::RevealUntilMatched
-                | EffectOutcomeSignal::RepeatDirectiveReached,
+                | EffectOutcomeSignal::RepeatDirectiveReached
+                | EffectOutcomeSignal::PutAtLibraryPositionArrived,
         }
         | AbilityCondition::EventOutcomeWon
         | AbilityCondition::CoinFlipOutcome { .. }
@@ -28557,6 +28558,7 @@ pub mod tests {
             from: Some(Zone::Graveyard),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 co_entered: co_entered.to_vec(),
                 ..ZoneChangeRecord::test_minimal(
                     object_id,
@@ -31372,6 +31374,7 @@ pub mod tests {
             from: Some(from),
             to,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Test Object".to_string(),
                 core_types,
                 subtypes: subtypes.into_iter().map(str::to_string).collect(),
@@ -34432,6 +34435,7 @@ pub mod tests {
             from: None,
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Test Token".to_string(),
                 core_types,
                 subtypes: subtypes.into_iter().map(str::to_string).collect(),
@@ -45290,6 +45294,7 @@ pub mod tests {
             from: Some(Zone::Hand),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Bird".to_string(),
                 core_types: vec![CoreType::Creature],
                 keywords: vec![Keyword::Flying],

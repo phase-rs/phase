@@ -25444,7 +25444,7 @@ fn transient_preserves_cast_offer_targets(
             | AddColor { .. }
             | GrantStaticAbility { .. }
             | SwitchPowerToughness
-            | AssignDamageFromToughness
+            | AssignDamageFrom { .. }
             | AssignDamageAsThoughUnblocked
             | AssignNoCombatDamage
             | ChangeController

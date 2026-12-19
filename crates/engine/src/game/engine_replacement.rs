@@ -8778,6 +8778,12 @@ pub(super) fn resolve_post_replacement_chain(
     // enclosing instruction's settled discard is still the antecedent of
     // that instruction's later clauses, including after a child prompt.
     let settled_discard = state.settled_discards_this_way.take();
+    // CR 608.2c + CR 614.6: the substitute's own top-level reset must not erase
+    // the enclosing PutAtLibraryPosition instruction's saved library-arrival
+    // result. For example, replacing Clash of Elements' damage with Crumbling
+    // Sanctuary's card exiles resolves a substitute chain; the final sentence
+    // still asks whether the earlier top move itself put the card in a library.
+    let enclosing_put_at_library_position_arrived = state.last_put_at_library_position_arrived;
     // CR 608.2c + CR 614.6: the substitute's own top-level reset clears the
     // enclosing chain's tracked set, but that set ("cards exiled this way") is
     // still the antecedent of the enclosing instruction's later clauses: Hex
@@ -8788,6 +8794,7 @@ pub(super) fn resolve_post_replacement_chain(
     let enclosing_modal_instruction = state.resolving_modal_instruction;
     let _ = effects::resolve_ability_chain(state, resolved, events, 0);
     state.settled_discards_this_way = settled_discard;
+    state.last_put_at_library_position_arrived = enclosing_put_at_library_position_arrived;
 
     match &state.waiting_for {
         WaitingFor::Priority { .. } => {

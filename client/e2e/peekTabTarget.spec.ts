@@ -1021,7 +1021,13 @@ test.describe("coarse Peek beside a stacked choice", () => {
 
 test.describe("coarse Peek beside a two-column choice", () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
-  test("the right edge of No belongs to the option", async ({ page }) => {
+  for (const [width, root, inset] of [[1024, 16, 0], [812, 16, 0], [812, 10, 0], [640, 12, 44], [650, 12, 44]] as const)
+  test(`the right edge of No belongs to the option at ${width}px, ${root}px default and ${inset}px insets`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 375 });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.enable");
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: root } });
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: inset, right: inset } });
     const save = JSON.parse(discardState(9, 2));
     save.waiting_for = { type: "OptionalEffectChoice", data: { player: 0, source_id: 10, description: "Draw a card." } };
     const no = page.getByRole("button", { name: "No", exact: true });
