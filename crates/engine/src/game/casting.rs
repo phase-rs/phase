@@ -5457,7 +5457,13 @@ fn graveyard_abilities_removed(state: &GameState, obj: &GameObject) -> bool {
                         .modifications
                         .contains(&ContinuousModification::RemoveAllAbilities)
                     && definition.affected.as_ref().is_some_and(|filter| {
-                        super::filter::matches_target_filter(
+                        // CR 109.2: an unzoned filter (Humility) reaches only the
+                        // battlefield, never a graveyard card.
+                        super::layers::continuous_effect_reaches_zone(
+                            state,
+                            filter,
+                            Zone::Graveyard,
+                        ) && super::filter::matches_target_filter(
                             state,
                             obj.id,
                             filter,

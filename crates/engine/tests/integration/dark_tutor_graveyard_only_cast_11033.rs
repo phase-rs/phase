@@ -371,6 +371,35 @@ fn yixlid_jailer_stops_the_graveyard_cast() {
     let _ = &mut r;
 }
 
+/// CR 109.2: Humility ("All creatures lose all abilities...") names a bare card
+/// type, which means battlefield permanents; it can't strip Hela's Adventure
+/// face's permission in the graveyard, so Dark Tutor is still offered.
+#[test]
+fn humility_does_not_stop_the_graveyard_cast() {
+    let (r, hela) = board(Zone::Graveyard, DARK_TUTOR_MANA);
+    let mut state = r.state().clone();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let humility = s
+        .add_creature(P1, "Humility", 1, 1)
+        .with_static_definition(
+            StaticDefinition::continuous()
+                .affected(TargetFilter::Typed(TypedFilter::creature()))
+                .modifications(vec![ContinuousModification::RemoveAllAbilities]),
+        )
+        .id();
+    let donor = s.build();
+    let mut obj = donor.state().objects[&humility].clone();
+    obj.id = ObjectId(9_000);
+    state.battlefield.push_back(obj.id);
+    state.objects.insert(obj.id, obj);
+    let humble = GameRunner::from_state(state);
+    assert!(
+        offered(&humble, hela),
+        "Dark Tutor is offered under Humility"
+    );
+}
+
 /// CR 601.3: without its cost, the graveyard cast is not offered — the offer is
 /// the face's real castability, not the permission alone. Completing the cost
 /// opens it.

@@ -13470,6 +13470,17 @@ fn continuous_effect_scan_zones(state: &GameState, filter: &TargetFilter) -> Vec
     zones
 }
 
+/// CR 109.2 + CR 613.1: whether a continuous effect's affected filter reaches objects in `zone`.
+/// An unzoned type filter defaults to permanents on the battlefield, so it never reaches a
+/// graveyard card; this is the same domain the layer scan uses.
+pub(crate) fn continuous_effect_reaches_zone(
+    state: &GameState,
+    filter: &TargetFilter,
+    zone: Zone,
+) -> bool {
+    continuous_effect_scan_zones(state, filter).contains(&zone)
+}
+
 /// Recursion body for [`continuous_effect_scan_zones`]. `Or` applies the
 /// battlefield default to each branch independently (a branch that resolves
 /// to nothing explicit is still a real disjunct, not an absence of one).

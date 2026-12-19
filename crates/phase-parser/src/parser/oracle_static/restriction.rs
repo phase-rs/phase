@@ -1,8 +1,9 @@
 // CR 601.3 — casting/activation restriction statics.
 
 use nom::bytes::complete::take_till;
-use nom::combinator::opt;
-use nom::sequence::{pair, preceded};
+use nom::character::complete::char;
+use nom::combinator::{all_consuming, opt};
+use nom::sequence::{delimited, pair, preceded, terminated};
 
 use crate::parser::oracle_condition::parse_restriction_condition;
 use crate::types::ability::TurnWindow;
@@ -3086,10 +3087,6 @@ pub(crate) fn try_parse_exclusive_own_cast_permission(
 pub(crate) fn try_parse_parenthesized_own_cast_zone_rule(
     line: &str,
 ) -> Option<(StaticDefinition, crate::types::ability::CastingRestriction)> {
-    use nom::character::complete::char;
-    use nom::combinator::all_consuming;
-    use nom::sequence::{delimited, terminated};
-
     let text = line.trim();
     let lower = text.to_lowercase();
     let (_, zones) = all_consuming(delimited(
