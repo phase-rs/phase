@@ -438,12 +438,6 @@ type FlightPhase =
   // face image has settled; `then` says how the card leaves.
   | { kind: "revealing"; sinceMs: number; then: "dispose" | "crossfade"; baseOpacity: number | null };
 
-// SCRATCH PROBE
-function drawProbe(): unknown[] | null {
-  const value: unknown = Object.getOwnPropertyDescriptor(window, "__drawProbe")?.value;
-  return Array.isArray(value) ? value : null;
-}
-
 class CardFlightEffect implements CardFlight {
   readonly objectId: ObjectId;
   private readonly card: Mesh<PlaneGeometry, ShaderMaterial>;
@@ -728,23 +722,11 @@ class CardFlightEffect implements CardFlight {
   }
 
   private release(reason: FlightRelease, next: FlightPhase) {
-    // SCRATCH PROBE
-    const probe = this.params.draw ? drawProbe() : null;
-    if (probe) probe.push({ kind: "release", t: performance.now(), reason });
     this.phase = next;
     this.params.onRelease(reason);
   }
 
   private draw(pose: FlightFrame, squash: number, alpha: number) {
-    // SCRATCH PROBE
-    const probe = this.params.draw ? drawProbe() : null;
-    if (probe) {
-      const origin = this.host.canvasOrigin();
-      probe.push({
-        kind: "gl", t: performance.now(), x: pose.x + origin.left, y: pose.y + origin.top,
-        w: pose.w, h: pose.h, angleDeg: pose.angleDeg, phase: this.phase.kind, squash, alpha,
-      });
-    }
     const { card, shadow } = this;
     card.position.set(pose.x, -pose.y, pose.z);
     card.quaternion.copy(pose.quaternion);
@@ -767,9 +749,6 @@ class CardFlightEffect implements CardFlight {
   }
 
   dispose(cancelled = false) {
-    // SCRATCH PROBE
-    const probe = this.params.draw ? drawProbe() : null;
-    if (probe) probe.push({ kind: "dispose", t: performance.now() });
     this.leaveRest();
     this.host.scene.remove(this.card);
     this.card.material.dispose();

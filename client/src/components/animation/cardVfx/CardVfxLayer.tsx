@@ -258,8 +258,6 @@ class CardVfxController {
   // Publishes readiness, so hit timing and spell announcements follow the
   // presentation this layer will actually give.
   private setState(state: LayerState) {
-    // SCRATCH PROBE
-    this.canvas?.setAttribute("data-card-vfx-state", state);
     this.state = state;
     useAnimationStore.getState().setCardVfxReady(state === "ready");
   }
