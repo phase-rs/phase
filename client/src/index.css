@@ -2893,7 +2893,6 @@ select.select-dark option {
 }
 @media (orientation: portrait) {
   /* The v2 hand's portrait peek: a bit more than half, so a name, cost and art stay readable (portrait only). */
-  html[data-strip="1"] [data-slim-player-hand] { --hand-card-peek: calc(var(--hand-card-h) * var(--peek, 0.75)); }
 }
 
 /* Refine 6 (scratch): the capsule slims down at the dense levels so the step row keeps its room. */
@@ -2933,9 +2932,6 @@ html[data-strip="1"] :is([data-density="4"], [data-density="5"]) .two-mains-step
 html[data-strip="1"] :is([data-density="4"], [data-density="5"]) .two-mains-steps::before { display: none; }
 html[data-strip="1"] [data-density="5"] .two-mains-right:has(button)::before { display: none; }
 html[data-strip="1"] [data-density="5"] .two-mains-right:has(button) { gap: calc(4px * var(--k)); }
-/* Hand peek under test: one number, set on the root by the sweep spec (default = the owner's 0.67). */
-@media (orientation: landscape) {
-  html[data-strip="1"] [data-slim-player-hand] { --hand-card-peek: calc(var(--hand-card-h) * var(--peek, 0.67)); }
 }
 /* Tightest fit: the mana pips and the badges each stack in two rows, so six colours still sit unfolded. */
 html[data-strip="1"] [data-density="5"] [data-mana-pool-summary],
