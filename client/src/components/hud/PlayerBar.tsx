@@ -1,3 +1,4 @@
+import { StripDock } from "./StripDock";
 import {
   useCallback,
   useEffect,
@@ -396,6 +397,7 @@ export function PlayerBar({
     <div
       ref={frameRef}
       data-two-mains=""
+      data-turn-mine={turnActive ? "" : undefined}
       className="relative inline-flex w-max min-w-0 max-w-full justify-center"
       style={{ "--turn": seatColor ?? "#2dd4bf" } as CSSProperties}
     >
@@ -423,7 +425,7 @@ export function PlayerBar({
           data-hud-bar-content=""
           className={`relative flex h-full min-w-0 flex-1 items-center overflow-x-clip whitespace-nowrap pl-4 ${tight ? "gap-1" : "gap-6 max-[1499px]:gap-3"}`}
         >
-        <div className="two-mains-left">
+        <StripDock slot="life" seatColor={seatColor}><div className="two-mains-left">
         {/* Life. While the seat is a legal target it is the button that answers
             the prompt. */}
         <TargetCluster
@@ -550,7 +552,7 @@ export function PlayerBar({
         >
           {step.turn}
         </span>
-        </div>
+        </div></StripDock>
         {layout === "collapsed" ? (
           <div className="flex min-w-0 shrink items-center gap-1.5 touch-tablet:mx-5">
             {stepChip}
@@ -562,12 +564,12 @@ export function PlayerBar({
             <TwoMainsTrack />
           </div>
         )}
-        <div className="two-mains-right">
+        <StripDock slot="modes" seatColor={seatColor}><div className="two-mains-right">
         <span className="flex shrink-0 items-center empty:hidden">{nextUp}</span>
         <div data-glide="modes" className="two-mains-modes flex shrink-0 items-center">
           <PriorityModeChip />
         </div>
-        </div>
+        </div></StripDock>
         </div>
       </div>
     </div>

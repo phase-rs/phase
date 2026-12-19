@@ -33,7 +33,13 @@ export function useHandBandFloor(active: boolean): void {
         root.style.removeProperty("--hand-plate-rise");
         return;
       }
-      const rise = Math.max(0, row.getBoundingClientRect().bottom - plate.getBoundingClientRect().top);
+      // Scratch strip mock-ups: the band sits on a fixed clip line, not on the plate.
+      const stripBand = root.dataset.strip ? document.querySelector<HTMLElement>("[data-slim-hand-band]") : null;
+      const rise = Math.max(0, row.getBoundingClientRect().bottom - (stripBand ? stripBand.getBoundingClientRect().bottom : plate.getBoundingClientRect().top));
+      if (root.dataset.strip) {
+        const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]")).map((c) => c.getBoundingClientRect());
+        if (cards.length) root.style.setProperty("--hand-fan-span", `${Math.ceil(Math.max(...cards.map((r) => r.right)) - Math.min(...cards.map((r) => r.left)))}px`);
+      }
       const peek = probe.getBoundingClientRect().height;
       root.style.setProperty("--hand-plate-rise", `${Math.ceil(rise)}px`);
       root.style.setProperty("--hand-band-floor", `${Math.ceil(rise + peek + HAND_CLEAR_PX)}px`);
