@@ -8,8 +8,8 @@ const ITEMS = "[data-glide], [data-plate-badges] > *";
 
 // One coordinated motion for the "Two mains" row: the frame and its items
 // share row timing, and entering items stagger nearest-first.
-const ROW_MS = 320;
-const ROW_EASE = "cubic-bezier(0.4, 0, 0.2, 1)";
+const ROW_MS = 240;
+const ROW_EASE = "cubic-bezier(0.2, 0, 0, 1)";
 const ENTER_MS = 200;
 // New steps wait until the neighbours that make room for them have mostly moved, so no two labels cross.
 const ENTER_AFTER_MS = ROW_MS * 0.7;
