@@ -193,6 +193,88 @@ it("paints simultaneous Classic flights with one frame callback", () => {
   }
 });
 
+function plateBoxes() {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute("data-player-hud") ? new DOMRect(100, 20, 200, 60) : new DOMRect(0, 0, 0, 0);
+  });
+}
+
+it("passes a flight into an opponent's row under their life plate and turns it as their resting cards are", () => {
+  const { advance } = drawFrames();
+  plateBoxes();
+  const { unmount } = render(<>
+    <div data-player-hud="4" />
+    <HandDrawAnimation draw={drawFixture({ ownerId: 4, opponentRow: true })} />
+  </>);
+  try {
+    advance(500);
+    const shell = screen.getByText("Card back").closest("[data-hand-draw-flight]")!;
+    // The plate's box is cut out of the layer the card paints in.
+    const layer = shell.parentElement!;
+    expect(layer.style.clipPath).toContain("100px 20px");
+    expect(layer.style.clipPath).toContain("300px 80px");
+    // The art sits the way up the resting card shows it (`OpponentHand`), so a sleeve that is not
+    // symmetric does not flip as the card lands.
+    expect((shell.firstElementChild as HTMLElement).style.transform).toBe("rotate(180deg)");
+  } finally {
+    unmount();
+  }
+});
+
+// A split-board seat shows only a strip of its fan, so a card landing there is cut at the strip's
+// edge: the pixels it paints just before the resting card takes over are the ones that card shows.
+it("cuts a flight into a split seat's strip at the strip's edge as it lands", () => {
+  const { advance } = drawFrames();
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute("data-opponent-hand-clip") ? new DOMRect(0, 500, 400, 40) : new DOMRect(0, 0, 0, 0);
+  });
+  const { unmount } = render(<>
+    <div data-opponent-hand-clip="4" />
+    <HandDrawAnimation draw={drawFixture({ ownerId: 4, opponentRow: true })} />
+  </>);
+  try {
+    advance(5000);
+    const shell = screen.getByText("Card back").closest("[data-hand-draw-flight]")!;
+    const strip = shell.parentElement!.parentElement!;
+    expect(strip.style.clipPath).toBe(
+      `inset(500px ${window.innerWidth - 400}px ${window.innerHeight - 540}px 0px)`,
+    );
+  } finally {
+    unmount();
+  }
+});
+
+it("does not cut a flight where the seat has no strip", () => {
+  const { advance } = drawFrames();
+  const { unmount } = render(<HandDrawAnimation draw={drawFixture({ ownerId: 4, opponentRow: true })} />);
+  try {
+    advance(5000);
+    const shell = screen.getByText("Card back").closest("[data-hand-draw-flight]")!;
+    expect(shell.parentElement!.parentElement!.style.clipPath).toBe("");
+  } finally {
+    unmount();
+  }
+});
+
+// A seat that is not the viewer's can still be the one whose hand is at the bottom: a spectator's
+// seat 0, or the player whose turn you control (Mindslaver). Its row is the player's own, so no clip, no turn.
+it("leaves a flight into the bottom hand alone, whichever seat the viewer is", () => {
+  const { advance } = drawFrames();
+  plateBoxes();
+  const { unmount } = render(<>
+    <div data-player-hud="4" />
+    <HandDrawAnimation draw={drawFixture({ ownerId: 4 })} />
+  </>);
+  try {
+    advance(500);
+    const shell = screen.getByText("Card back").closest("[data-hand-draw-flight]")!;
+    expect(shell.parentElement!.style.clipPath).toBe("");
+    expect((shell.firstElementChild as HTMLElement).style.transform).toBe("");
+  } finally {
+    unmount();
+  }
+});
+
 it("cancels only the rejected snapshot's projections", () => {
   const first = vi.fn();
   const second = vi.fn();
