@@ -366,6 +366,47 @@ fn a_current_voter_who_loses_to_a_state_based_action_is_skipped() {
     assert_expropriate_finished(&runner, &log, spell, 3);
 }
 
+/// The vote's controller leaves while another player is voting. Under an
+/// ordinary vote each voter acts for themselves, so the open prompt stands and
+/// the players still in the game finish voting; the controller's earlier ballot
+/// still counts (CR 800.4i), and the resolution finishes under a player still
+/// in the game. Contrast the friend-or-foe labeling controller below, who is
+/// the only player authorized to act.
+#[test]
+fn a_vote_goes_on_without_its_departed_controller() {
+    let (mut runner, spell) = board(4, "Expropriate", EXPROPRIATE);
+    let mut log = Vec::new();
+    log.extend(runner.cast(spell).resolve().events().iter().cloned());
+
+    vote(&mut runner, P0, "time", &mut log);
+    assert_eq!(vote_prompt(&runner).0, P1);
+
+    concede(&mut runner, P0, &mut log);
+    let (subject, actor, queue, tallies, ballots) = vote_prompt(&runner);
+    assert_eq!((subject, actor), (P1, P1), "P1's prompt stands");
+    assert_eq!(queue, vec![P2, P3]);
+    assert_eq!(tallies, vec![1, 0]);
+    assert_eq!(ballots, vec![(P0, TIME)], "P0's cast ballot is kept");
+
+    vote(&mut runner, P1, "time", &mut log);
+    vote(&mut runner, P2, "time", &mut log);
+    vote(&mut runner, P3, "time", &mut log);
+    assert_eq!(
+        vote_resolutions(&log),
+        vec![tally(&[("time", 4), ("money", 0)])]
+    );
+    assert_eq!(
+        runner
+            .state()
+            .last_vote_ballots
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![(P0, TIME), (P1, TIME), (P2, TIME), (P3, TIME)]
+    );
+    assert_vote_finished(&runner);
+}
+
 fn counters(runner: &GameRunner, creature: ObjectId) -> u32 {
     runner.state().objects[&creature]
         .counters(Reader::Outside)
