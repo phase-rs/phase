@@ -6,7 +6,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { expect, test, type Page } from "@playwright/test";
 
 const SIDE: string = "strip";
-const OUT = `/tmp/aw-r5`;
+const OUT = `/tmp/aw-r6`;
 const CARDS = JSON.parse(readFileSync(new URL("./fixtures/aw-refine-cards.json", import.meta.url), "utf8"));
 const envelope = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
 const native = envelope.data.state;

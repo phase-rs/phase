@@ -461,6 +461,7 @@ export function PlayerBar({
           onClick={onClick}
           onKeyDown={onClick ? keepActivationKeysLocal : undefined}
           data-hud-target=""
+          style={{ "--seat-cap": seatColor ?? "#94a3b8" } as CSSProperties}
           data-turn-active={turnActive ? "true" : undefined}
           title={`${label} - ${step.turn}`}
           className={`relative flex min-w-9 shrink-0 items-center justify-center rounded-md px-0.5 ${tone === "lime" ? "cursor-pointer ring-2 ring-lime-300" : ""}`}

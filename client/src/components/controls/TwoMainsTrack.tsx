@@ -35,7 +35,7 @@ function useStepLabel(phase: Phase): string {
 /** One step: a small tile with its icon, and its name while it is the current step. It is
  *  the same stop button for every step (`usePhaseStopCycle` is the only authority for what
  *  a click does); a stop shows as an outline in the scope's colour. */
-function PhaseStep({ phase }: { phase: Phase }) {
+function PhaseStep({ phase, showName = false }: { phase: Phase; showName?: boolean }) {
   const { t } = useTranslation("game");
   const tooltipId = useId();
   const currentPhase = useGameStore((s) => s.gameState?.phase);
@@ -62,7 +62,7 @@ function PhaseStep({ phase }: { phase: Phase }) {
       aria-pressed={stop !== undefined}
     >
       <PhaseIconFor phase={phase} className="h-3.5 w-3.5 shrink-0" />
-      {isActive && <span aria-hidden className="two-mains-step-name">{label}</span>}
+      {(isActive || showName) && <span aria-hidden className="two-mains-step-name">{label}</span>}
       <GameplayTooltip id={tooltipId}>{tooltip}</GameplayTooltip>
     </button>
   );
@@ -109,7 +109,7 @@ function PhaseGroupTile({ steps, name }: { steps: Phase[]; name: string }) {
     >
       {() => (
         <div data-testid="two-mains-group-members" className="two-mains-group-members">
-          {steps.map((step) => <PhaseStep key={step} phase={step} />)}
+          {steps.map((step) => <PhaseStep key={step} phase={step} showName />)}
         </div>
       )}
     </PopoverMenu>
