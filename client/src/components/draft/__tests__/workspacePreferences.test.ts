@@ -16,6 +16,7 @@ import {
   resolveBoardOrdering,
   resolveDraftWorkspaceSideboardCollapsed,
   resolveDraftWorkspaceVisualColumnCap,
+  resolveDraftPhoneBuilderLayout,
   resolveDraftWorkspaceView,
   saveDraftWorkspacePreferences,
 } from "../workspace/workspacePreferences";
@@ -64,6 +65,7 @@ describe("workspace preferences", () => {
       phoneDeckVisualColumnCaps: { portrait: 1, landscape: 10 },
       tabletDeckVisualColumnCaps: { portrait: 1, landscape: 10 },
       builderLayout: "rail",
+      phoneBuilderLayout: "tabs",
       deck: { sort: "type", order: "cmc", columnCount: 2, rows: "two", showHeaders: false },
       sideboard: { sort: "cmc", order: "color", columnCount: 20, rows: "one", showHeaders: true },
     });
@@ -136,6 +138,7 @@ describe("workspace preferences", () => {
       phoneDeckVisualColumnCaps: { portrait: 3, landscape: 5 },
       tabletDeckVisualColumnCaps: { portrait: 3, landscape: 5 },
       builderLayout: "rail",
+      phoneBuilderLayout: "tabs",
       deck: { sort: "color", order: "cmc", columnCount: 7, rows: "one", showHeaders: true },
       sideboard: { sort: "color", order: "cmc", columnCount: 6, rows: "one", showHeaders: true },
     });
@@ -192,6 +195,7 @@ describe("workspace preferences", () => {
       phoneDeckVisualColumnCaps: { portrait: 3, landscape: 5 },
       tabletDeckVisualColumnCaps: { portrait: 3, landscape: 5 },
       builderLayout: "rail",
+      phoneBuilderLayout: "tabs",
       deck: { sort: "type", order: "cmc", columnCount: 4, rows: "two", showHeaders: false },
       sideboard: { sort: "color", order: "cmc", columnCount: 8, rows: "one", showHeaders: true },
     });
@@ -242,6 +246,23 @@ describe("workspace preferences", () => {
     expect(loadDraftWorkspacePreferences()).toEqual(defaults);
     expect(saveDraftWorkspacePreferences({ ...defaults, builderLayout: "boards" })).toBe("saved");
     expect(loadDraftWorkspacePreferences()).toEqual({ ...defaults, builderLayout: "boards" });
+  });
+
+  it("keeps a saved phone Drawer layout apart from the wide layout and repairs anything else to Tabs", () => {
+    const defaults = createDefaultDraftWorkspacePreferences();
+    expect(defaults.phoneBuilderLayout).toBe("tabs");
+    expect(repairDraftWorkspacePreferences({ ...defaults, phoneBuilderLayout: "drawer" }))
+      .toMatchObject({ phoneBuilderLayout: "drawer", builderLayout: "rail" });
+    for (const phoneBuilderLayout of [undefined, null, "Drawer", "boards", 0]) {
+      expect(repairDraftWorkspacePreferences({ ...defaults, phoneBuilderLayout }).phoneBuilderLayout).toBe("tabs");
+    }
+    expect(resolveDraftPhoneBuilderLayout("drawer", "phone-portrait", true)).toBe("drawer");
+    expect(resolveDraftPhoneBuilderLayout("drawer", "phone-landscape", true)).toBe("drawer");
+    for (const layout of ["tablet-portrait", "tablet-landscape", "desktop"] as const) {
+      expect(resolveDraftPhoneBuilderLayout("drawer", layout, true)).toBe("tabs");
+    }
+    // The between-games editor keeps its own phone layout.
+    expect(resolveDraftPhoneBuilderLayout("drawer", "phone-portrait", false)).toBe("tabs");
   });
 
   it("falls back independently when a workspace does not offer rarity", () => {

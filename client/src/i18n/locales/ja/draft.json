@@ -339,6 +339,15 @@
       "stats": "統計",
       "empty": "カードにカーソルを合わせるかフォーカスすると表示されます。"
     },
+    "phoneLayout": {
+      "tabs": "タブ",
+      "drawer": "ドロワー"
+    },
+    "drawer": {
+      "label": "デッキ",
+      "view": "デッキを見る",
+      "done": "完了"
+    },
     "stacks": {
       "rail": "デッキの概要",
       "otherLands": "その他の土地"

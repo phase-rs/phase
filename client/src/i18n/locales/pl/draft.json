@@ -299,6 +299,8 @@
     "layout": { "label": "Układ", "columns": "Kolumny", "maxPerRow": "Maksymalna liczba kolumn w wierszu", "decreaseMaxPerRow": "Zmniejsz maksymalną liczbę kolumn w wierszu", "increaseMaxPerRow": "Zwiększ maksymalną liczbę kolumn w wierszu", "sort": "Sortuj" },
     "builderLayout": { "label": "Układ", "rail": "Talia z boku", "boards": "Plansze", "columns": "Kolumny", "stacks": "Stosy", "list": "Lista", "inspector": "Inspektor" },
     "inspector": { "rail": "Karta i talia", "stats": "Statystyki", "empty": "Najedź na kartę lub ją zaznacz, aby ją obejrzeć." },
+    "phoneLayout": { "tabs": "Karty", "drawer": "Szuflada" },
+    "drawer": { "label": "Talia", "view": "Pokaż talię", "done": "Gotowe" },
     "stacks": { "rail": "Podsumowanie talii", "otherLands": "Inne krainy" },
     "filters": {
       "label": "Filtry",

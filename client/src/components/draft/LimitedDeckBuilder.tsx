@@ -37,7 +37,7 @@ import { ManaCurve } from "./ManaCurve";
 import { AverageManaCost, DeckStatistics } from "./DeckStatistics";
 import { DraftWorkspace } from "./workspace/DraftWorkspace";
 import { DeckTextList, type DeckTextListRow, type DeckTextListSection } from "./workspace/DeckTextList";
-import { CardInspector } from "./workspace/CardInspector";
+import { CardInspector, type InspectedCardInfo } from "./workspace/CardInspector";
 import type { WorkspaceOrderingSnapshot } from "./workspace/usePoolOrdering";
 import { useDraftWorkspaceDrag } from "./workspace/useDraftWorkspaceDrag";
 import { workspaceStatesEqual, type DraftWorkspaceState, type WorkspaceEditBaseline } from "./workspace/types";
@@ -52,6 +52,7 @@ import {
 import {
   DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX,
   resolveDraftBuilderLayout,
+  resolveDraftPhoneBuilderLayout,
   type DraftWorkspacePreferences,
   type ResponsiveDraftLayout,
 } from "./workspace/workspacePreferences";
@@ -851,9 +852,12 @@ function WorkspaceDeckBuilder({
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
   // The Inspector keeps the last card hovered or focused, so it never blinks
   // empty while the pointer crosses the gap between two cards.
-  const [inspectedCard, setInspectedCard] = useState<CardHoverInfo | null>(null);
+  const [inspectedCard, setInspectedCard] = useState<InspectedCardInfo | null>(null);
   const [inspectorTab, setInspectorTab] = useState<"deck" | "stats">("deck");
   const inspectorTabsId = useId();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerId = useId();
+  const drawerToggleRef = useRef<HTMLButtonElement>(null);
   const [localSubmissionError, setLocalSubmissionError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [snowCovered, setSnowCovered] = useState(false);
@@ -1082,6 +1086,8 @@ function WorkspaceDeckBuilder({
   const tabletLandscapeLayout = responsiveLayout === "tablet-landscape";
   const inspectorLayout = resolveDraftBuilderLayout(preferences.builderLayout, responsiveLayout, poolChangesEnabled)
     === "inspector";
+  const phoneDrawer = resolveDraftPhoneBuilderLayout(preferences.phoneBuilderLayout, responsiveLayout, poolChangesEnabled)
+    === "drawer";
 
   const displayedSubmissionError = submissionError ?? localSubmissionError;
   const dragController = useDraftWorkspaceDrag({
@@ -1104,7 +1110,7 @@ function WorkspaceDeckBuilder({
     setLocalSubmissionError(null);
   }, [workspace]);
 
-  const handleHover = (info: CardHoverInfo | null) => {
+  const handleHover = (info: InspectedCardInfo | null) => {
     setHoveredCard(info);
     if (info !== null) setInspectedCard(info);
     onCardHover?.(info);
@@ -1286,8 +1292,10 @@ function WorkspaceDeckBuilder({
   );
   const poolById = new Map(pool.map((card) => [card.instance_id, card]));
   const deckListRows = new Map<string, { section: string; name: string; ids: string[]; card?: DraftCardInstance }>();
+  // A drafted copy the groups do not (yet) hold still lists, after the grouped ones.
   for (const instanceId of new Set([
     ...view.pool_groups.cmc_groups.flatMap((group) => group.cards.flatMap((entry) => entry.instance_ids)),
+    ...deckCards.map(({ instance_id }) => instance_id),
     ...deckVirtualBasics.map(({ instanceId }) => instanceId),
   ])) {
     if (workspace.placements[instanceId]?.zone !== "deck") continue;
@@ -1886,7 +1894,7 @@ function WorkspaceDeckBuilder({
         "--collapsed-sideboard-card-width": `${DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX}px`,
       } as CSSProperties}
       className={phoneLayout
-        ? "flex h-[calc(100dvh_-_4rem)] min-h-0 flex-col gap-4 overflow-hidden pb-[67px]"
+        ? `flex h-[calc(100dvh_-_4rem)] min-h-0 flex-col gap-4 overflow-hidden ${phoneDrawer ? "pb-[112px]" : "pb-[67px]"}`
         : tabletLayout
           ? responsiveHeightMode === "container"
             ? "flex h-full min-h-0 flex-col gap-1 overflow-hidden"
@@ -2083,7 +2091,79 @@ function WorkspaceDeckBuilder({
           )}
         </div>
       )}
-      {phoneLayout && (
+      {phoneDrawer && (
+        // The phone Drawer layout's Deck: a bar along the bottom with the count,
+        // type counts, a tiny curve, View deck and Submit, that opens over the
+        // Pool to the Deck's rows, its basic-land steppers and its actions.
+        <div
+          data-phone-deck-drawer={drawerOpen ? "open" : "closed"}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || !drawerOpen) return;
+            setDrawerOpen(false);
+            drawerToggleRef.current?.focus();
+          }}
+          className="fixed inset-x-[9px] bottom-0 z-40 flex max-h-[80dvh] flex-col rounded-t-[12px] border-t border-jade/30 bg-slate-950 shadow-[0_-12px_30px_rgba(0,0,0,0.42)]"
+        >
+          {drawerOpen && (
+            <section
+              id={drawerId}
+              aria-label={t("workspace.drawer.label")}
+              className="flex min-h-0 flex-1 flex-col"
+            >
+              <h2 className="shrink-0 border-b border-hairline px-3 py-2 font-display text-sm font-semibold text-fg">
+                {t("workspace.count.deck", { count: deckNames.length })}
+              </h2>
+              <div data-phone-deck-drawer-scroll className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-3">
+                <DeckTextList
+                  sections={deckListSections}
+                  rowAction="button"
+                  emptyLabel={t("limitedDeck.emptyDeckHint")}
+                  disabled={interactionLocked}
+                  onCardHover={handleHover}
+                />
+                {editableController && (
+                  <section data-phone-deck-drawer-lands className="space-y-2">
+                    <h3 className="text-xs font-semibold text-fg">{t("limitedDeck.basicLandsCount", { count: phoneDeckBasicIds.size })}</h3>
+                    {stepperBasicNames.map((name) => basicLandRow(name, editableController))}
+                  </section>
+                )}
+                <div className="flex flex-wrap gap-1">
+                  {suggestDeckControl}{compactLandControls}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}
+                </div>
+              </div>
+            </section>
+          )}
+          <div
+            data-phone-deck-drawer-bar
+            className="flex shrink-0 flex-col gap-1.5 border-t border-hairline px-2.5 pb-[calc(7px_+_env(safe-area-inset-bottom))] pt-2"
+          >
+            <div className="flex items-center gap-2">
+              <span className="min-w-0 flex-1 text-xs">
+                <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} compact />
+              </span>
+              <div className="w-20 shrink-0">
+                <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="tiny" />
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                ref={drawerToggleRef}
+                type="button"
+                aria-expanded={drawerOpen}
+                aria-controls={drawerOpen ? drawerId : undefined}
+                onClick={() => setDrawerOpen((open) => !open)}
+                className={menuButtonClass({ tone: "neutral", size: "md", className: "min-h-11 flex-1" })}
+              >
+                {drawerOpen ? t("workspace.drawer.done") : t("workspace.drawer.view")}
+              </button>
+              {compactCommanderControls}
+              {compactCompanionControls}
+              {submitControl("md", "min-h-11 flex-1")}
+            </div>
+          </div>
+        </div>
+      )}
+      {phoneLayout && !phoneDrawer && (
         <div
           data-mobile-builder-submit-dock
           className="fixed inset-x-[9px] bottom-0 z-40 flex min-h-[calc(59px_+_env(safe-area-inset-bottom))] items-center gap-2.5 border-t border-jade/30 bg-slate-950 px-2.5 py-[7px] shadow-[0_-12px_30px_rgba(0,0,0,0.42)]"

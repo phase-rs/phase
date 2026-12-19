@@ -299,6 +299,8 @@
     "layout": { "label": "Layout", "columns": "Spalten", "maxPerRow": "Maximale Spalten pro Reihe", "decreaseMaxPerRow": "Maximale Spalten pro Reihe verringern", "increaseMaxPerRow": "Maximale Spalten pro Reihe erhöhen", "sort": "Sortieren" },
     "builderLayout": { "label": "Layout", "rail": "Deck-Leiste", "boards": "Boards", "columns": "Spalten", "stacks": "Stapel", "list": "Liste", "inspector": "Inspektor" },
     "inspector": { "rail": "Karte und Deck", "stats": "Statistik", "empty": "Zeige auf eine Karte oder fokussiere sie, um sie anzusehen." },
+    "phoneLayout": { "tabs": "Tabs", "drawer": "Schublade" },
+    "drawer": { "label": "Deck", "view": "Deck ansehen", "done": "Fertig" },
     "stacks": { "rail": "Deck-Übersicht", "otherLands": "Weitere Länder" },
     "filters": {
       "label": "Filter",

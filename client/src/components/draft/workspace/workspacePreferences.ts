@@ -76,6 +76,13 @@ export type DraftBoardRows = "one" | "two";
  */
 export const DRAFT_BUILDER_LAYOUTS = ["rail", "boards", "columns", "stacks", "list", "inspector"] as const;
 export type DraftBuilderLayout = typeof DRAFT_BUILDER_LAYOUTS[number];
+/**
+ * How the phone builder shows its two zones: the Pool and Deck tabs, or the
+ * Pool as a card grid under a Deck drawer. Its own per-viewer choice, apart
+ * from the wide builder's layout.
+ */
+export const DRAFT_PHONE_BUILDER_LAYOUTS = ["tabs", "drawer"] as const;
+export type DraftPhoneBuilderLayout = typeof DRAFT_PHONE_BUILDER_LAYOUTS[number];
 export type DraftCardPreviewMode = "none" | CardPreviewMode;
 
 export interface DraftBoardPreferences {
@@ -108,6 +115,7 @@ export interface DraftWorkspacePreferences {
   phoneDeckVisualColumnCaps: DraftPhoneDeckVisualColumnCaps;
   tabletDeckVisualColumnCaps: DraftTabletDeckVisualColumnCaps;
   builderLayout: DraftBuilderLayout;
+  phoneBuilderLayout: DraftPhoneBuilderLayout;
   deck: DraftBoardPreferences;
   sideboard: DraftBoardPreferences;
 }
@@ -151,6 +159,11 @@ function isDraftWorkspaceView(value: unknown): value is DraftWorkspaceView {
  */
 function repairDraftBuilderLayout(value: unknown): DraftBuilderLayout {
   return DRAFT_BUILDER_LAYOUTS.find((layout) => layout === value) ?? "rail";
+}
+
+/** The phone layout's repair: like the wide one, no schema move, Tabs unless Drawer was saved. */
+function repairDraftPhoneBuilderLayout(value: unknown): DraftPhoneBuilderLayout {
+  return DRAFT_PHONE_BUILDER_LAYOUTS.find((layout) => layout === value) ?? "tabs";
 }
 
 function isDraftCardPreviewMode(value: unknown): value is DraftCardPreviewMode {
@@ -273,6 +286,7 @@ function repairSchemaV1Preferences(value: Record<string, unknown>): DraftWorkspa
     phoneDeckVisualColumnCaps: { ...PHONE_DECK_VISUAL_COLUMN_CAPS_DEFAULTS },
     tabletDeckVisualColumnCaps: { ...TABLET_DECK_VISUAL_COLUMN_CAPS_DEFAULTS },
     builderLayout: repairDraftBuilderLayout(value.builderLayout),
+    phoneBuilderLayout: repairDraftPhoneBuilderLayout(value.phoneBuilderLayout),
     deck: repairBoardPreferences(value.deck, DECK_DEFAULTS, true),
     sideboard: repairBoardPreferences(value.sideboard, SIDEBOARD_DEFAULTS, true),
   };
@@ -290,6 +304,7 @@ export function createDefaultDraftWorkspacePreferences(): DraftWorkspacePreferen
     phoneDeckVisualColumnCaps: { ...PHONE_DECK_VISUAL_COLUMN_CAPS_DEFAULTS },
     tabletDeckVisualColumnCaps: { ...TABLET_DECK_VISUAL_COLUMN_CAPS_DEFAULTS },
     builderLayout: "rail",
+    phoneBuilderLayout: "tabs",
     deck: { ...DECK_DEFAULTS },
     sideboard: { ...SIDEBOARD_DEFAULTS },
   };
@@ -319,6 +334,7 @@ export function repairDraftWorkspacePreferences(value: unknown): DraftWorkspaceP
       phoneDeckVisualColumnCaps,
       tabletDeckVisualColumnCaps: { ...phoneDeckVisualColumnCaps },
       builderLayout: repairDraftBuilderLayout(value.builderLayout),
+      phoneBuilderLayout: repairDraftPhoneBuilderLayout(value.phoneBuilderLayout),
       deck: repairBoardPreferences(value.deck, DECK_DEFAULTS, true),
       sideboard: repairBoardPreferences(value.sideboard, SIDEBOARD_DEFAULTS, true),
     };
@@ -346,6 +362,7 @@ export function repairDraftWorkspacePreferences(value: unknown): DraftWorkspaceP
     phoneDeckVisualColumnCaps: repairPhoneDeckVisualColumnCaps(value.phoneDeckVisualColumnCaps),
     tabletDeckVisualColumnCaps: repairTabletDeckVisualColumnCaps(value.tabletDeckVisualColumnCaps),
     builderLayout: repairDraftBuilderLayout(value.builderLayout),
+    phoneBuilderLayout: repairDraftPhoneBuilderLayout(value.phoneBuilderLayout),
     deck: repairBoardPreferences(value.deck, DECK_DEFAULTS, legacyBoards),
     sideboard: repairBoardPreferences(value.sideboard, SIDEBOARD_DEFAULTS, legacyBoards),
   };
@@ -460,6 +477,17 @@ export function resolveDraftBuilderLayout(
   editablePool: boolean,
 ): DraftBuilderLayout {
   return draftBuilderLayoutsOffered(responsiveLayout, editablePool) ? saved : "rail";
+}
+
+/** The phone layout the builder shows: the saved choice on a phone over a pool the player can change. */
+export function resolveDraftPhoneBuilderLayout(
+  saved: DraftPhoneBuilderLayout,
+  responsiveLayout: ResponsiveDraftLayout,
+  editablePool: boolean,
+): DraftPhoneBuilderLayout {
+  return editablePool && (responsiveLayout === "phone-portrait" || responsiveLayout === "phone-landscape")
+    ? saved
+    : "tabs";
 }
 
 export function resolveDraftWorkspaceVisualColumnCap(

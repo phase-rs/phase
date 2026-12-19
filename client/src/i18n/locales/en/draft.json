@@ -299,6 +299,8 @@
     "layout": { "label": "Layout", "columns": "Columns", "maxPerRow": "Max columns per row", "decreaseMaxPerRow": "Decrease max columns per row", "increaseMaxPerRow": "Increase max columns per row", "sort": "Sort" },
     "builderLayout": { "label": "Layout", "rail": "Deck rail", "boards": "Boards", "columns": "Columns", "stacks": "Stacks", "list": "List", "inspector": "Inspector" },
     "inspector": { "rail": "Card and Deck", "stats": "Stats", "empty": "Hover or focus a card to inspect it." },
+    "phoneLayout": { "tabs": "Tabs", "drawer": "Drawer" },
+    "drawer": { "label": "Deck", "view": "View deck", "done": "Done" },
     "stacks": { "rail": "Deck summary", "otherLands": "Other lands" },
     "filters": {
       "label": "Filters",

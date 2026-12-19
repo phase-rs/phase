@@ -33,6 +33,27 @@ function axisKinds(groups: DraftPoolGroups, axis: PoolFilterAxis) {
       : groups.workspace_capabilities.rarity_group_order ?? [];
 }
 
+/** The pool's name search, shared by the Filters panel and the toolbars that show it inline. */
+export function PoolSearchInput({ filter, disabled, onChange, className = "" }: {
+  filter: PoolFilter;
+  disabled: boolean;
+  onChange(filter: PoolFilter): void;
+  className?: string;
+}) {
+  const { t } = useTranslation("draft");
+  return (
+    <input
+      className={`min-h-8 rounded-md border border-hairline bg-slate-950/72 px-2 text-sm text-fg ${className}`}
+      type="search"
+      aria-label={t("workspace.filters.search")}
+      placeholder={t("workspace.filters.search")}
+      value={filter.query}
+      disabled={disabled}
+      onChange={(event) => onChange({ ...filter, query: event.target.value })}
+    />
+  );
+}
+
 /**
  * One filter axis as toggle chips: the engine's options for that axis, each
  * selecting or clearing its kind. Shared by the Filters panel and the toolbars
@@ -99,15 +120,7 @@ export function PoolFilters({
         ? "flex flex-col items-stretch gap-3 p-3"
         : "flex max-h-[40vh] shrink-0 flex-wrap items-center gap-2 overflow-y-auto border-b border-hairline p-2"}
     >
-      <input
-        className={inputClass}
-        type="search"
-        aria-label={t("workspace.filters.search")}
-        placeholder={t("workspace.filters.search")}
-        value={filter.query}
-        disabled={disabled}
-        onChange={(event) => onChange({ ...filter, query: event.target.value })}
-      />
+      <PoolSearchInput filter={filter} disabled={disabled} onChange={onChange} />
       {(["colors", "types", "rarities"] as const).map((axis) => column ? (
         <div key={axis} className="flex flex-col gap-1">
           <h3 aria-hidden="true" className="text-[11px] font-semibold uppercase tracking-wide text-fg-muted">

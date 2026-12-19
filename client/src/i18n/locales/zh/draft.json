@@ -817,6 +817,15 @@
       "stats": "统计",
       "empty": "悬停或聚焦一张牌以查看。"
     },
+    "phoneLayout": {
+      "tabs": "标签页",
+      "drawer": "抽屉"
+    },
+    "drawer": {
+      "label": "套牌",
+      "view": "查看套牌",
+      "done": "完成"
+    },
     "stacks": {
       "rail": "套牌概览",
       "otherLands": "其他地"

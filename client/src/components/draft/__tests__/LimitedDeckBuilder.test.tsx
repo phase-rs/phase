@@ -1213,6 +1213,75 @@ describe("LimitedDeckBuilder", () => {
     expect(screen.getByRole("complementary", { name: "Filters" })).toBeInTheDocument();
   });
 
+  it("keeps the phone Drawer's Deck in a bar that opens to its rows, basic steppers and actions", async () => {
+    const addBasic = vi.fn();
+    const changes = vi.fn();
+    function DrawerHarness() {
+      const [workspace, setWorkspace] = useState<DraftWorkspaceState>({
+        schemaVersion: 1,
+        placements: { "card-1": { zone: "deck", row: 0, column: 0, order: 0 } },
+        virtualBasics: [],
+      });
+      return (
+        <LimitedDeckBuilder
+          local={{
+            view: { ...TEST_VIEW, min_deck_size: 1 },
+            workspace,
+            preferences: { ...createDefaultDraftWorkspacePreferences(), phoneBuilderLayout: "drawer" },
+            interactionLocked: false,
+            onWorkspaceChange: (next) => { changes(next); setWorkspace(next); },
+            onPreferencesChange: () => {},
+            onSubmitDeck: () => {},
+            onWorkspaceTransaction: acceptTransaction,
+            onAddBasicLand: addBasic,
+            onRemoveBasicLand: () => {},
+          }}
+          responsiveLayout="phone-portrait"
+        />
+      );
+    }
+    const { container } = render(<DrawerHarness />);
+    await settleWorkspaceAnalysis();
+
+    const drawer = container.querySelector<HTMLElement>("[data-phone-deck-drawer]")!;
+    expect(drawer).toHaveAttribute("data-phone-deck-drawer", "closed");
+    expect(container.querySelector("[data-mobile-builder-submit-dock]")).toBeNull();
+    // Closed: the count and type counts, a tiny curve, View deck and Submit.
+    const bar = drawer.querySelector<HTMLElement>("[data-phone-deck-drawer-bar]")!;
+    expect(bar.querySelector("[data-deck-status]")).toHaveTextContent("1");
+    expect(bar.querySelector('[data-mana-curve-presentation="tiny"]')).toBeInTheDocument();
+    const view = within(bar).getByRole("button", { name: "View deck" });
+    expect(view).toHaveAttribute("aria-expanded", "false");
+    expect(within(bar).getByRole("button", { name: "Submit Deck" })).toBeInTheDocument();
+    expect(within(drawer).queryByRole("region", { name: "Deck" })).toBeNull();
+
+    // Open: the Deck's rows with a − per row, the basic steppers and the actions.
+    fireEvent.click(view);
+    expect(drawer).toHaveAttribute("data-phone-deck-drawer", "open");
+    const done = within(bar).getByRole("button", { name: "Done" });
+    expect(done).toHaveAttribute("aria-expanded", "true");
+    const sheet = within(drawer).getByRole("region", { name: "Deck" });
+    expect(done).toHaveAttribute("aria-controls", sheet.id);
+    expect(within(sheet).getByRole("heading", { name: "Deck (1 card)" })).toBeInTheDocument();
+    const minus = within(sheet).getByRole("button", { name: "Move Wind Drake to Pool" });
+    expect(minus).toHaveTextContent("−");
+    expect(minus).toHaveClass("h-11", "w-11");
+    await waitFor(() => expect(sheet.querySelector('[data-land-row="Plains"]')).toBeInTheDocument());
+    fireEvent.click(within(sheet.querySelector<HTMLElement>('[data-land-row="Plains"]')!).getByRole("button", { name: "Add Plains" }));
+    expect(addBasic).toHaveBeenCalledWith("Plains");
+    expect(within(sheet).getByRole("button", { name: /^Add (Lands|Cards)$/ })).toBeInTheDocument();
+    expect(within(sheet).getByRole("button", { name: "Clear deck" })).toBeInTheDocument();
+
+    fireEvent.click(minus);
+    expect(changes.mock.lastCall?.[0].placements["card-1"].zone).toBe("sideboard");
+    expect(within(sheet).queryByRole("button", { name: "Move Wind Drake to Pool" })).toBeNull();
+
+    // Escape closes it and returns focus to its toggle.
+    fireEvent.keyDown(sheet, { key: "Escape" });
+    expect(drawer).toHaveAttribute("data-phone-deck-drawer", "closed");
+    expect(within(bar).getByRole("button", { name: "View deck" })).toHaveFocus();
+  });
+
   it("fills a scrolling desktop page column with the editable builder at its content height", () => {
     const { container } = render(
       <LimitedDeckBuilder

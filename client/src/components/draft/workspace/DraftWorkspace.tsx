@@ -12,15 +12,15 @@ import { useTranslation } from "react-i18next";
 import type { DraftCardInstance, DraftPoolGroups, PoolFilter } from "../../../adapter/draft-adapter";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { EMPTY_POOL_FILTER, filterPoolListing, poolFilterActive } from "../../../viewmodel/limitedPoolFilter";
-import type { CardHoverInfo } from "../../card/CardPreview";
 import { menuButtonClass } from "../../menu/buttonStyles";
 import { MenuSelect } from "../../ui/MenuSelect";
 import { PoolPanel } from "../PoolPanel";
+import type { InspectedCardInfo } from "./CardInspector";
 import { CardPoolBoard } from "./CardPoolBoard";
 import { CompactSideboard } from "./CompactSideboard";
 import { DeckTypeCounts } from "./DeckTypeCounts";
 import { LiftedDragCard } from "./LiftedDragCard";
-import { PoolFilterChips, PoolFilters } from "./PoolFilters";
+import { PoolFilterChips, PoolFilters, PoolSearchInput } from "./PoolFilters";
 import {
   orderingSource,
   usePoolOrdering,
@@ -50,10 +50,12 @@ import type {
 import {
   DEFAULT_BOARD_ORDERING,
   DRAFT_BUILDER_LAYOUTS,
+  DRAFT_PHONE_BUILDER_LAYOUTS,
   resolveBoardOrdering,
   DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX,
   draftBuilderLayoutsOffered,
   resolveDraftBuilderLayout,
+  resolveDraftPhoneBuilderLayout,
   resolveDraftWorkspaceSideboardCollapsed,
   resolveDraftWorkspaceVisualColumnCap,
   resolveDraftWorkspaceView,
@@ -178,7 +180,8 @@ export interface DraftWorkspaceProps {
    */
   onWorkspaceChange(next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline): void | boolean;
   onPreferencesChange(next: DraftWorkspacePreferences): void;
-  onCardHover?(info: CardHoverInfo | null): void;
+  /** The hovered or focused card; the Inspector layout's Pool board also sends its opened printing. */
+  onCardHover?(info: InspectedCardInfo | null): void;
   responsiveLayout?: ResponsiveDraftLayout;
   mobileOverlay?: boolean;
   mobileWorkspaceOpen?: boolean;
@@ -328,6 +331,10 @@ export function DraftWorkspace({
     ? COLUMNS_POOL_CARD_WIDTH_PX
     : stacksLayout ? STACKS_POOL_CARD_WIDTH_PX : undefined;
   const desktopDeckRail = editableBuilder && desktopWorkspace && builderLayout === "rail";
+  // The phone builder's own choice: its Pool and Deck tabs, or a Pool card grid
+  // under the builder's Deck drawer.
+  const phoneDrawer = responsiveContext === "builder"
+    && resolveDraftPhoneBuilderLayout(preferences.phoneBuilderLayout, responsiveLayout, !fixedPool) === "drawer";
   const workspaceShellRef = useRef<HTMLElement>(null);
   const [deckVisualColumnWidth, setDeckVisualColumnWidth] = useState<number | undefined>();
   const liftedDrag = dragController?.liftedDrag ?? null;
@@ -600,7 +607,7 @@ export function DraftWorkspace({
   const orderingSources = new Set<OrderingSource>();
   if (!workspaceHidden) {
     if (editableBuilder) {
-      if (phoneLayout) orderingSources.add(orderingSource("list", compactZone));
+      if (phoneLayout) orderingSources.add(phoneDrawer ? orderingSource("board", "sideboard") : orderingSource("list", compactZone));
       else {
         if (!collapsiblePool || poolTrayOpen) orderingSources.add(orderingSource("board", "sideboard"));
         if (!deckAsText && (!portraitBuilder || builderDeckOpen)) orderingSources.add(orderingSource("board", "deck"));
@@ -1234,9 +1241,92 @@ export function DraftWorkspace({
       )}
     </div>
   );
-  const editablePhone = (
+  const phoneLayoutSwitch = editableBuilder && phoneLayout ? (
+    <div
+      role="group"
+      aria-label={t("workspace.builderLayout.label")}
+      data-phone-layout-switch
+      className="inline-flex shrink-0 items-center gap-2 text-xs text-fg-muted"
+    >
+      <span aria-hidden="true">{t("workspace.builderLayout.label")}</span>
+      <span className="inline-flex overflow-hidden rounded-[8px] border border-hairline bg-black/30 p-0.5">
+        {DRAFT_PHONE_BUILDER_LAYOUTS.map((layout) => (
+          <button
+            key={layout}
+            type="button"
+            aria-pressed={preferences.phoneBuilderLayout === layout}
+            disabled={interactionLocked}
+            onClick={() => {
+              if (interactionLocked || preferences.phoneBuilderLayout === layout) return;
+              publishPreferences({ ...preferences, phoneBuilderLayout: layout });
+            }}
+            className={`min-h-10 rounded-[6px] px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${preferences.phoneBuilderLayout === layout ? "bg-jade/15 text-jade-text ring-1 ring-jade/35" : "text-fg-muted hover:bg-white/[0.06] hover:text-fg"}`}
+          >
+            {t(`workspace.phoneLayout.${layout}`)}
+          </button>
+        ))}
+      </span>
+    </div>
+  ) : null;
+  // The phone Drawer layout: the Pool fills the screen as a card grid under its
+  // search and color chips; the builder's Deck drawer covers the bottom.
+  const editablePhoneDrawer = (
+    <div data-phone-builder-layout="drawer" className="flex min-h-0 flex-1 flex-col">
+      <div data-phone-pool-header className="flex shrink-0 flex-col gap-2 p-2">
+        <div className="flex items-center gap-2">
+          <PoolSearchInput
+            filter={poolFilter}
+            disabled={interactionLocked}
+            onChange={setPoolFilter}
+            className="min-h-11 min-w-0 flex-1"
+          />
+          {phoneLayoutSwitch}
+        </div>
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <PoolFilterChips groups={poolGroups} filter={poolFilter} axis="colors" disabled={interactionLocked} onChange={setPoolFilter} />
+          </div>
+          {filterControl("board:sideboard")}
+        </div>
+      </div>
+      <section
+        aria-label={t("workspace.zone.sideboard")}
+        data-zone="sideboard"
+        className="flex min-h-0 min-w-0 flex-1 flex-col"
+      >
+        <CardPoolBoard
+          {...boardFocus("sideboard")}
+          deckOnlyIds={deckOnlyIds}
+          heading={t("workspace.count.sideboard", { count: counts.sideboard })}
+          toolbarPanel={poolFiltersPanel}
+          zone="sideboard"
+          pool={pool}
+          poolGroups={poolGroups}
+          workspace={normalized}
+          preferences={preferences.sideboard}
+          oppositeZonePreferences={preferences.deck}
+          cardPreviewMode={cardPreviewMode}
+          cardPreviewHoverDelayMs={0}
+          visiblePoolIds={visiblePoolIds}
+          onResort={(next) => { void resortZone("board:sideboard", next); }}
+          onWorkspaceChange={publishWorkspace}
+          onPreferencesChange={(next) => setBoardPreferences("sideboard", next)}
+          interactionLocked={interactionLocked}
+          // A tap moves a card; the drawer is no drop target, so the grid has no drag.
+          phoneToolbar
+          density="dense"
+          gridColumns={3}
+          cardAreaScroll
+        />
+      </section>
+    </div>
+  );
+  const editablePhone = phoneDrawer ? editablePhoneDrawer : (
     <div className="flex min-h-0 flex-1 flex-col">
-      {phoneActions}
+      <div data-phone-builder-actions className="flex shrink-0 flex-wrap items-center justify-between">
+        {phoneActions}
+        <div className="px-2">{phoneLayoutSwitch}</div>
+      </div>
       <PoolPanel
         onCardHover={onCardHover}
         controlledWorkspace={{

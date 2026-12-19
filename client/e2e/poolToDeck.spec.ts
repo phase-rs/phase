@@ -571,6 +571,55 @@ test("Sealed Inspector layout inspects the hovered card, filters from its rail a
   expect(await draftPage.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
 });
 
+test.describe("Sealed phone Drawer layout", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test("taps Pool cards into the Deck drawer and sends one copy back from its rows", async ({ page }) => {
+    await startBuilder(page, "Sealed", "touch");
+    const choice = page.locator("[data-phone-layout-switch]");
+    await expect(choice.getByRole("button", { name: "Tabs", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await choice.getByRole("button", { name: "Drawer", exact: true }).tap();
+    await expect(choice.getByRole("button", { name: "Drawer", exact: true })).toHaveAttribute("aria-pressed", "true");
+    expect(await page.evaluate(() => JSON.parse(
+      localStorage.getItem("phase-draft-workspace-preferences") ?? "{}",
+    ).phoneBuilderLayout)).toBe("drawer");
+
+    const pool = page.locator('[data-phone-builder-layout="drawer"] [data-zone="sideboard"]');
+    const drawer = page.locator("[data-phone-deck-drawer]");
+    const bar = drawer.locator("[data-phone-deck-drawer-bar]");
+    await expect(pool.locator("[data-board-grid]")).toBeVisible();
+    await expect(page.locator('[data-pool-tab]')).toHaveCount(0);
+    // Three whole cards to a line.
+    const lefts = await pool.locator("[data-board-grid] [data-board-row]").first().locator("[data-instance-id]")
+      .evaluateAll((cards) => cards.slice(0, 4).map((card) => Math.round(card.getBoundingClientRect().left)));
+    expect(new Set(lefts.slice(0, 3)).size).toBe(3);
+    if (lefts.length === 4) expect(lefts[3]).toBe(lefts[0]);
+    await expect(bar.getByRole("button", { name: "Submit Deck", exact: true })).toBeInViewport({ ratio: 1 });
+
+    // Taps add the exact copies; the closed bar counts them.
+    const tapFirst = async () => {
+      const copy = pool.locator("[data-instance-id]").first();
+      const id = await copy.getAttribute("data-instance-id");
+      await copy.locator("button").first().tap();
+      await expect(pool.locator(`[data-instance-id="${id}"]`)).toHaveCount(0);
+    };
+    await tapFirst();
+    await tapFirst();
+    await expect(bar.locator("[data-deck-status]")).toContainText("2 / 40 cards");
+
+    // Open: rows with a − each, and the basic-land steppers.
+    await bar.getByRole("button", { name: "View deck", exact: true }).tap();
+    const sheet = drawer.getByRole("region", { name: "Deck", exact: true });
+    await expect(sheet.getByRole("heading", { name: "Deck (2 cards)", exact: true })).toBeVisible();
+    await sheet.locator('[data-land-row="Forest"]').getByRole("button", { name: "Add Forest", exact: true }).tap();
+    await expect(bar.locator("[data-deck-status]")).toContainText("3 / 40 cards");
+    const minus = sheet.getByRole("button", { name: /^Move .+ to Pool$/ }).first();
+    await minus.tap();
+    await expect(bar.locator("[data-deck-status]")).toContainText("2 / 40 cards");
+    await bar.getByRole("button", { name: "Done", exact: true }).tap();
+    await expect(drawer).toHaveAttribute("data-phone-deck-drawer", "closed");
+  });
+});
+
 // R3 / R10 through the real draft WASM: the status, curve and Deck Stats all
 // read the engine's one classification of the projected Deck -- virtual basics
 // and the drafted nonbasic land alike.

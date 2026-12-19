@@ -4513,3 +4513,88 @@ describe("builder Inspector layout", () => {
       expect(lastWorkspaceChange(workspaceChanges).placements.first.zone).toBe("deck");
     });
 });
+
+describe("phone builder Drawer layout", () => {
+  const cards = [card("first", "Grizzly Bears"), card("second", "Wind Drake"), card("third", "Shock")];
+  const initialWorkspace = state({
+    first: { zone: "sideboard", row: 0, column: 0, order: 0 },
+    second: { zone: "sideboard", row: 0, column: 0, order: 1 },
+    third: { zone: "deck", row: 0, column: 0, order: 0 },
+  });
+  const phoneSwitch = () => screen.getByRole("group", { name: "Layout" });
+
+  it.each(["phone-portrait", "phone-landscape"] as const)(
+    "switches the %s builder from its tabs to a Pool card grid and back", (responsiveLayout) => {
+      const preferenceChanges = vi.fn();
+      const workspaceChanges = vi.fn();
+      const { container } = render(<StatefulWorkspace
+        cards={cards} initialWorkspace={initialWorkspace}
+        initialPreferences={createDefaultDraftWorkspacePreferences()}
+        preferenceChanges={preferenceChanges} workspaceChanges={workspaceChanges}
+        responsiveLayout={responsiveLayout} responsiveContext="builder" poolFirst
+      />);
+      // Tabs stay the default; the phone has its own choice, not the wide Layout menu.
+      expect(container.querySelector("[data-builder-layout-switch]")).toBeNull();
+      expect(within(phoneSwitch()).getByRole("button", { name: "Tabs" })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("tab", { name: /^Pool/ })).toHaveAttribute("aria-selected", "true");
+
+      fireEvent.click(within(phoneSwitch()).getByRole("button", { name: "Drawer" }));
+      expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({ phoneBuilderLayout: "drawer", builderLayout: "rail" }));
+      expect(within(phoneSwitch()).getByRole("button", { name: "Drawer" })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.queryByRole("tab")).toBeNull();
+      const drawerLayout = container.querySelector<HTMLElement>('[data-phone-builder-layout="drawer"]')!;
+      // Search and color chips above the Pool, which is a three-card grid of whole cards.
+      expect(within(drawerLayout).getByRole("searchbox", { name: "Search card names" })).toBeInTheDocument();
+      expect(within(drawerLayout).getByRole("group", { name: "Colors" })).toBeInTheDocument();
+      const pool = within(drawerLayout).getByRole("region", { name: "Pool" });
+      const grid = pool.querySelector<HTMLElement>("[data-board-grid]")!;
+      expect(grid.querySelector<HTMLElement>("[data-board-row]")!.style.gridTemplateColumns).toBe("repeat(3, minmax(0, 1fr))");
+      expect([...grid.querySelectorAll("[data-instance-id]")].map((element) => element.getAttribute("data-instance-id")))
+        .toEqual(["first", "second"]);
+      expect(pool.querySelector("[data-card-stack]")).toBeNull();
+      // No Deck board: the builder's drawer holds the Deck.
+      expect(container.querySelector('[data-zone="deck"]')).toBeNull();
+
+      // A tap moves the copy into the Deck.
+      fireEvent.click(pool.querySelector<HTMLButtonElement>('[data-instance-id="first"] > button')!);
+      expect(lastWorkspaceChange(workspaceChanges).placements.first.zone).toBe("deck");
+      expect(pool.querySelector('[data-instance-id="first"]')).toBeNull();
+
+      fireEvent.click(within(phoneSwitch()).getByRole("button", { name: "Tabs" }));
+      expect(screen.getByRole("tab", { name: /^Pool/ })).toBeInTheDocument();
+    });
+
+  it("keeps the Drawer choice through a save and a remount", () => {
+    localStorage.clear();
+    const first = render(<StatefulWorkspace
+      cards={cards} initialWorkspace={initialWorkspace}
+      initialPreferences={loadDraftWorkspacePreferences()}
+      preferenceChanges={(next) => { saveDraftWorkspacePreferences(next); }}
+      responsiveLayout="phone-portrait" responsiveContext="builder" poolFirst
+    />);
+    fireEvent.click(within(phoneSwitch()).getByRole("button", { name: "Drawer" }));
+    first.unmount();
+    const restored = loadDraftWorkspacePreferences();
+    expect(restored.phoneBuilderLayout).toBe("drawer");
+    const { container } = render(<StatefulWorkspace
+      cards={cards} initialWorkspace={initialWorkspace} initialPreferences={restored}
+      responsiveLayout="phone-portrait" responsiveContext="builder" poolFirst
+    />);
+    expect(container.querySelector('[data-phone-builder-layout="drawer"]')).toBeInTheDocument();
+    localStorage.clear();
+  });
+
+  it.each([
+    ["tablet-portrait", "builder"],
+    ["desktop", "builder"],
+    ["phone-portrait", "draft"],
+  ] as const)("offers no phone layout choice on the %s %s workspace", (responsiveLayout, responsiveContext) => {
+    const { container } = render(<StatefulWorkspace
+      cards={cards} initialWorkspace={initialWorkspace}
+      initialPreferences={{ ...createDefaultDraftWorkspacePreferences(), phoneBuilderLayout: "drawer" }}
+      responsiveLayout={responsiveLayout} responsiveContext={responsiveContext} poolFirst={responsiveContext === "builder"}
+    />);
+    expect(container.querySelector("[data-phone-layout-switch]")).toBeNull();
+    expect(container.querySelector('[data-phone-builder-layout="drawer"]')).toBeNull();
+  });
+});

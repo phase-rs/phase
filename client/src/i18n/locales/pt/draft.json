@@ -299,6 +299,8 @@
     "layout": { "label": "Layout", "columns": "Colunas", "maxPerRow": "Máximo de colunas por linha", "decreaseMaxPerRow": "Diminuir máximo de colunas por linha", "increaseMaxPerRow": "Aumentar máximo de colunas por linha", "sort": "Ordenar" },
     "builderLayout": { "label": "Layout", "rail": "Deck lateral", "boards": "Painéis", "columns": "Colunas", "stacks": "Pilhas", "list": "Lista", "inspector": "Inspetor" },
     "inspector": { "rail": "Carta e deck", "stats": "Estatísticas", "empty": "Passe o cursor ou foque uma carta para examiná-la." },
+    "phoneLayout": { "tabs": "Abas", "drawer": "Gaveta" },
+    "drawer": { "label": "Deck", "view": "Ver deck", "done": "Concluído" },
     "stacks": { "rail": "Resumo do deck", "otherLands": "Outros terrenos" },
     "filters": {
       "label": "Filtros",
