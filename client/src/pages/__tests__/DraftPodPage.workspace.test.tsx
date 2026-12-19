@@ -352,8 +352,8 @@ describe("DraftPodPage workspace", () => {
     expect(store.state.submitPick).toHaveBeenCalledWith("copy-a", "sideboard", { column: 4 });
     await captured.pack.autoPickCard();
     expect(store.state.autoPickCard).toHaveBeenCalledWith({
-      "copy-z": { column: 1 },
-      "copy-a": { column: 1 },
+      "copy-z": { column: 5 },
+      "copy-a": { column: 5 },
     });
 
     act(() => { store.state.phase = "deckbuilding"; });

@@ -296,8 +296,31 @@
     },
     "compact": { "sideboardRegion": "Kompakter Kartenpool" },
     "toolbar": { "label": "Board-Layout" },
-    "layout": { "label": "Layout", "columns": "Spalten", "maxPerRow": "Maximale Spalten pro Reihe", "decreaseMaxPerRow": "Maximale Spalten pro Reihe verringern", "increaseMaxPerRow": "Maximale Spalten pro Reihe erhöhen" },
-    "sort": { "label": "Gruppieren nach", "group": "Gruppieren", "cmc": "Manawert", "color": "Farbe", "rarity": "Seltenheit", "type": "Typ" },
+    "layout": { "label": "Layout", "columns": "Spalten", "maxPerRow": "Maximale Spalten pro Reihe", "decreaseMaxPerRow": "Maximale Spalten pro Reihe verringern", "increaseMaxPerRow": "Maximale Spalten pro Reihe erhöhen", "sort": "Sortieren" },
+    "builderLayout": { "label": "Layout", "rail": "Deck-Leiste", "boards": "Boards", "columns": "Spalten", "stacks": "Stapel", "list": "Liste", "inspector": "Inspektor", "settings": "Layout-Einstellungen" },
+    "inspector": { "rail": "Karte und Deck", "stats": "Statistik", "empty": "Zeige auf eine Karte oder fokussiere sie, um sie anzusehen." },
+    "phoneLayout": { "tabs": "Tabs", "drawer": "Schublade" },
+    "drawer": { "label": "Deck", "view": "Deck ansehen", "done": "Fertig" },
+    "stacks": { "rail": "Deck-Übersicht", "otherLands": "Weitere Länder" },
+    "filters": {
+      "label": "Filter",
+      "search": "Kartennamen suchen",
+      "colors": "Farben",
+      "types": "Typen",
+      "rarities": "Seltenheiten",
+      "min": "Minimaler Manawert",
+      "max": "Maximaler Manawert",
+      "showing": "{{shown}} von {{total}} angezeigt",
+      "reset": "Zurücksetzen",
+      "sevenPlus": "7+"
+    },
+    "sort": {
+      "thenOrderBy": "Dann sortieren nach",
+      "swap": "Gruppierung und Sortierung tauschen",
+      "name": "Name",
+      "none": "Keine",
+      "label": "Gruppieren nach", "group": "Gruppieren", "cmc": "Manawert", "color": "Farbe", "rarity": "Seltenheit", "type": "Typ"
+    },
     "rows": { "label": "Board-Reihen", "one": "Eine Reihe", "two": "Zwei Reihen" },
     "rowHeaders": { "creatures": "Kreaturen", "nonCreatures": "Nichtkreaturen" },
     "columns": { "label": "Board-Spalten", "add": "Spalte hinzufügen", "removeFinal": "Letzte Spalte entfernen", "removeHeader": "Spalte {{column}} entfernen" },
@@ -321,6 +344,7 @@
     "drag": { "started": "{{card}} wird gezogen.", "target": "In {{zone}}, Spalte {{column}} ablegen.", "success": "{{card}} gewählt.", "moved": "{{card}} verschoben.", "cancelled": "Pick abgebrochen.", "rejected": "{{card}} konnte nicht gewählt werden und wurde wiederhergestellt.", "dispatchError": "{{card}} konnte nicht gesendet werden. Versuche es erneut." },
     "announcement": {
       "moved": "{{card}} nach {{zone}}, Spalte {{column}}, Position {{position}} verschoben.",
+      "movedToSurface": "{{card}} nach {{zone}} ({{surface}}) verschoben.",
       "columnRemoved": "Spalte {{column}} entfernt und Board neu aufgebaut."
     }
   },
@@ -334,6 +358,11 @@
     "versus": "gegen"
   },
   "limitedDeck": {
+    "list": {
+      "creatures": "Kreaturen",
+      "spells": "Nichtkreaturzauber",
+      "lands": "Länder"
+    },
     "clearDeck": "Deck leeren",
     "undoClear": "Rückgängig",
     "basicLandsCount_one": "Standardländer ({{count}})",
