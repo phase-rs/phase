@@ -22,6 +22,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
@@ -72,18 +73,21 @@ fn add_mana(runner: &mut GameRunner, player: PlayerId, colors: &[ManaType]) {
 }
 
 /// Pass priority and drain trigger ordering until the stack is empty at a
-/// priority window. Panics on any prompt the scenarios below do not expect.
-fn settle(runner: &mut GameRunner) {
+/// priority window. Returns the events emitted while settling. Panics on any
+/// prompt the scenarios below do not expect.
+fn settle(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let mut events = Vec::new();
     for _ in 0..200 {
         match &runner.state().waiting_for {
             WaitingFor::OrderTriggers { .. } => {
                 drain_order_triggers_with_identity(runner.state_mut());
             }
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return events,
             WaitingFor::Priority { .. } => {
-                runner
+                let result = runner
                     .act(GameAction::PassPriority)
                     .expect("passing priority is accepted");
+                events.extend(result.events);
             }
             other => panic!("unexpected prompt while settling: {other:?}"),
         }
@@ -91,25 +95,34 @@ fn settle(runner: &mut GameRunner) {
     panic!("stack did not settle");
 }
 
+struct SandScoutCast {
+    offers: Vec<ObjectId>,
+    events: Vec<GameEvent>,
+}
+
 /// Cast Sand Scout from hand through the production pipeline and answer the
-/// ETB search prompt when the condition is true. Returns whether the search
-/// prompt was offered.
-fn cast_sand_scout(runner: &mut GameRunner, scout: ObjectId, desert: ObjectId) -> bool {
+/// ETB search prompt when the condition is true. Returns the full offer list
+/// and the settling events, or `None` when no search prompt was offered.
+fn cast_sand_scout(
+    runner: &mut GameRunner,
+    scout: ObjectId,
+    pick: ObjectId,
+) -> Option<SandScoutCast> {
     runner.cast(scout).resolve();
     if let WaitingFor::SearchChoice { cards, .. } = &runner.state().waiting_for {
+        let offers = cards.clone();
         assert!(
-            cards.contains(&desert),
-            "CR 701.23a: the Desert must be a legal search candidate; got {cards:?}"
+            offers.contains(&pick),
+            "CR 701.23a: the chosen Desert must be a legal search candidate; got {offers:?}"
         );
-        runner
-            .act(GameAction::SelectCards {
-                cards: vec![desert],
-            })
+        let result = runner
+            .act(GameAction::SelectCards { cards: vec![pick] })
             .expect("selecting the Desert is accepted");
-        settle(runner);
-        true
+        let mut events = result.events;
+        events.extend(settle(runner));
+        Some(SandScoutCast { offers, events })
     } else {
-        false
+        None
     }
 }
 
@@ -118,10 +131,21 @@ fn sand_warrior_tokens(state: &GameState) -> Vec<ObjectId> {
         .objects
         .values()
         .filter(|obj| {
+            // CR 111.4: a token's identity is its token status and characteristics,
+            // not its name.
             obj.is_token
                 && obj.zone == Zone::Battlefield
-                && obj.name == "Sand Warrior"
                 && obj.controller == P0
+                && obj
+                    .card_types
+                    .subtypes
+                    .iter()
+                    .any(|subtype| subtype == "Sand")
+                && obj
+                    .card_types
+                    .subtypes
+                    .iter()
+                    .any(|subtype| subtype == "Warrior")
         })
         .map(|obj| obj.id)
         .collect();
@@ -189,14 +213,20 @@ fn library_ids(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
 }
 
 struct EtbOutcome {
-    search_seen: bool,
+    search_offers: Option<Vec<ObjectId>>,
     desert_zone: Zone,
-    desert_on_battlefield_tapped: bool,
+    painted_bluffs_zone: Zone,
+    painted_bluffs_on_battlefield_tapped: bool,
     library_after: Vec<ObjectId>,
     desert_id: ObjectId,
+    painted_bluffs_id: ObjectId,
+    island_id: ObjectId,
+    scout_on_battlefield: bool,
+    sand_scout_trigger_on_stack: bool,
+    events: Vec<GameEvent>,
 }
 
-fn etb_outcome(p0_lands: usize, p1_lands: usize) -> EtbOutcome {
+fn etb_outcome(p0_lands: usize, p1_lands: usize, pick: &str) -> EtbOutcome {
     let db: &CardDatabase = shared_card_db().expect("fixture card database");
     let mut s = scenario();
     for _ in 0..p0_lands {
@@ -206,6 +236,8 @@ fn etb_outcome(p0_lands: usize, p1_lands: usize) -> EtbOutcome {
         s.add_real_card(P1, "Island", Zone::Battlefield, db);
     }
     let desert = s.add_real_card(P0, "Desert", Zone::Library, db);
+    let painted_bluffs = s.add_real_card(P0, "Painted Bluffs", Zone::Library, db);
+    let island = s.add_real_card(P0, "Island", Zone::Library, db);
     for _ in 0..6 {
         s.add_card_to_library_top(P0, "Library Filler");
     }
@@ -214,85 +246,192 @@ fn etb_outcome(p0_lands: usize, p1_lands: usize) -> EtbOutcome {
     let mut runner = s.build();
     let library_before = library_ids(runner.state(), P0);
     assert!(library_before.contains(&desert));
-    let search_seen = cast_sand_scout(&mut runner, scout, desert);
-    let desert_obj = &runner.state().objects[&desert];
+    assert!(library_before.contains(&painted_bluffs));
+    assert!(library_before.contains(&island));
+    let chosen = match pick {
+        "Desert" => desert,
+        "Painted Bluffs" => painted_bluffs,
+        other => panic!("unexpected search pick {other}"),
+    };
+    let cast = cast_sand_scout(&mut runner, scout, chosen);
+    let (search_offers, events) = match cast {
+        Some(cast) => (Some(cast.offers), cast.events),
+        None => (None, Vec::new()),
+    };
+    let state = runner.state();
+    let painted_obj = &state.objects[&painted_bluffs];
+    let scout_obj = &state.objects[&scout];
     EtbOutcome {
-        search_seen,
-        desert_zone: desert_obj.zone,
-        desert_on_battlefield_tapped: desert_obj.zone == Zone::Battlefield
-            && desert_obj.tapped
-            && desert_obj.controller == P0,
-        library_after: library_ids(runner.state(), P0),
+        search_offers,
+        desert_zone: state.objects[&desert].zone,
+        painted_bluffs_zone: painted_obj.zone,
+        painted_bluffs_on_battlefield_tapped: painted_obj.zone == Zone::Battlefield
+            && painted_obj.tapped
+            && painted_obj.controller == P0,
+        library_after: library_ids(state, P0),
         desert_id: desert,
+        painted_bluffs_id: painted_bluffs,
+        island_id: island,
+        scout_on_battlefield: scout_obj.zone == Zone::Battlefield,
+        sand_scout_trigger_on_stack: state.stack.iter().any(|entry| {
+            entry.source_id == scout
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }),
+        events,
     }
 }
 
 /// B1 (CR 603.4, CR 603.6a): opponent controls more lands at entry -> search
-/// the Desert, put it onto the battlefield tapped, then shuffle.
+/// the library for a Desert card, put it onto the battlefield tapped, then
+/// shuffle. Only the two Desert cards are offered; the picked Desert (Painted
+/// Bluffs, a differently named Desert) enters tapped under P0.
 #[test]
 fn b1_etb_condition_true_searches_desert_tapped_and_shuffles() {
-    let outcome = etb_outcome(1, 3);
-    assert!(outcome.search_seen, "the ETB search prompt must be offered");
+    let outcome = etb_outcome(1, 3, "Painted Bluffs");
+    let offers = outcome
+        .search_offers
+        .as_ref()
+        .expect("the ETB search prompt must be offered");
+    let offered_set: BTreeSet<ObjectId> = offers.iter().copied().collect();
+    let expected_offers: BTreeSet<ObjectId> = [outcome.desert_id, outcome.painted_bluffs_id]
+        .into_iter()
+        .collect();
     assert_eq!(
-        outcome.desert_zone,
-        Zone::Battlefield,
-        "the Desert moves to the battlefield"
+        offers.len(),
+        2,
+        "CR 701.23a: exactly two Desert cards are offered; got {offers:?}"
+    );
+    assert_eq!(
+        offered_set, expected_offers,
+        "CR 701.23a: only Desert cards are offered (Island and fillers are not); got {offers:?}"
     );
     assert!(
-        outcome.desert_on_battlefield_tapped,
+        !offers.contains(&outcome.island_id),
+        "the Island is not a Desert and must not be offered"
+    );
+    assert_eq!(
+        outcome.painted_bluffs_zone,
+        Zone::Battlefield,
+        "the chosen Desert moves to the battlefield"
+    );
+    assert!(
+        outcome.painted_bluffs_on_battlefield_tapped,
         "the fetched Desert enters tapped under P0"
     );
     assert!(
-        !outcome.library_after.contains(&outcome.desert_id),
-        "the Desert is no longer in the library"
+        !outcome.library_after.contains(&outcome.painted_bluffs_id),
+        "the chosen Desert is no longer in the library"
+    );
+    assert!(
+        outcome.library_after.contains(&outcome.desert_id),
+        "the unchosen Desert stays in the library"
     );
     assert_eq!(
         outcome.library_after.len(),
-        6,
-        "only the Desert left the six-card filler library"
+        8,
+        "only Painted Bluffs left the nine-card library"
     );
-    let ordered: Vec<ObjectId> = outcome.library_after.clone();
-    let mut sorted = ordered.clone();
-    sorted.sort_by_key(|id| id.0);
-    assert!(
-        !is_ascending_in_initial_filler_order(&ordered, &sorted),
-        "the shuffle must reorder the remaining library (library stayed in original creation order)"
+    let shuffles_for_p0 = outcome
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    player_id,
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                } if *player_id == P0
+            )
+        })
+        .count();
+    assert_eq!(
+        shuffles_for_p0, 1,
+        "CR 701.24a: the search shuffles P0's library once after the Desert moves"
     );
 }
 
-fn is_ascending_in_initial_filler_order(library: &[ObjectId], sorted: &[ObjectId]) -> bool {
-    // The filler cards were created in ascending ObjectId order by
-    // add_card_to_library_top; an unshuffled library keeps descending/ascending
-    // relative to creation order. Shuffle changes the permutation.
-    library == sorted.iter().rev().copied().collect::<Vec<_>>() || library == sorted
-}
-
-/// B2 (CR 603.4): P0 controls at least as many lands as P1 at entry -> no
-/// trigger, no search, the Desert stays in the library. The condition-true
-/// re-run is the positive reach guard.
+/// B2 (CR 603.4): when P0 controls at least as many lands as P1 at entry
+/// (opponent controls fewer lands, or equal lands), Sand Scout is on the
+/// battlefield, no Sand Scout trigger is on the stack, no search happens, and
+/// the Desert stays in the library. The condition-true re-run is the positive
+/// reach guard.
 #[test]
 fn b2_etb_condition_false_does_not_search() {
-    let false_case = etb_outcome(2, 1);
-    assert!(
-        !false_case.search_seen,
-        "no search prompt may be offered when P0 controls at least as many lands"
-    );
-    assert_eq!(
-        false_case.desert_zone,
-        Zone::Library,
-        "the Desert must stay in the library"
-    );
-    assert!(false_case.library_after.contains(&false_case.desert_id));
+    for (p0_lands, p1_lands, label) in [
+        (2, 1, "opponent controls fewer lands"),
+        (2, 2, "equal lands"),
+    ] {
+        let false_case = etb_outcome(p0_lands, p1_lands, "Desert");
+        assert!(
+            false_case.scout_on_battlefield,
+            "{label}: Sand Scout must be on the battlefield after it enters"
+        );
+        assert!(
+            !false_case.sand_scout_trigger_on_stack,
+            "{label}: no Sand Scout trigger may be on the stack"
+        );
+        assert!(
+            false_case.search_offers.is_none(),
+            "{label}: no search prompt may be offered when P0 controls at least as many lands"
+        );
+        assert_eq!(
+            false_case.desert_zone,
+            Zone::Library,
+            "{label}: the Desert must stay in the library"
+        );
+        assert!(false_case.library_after.contains(&false_case.desert_id));
+    }
 
-    let reach = etb_outcome(1, 3);
+    let reach = etb_outcome(1, 3, "Desert");
     assert!(
-        reach.search_seen,
+        reach.search_offers.is_some(),
         "reach guard: the condition-true ETB searches"
     );
     assert_eq!(reach.desert_zone, Zone::Battlefield);
 }
 
-fn intervening_if_outcome(remove_land: bool) -> (bool, Zone) {
+#[derive(Clone, Copy, Debug)]
+enum InterveningIfCase {
+    /// Respond to the trigger by destroying a P1 land, so P1 no longer controls
+    /// more lands than P0 when the ability resolves.
+    RespondDestroyOpponentLand,
+    /// No response: the condition stays true at resolution (positive reach guard).
+    NoResponseConditionStaysTrue,
+}
+
+struct InterveningIfOutcome {
+    search_offered: bool,
+    search_offers: Vec<ObjectId>,
+    desert_zone: Zone,
+}
+
+/// Drive to a priority window with an empty stack, recording whether a search
+/// prompt was offered instead of panicking on it.
+fn settle_recording_search(runner: &mut GameRunner) -> (Vec<GameEvent>, bool) {
+    let mut events = Vec::new();
+    for _ in 0..400 {
+        match &runner.state().waiting_for {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::SearchChoice { .. } => return (events, true),
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => {
+                return (events, false)
+            }
+            WaitingFor::Priority { .. } => {
+                let result = runner
+                    .act(GameAction::PassPriority)
+                    .expect("passing priority is accepted");
+                events.extend(result.events);
+            }
+            other => panic!("unexpected prompt while settling: {other:?}"),
+        }
+    }
+    panic!("stack did not settle");
+}
+
+fn intervening_if_outcome(case: InterveningIfCase) -> InterveningIfOutcome {
     let db: &CardDatabase = shared_card_db().expect("fixture card database");
     let mut s = scenario();
     s.add_real_card(P0, "Island", Zone::Battlefield, db);
@@ -303,10 +442,11 @@ fn intervening_if_outcome(remove_land: bool) -> (bool, Zone) {
         s.add_card_to_library_top(P0, "Library Filler");
     }
     let scout = add_sand_scout_to_hand(&mut s);
-    let beast = if remove_land {
-        Some(s.add_real_card(P0, "Beast Within", Zone::Hand, db))
-    } else {
-        None
+    let beast = match case {
+        InterveningIfCase::RespondDestroyOpponentLand => {
+            Some(s.add_real_card(P0, "Beast Within", Zone::Hand, db))
+        }
+        InterveningIfCase::NoResponseConditionStaysTrue => None,
     };
     s.with_mana_pool(
         P0,
@@ -320,68 +460,87 @@ fn intervening_if_outcome(remove_land: bool) -> (bool, Zone) {
     );
     let mut runner = s.build();
 
-    if !remove_land {
-        let search_seen = cast_sand_scout(&mut runner, scout, desert);
-        return (search_seen, runner.state().objects[&desert].zone);
-    }
-
-    // Pass priority until Sand Scout has resolved and its ETB trigger is the
-    // only object on the stack.
-    {
-        let mut cast = runner.cast(scout).commit();
-        let mut reached = false;
-        for _ in 0..16 {
-            let state = cast.state();
-            if state.stack.len() == 1
-                && state.stack[0].source_id == scout
-                && matches!(state.stack[0].kind, StackEntryKind::TriggeredAbility { .. })
-                && matches!(state.waiting_for, WaitingFor::Priority { .. })
-            {
-                reached = true;
-                break;
+    match case {
+        InterveningIfCase::NoResponseConditionStaysTrue => {
+            let cast = cast_sand_scout(&mut runner, scout, desert);
+            let (search_offered, search_offers) = match cast {
+                Some(cast) => (true, cast.offers),
+                None => (false, Vec::new()),
+            };
+            InterveningIfOutcome {
+                search_offered,
+                search_offers,
+                desert_zone: runner.state().objects[&desert].zone,
             }
-            cast.act(GameAction::PassPriority)
-                .expect("passing priority while Sand Scout resolves is accepted");
         }
-        assert!(reached, "reach guard: the ETB trigger must reach the stack");
-    }
+        InterveningIfCase::RespondDestroyOpponentLand => {
+            // Pass priority until Sand Scout has resolved and its ETB trigger is
+            // the only object on the stack.
+            {
+                let mut cast = runner.cast(scout).commit();
+                let mut reached = false;
+                for _ in 0..16 {
+                    let state = cast.state();
+                    if state.stack.len() == 1
+                        && state.stack[0].source_id == scout
+                        && matches!(state.stack[0].kind, StackEntryKind::TriggeredAbility { .. })
+                        && matches!(state.waiting_for, WaitingFor::Priority { .. })
+                    {
+                        reached = true;
+                        break;
+                    }
+                    cast.act(GameAction::PassPriority)
+                        .expect("passing priority while Sand Scout resolves is accepted");
+                }
+                assert!(reached, "reach guard: the ETB trigger must reach the stack");
+            }
 
-    // CR 603.4: respond to the trigger by removing one P1 land, so P1 no
-    // longer controls more lands than P0 when the ability resolves.
-    let beast = beast.expect("Beast Within is in hand");
-    runner.cast(beast).target_object(p1_land_a).resolve();
-    settle(&mut runner);
-    assert_eq!(
-        runner.state().objects[&p1_land_a].zone,
-        Zone::Graveyard,
-        "reach guard: Beast Within destroyed P1's land"
-    );
-    (false, runner.state().objects[&desert].zone)
+            // CR 603.4: respond to the trigger by removing one P1 land, so P1 no
+            // longer controls more lands than P0 when the ability resolves.
+            let beast = beast.expect("Beast Within is in hand");
+            runner.cast(beast).target_object(p1_land_a).resolve();
+            let (_, search_offered) = settle_recording_search(&mut runner);
+            assert_eq!(
+                runner.state().objects[&p1_land_a].zone,
+                Zone::Graveyard,
+                "reach guard: Beast Within destroyed P1's land"
+            );
+            InterveningIfOutcome {
+                search_offered,
+                search_offers: Vec::new(),
+                desert_zone: runner.state().objects[&desert].zone,
+            }
+        }
+    }
 }
 
 /// B3 (CR 603.4): condition true when the trigger fires, false at resolution
-/// (a P1 land is destroyed in response) -> the ability does nothing, the Desert
-/// stays in the library. Positive reach guard: the same setup without the
-/// response finds the Desert.
+/// (a P1 land is destroyed in response) -> the ability does nothing and the
+/// Desert stays in the library. Positive reach guard: the same setup without
+/// the response finds the Desert.
 #[test]
 fn b3_intervening_if_rechecked_at_resolution() {
-    let (search_seen, desert_zone) = intervening_if_outcome(true);
+    let false_at_resolution = intervening_if_outcome(InterveningIfCase::RespondDestroyOpponentLand);
     assert!(
-        !search_seen,
+        !false_at_resolution.search_offered,
         "the ability must do nothing when condition is false"
     );
     assert_eq!(
-        desert_zone,
+        false_at_resolution.desert_zone,
         Zone::Library,
         "the Desert stays in the library when the intervening-if fails"
     );
 
-    let (reach_search_seen, reach_zone) = intervening_if_outcome(false);
+    let stays_true = intervening_if_outcome(InterveningIfCase::NoResponseConditionStaysTrue);
     assert!(
-        reach_search_seen,
+        stays_true.search_offered,
         "reach guard: condition true at resolution searches"
     );
-    assert_eq!(reach_zone, Zone::Battlefield);
+    assert_eq!(stays_true.desert_zone, Zone::Battlefield);
+    assert!(
+        !stays_true.search_offers.is_empty(),
+        "reach guard: the search prompt offered the Desert"
+    );
 }
 
 /// B4 (CR 603.2, CR 111.1): Mind Rot discards two land cards at once into
@@ -506,11 +665,11 @@ fn b7_nonland_card_does_not_trigger() {
     assert_sand_warriors(&runner, 1);
 }
 
-fn advance_to_next_p0_precombat_main(runner: &mut GameRunner, start_turn: u32) {
+fn advance_to_precombat_main_of(runner: &mut GameRunner, player: PlayerId, after_turn: u32) {
     for _ in 0..600 {
         let state = runner.state();
-        if state.turn_number > start_turn
-            && state.active_player == P0
+        if state.turn_number > after_turn
+            && state.active_player == player
             && state.phase == Phase::PreCombatMain
             && state.stack.is_empty()
             && matches!(state.waiting_for, WaitingFor::Priority { .. })
@@ -551,11 +710,15 @@ fn advance_to_next_p0_precombat_main(runner: &mut GameRunner, start_turn: u32) {
         }
     }
     panic!(
-        "never reached P0's next precombat main with an empty stack; state: turn {} phase {:?} waiting {:?}",
+        "never reached {player:?}'s precombat main with an empty stack; state: turn {} phase {:?} waiting {:?}",
         runner.state().turn_number,
         runner.state().phase,
         runner.state().waiting_for
     );
+}
+
+fn advance_to_next_p0_precombat_main(runner: &mut GameRunner, start_turn: u32) {
+    advance_to_precombat_main_of(runner, P0, start_turn);
 }
 
 /// B8 (CR 603.2; the once-per-turn restriction comes from the ability's own
@@ -601,4 +764,67 @@ fn b8_triggers_only_once_each_turn() {
     settle(&mut runner);
     assert_eq!(runner.state().objects[&land_c].zone, Zone::Graveyard);
     assert_sand_warriors(&runner, 2);
+}
+
+/// B9 (CR 603.6c, CR 603.10): Ashaya, Soul of the Wild makes Grizzly Bears a
+/// Forest land on the battlefield, but the ability is "put into a graveyard
+/// from anywhere" and is checked after the move, when the card is only a
+/// creature card in the graveyard. Destroying it must not trigger Sand Scout.
+/// A land card put into P0's graveyard later that same turn triggers exactly
+/// one Sand Warrior token (positive reach guard).
+#[test]
+fn b9_creature_that_was_a_land_on_battlefield_does_not_trigger_from_graveyard() {
+    let db: &CardDatabase = shared_card_db().expect("fixture card database");
+    let mut s = scenario();
+    add_sand_scout_to_battlefield(&mut s);
+    s.add_real_card(P0, "Ashaya, Soul of the Wild", Zone::Battlefield, db);
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let island = s.add_real_card(P0, "Island", Zone::Battlefield, db);
+    let rain_bears = s.add_real_card(P1, "Stone Rain", Zone::Hand, db);
+    let rain_island = s.add_real_card(P1, "Stone Rain", Zone::Hand, db);
+    for _ in 0..10 {
+        s.add_card_to_library_top(P0, "Library Filler");
+        s.add_card_to_library_top(P1, "Library Filler");
+    }
+    let mut runner = s.build();
+    let start_turn = runner.state().turn_number;
+    // Pass priority so SBAs run and the layer system recomputes Ashaya's static.
+    runner.act(GameAction::PassPriority).ok();
+
+    // Reach guard: Ashaya's static makes Grizzly Bears a land on the battlefield.
+    assert!(
+        runner.state().objects[&bears]
+            .card_types
+            .core_types
+            .contains(&CoreType::Land),
+        "premise broken: Ashaya must make Grizzly Bears a Land"
+    );
+
+    advance_to_precombat_main_of(&mut runner, P1, start_turn);
+    add_mana(&mut runner, P1, &[ManaType::Red; 6]);
+
+    runner.cast(rain_bears).target_object(bears).resolve();
+    settle(&mut runner);
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Graveyard,
+        "reach guard: Stone Rain destroyed Grizzly Bears"
+    );
+    assert!(
+        !runner.state().objects[&bears]
+            .card_types
+            .core_types
+            .contains(&CoreType::Land),
+        "reach guard: in the graveyard Grizzly Bears is only a creature card"
+    );
+    assert_sand_warriors(&runner, 0);
+
+    runner.cast(rain_island).target_object(island).resolve();
+    settle(&mut runner);
+    assert_eq!(
+        runner.state().objects[&island].zone,
+        Zone::Graveyard,
+        "reach guard: Stone Rain destroyed the Island"
+    );
+    assert_sand_warriors(&runner, 1);
 }

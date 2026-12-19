@@ -1774,21 +1774,35 @@ fn zone_change_clause_matches(
             *to,
         );
         // CR 603.6a + CR 603.10: an enters half reads the entrant immediately after the event.
-        // The remaining cases here read the zone-change record. For a trigger that looks back
-        // under CR 603.10a, that record supplies the subject's pre-move appearance. An "is/has"
-        // effect applied with battlefield entry (CR 611.2e) is not part of that appearance.
-        // Syr Konrad, the Grim's "a creature card
+        // CR 603.10a: a look-back half reads the zone-change record, which supplies the
+        // subject's pre-move appearance. An "is/has" effect applied with battlefield entry
+        // (CR 611.2e) is not part of that appearance. Syr Konrad, the Grim's "a creature card
         // leaves your graveyard" sees Enduring Innocence ("It's an enchantment. (It's not a
         // creature.)") leave as the enchantment creature card it was; Oglor, Devoted Assistant's
         // granted "When this card leaves your graveyard" matches by `SelfRef` against the record's
         // own pre-move identity, which only the entrant's pre-event card carries
         // (`triggers::event_subject_observes`).
+        // CR 603.6c + CR 603.10: every other zone-change half observes immediately after the
+        // event, so its subject filter reads the moved card as it appears in its destination
+        // zone (e.g. a creature that was a land only on the battlefield is a creature card in
+        // the graveyard for a "from anywhere" clause).
+        let looks_back = zone_change_half_looks_back(
+            origin,
+            destination,
+            destination_constraint,
+            record.from_zone,
+            *to,
+        );
         let matches = if enters_observer {
             super::filter::matches_target_filter_on_entry_observation(
                 state, record, departed, filter, &ctx,
             )
-        } else {
+        } else if looks_back {
             super::filter::matches_target_filter_on_zone_change_record_licensed(
+                state, record, departed, filter, &ctx,
+            )
+        } else {
+            super::filter::matches_target_filter_on_zone_change_after_event(
                 state, record, departed, filter, &ctx,
             )
         };

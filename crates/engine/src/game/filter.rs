@@ -5180,6 +5180,48 @@ pub(crate) fn matches_target_filter_on_departure(
     )
 }
 
+/// CR 603.6c + CR 603.10: evaluate a non-look-back zone-change half's subject filter against the
+/// moved object as it appears immediately after the event in its destination zone. The live
+/// object supplies the post-move appearance (types, keywords, P/T, colors, owner, controller);
+/// the record's identity and provenance fields (trigger source context for `SelfRef`, cast/play
+/// origin, departure status) are preserved. Falls back to the record when the object is no longer
+/// present in the destination zone.
+pub(crate) fn matches_target_filter_on_zone_change_after_event(
+    state: &GameState,
+    record: &ZoneChangeRecord,
+    licensed: Option<Zone>,
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+) -> bool {
+    let Some(live) = state.objects.get(&record.object_id).filter(|live| {
+        live.zone == record.to_zone
+            && record
+                .entered_incarnation
+                .is_none_or(|incarnation| live.incarnation == incarnation)
+    }) else {
+        return matches_target_filter_on_zone_change_record_licensed(
+            state, record, licensed, filter, ctx,
+        );
+    };
+    let mut post_move =
+        live.snapshot_for_zone_change(record.object_id, record.from_zone, record.to_zone);
+    // The live snapshot supplies the after-event appearance; the move record keeps
+    // the identity and provenance of the object whose zone change this is.
+    post_move.trigger_source_context = record.trigger_source_context.clone();
+    post_move.trigger_definitions = record.trigger_definitions.clone();
+    post_move.cast_from_zone = record.cast_from_zone;
+    post_move.played_from_zone = record.played_from_zone;
+    post_move.departure = record.departure;
+    post_move.departed_face_down = record.departed_face_down;
+    post_move.entered_incarnation = record.entered_incarnation;
+    post_move.turn_zone_change_index = record.turn_zone_change_index;
+    post_move.recorded_turn_number = record.recorded_turn_number;
+    post_move.library_pile_seat = record.library_pile_seat;
+    // `InZone`/`InAnyZone` read the object's current zone on the after-event read.
+    post_move.from_zone = Some(record.to_zone);
+    matches_target_filter_on_zone_change_record_licensed(state, &post_move, licensed, filter, ctx)
+}
+
 /// CR 603.10 + CR 603.6a + CR 611.3c: evaluate an enters observer's subject filter against the
 /// entrant as it existed immediately after its entry event. A settled observation
 /// (`GameState::battlefield_entry_observation`) is authoritative: it is laid over the exact live
