@@ -197,9 +197,10 @@ function useBoardChoiceAnchor(
       // An uncapped phone choice grows its tap area upward to 44px (index.css), so the row is placed with
       // that reach counted. Where the plate, a control or a card sits within the reach above the row
       // (and not lower), the row moves down by the overlap (a few px at most), so it keeps every tap
-      // on its own face and the uncapped choice keeps its 44px. The action rail's controls, which the row's
-      // own faces already lie over beside a phone on its side, cannot be cleared that way: the
-      // choices over them grow no tap area, as on main, rather than take what is left of their taps.
+      // on its own face and the uncapped choice keeps its 44px. A control or card the row's own faces
+      // already lie over (the action rail beside a phone on its side, a stack card under the row)
+      // cannot be cleared that way: the choices over it grow no tap area, as on main, rather than
+      // take what is left of its taps.
       // Looked at again when the row or the plate moves or resizes, and a few times a second for
       // cards and controls arriving around it, not on every frame.
       const row = actions.getBoundingClientRect();
@@ -229,7 +230,7 @@ function useBoardChoiceAnchor(
               if (!other) continue;
               const bottom = other.getBoundingClientRect().bottom;
               if (bottom <= top + 0.5) overlap = Math.max(overlap, bottom - (top - own));
-              else if (other.closest("[data-flex-zone='actionRail']")) behind = true;
+              else behind = true;
             }
           }
           const cap = behind ? "0px" : "";

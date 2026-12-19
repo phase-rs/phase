@@ -114,15 +114,26 @@ for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160], [1024, 
 for (const [width, height] of [[375, 812], [812, 375]] as const) {
   test.describe(`phone ${width}x${height}`, () => {
     test.use({ viewport: { width, height }, hasTouch: true });
-    test("player choices clear of the action rail have at least 44px of tappable height", async ({ page }) => {
+    test("player choices with nothing under their tap area have at least 44px of tappable height", async ({ page }) => {
       await loadTargetChoice(page);
       // Read once the row has settled: a choice still fading in can be under the prompt for a frame.
       // The shared reach measurement: an unbroken span through the centre, inside the border.
+      // A choice whose face already lies over a card or a control grows no tap area (it would take
+      // that card's or control's taps); it is checked for an uncovered face instead.
       await page.evaluate(installReach);
       const taps = () => page.locator(`${actionRow} > button`).evaluateAll((buttons) =>
-        buttons.map((button) => (window as unknown as ReachWindow).reachOf(button)));
+        buttons.map((button) => ({
+          capped: button.style.getPropertyValue("--board-choice-reach") !== "",
+          ...(window as unknown as ReachWindow).reachOf(button),
+        })));
       expect((await taps()).length).toBeGreaterThan(0);
-      await expect.poll(async () => (await taps()).filter((tap) => !tap.centre || !tap.tall)).toEqual([]);
+      await expect.poll(async () => {
+        const all = await taps();
+        return {
+          uncapped: all.some((tap) => !tap.capped),
+          short: all.filter((tap) => !tap.centre || (!tap.capped && !tap.tall)),
+        };
+      }).toEqual({ uncapped: true, short: [] });
     });
   });
 }
@@ -141,7 +152,9 @@ test.describe("phone 320x812 with a 10px default font, wrapped choices", () => {
       const lines = [...new Set(boxes.map((box) => Math.round(box.top)))].sort((a, b) => a - b);
       return {
         lines: lines.length,
-        reach: buttons.map((button) => (window as unknown as ReachWindow).reachOf(button)).filter((r) => !r.centre || !r.tall).length,
+        // A choice over a card grows no tap area (see the 44px test); every other keeps 44px.
+        reach: buttons.map((button) => ({ capped: button.style.getPropertyValue("--board-choice-reach") !== "", ...(window as unknown as ReachWindow).reachOf(button) }))
+          .filter((r) => !r.centre || (!r.tall && !r.capped)).length,
         // Each choice on an upper line owns its bottom edge.
         edges: buttons.filter((_button, i) => Math.round(boxes[i].top) < lines[lines.length - 1]).map((button) => {
           const box = button.getBoundingClientRect();
@@ -203,6 +216,8 @@ test.describe("phone 375x812, a plate moved to just above the choices", () => {
         return {
           overPlate,
           tall,
+          // A choice whose face already lies over a card grows no tap area (see the 44px test).
+          capped: button.style.getPropertyValue("--board-choice-reach") !== "",
           hits: centre,
           // The plate's bottom edge above this choice is the plate's.
           plateEdge: !overPlate || plate.contains(document.elementFromPoint(x, face.bottom - 0.5)),
@@ -219,7 +234,8 @@ test.describe("phone 375x812, a plate moved to just above the choices", () => {
         reach: state.reach > 1,
         clear: state.gap >= state.reach - 0.5,
         overPlate: state.choices.some((choice) => choice.overPlate),
-        failing: state.choices.filter((choice) => !choice.tall || !choice.hits || !choice.plateEdge),
+        // Under the plate every choice keeps its 44px; elsewhere a capped one keeps its face.
+        failing: state.choices.filter((choice) => (!choice.tall && (choice.overPlate || !choice.capped)) || !choice.hits || !choice.plateEdge),
       };
     }).toEqual({ placed: true, reach: true, clear: true, overPlate: true, failing: [] });
   });
