@@ -2251,6 +2251,25 @@
     "attachments": "Com {{names}}"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "Pagar o reforço {{cost}}?",
+      "multi": "Pagar o multirreforço {{cost}}?",
+      "kick": "Reforçar esta mágica",
+      "without": "Continuar sem reforçar",
+      "choose": "Escolher o reforço {{cost}}",
+      "skip": "Pular este reforço",
+      "too": "Escolher também o reforço {{cost}}",
+      "keep": "Manter apenas o reforço {{cost}}",
+      "once": "Reforçar uma vez",
+      "more_one": "Reforçar mais uma vez ({{count}} no total)",
+      "more_few": "Reforçar mais uma vez ({{count}} no total)",
+      "more_many": "Reforçar mais uma vez ({{count}} no total)",
+      "more_other": "Reforçar mais uma vez ({{count}} no total)",
+      "stop_one": "Parar em {{count}}",
+      "stop_few": "Parar em {{count}}",
+      "stop_many": "Parar em {{count}}",
+      "stop_other": "Parar em {{count}}"
+    },
     "replicate": {
       "title": "Pagar o custo de replicar?",
       "again": "Pagar o custo de replicar novamente? (Pago {{times}} vezes)",
