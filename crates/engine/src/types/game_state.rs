@@ -351,6 +351,11 @@ impl<T> LazyBoxedVec<T> {
         self.0.as_deref().map_or(&[], Vec::as_slice)
     }
 
+    /// Swap the contents with another `LazyBoxedVec`.
+    pub fn swap(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.0, &mut other.0);
+    }
+
     pub fn iter(&self) -> std::slice::Iter<'_, T> {
         self.as_slice().iter()
     }
@@ -36507,6 +36512,14 @@ declare_game_state! {
     /// instead. Never serialized and never compared.
     #[serde(skip)]
     pub(crate) active_simultaneous_entrants: Vec<ObjectId>,
+    /// CR 614.12 + CR 614.12a: announced members of the simultaneous zone-change
+    /// group currently delivering inline, published alongside
+    /// `active_simultaneous_entrants` so pre-event board lookups can restore
+    /// earlier-delivered co-entrants to their origin zones. Never serialized or compared.
+    /// Boxed via `LazyBoxedVec` to keep the temporary payload off the `GameState`
+    /// stack footprint (only populated during a synchronous delivery window).
+    #[serde(skip)]
+    pub(crate) active_simultaneous_announced_members: LazyBoxedVec<ObjectIncarnationRef>,
     /// Combat facts for the member currently delivered inline. Boxed to keep
     /// the temporary snapshot off the `GameState` stack footprint.
     #[serde(skip)]
@@ -49893,6 +49906,7 @@ impl GameState {
             active_rules_execution_node: None,
             action_prompt_node: None,
             active_simultaneous_entrants: Vec::new(),
+            active_simultaneous_announced_members: LazyBoxedVec::default(),
             active_departure_combat: None,
             pre_entry_board_cache: Default::default(),
             active_copy_token_resolution_tokens: None,
@@ -54655,6 +54669,7 @@ impl GameState {
             action_prompt_node: _,
             // Synchronous-window `ObjectId` lists, never serialized and never compared.
             active_simultaneous_entrants: _,
+            active_simultaneous_announced_members: _,
             active_departure_combat: _,
             pre_entry_board_cache: _,
             active_copy_token_resolution_tokens: _,
@@ -56044,6 +56059,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         active_rules_execution_node: _,
         action_prompt_node: _,
         active_simultaneous_entrants: _,
+        active_simultaneous_announced_members: _,
         active_departure_combat: _,
         pre_entry_board_cache: _,
         active_copy_token_resolution_tokens: _,
