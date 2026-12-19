@@ -5149,7 +5149,10 @@ fn pay_cost_intent(kind: &PayCostKind) -> InteractionIntentCode {
         | PayCostKind::ExileAggregate { .. } => InteractionIntentCode::Exile,
         PayCostKind::UnattachFrom { .. } => InteractionIntentCode::Choose,
         PayCostKind::RemoveCounter { .. } => InteractionIntentCode::Pay,
-        PayCostKind::TapCreatures { .. } => InteractionIntentCode::Tap,
+        PayCostKind::TapCreatures { direction, .. } => match direction {
+            crate::types::ability::TapStateChange::Tap => InteractionIntentCode::Tap,
+            crate::types::ability::TapStateChange::Untap => InteractionIntentCode::Untap,
+        },
     }
 }
 
@@ -5354,6 +5357,7 @@ fn selection_projection(
             let constraint = match kind {
                 PayCostKind::TapCreatures {
                     mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                    ..
                 } => match aggregate.stat {
                     TapCreaturesAggregateStat::TotalPower => SelectionConstraint::Aggregate {
                         function: InteractionAggregateFunction::Sum,
@@ -5379,6 +5383,7 @@ fn selection_projection(
                 // already encoded in the bounds the registration site published.
                 PayCostKind::TapCreatures {
                     mode: TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX,
+                    ..
                 }
                 | PayCostKind::Discard
                 | PayCostKind::Reveal { shared_quality: _ }
@@ -15065,5 +15070,19 @@ mod counter_removal_projection_tests {
                 .constraint;
             assert_eq!(constraint, SelectionConstraint::Count { min, max: 2 });
         }
+    }
+
+    #[test]
+    fn pay_cost_intent_distinguishes_tap_and_untap_tap_creatures() {
+        let tap = PayCostKind::TapCreatures {
+            mode: crate::types::ability::TapCreaturesSelectionMode::Fixed,
+            direction: crate::types::ability::TapStateChange::Tap,
+        };
+        let untap = PayCostKind::TapCreatures {
+            mode: crate::types::ability::TapCreaturesSelectionMode::Fixed,
+            direction: crate::types::ability::TapStateChange::Untap,
+        };
+        assert_eq!(pay_cost_intent(&tap), InteractionIntentCode::Tap);
+        assert_eq!(pay_cost_intent(&untap), InteractionIntentCode::Untap);
     }
 }

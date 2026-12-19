@@ -2994,6 +2994,7 @@ mod tests {
                             engine::types::ability::TypedFilter::creature()
                                 .controller(engine::types::ability::ControllerRef::You),
                         ),
+                        direction: engine::types::ability::TapStateChange::Tap,
                     },
                 ],
             },
