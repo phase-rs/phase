@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { GameEvent, StackEntry } from "../../adapter/types";
+import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory";
 import { buildGameState, buildPlayers, buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
 import type { AnimationStep } from "../types";
 import { normalizeEvents } from "../eventNormalizer";
@@ -160,6 +161,32 @@ describe("normalizeEvents", () => {
       .flatMap(({ effects }) => effects);
     expect(effects.filter(({ drawFlight }) => drawFlight).map(({ event }) => event.type)).toEqual(["ZoneChanged"]);
     expect(effects.filter(({ drawSound, event }) => drawSound || event.type === "CardDrawn")).toHaveLength(1);
+  });
+
+  it("flies each of an opponent's counted draws from the engine's count, one flight per count", () => {
+    // CR 121.2: Divination ("Draw two cards.") reaches the opponent as two face-down library-to-hand
+    // moves, each followed by the count-only marker the engine sends instead of the card.
+    const drawn = [101, 102, 103];
+    const objects = buildObjectMap(...drawn.map((id) => buildGameObject({ id, owner: 1, zone: "Hand" })));
+    const post = buildGameState({ objects, players: buildPlayers([0, 1]) });
+    const counted = (ids: number[]): GameEvent[] => ids.flatMap((object_id): GameEvent[] => [
+      { type: "ZoneChanged", data: { object_id, from: "Library", to: "Hand" } },
+      { type: "CardsDrawn", data: { player_id: 1, count: 1 } },
+    ]);
+    const flights = (ids: number[]) => normalizeEvents(counted(ids), { postEventState: post })
+      .flatMap(({ effects }) => effects)
+      .filter(({ drawFlight }) => drawFlight);
+    const one = flights([101]);
+    expect(one).toHaveLength(1);
+    expect(one[0].drawSound).toBe(true);
+    expect(one[0].drawFlight).toMatchObject({ ownerId: 1, slotIndex: 0, drawCount: 1 });
+    const three = flights(drawn);
+    expect(three.map(({ drawFlight }) => [drawFlight!.ownerId, drawFlight!.slotIndex, drawFlight!.drawCount]))
+      .toEqual([[1, 0, 3], [1, 1, 3], [1, 2, 3]]);
+    // The same move without the engine's count is a tutor's search, not a draw (CR 121.5).
+    const tutor = normalizeEvents(counted(drawn).filter((event) => event.type === "ZoneChanged"), { postEventState: post })
+      .flatMap(({ effects }) => effects);
+    expect(tutor.some(({ drawFlight, drawSound }) => drawFlight || drawSound)).toBe(false);
   });
 
   it("AttackersDeclared is non-visual and produces no steps", () => {

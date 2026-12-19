@@ -10,6 +10,7 @@ import { buildGameState, buildPlayers } from "../../../../test/factories/gameSta
 import { objectAnchorSelector } from "../../../../utils/objectAnchorSelector.ts";
 import {
   drawAnchors,
+  drawHandSurface,
   faceImages,
   faceImagesSettled,
   measureCardPose,
@@ -332,6 +333,48 @@ describe("zone-scoped anchors", () => {
 
     expect(pose).toBeDefined();
     expect(pose!.y).toBeCloseTo(CONTAINER_TOP + PADDING + 48 + CARD_H / 2, 2);
+  });
+
+  it("predicts an opponent's next hand slot in the fan, one pose per card and the new card last", () => {
+    // Seat 1's hand holds two cards and the engine's committed hand adds a third.
+    const ids = [201, 202, 203];
+    useAnimationStore.getState().setAnimationNewState(buildGameState({
+      objects: buildObjectMap(...ids.map((id) => buildGameObject({ id, owner: 1, zone: "Hand" }))),
+      players: buildPlayers([{ id: 0 }, { id: 1, hand: ids }]),
+    }));
+    const container = document.createElement("div");
+    container.setAttribute("data-opponent-hand", "1");
+    Object.defineProperty(container, "offsetWidth", { configurable: true, value: 1000 });
+    container.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 120);
+    const live = ids.slice(0, 2).map((id) => {
+      const card = document.createElement("div");
+      card.setAttribute("data-opponent-hand-card", String(id));
+      Object.defineProperty(card, "offsetWidth", { configurable: true, value: 60 });
+      card.getBoundingClientRect = () => new DOMRect(0, 0, 60, 84);
+      container.append(card);
+      return card;
+    });
+    document.body.append(container);
+    // Lay each slot of the inert prediction row out one card-width right of the last.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const row = this.parentElement;
+      if (row?.style.position === "absolute" && row.parentElement === container) {
+        const index = [...row.children].indexOf(this);
+        return new DOMRect(100 + index * 40, 10, 60, 84);
+      }
+      return new DOMRect(0, 0, 1000, 120);
+    });
+
+    const poses = measureDrawHand(1);
+
+    expect([...poses.keys()]).toEqual(ids);
+    expect(poses.get(203)!.x).toBeGreaterThan(poses.get(202)!.x);
+    // The probe row is gone and the live cards are untouched.
+    expect([...container.children]).toEqual(live);
+    // The landing node is the opponent's rendered card, not the local fan's.
+    expect(drawHandSurface(201, 1)).toBe(live[0]);
+    expect(drawHandSurface(203, 1)).toBeNull();
+    expect(drawHandSurface(201, 0)).toBeNull();
   });
 
   it("predicts no poses or board layer for a simultaneous-mulligan redraw whose review row is not on screen yet", () => {
