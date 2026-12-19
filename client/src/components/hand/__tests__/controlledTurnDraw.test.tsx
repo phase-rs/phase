@@ -67,6 +67,8 @@ function layOutBoard() {
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get: () => 112 });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     if (this.matches("[data-player-hud]")) return new DOMRect(300, 20, 200, 60);
+    // The committed card rests off the predicted slot, so a flight that lands elsewhere shows.
+    if (this.matches("[data-draw-hand-card]")) return new DOMRect(420, 610, 80, 112);
     if (this.closest("[data-opponent-hand]")) return new DOMRect(300, 90, 80, 112);
     if (this.closest("[data-draw-hand], [data-player-hand]")) return new DOMRect(300, 600, 80, 112);
     return new DOMRect(10, 10, 40, 56);
@@ -145,6 +147,7 @@ describe("a controlled turn's draw", () => {
     let flights = 0;
     let clipped = false;
     let turned = false;
+    let lastPlace = "";
     for (let elapsed = 0; elapsed < 3000; elapsed += 25) {
       await act(async () => { await vi.advanceTimersByTimeAsync(25); });
       // The engine's commit arrives while the card is in the air; the flight then settles on its slot.
@@ -155,6 +158,7 @@ describe("a controlled turn's draw", () => {
         flights = Math.max(flights, document.querySelectorAll("[data-hand-draw-flight]").length);
         clipped ||= (shell.parentElement?.style.clipPath ?? "") !== "";
         turned ||= (shell.firstElementChild as HTMLElement).style.transform !== "";
+        lastPlace = shell.style.transform;
       }
     }
     await act(async () => { await run; });
@@ -162,5 +166,11 @@ describe("a controlled turn's draw", () => {
     expect(document.querySelectorAll("[data-hand-draw-flight]"), "the flight landed and left").toHaveLength(0);
     expect(clipped).toBe(false);
     expect(turned).toBe(false);
+    // A flight also leaves when its destination is missing for a few frames, so the place it left from
+    // must be the committed card's own box in the bottom hand (the shell is laid out at 10,10).
+    const card = container.querySelector<HTMLElement>(`[data-draw-hand="1"] [data-draw-hand-card="${CONTROLLED_CARD}"]`);
+    expect(card, "the committed card is in the bottom hand").not.toBeNull();
+    const { left, top } = card!.getBoundingClientRect();
+    expect(lastPlace.startsWith(`translate(${left - 10}px, ${top - 10}px)`), lastPlace).toBe(true);
   });
 });

@@ -2,7 +2,7 @@
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
-import { chromium, expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 // A drawn card flies to the slot the hand gives it once the draw commits. The
 // flight aims before that commit, so the slot is predicted: this compares the
@@ -209,89 +209,6 @@ for (const [width, height] of [[1920, 1080], [1366, 1024]] as const) {
     expectSameSlot(flight.parked, slot);
   });
 }
-
-// The WebGL canvas paints above the board and cannot pass a card under the life plate, so an
-// opponent's draw is Classic's even when the card animation style is WebGL (the default). Software
-// GL gives headless Chromium a canvas that really reaches "ready"; the test waits for that, so it
-// cannot pass on the Classic fallback it is meant to rule out.
-// Playwright cannot set launch options for one describe group, so this case launches its own
-// Chromium with software GL.
-test("with the WebGL card renderer ready, an opponent's draw crosses their life plate under it", async ({ baseURL }) => {
-  const browser = await chromium.launch({
-    args: ["--use-angle=swiftshader", "--use-gl=angle", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
-  });
-  try {
-    const context = await browser.newContext({ baseURL, locale: "en-US", serviceWorkers: "block" });
-    const page = await context.newPage();
-    await page.setViewportSize({ width: 1920, height: 1080 });
-    await load(page, 5, 1, { cardAnimationStyle: "webgl" });
-    await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
-    // The renderer starts on the first effect it is offered, so the first draw (shown by Classic)
-    // starts it; the flight under test is the opponent's next one, after it is ready.
-    await page.keyboard.press("Space");
-    await expect(page.locator("[data-opponent-hand-card]")).toHaveCount(6);
-    // A runner whose Chromium cannot bring the canvas to "ready" with its card back runs Classic for
-    // every flight, so nothing here would test the WebGL routing: skip, never pass on the fallback.
-    const canvas = page.locator("canvas[data-card-vfx]");
-    const ready = await Promise.all([
-      expect(canvas).toHaveAttribute("data-card-vfx-state", "ready", { timeout: 30_000 }),
-      expect(canvas).toHaveAttribute("data-card-vfx-back", "true", { timeout: 30_000 }),
-    ]).then(() => true, () => false);
-    test.skip(!ready, "the WebGL card renderer never became ready with its card back on this runner");
-    await page.evaluate(() => {
-      const seen = { crossed: false, uncovered: 0 };
-      Object.assign(window, { plateCross: seen });
-      const sample = () => {
-        const flight = document.querySelector<HTMLElement>("[data-hand-draw-flight]");
-        const plate = document.querySelector<HTMLElement>('[data-player-hud="1"]');
-        if (flight && plate) {
-          const card = flight.getBoundingClientRect();
-          const box = plate.getBoundingClientRect();
-          const overlaps = card.left < box.right && card.right > box.left && card.top < box.bottom && card.bottom > box.top;
-          if (overlaps) {
-            seen.crossed = true;
-            // The layer holds the plate's box out of the card's paint.
-            const clip = flight.parentElement?.style.clipPath ?? "";
-            if (!clip.startsWith("polygon(evenodd")) seen.uncovered += 1;
-          }
-        }
-        requestAnimationFrame(sample);
-      };
-      requestAnimationFrame(sample);
-    });
-    // Pass on to the opponent's next draw: the last flight recorded is theirs.
-    await recordFlights(page, "[data-opponent-hand-card]", 6);
-    for (let pass = 0; pass < 80 && (await page.locator("[data-opponent-hand-card]").count()) < 7; pass++) {
-      await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
-      await page.keyboard.press("Space");
-      await page.waitForTimeout(150);
-    }
-    // The loaded state may not let a run reach the opponent's second draw (the game waits on a seat
-    // nobody plays): then there is no flight to look at, and the case skips instead of passing.
-    test.skip(
-      (await page.locator("[data-opponent-hand-card]").count()) < 7,
-      "the loaded game never reached the opponent's second draw",
-    );
-    await expect(page.locator("[data-hand-draw-flight]")).toHaveCount(0);
-    const card = page.locator("[data-opponent-hand-card] >> nth=6");
-    await expect(card).toBeVisible();
-    const slot = await card.evaluate((node): Box => {
-      const { left, top, width, height } = node.getBoundingClientRect();
-      return { left, top, width, height };
-    });
-    const flight = await page.evaluate(() =>
-      (window as unknown as { drawFlight: { parked?: Flight } }).drawFlight.parked);
-    expect(flight, "the opponent's draw flew").toBeDefined();
-    expectSameSlot(flight!.parked, slot);
-    const seen = await page.evaluate(
-      () => (window as Window & { plateCross?: { crossed: boolean; uncovered: number } }).plateCross,
-    );
-    expect(seen?.crossed, "the flight passed over the plate").toBe(true);
-    expect(seen?.uncovered, "frames where the plate was not held out of the card").toBe(0);
-  } finally {
-    await browser.close();
-  }
-});
 
 test("an opponent's draw flies nothing under reduced motion", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });

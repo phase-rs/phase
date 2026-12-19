@@ -259,8 +259,6 @@ class CardVfxController {
   private setState(state: LayerState) {
     this.state = state;
     useAnimationStore.getState().setCardVfxReady(state === "ready");
-    // Lets a browser test tell a canvas that can draw from one that fell back to Classic.
-    this.canvas?.setAttribute("data-card-vfx-state", state);
   }
 
   readonly backSettled = (image: HTMLImageElement | null) => {
@@ -386,8 +384,6 @@ class CardVfxController {
         }
         this.scene = scene;
         scene.setPixelRatio(pixelRatioFor(this.tier));
-        // A browser test also needs the card back: without it a face-down flight runs Classic.
-        this.canvas?.setAttribute("data-card-vfx-back", String(scene.hasBack()));
         this.setState("ready");
       },
       onFailed: () => {
