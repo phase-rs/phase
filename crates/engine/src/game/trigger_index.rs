@@ -645,6 +645,8 @@ pub(crate) fn keys_from_event(event: &GameEvent, state: &GameState) -> Keys {
         }
         GameEvent::DamagePrevented { .. } => push(TriggerEventKey::DamagePrevented),
         GameEvent::SpellCountered { .. } => {}
+        // CR 733.1: no abilities trigger from an undone cast.
+        GameEvent::SpellCastCancelled { .. } => {}
         GameEvent::CounterAdded { .. } => push(TriggerEventKey::CounterAdded),
         // CR 714.2e: consumed only by
         // `FinalSagaChapterAbility { lifecycle: Resolved }` triggers, which live
