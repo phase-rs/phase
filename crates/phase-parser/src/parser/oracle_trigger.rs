@@ -6800,6 +6800,7 @@ fn reflexive_optional_payment_preserves_the_printed_affirmative_connector() {
         cost,
         AbilityCost::TapCreatures {
             requirement: TapCreaturesRequirement::Count { count: 5 },
+            direction: TapStateChange::Tap,
             ..
         }
     ));
@@ -7284,6 +7285,7 @@ fn parse_unless_tap_untapped_cost(rest: &str) -> Option<AbilityCost> {
     Some(AbilityCost::TapCreatures {
         requirement: TapCreaturesRequirement::count(count),
         filter,
+        direction: TapStateChange::Tap,
     })
 }
 

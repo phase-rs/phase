@@ -20883,6 +20883,7 @@ fn trigger_unless_you_tap_untapped_creature() {
         AbilityCost::TapCreatures {
             requirement,
             filter,
+            ..
         } => {
             assert_eq!(requirement.fixed_count(), Some(1));
             let is_creature = match filter {
@@ -20919,10 +20920,7 @@ fn trigger_unless_you_tap_untapped_permanent() {
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
     match &unless_pay.cost {
-        AbilityCost::TapCreatures {
-            requirement,
-            filter: _,
-        } => {
+        AbilityCost::TapCreatures { requirement, .. } => {
             assert_eq!(requirement.fixed_count(), Some(1));
         }
         other => panic!("cost should be TapCreatures, got {:?}", other),
@@ -20945,6 +20943,7 @@ fn trigger_unless_you_tap_two_untapped_creatures() {
         AbilityCost::TapCreatures {
             requirement,
             filter,
+            ..
         } => {
             assert_eq!(requirement.fixed_count(), Some(2));
             let has_creature = match filter {
@@ -24543,6 +24542,7 @@ fn kitt_kanto_reflexive_tap_two_cost_targets_active_player_creature() {
                 AbilityCost::TapCreatures {
                     requirement,
                     filter,
+                    ..
                 },
             payer,
             ..

@@ -2212,6 +2212,7 @@
     "additionalCollectEvidence": "+ Rassembler des preuves {{amount}}",
     "additionalDiscard": "+ Se défausser d'une carte",
     "additionalTapCreatures": "+ Engager des créatures",
+    "additionalUntapCreatures": "+ Dégager des créatures",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2255,7 +2256,9 @@
       "again": "Payer à nouveau le coût de duplication ? (Payé {{times}} fois)",
       "decline": "Terminer",
       "tapSubtype": "Engagez un {{subtype}} dégagé que vous contrôlez",
+      "untapSubtype": "Dégagez un {{subtype}} engagé que vous contrôlez",
       "tapCreature": "Engagez une créature dégagée",
+      "untapCreature": "Dégagez une créature engagée",
       "payEnergy": "Payez {{amount}} énergies"
     },
     "gift": {

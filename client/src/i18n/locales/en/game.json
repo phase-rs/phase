@@ -2253,6 +2253,7 @@
     "additionalCollectEvidence": "+ Collect evidence {{amount}}",
     "additionalDiscard": "+ Discard a card",
     "additionalTapCreatures": "+ Tap creatures",
+    "additionalUntapCreatures": "+ Untap creatures",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2296,7 +2297,9 @@
       "again": "Pay the replicate cost again? (Paid {{times}}×)",
       "decline": "Done",
       "tapSubtype": "Tap an untapped {{subtype}} you control",
+      "untapSubtype": "Untap a tapped {{subtype}} you control",
       "tapCreature": "Tap an untapped creature",
+      "untapCreature": "Untap a tapped creature",
       "payEnergy": "Pay {{amount}} energy"
     },
     "gift": {

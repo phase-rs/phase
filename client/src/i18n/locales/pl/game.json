@@ -2212,6 +2212,7 @@
     "additionalCollectEvidence": "+ Zbierz dowody {{amount}}",
     "additionalDiscard": "+ Odrzuć kartę",
     "additionalTapCreatures": "+ Obróć stwory",
+    "additionalUntapCreatures": "+ Odkręć stwory",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2255,7 +2256,9 @@
       "again": "Ponownie zapłacić koszt replikacji? (Zapłacono {{times}} razy)",
       "decline": "Gotowe",
       "tapSubtype": "Przekręć nieprzekręconą istotę typu {{subtype}}, którą kontrolujesz",
+      "untapSubtype": "Odkręć przekręconą istotę typu {{subtype}}, którą kontrolujesz",
       "tapCreature": "Przekręć nieprzekręconą istotę",
+      "untapCreature": "Odkręć przekręconą istotę",
       "payEnergy": "Zapłać {{amount}} energii"
     },
     "gift": {

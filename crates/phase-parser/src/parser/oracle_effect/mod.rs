@@ -59220,6 +59220,10 @@ fn parse_effect_chain_ir_body(
             // components, so "the discarded card" in any effect chunk names the
             // card discarded for the cost (Hisoka, Minamo Sensei).
             current_ability_cost_components: ctx.current_ability_cost_components.clone(),
+            // CR 608.2k + CR 701.26b: the singular-object untap binding travels
+            // with the components so "that land" in a chunk still sees it.
+            current_ability_single_object_cost_binding: ctx
+                .current_ability_single_object_cost_binding,
             parent_target_available,
             // CR 406.6 + CR 607.2a: what the EARLIER clauses of this same
             // chain publish. Over an exile producer a later singular "the

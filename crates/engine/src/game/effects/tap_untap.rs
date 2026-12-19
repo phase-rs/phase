@@ -281,6 +281,41 @@ pub(crate) fn process_one_tap(
     }
 }
 
+/// CR 122.1d + CR 701.26b: Apply an allowed untap transition to one permanent.
+/// Shared by effect-driven untaps (`process_one_untap`) and the cost untap
+/// action (`restrictions::untap_permanent_for_cost`) so stun-counter
+/// replacement and the `PermanentUntapped` event stay single-authority.
+/// CR 122.1d: "If a permanent with a stun counter on it would become untapped,
+/// instead remove a stun counter from it." CR 101.2 keeps the permanent tapped
+/// when counter removal is prohibited.
+pub(crate) fn apply_untap_transition(
+    state: &mut GameState,
+    object_id: ObjectId,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let has_stun = state
+        .objects
+        .get(&object_id)
+        .ok_or(EffectError::ObjectNotFound(object_id))?
+        .counters(Reader::Rule)
+        .contains_key(&CounterType::Stun);
+    if has_stun {
+        if !super::counters::counter_removal_blocked(state, object_id, &CounterType::Stun) {
+            super::counters::apply_counter_removal(state, object_id, CounterType::Stun, 1, events);
+        }
+    } else if crate::game::object_state::resolve_and_apply_object_edit(
+        state,
+        object_id,
+        ResolvedObjectStatus::Tapped,
+        false,
+    )
+    .map_err(|_| EffectError::ObjectNotFound(object_id))?
+    {
+        events.push(GameEvent::PermanentUntapped { object_id });
+    }
+    Ok(())
+}
+
 pub(crate) fn process_one_untap(
     state: &mut GameState,
     object_id: ObjectId,
@@ -294,41 +329,7 @@ pub(crate) fn process_one_untap(
     match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(event) => {
             if let ProposedEvent::Untap { object_id, .. } = event {
-                let has_stun = state
-                    .objects
-                    .get(&object_id)
-                    .ok_or(EffectError::ObjectNotFound(object_id))?
-                    .counters(Reader::Rule)
-                    .contains_key(&CounterType::Stun);
-                // CR 122.1d: any attempted untap, including an effect-driven
-                // untap, removes one stun counter instead. CR 101.2 keeps the
-                // permanent tapped when counter removal is prohibited.
-                if has_stun {
-                    if !super::counters::counter_removal_blocked(
-                        state,
-                        object_id,
-                        &CounterType::Stun,
-                    ) {
-                        super::counters::apply_counter_removal(
-                            state,
-                            object_id,
-                            CounterType::Stun,
-                            1,
-                            events,
-                        );
-                    }
-                } else {
-                    if crate::game::object_state::resolve_and_apply_object_edit(
-                        state,
-                        object_id,
-                        ResolvedObjectStatus::Tapped,
-                        false,
-                    )
-                    .map_err(|_| EffectError::ObjectNotFound(object_id))?
-                    {
-                        events.push(GameEvent::PermanentUntapped { object_id });
-                    }
-                }
+                apply_untap_transition(state, object_id, events)?;
             }
             Ok(TapUntapOutcome::Complete)
         }
