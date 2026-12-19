@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent, GameState } from "../../../adapter/types.ts";
 import { director } from "../../../animation/director.ts";
+import { resetDrawApproachEstimate } from "../../../animation/drawApproach.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import { audioManager } from "../../../audio/AudioManager.ts";
@@ -49,6 +50,7 @@ function stateWith(
 }
 
 beforeEach(() => {
+  resetDrawApproachEstimate();
   useAnimationStore.getState().clearQueue();
   usePreferencesStore.setState({
     cardAnimationStyle: "classic",

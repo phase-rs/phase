@@ -6,6 +6,7 @@
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { resetDrawApproachEstimate } from "../../../animation/drawApproach.ts";
 import { presentationCancelEpoch } from "../../../animation/presentationTail.ts";
 import type { ActiveHandDraw } from "../../../animation/presenters/types.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
@@ -44,6 +45,7 @@ function controlledTurn() {
 }
 
 beforeEach(() => {
+  resetDrawApproachEstimate();
   useAnimationStore.getState().clearQueue();
   usePreferencesStore.setState({ handSort: "none", animationSpeedMultiplier: 1 });
   useUiStore.setState({ handFilter: "none", mobileHandOpen: false, boardChoiceLayerActive: false });

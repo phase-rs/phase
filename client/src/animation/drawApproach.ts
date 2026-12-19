@@ -23,6 +23,36 @@ export const DRAW_RETARGET_MS = 100;
 
 export const INITIAL_DRAW_APPROACH: Readonly<DrawApproachState> = { progress: 0, rate: 1 };
 
+const ESTIMATE_ALPHA = 0.5;
+const ESTIMATE_HEADROOM = 1.1;
+const ESTIMATE_MAX_FACTOR = 2.4;
+/** Launch-to-release span expected before any draw has been seen: measured on a
+ *  production build (commit about 660 ms after launch, fan settled by about 900 ms). */
+const DEFAULT_EXPECTED_RELEASE_MS = 850;
+
+let expectedReleaseMs: number | null = DEFAULT_EXPECTED_RELEASE_MS;
+
+/** Records an observed launch-to-release span (unpaced ms) so the next draw
+ *  flight can stay in motion until its own release. */
+export function recordDrawRelease(flightStartToReleaseMs: number): void {
+  if (!Number.isFinite(flightStartToReleaseMs) || flightStartToReleaseMs <= 0) return;
+  expectedReleaseMs = expectedReleaseMs === null
+    ? flightStartToReleaseMs
+    : expectedReleaseMs + (flightStartToReleaseMs - expectedReleaseMs) * ESTIMATE_ALPHA;
+}
+
+/** The flight duration for a draw, stretched from the learned release lag,
+ *  bounded to [nominalMs, 2.4 * nominalMs]. */
+export function drawFlightDurationMs(nominalMs: number): number {
+  if (expectedReleaseMs === null) return nominalMs;
+  return Math.min(Math.max(expectedReleaseMs * ESTIMATE_HEADROOM, nominalMs), nominalMs * ESTIMATE_MAX_FACTOR);
+}
+
+/** Forgets the expectation, prior included, so flights use their nominal duration (tests). */
+export function resetDrawApproachEstimate(): void {
+  expectedReleaseMs = null;
+}
+
 export function stepDrawApproach(
   state: DrawApproachState,
   dtMs: number,
