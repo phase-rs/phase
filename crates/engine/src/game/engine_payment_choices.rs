@@ -3414,7 +3414,10 @@ pub(crate) fn payment_outcome_condition(condition: &AbilityCondition) -> bool {
             | EffectOutcomeSignal::RevealUntilMatched
             // CR 608.2c: the repeat directive reads this pass's repeat
             // request, not whether a cost was paid.
-            | EffectOutcomeSignal::RepeatDirectiveReached => false,
+            | EffectOutcomeSignal::RepeatDirectiveReached
+            // CR 608.2c: a saved PutAtLibraryPosition arrival reads the
+            // placement's own delivery result, not whether a cost was paid.
+            | EffectOutcomeSignal::PutAtLibraryPositionArrived => false,
         },
         AbilityCondition::Not { condition } => payment_outcome_condition(condition),
         AbilityCondition::And { conditions } | AbilityCondition::Or { conditions } => {

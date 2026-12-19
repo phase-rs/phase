@@ -4466,6 +4466,97 @@ mod codec_bridge_tests {
             assert!(!json.contains("printed_clause") && !json.contains("private sentinel"));
         }
         clear_game_state();
+
+        use engine::game::combat::AttackTarget;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::game_state::WaitingFor;
+        use engine::types::phase::Phase;
+
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario
+            .at_phase(Phase::PreCombatMain)
+            .with_library_top(P0, &["Island", "Forest"]);
+        scenario.add_real_card(P0, "Bident of Thassa", Zone::Battlefield, &db);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+        let mut runner = scenario.build();
+        engine::game::install_card_db(runner.state_mut(), std::sync::Arc::new(db));
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(bears, AttackTarget::Player(P1))])
+            .unwrap();
+        runner.advance_to_phase(Phase::DeclareBlockers);
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ) {
+            runner.declare_blockers(&[]).unwrap();
+        }
+        runner.combat_damage();
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.life(P1), 18);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+
+        assert!(state_codec::WireState::from_game_state(runner.state())
+            .unwrap()
+            .as_json()
+            .contains("printed_clause"));
+        GAME_STATE.with(|cell| cell.set(Some(runner.state().clone())));
+        for viewer in [None, Some(0), Some(1), Some(255)] {
+            let json = live_handle(viewer).json_inner();
+            assert!(json.contains("Bident of Thassa"));
+            assert!(!json.contains("printed_clause"));
+
+            let viewer = viewer.map(PlayerId);
+            let mut envelopes =
+                vec![
+                    serde_json::to_value(engine::game::derived_views::ClientGameStateRef::wrap(
+                        runner.state(),
+                        viewer,
+                    ))
+                    .unwrap(),
+                ];
+            // The helpers behind `get_game_state` and `get_viewer_snapshot_js`.
+            if viewer == Some(P0) {
+                envelopes
+                    .push(serde_json::to_value(local_seat_client_state(runner.state())).unwrap());
+            }
+            if let Some(seat @ (P0 | P1)) = viewer {
+                let filtered = filter_state_for_viewer(runner.state(), seat);
+                let snapshot =
+                    serde_json::to_value(viewer_snapshot(runner.state(), &filtered, seat)).unwrap();
+                assert!(!snapshot.to_string().contains("printed_clause"));
+                envelopes.push(snapshot["state"].clone());
+            }
+            for wire in envelopes {
+                assert!(!wire.to_string().contains("printed_clause"));
+                if viewer == Some(P0) {
+                    assert_eq!(
+                        wire["derived"]["choice_presentation"]["rules_text"],
+                        serde_json::json!({
+                            "before": "Whenever a creature you control deals combat damage to a player, ",
+                            "highlighted": "you may draw a card.",
+                            "after": "\n{1}{U}, {T}: Creatures your opponents control attack this turn if able."
+                        })
+                    );
+                } else {
+                    assert!(
+                        wire.pointer("/derived/choice_presentation").is_none(),
+                        "{viewer:?}"
+                    );
+                }
+            }
+        }
+        let top = runner.state().library_of(PlayerId(0))[0];
+        runner
+            .act(engine::types::actions::GameAction::DecideOptionalEffect { accept: true })
+            .unwrap();
+        assert!(runner.state().players[0].hand.contains(&top));
+        clear_game_state();
     }
 
     #[test]
