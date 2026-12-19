@@ -297,7 +297,7 @@
     "compact": { "sideboardRegion": "Pool compatto" },
     "toolbar": { "label": "Disposizione del tabellone" },
     "layout": { "label": "Layout", "columns": "Colonne", "maxPerRow": "Massimo di colonne per riga", "decreaseMaxPerRow": "Riduci massimo di colonne per riga", "increaseMaxPerRow": "Aumenta massimo di colonne per riga", "sort": "Ordina" },
-    "builderLayout": { "label": "Layout", "rail": "Mazzo laterale", "boards": "Tavole", "columns": "Colonne", "stacks": "Pile", "list": "Elenco", "inspector": "Ispettore" },
+    "builderLayout": { "label": "Layout", "rail": "Mazzo laterale", "boards": "Tavole", "columns": "Colonne", "stacks": "Pile", "list": "Elenco", "inspector": "Ispettore", "settings": "Impostazioni layout" },
     "inspector": { "rail": "Carta e mazzo", "stats": "Statistiche", "empty": "Passa sopra o seleziona una carta per esaminarla." },
     "phoneLayout": { "tabs": "Schede", "drawer": "Cassetto" },
     "drawer": { "label": "Mazzo", "view": "Vedi mazzo", "done": "Fatto" },

@@ -620,6 +620,28 @@ test.describe("Sealed phone Drawer layout", () => {
   });
 });
 
+test("Layout settings opens Settings at the Deck builder section, and the builder follows a choice there", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startBuilder(page, "Sealed", "mouse");
+  const control = page.locator("[data-builder-layout-switch]");
+  await control.getByRole("button", { name: "Layout settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const section = settings.locator('[data-settings-section="deck-builder"]');
+  await expect(section).toBeInViewport();
+  const wide = section.getByRole("group", { name: "Desktop and tablet layout" });
+  await expect(wide.getByRole("radio", { name: "Deck rail", exact: true })).toBeChecked();
+  await expect(section.getByRole("group", { name: "Phone layout" }).getByRole("radio")).toHaveCount(2);
+  await wide.getByRole("radio", { name: "Boards", exact: true }).check();
+  // The builder behind the popup follows at once, through the same saved preferences.
+  await expect(page.locator('[data-workspace-composition="pool-first"][data-builder-layout="boards"]')).toHaveCount(1);
+  expect(await page.evaluate(() => JSON.parse(
+    localStorage.getItem("phase-draft-workspace-preferences") ?? "{}",
+  ).builderLayout)).toBe("boards");
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+  await expect(control.getByRole("button", { name: "Layout", exact: true })).toHaveText("Boards");
+});
+
 // R3 / R10 through the real draft WASM: the status, curve and Deck Stats all
 // read the engine's one classification of the projected Deck -- virtual basics
 // and the drafted nonbasic land alike.

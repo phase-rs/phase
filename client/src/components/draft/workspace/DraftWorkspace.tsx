@@ -14,6 +14,7 @@ import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { EMPTY_POOL_FILTER, filterPoolListing, poolFilterActive } from "../../../viewmodel/limitedPoolFilter";
 import { menuButtonClass } from "../../menu/buttonStyles";
 import { MenuSelect } from "../../ui/MenuSelect";
+import { SettingsIcon } from "../../icons/SettingsIcon";
 import { PoolPanel } from "../PoolPanel";
 import type { InspectedCardInfo } from "./CardInspector";
 import { CardPoolBoard } from "./CardPoolBoard";
@@ -43,6 +44,7 @@ import type { DraftWorkspaceFilter, DraftWorkspaceState, DraftZone, WorkspaceEdi
 import type {
   DraftBoardPreferences,
   DraftBuilderLayout,
+  DraftBuilderLayoutChoices,
   DraftWorkspacePreferences,
   DraftWorkspaceView,
   ResponsiveDraftLayout,
@@ -59,6 +61,7 @@ import {
   resolveDraftWorkspaceSideboardCollapsed,
   resolveDraftWorkspaceVisualColumnCap,
   resolveDraftWorkspaceView,
+  subscribeDraftBuilderLayoutChoices,
 } from "./workspacePreferences";
 
 const DESKTOP_DRAFT_COLLAPSED_SIDEBOARD_SCALE = 0.8;
@@ -151,6 +154,8 @@ export interface DraftWorkspaceProps {
   listRail?: ReactNode;
   /** Pinned below the List rail's text list: its curve, counts and Submit. */
   listRailFooter?: ReactNode;
+  /** Opens the Settings popup at its Deck builder section; absent hides the link. */
+  onOpenLayoutSettings?(): void;
   /** The Inspector layout's right panel: the inspected card above the Deck's list. */
   inspectorRail?: ReactNode;
   /** Pinned below the Inspector panel: its counts and Submit. */
@@ -206,6 +211,7 @@ export function DraftWorkspace({
   listRailFooter,
   inspectorRail,
   inspectorRailFooter,
+  onOpenLayoutSettings,
   deckLandIds,
   tabletDeckBarStatus,
   phoneActions,
@@ -740,23 +746,23 @@ export function DraftWorkspace({
     }
     return true;
   };
-  const chooseBuilderLayout = (layout: DraftBuilderLayout) => {
-    if (interactionLocked || preferences.builderLayout === layout) return;
+  const chooseBuilderLayout = (layout: DraftBuilderLayout, base: DraftWorkspacePreferences = preferences) => {
+    if (interactionLocked || base.builderLayout === layout) return;
     if (layout !== "stacks") {
-      publishPreferences({ ...preferences, builderLayout: layout });
+      publishPreferences({ ...base, builderLayout: layout });
       return;
     }
     // Stacks shows the Deck as one stack per mana value in two rows, creatures
     // above the other spells: choosing it arranges the Deck that way, as its
     // own Group by and rows would, then orders each stack through the engine.
     const deckOrdering = resolveBoardOrdering(
-      { sort: "cmc", order: preferences.deck.order },
+      { sort: "cmc", order: base.deck.order },
       poolGroups.workspace_capabilities.rarity_group_order !== null,
     );
     const next = {
-      ...preferences,
+      ...base,
       builderLayout: layout,
-      deck: { ...preferences.deck, ...deckOrdering, rows: "two" as const, columnCount: STACKS_DECK_COLUMN_COUNT },
+      deck: { ...base.deck, ...deckOrdering, rows: "two" as const, columnCount: STACKS_DECK_COLUMN_COUNT },
     };
     // Rows first, by the engine's creature classification; then the stacks.
     const arranged = rebuildWorkspaceZone(
@@ -770,6 +776,34 @@ export function DraftWorkspace({
     publishPreferences(next);
     void resortZone("board:deck", deckOrdering);
   };
+  // Layout choices saved elsewhere (the Settings popup's Deck builder section)
+  // reach the owner's preferences here, so it never saves its older copy over
+  // them. A wide layout the builder offers is chosen as its own control would.
+  const adoptSavedLayouts = (choices: DraftBuilderLayoutChoices) => {
+    if (choices.builderLayout === preferences.builderLayout
+      && choices.phoneBuilderLayout === preferences.phoneBuilderLayout) return;
+    const base = { ...preferences, phoneBuilderLayout: choices.phoneBuilderLayout };
+    if (choices.builderLayout !== preferences.builderLayout && builderLayoutSwitchShown && !interactionLocked) {
+      chooseBuilderLayout(choices.builderLayout, base);
+      return;
+    }
+    publishPreferences({ ...base, builderLayout: choices.builderLayout });
+  };
+  const adoptSavedLayoutsRef = useRef(adoptSavedLayouts);
+  useLayoutEffect(() => { adoptSavedLayoutsRef.current = adoptSavedLayouts; });
+  useEffect(() => subscribeDraftBuilderLayoutChoices((choices) => adoptSavedLayoutsRef.current(choices)), []);
+  // Opens the Settings popup at its Deck builder section, beside each layout choice.
+  const layoutSettingsButton = onOpenLayoutSettings === undefined ? null : (
+    <button
+      type="button"
+      aria-label={t("workspace.builderLayout.settings")}
+      title={t("workspace.builderLayout.settings")}
+      onClick={onOpenLayoutSettings}
+      className={`${phoneLayout || tabletLayout ? "h-10 w-10" : "h-8 w-8"} inline-flex shrink-0 items-center justify-center rounded-[6px] border border-hairline bg-slate-950/72 text-fg-muted transition-colors hover:border-hairline-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-jade/30`}
+    >
+      <SettingsIcon className="h-4 w-4" />
+    </button>
+  );
   // Five layouts and more do not fit a segmented control in a rail, so the
   // choice is a compact menu labelled Layout.
   const builderLayoutSwitch = builderLayoutSwitchShown ? (
@@ -795,6 +829,7 @@ export function DraftWorkspace({
           if (layout !== undefined) chooseBuilderLayout(layout);
         }}
       />
+      {layoutSettingsButton}
     </div>
   ) : null;
   const poolTrayToggle = collapsiblePool ? (
@@ -1266,6 +1301,7 @@ export function DraftWorkspace({
           </button>
         ))}
       </span>
+      {layoutSettingsButton}
     </div>
   ) : null;
   // The phone Drawer layout: the Pool fills the screen as a card grid under its
@@ -1313,7 +1349,10 @@ export function DraftWorkspace({
           onPreferencesChange={(next) => setBoardPreferences("sideboard", next)}
           interactionLocked={interactionLocked}
           // A tap moves a card; the drawer is no drop target, so the grid has no drag.
-          phoneToolbar
+          // Its grouping, order and column count fold into one Sort popover, so
+          // the toolbar costs a single line.
+          layoutControls="popover"
+          layoutControlsLabel={t("workspace.layout.sort")}
           density="dense"
           gridColumns={3}
           cardAreaScroll

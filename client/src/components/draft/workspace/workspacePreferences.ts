@@ -393,6 +393,31 @@ export function saveDraftWorkspacePreferences(
   }
 }
 
+/** The builder's two layout choices, which the Settings popup also offers. */
+export type DraftBuilderLayoutChoices = Pick<DraftWorkspacePreferences, "builderLayout" | "phoneBuilderLayout">;
+
+const builderLayoutListeners = new Set<(choices: DraftBuilderLayoutChoices) => void>();
+
+/**
+ * Saves layout choices made outside the builder (the Settings popup's Deck
+ * builder section) into the same stored preferences the builder reads, and
+ * tells every mounted workspace, so its owner adopts them instead of later
+ * saving its older copy over them. Returns the choices now saved.
+ */
+export function saveDraftBuilderLayoutChoices(patch: Partial<DraftBuilderLayoutChoices>): DraftBuilderLayoutChoices {
+  const next = repairDraftWorkspacePreferences({ ...loadDraftWorkspacePreferences(), ...patch });
+  saveDraftWorkspacePreferences(next);
+  const choices = { builderLayout: next.builderLayout, phoneBuilderLayout: next.phoneBuilderLayout };
+  for (const listener of builderLayoutListeners) listener(choices);
+  return choices;
+}
+
+/** Hears layout choices saved by `saveDraftBuilderLayoutChoices`; returns the unsubscribe. */
+export function subscribeDraftBuilderLayoutChoices(listener: (choices: DraftBuilderLayoutChoices) => void): () => void {
+  builderLayoutListeners.add(listener);
+  return () => { builderLayoutListeners.delete(listener); };
+}
+
 /**
  * The deck board geometry the mounted draft page is currently showing.
  *

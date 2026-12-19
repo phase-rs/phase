@@ -332,7 +332,8 @@
       "columns": "列",
       "stacks": "スタック",
       "list": "リスト",
-      "inspector": "インスペクター"
+      "inspector": "インスペクター",
+      "settings": "配置の設定"
     },
     "inspector": {
       "rail": "カードとデッキ",

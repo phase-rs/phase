@@ -219,6 +219,15 @@ vi.mock("../../../hooks/useEngineCardData", async (importOriginal) => ({
   useEngineCardData: (name: string | null) => (name === null ? null : engineFaces.get(name) ?? null),
 }));
 
+// The real Settings popup has its own tests; here it only records where the builder opens it.
+vi.mock("../../settings/PreferencesModal", () => ({
+  PreferencesModal: ({ initialTab, highlight, onClose }: { initialTab?: string; highlight?: string; onClose(): void }) => (
+    <div role="dialog" aria-label="Settings" data-initial-tab={initialTab} data-highlight={highlight}>
+      <button type="button" onClick={onClose}>Close settings</button>
+    </div>
+  ),
+}));
+
 vi.mock("../../card/HoverCardPreview", () => ({
   HoverCardPreview: ({ card }: { card: { name: string } | null }) => (
     <div data-testid="hover-preview">{card?.name}</div>
@@ -1281,6 +1290,35 @@ describe("LimitedDeckBuilder", () => {
     expect(drawer).toHaveAttribute("data-phone-deck-drawer", "closed");
     expect(within(bar).getByRole("button", { name: "View deck" })).toHaveFocus();
   });
+
+  it.each(["desktop", "phone-portrait"] as const)(
+    "opens Settings at its Deck builder section from the %s layout choice", (responsiveLayout) => {
+      render(
+        <LimitedDeckBuilder
+          local={{
+            view: TEST_VIEW,
+            workspace: { schemaVersion: 1, placements: {}, virtualBasics: [] },
+            preferences: createDefaultDraftWorkspacePreferences(),
+            interactionLocked: false,
+            onWorkspaceChange: () => {},
+            onPreferencesChange: () => {},
+            onSubmitDeck: () => {},
+            onWorkspaceTransaction: acceptTransaction,
+            onAddBasicLand: () => {},
+            onRemoveBasicLand: () => {},
+          }}
+          responsiveLayout={responsiveLayout}
+        />,
+      );
+      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+      const link = screen.getByRole("button", { name: "Layout settings" });
+      fireEvent.click(link);
+      const settings = screen.getByRole("dialog", { name: "Settings" });
+      expect(settings).toHaveAttribute("data-initial-tab", "visual");
+      expect(settings).toHaveAttribute("data-highlight", "deck-builder");
+      fireEvent.click(within(settings).getByRole("button", { name: "Close settings" }));
+      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+    });
 
   it("fills a scrolling desktop page column with the editable builder at its content height", () => {
     const { container } = render(

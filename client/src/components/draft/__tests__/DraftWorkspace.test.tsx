@@ -29,6 +29,7 @@ import {
   createDefaultDraftWorkspacePreferences,
   DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX,
   loadDraftWorkspacePreferences,
+  saveDraftBuilderLayoutChoices,
   saveDraftWorkspacePreferences,
   type DraftWorkspacePreferences,
 } from "../workspace/workspacePreferences";
@@ -323,6 +324,7 @@ function StatefulWorkspace({
   listRailFooter,
   inspectorRail,
   inspectorRailFooter,
+  onOpenLayoutSettings,
   deckLandIds,
 }: {
   cards: readonly DraftCardInstance[];
@@ -344,6 +346,7 @@ function StatefulWorkspace({
   listRailFooter?: ReactNode;
   inspectorRail?: ReactNode;
   inspectorRailFooter?: ReactNode;
+  onOpenLayoutSettings?: () => void;
   deckLandIds?: ReadonlySet<string>;
 }) {
   const [workspace, setWorkspace] = useState(initialWorkspace);
@@ -367,6 +370,7 @@ function StatefulWorkspace({
       listRailFooter={listRailFooter}
       inspectorRail={inspectorRail}
       inspectorRailFooter={inspectorRailFooter}
+      onOpenLayoutSettings={onOpenLayoutSettings}
       deckLandIds={deckLandIds}
       onWorkspaceChange={(next) => {
         workspaceChanges(next);
@@ -4596,5 +4600,91 @@ describe("phone builder Drawer layout", () => {
     />);
     expect(container.querySelector("[data-phone-layout-switch]")).toBeNull();
     expect(container.querySelector('[data-phone-builder-layout="drawer"]')).toBeNull();
+  });
+});
+
+describe("builder layouts chosen in Settings", () => {
+  const cards = [card("first"), card("second")];
+  const initialWorkspace = state({
+    first: { zone: "sideboard", row: 0, column: 0, order: 0 },
+    second: { zone: "deck", row: 0, column: 0, order: 0 },
+  });
+  afterEach(() => localStorage.clear());
+
+  it("follows a wide layout saved in Settings while the builder is open, Stacks arranging the Deck", async () => {
+    vi.spyOn(DraftAdapter.prototype, "orderPoolListing")
+      .mockImplementation(async (listing) => listing.map((entry) => entry.instance_id));
+    const preferenceChanges = vi.fn();
+    const { container } = render(<StatefulWorkspace
+      cards={cards} initialWorkspace={initialWorkspace}
+      initialPreferences={createDefaultDraftWorkspacePreferences()}
+      preferenceChanges={preferenceChanges}
+      responsiveLayout="desktop" responsiveContext="builder" poolFirst
+    />);
+    const composition = () => container.querySelector('[data-workspace-composition="pool-first"]');
+    act(() => { saveDraftBuilderLayoutChoices({ builderLayout: "boards" }); });
+    expect(composition()).toHaveAttribute("data-builder-layout", "boards");
+    expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({ builderLayout: "boards" }));
+    // Stacks from Settings arranges the Deck exactly as its own Layout choice does.
+    act(() => { saveDraftBuilderLayoutChoices({ builderLayout: "stacks" }); });
+    expect(composition()).toHaveAttribute("data-builder-layout", "stacks");
+    expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({
+      builderLayout: "stacks",
+      deck: expect.objectContaining({ sort: "cmc", rows: "two", columnCount: 7 }),
+    }));
+    await waitFor(() => expect(DraftAdapter.prototype.orderPoolListing).toHaveBeenCalled());
+  });
+
+  it("follows a phone layout saved in Settings, and a draft workspace keeps both choices", () => {
+    const preferenceChanges = vi.fn();
+    const { container, unmount } = render(<StatefulWorkspace
+      cards={cards} initialWorkspace={initialWorkspace}
+      initialPreferences={createDefaultDraftWorkspacePreferences()}
+      responsiveLayout="phone-portrait" responsiveContext="builder" poolFirst
+    />);
+    act(() => { saveDraftBuilderLayoutChoices({ phoneBuilderLayout: "drawer" }); });
+    expect(container.querySelector('[data-phone-builder-layout="drawer"]')).toBeInTheDocument();
+    unmount();
+
+    // A draft page's workspace adopts them too, so its next save keeps them.
+    render(<StatefulWorkspace
+      cards={cards} initialWorkspace={initialWorkspace}
+      initialPreferences={createDefaultDraftWorkspacePreferences()} preferenceChanges={preferenceChanges}
+      responsiveLayout="desktop" responsiveContext="draft"
+    />);
+    act(() => { saveDraftBuilderLayoutChoices({ builderLayout: "list", phoneBuilderLayout: "tabs" }); });
+    expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({
+      builderLayout: "list", phoneBuilderLayout: "tabs",
+    }));
+  });
+
+  it.each([
+    ["desktop", "[data-builder-layout-switch]"],
+    ["tablet-landscape", "[data-builder-layout-switch]"],
+    ["phone-portrait", "[data-phone-layout-switch]"],
+  ] as const)("puts a Layout settings button beside the %s layout choice", (responsiveLayout, selector) => {
+    const onOpenLayoutSettings = vi.fn();
+    const { container } = render(<StatefulWorkspace
+      cards={cards} initialWorkspace={initialWorkspace}
+      initialPreferences={createDefaultDraftWorkspacePreferences()}
+      responsiveLayout={responsiveLayout} responsiveContext="builder" poolFirst
+      onOpenLayoutSettings={onOpenLayoutSettings}
+    />);
+    const choice = container.querySelector<HTMLElement>(selector)!;
+    fireEvent.click(within(choice).getByRole("button", { name: "Layout settings" }));
+    expect(onOpenLayoutSettings).toHaveBeenCalledOnce();
+  });
+
+  it("folds the Drawer Pool's column count into its Sort popover", () => {
+    const { container } = render(<StatefulWorkspace
+      cards={cards} initialWorkspace={initialWorkspace}
+      initialPreferences={{ ...createDefaultDraftWorkspacePreferences(), phoneBuilderLayout: "drawer" }}
+      responsiveLayout="phone-portrait" responsiveContext="builder" poolFirst
+    />);
+    const toolbar = within(container.querySelector<HTMLElement>('[data-phone-builder-layout="drawer"] [data-zone="sideboard"]')!)
+      .getByRole("toolbar", { name: "Board layout" });
+    expect(within(toolbar).queryByRole("group", { name: "Board columns" })).toBeNull();
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Sort" }));
+    expect(within(screen.getByRole("dialog", { name: "Sort" })).getByRole("group", { name: "Board columns" })).toBeInTheDocument();
   });
 });

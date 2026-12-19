@@ -297,7 +297,7 @@
     "compact": { "sideboardRegion": "Pool compact" },
     "toolbar": { "label": "Disposition du plateau" },
     "layout": { "label": "Disposition", "columns": "Colonnes", "maxPerRow": "Maximum de colonnes par ligne", "decreaseMaxPerRow": "Diminuer le maximum de colonnes par ligne", "increaseMaxPerRow": "Augmenter le maximum de colonnes par ligne", "sort": "Trier" },
-    "builderLayout": { "label": "Disposition", "rail": "Deck en colonne", "boards": "Plateaux", "columns": "Colonnes", "stacks": "Piles", "list": "Liste", "inspector": "Inspecteur" },
+    "builderLayout": { "label": "Disposition", "rail": "Deck en colonne", "boards": "Plateaux", "columns": "Colonnes", "stacks": "Piles", "list": "Liste", "inspector": "Inspecteur", "settings": "Réglages de disposition" },
     "inspector": { "rail": "Carte et deck", "stats": "Stats", "empty": "Survolez ou sélectionnez une carte pour l'examiner." },
     "phoneLayout": { "tabs": "Onglets", "drawer": "Tiroir" },
     "drawer": { "label": "Deck", "view": "Voir le deck", "done": "Terminé" },

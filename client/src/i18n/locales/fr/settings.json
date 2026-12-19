@@ -565,5 +565,46 @@
       "unreachable": "Impossible de joindre le point de terminaison. Vérifiez l'URL et que le fournisseur autorise les requêtes depuis le navigateur.",
       "oversized": "Le point de terminaison a renvoyé bien plus de données qu'une réponse de chat."
     }
+  },
+  "deckBuilder": {
+    "title": "Constructeur de deck",
+    "wideLayout": "Disposition ordinateur et tablette",
+    "phoneLayout": "Disposition téléphone",
+    "layouts": {
+      "rail": {
+        "label": "Deck en colonne",
+        "description": "Le pool occupe l'écran ; le deck est une colonne étroite à droite."
+      },
+      "boards": {
+        "label": "Plateaux",
+        "description": "Le deck occupe toute la largeur au-dessus d'un pool plus petit et repliable."
+      },
+      "columns": {
+        "label": "Colonnes",
+        "description": "Le pool est une rangée de cartes défilante au-dessus du deck en pleine largeur."
+      },
+      "stacks": {
+        "label": "Piles",
+        "description": "Piles par valeur de mana de créatures et autres sorts, terrains dans un volet, pool dans un plateau."
+      },
+      "list": {
+        "label": "Liste",
+        "description": "Le pool occupe l'écran ; le deck est une liste de texte à droite."
+      },
+      "inspector": {
+        "label": "Inspecteur",
+        "description": "Filtres à gauche, pool au centre, carte survolée et deck à droite."
+      }
+    },
+    "phoneLayouts": {
+      "tabs": {
+        "label": "Onglets",
+        "description": "Basculer entre les listes du pool et du deck."
+      },
+      "drawer": {
+        "label": "Tiroir",
+        "description": "Le pool en grille de cartes, le deck dans un tiroir en bas."
+      }
+    }
   }
 }

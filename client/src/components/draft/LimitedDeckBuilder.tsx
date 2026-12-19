@@ -38,6 +38,7 @@ import { AverageManaCost, DeckStatistics } from "./DeckStatistics";
 import { DraftWorkspace } from "./workspace/DraftWorkspace";
 import { DeckTextList, type DeckTextListRow, type DeckTextListSection } from "./workspace/DeckTextList";
 import { CardInspector, type InspectedCardInfo } from "./workspace/CardInspector";
+import { PreferencesModal } from "../settings/PreferencesModal";
 import type { WorkspaceOrderingSnapshot } from "./workspace/usePoolOrdering";
 import { useDraftWorkspaceDrag } from "./workspace/useDraftWorkspaceDrag";
 import { workspaceStatesEqual, type DraftWorkspaceState, type WorkspaceEditBaseline } from "./workspace/types";
@@ -856,6 +857,9 @@ function WorkspaceDeckBuilder({
   const [inspectorTab, setInspectorTab] = useState<"deck" | "stats">("deck");
   const inspectorTabsId = useId();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // The Settings popup, opened at its Deck builder section from a layout control.
+  const [layoutSettingsOpen, setLayoutSettingsOpen] = useState(false);
+  const layoutSettingsReturnRef = useRef<HTMLElement | null>(null);
   const drawerId = useId();
   const drawerToggleRef = useRef<HTMLButtonElement>(null);
   const [localSubmissionError, setLocalSubmissionError] = useState<string | null>(null);
@@ -1742,6 +1746,10 @@ function WorkspaceDeckBuilder({
       listRailFooter={listRailFooter}
       inspectorRail={inspectorRail}
       inspectorRailFooter={inspectorRailFooter}
+      onOpenLayoutSettings={() => {
+        layoutSettingsReturnRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setLayoutSettingsOpen(true);
+      }}
       stacksRailFooter={!tabletLayout && editableController && desktopSubmitControl}
       deckLandIds={deckLandIds}
       deckBoardStatus={<>
@@ -1903,6 +1911,14 @@ function WorkspaceDeckBuilder({
             ? `flex min-h-min flex-col gap-4 overflow-hidden ${responsiveHeightMode === "container" ? "flex-1" : "h-[calc(100dvh_-_12rem)]"}`
             : "flex h-full flex-col gap-4"}
     >
+      {layoutSettingsOpen && (
+        <PreferencesModal
+          initialTab="visual"
+          highlight="deck-builder"
+          onClose={() => setLayoutSettingsOpen(false)}
+          returnFocusRef={layoutSettingsReturnRef}
+        />
+      )}
       <HoverCardPreview
         // The Inspector shows the card in its panel instead of a floating preview.
         card={inspectorLayout ? null : hoveredCard}

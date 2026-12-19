@@ -565,5 +565,46 @@
       },
       "revision": "已校验安装的修订版本 {{revision}}。"
     }
+  },
+  "deckBuilder": {
+    "title": "套牌构筑",
+    "wideLayout": "桌面与平板布局",
+    "phoneLayout": "手机布局",
+    "layouts": {
+      "rail": {
+        "label": "套牌侧栏",
+        "description": "牌池占满屏幕；套牌是右侧的窄列。"
+      },
+      "boards": {
+        "label": "面板",
+        "description": "套牌占满宽度，下方是可以收起的较小牌池。"
+      },
+      "columns": {
+        "label": "列",
+        "description": "牌池是位于全宽套牌上方、可横向滚动的一排卡牌。"
+      },
+      "stacks": {
+        "label": "牌堆",
+        "description": "按法术力值堆叠生物和其他咒语，地放在侧栏，牌池放在底部托盘。"
+      },
+      "list": {
+        "label": "列表",
+        "description": "牌池占满屏幕；套牌是右侧的文字列表。"
+      },
+      "inspector": {
+        "label": "检视",
+        "description": "左侧为筛选，中间为牌池，右侧为指向的卡牌和套牌。"
+      }
+    },
+    "phoneLayouts": {
+      "tabs": {
+        "label": "标签页",
+        "description": "在牌池和套牌列表之间切换。"
+      },
+      "drawer": {
+        "label": "抽屉",
+        "description": "牌池以卡牌网格显示，套牌位于底部抽屉中。"
+      }
+    }
   }
 }

@@ -810,7 +810,8 @@
       "columns": "列",
       "stacks": "牌堆",
       "list": "列表",
-      "inspector": "检视"
+      "inspector": "检视",
+      "settings": "布局设置"
     },
     "inspector": {
       "rail": "卡牌与套牌",

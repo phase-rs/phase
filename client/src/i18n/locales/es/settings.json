@@ -565,5 +565,46 @@
       "unreachable": "No se pudo contactar con el endpoint. Comprueba la URL y que el proveedor permita peticiones desde el navegador.",
       "oversized": "El endpoint devolvió muchos más datos de los que cabe esperar de una respuesta de chat."
     }
+  },
+  "deckBuilder": {
+    "title": "Constructor de mazos",
+    "wideLayout": "Diseño de escritorio y tableta",
+    "phoneLayout": "Diseño de teléfono",
+    "layouts": {
+      "rail": {
+        "label": "Mazo lateral",
+        "description": "La reserva ocupa la pantalla; el mazo es una columna estrecha a la derecha."
+      },
+      "boards": {
+        "label": "Tableros",
+        "description": "El mazo ocupa todo el ancho sobre una reserva más pequeña que se puede plegar."
+      },
+      "columns": {
+        "label": "Columnas",
+        "description": "La reserva es una fila de cartas desplazable sobre el mazo a todo el ancho."
+      },
+      "stacks": {
+        "label": "Pilas",
+        "description": "Pilas por valor de maná de criaturas y otros hechizos, tierras en un panel, la reserva en una bandeja."
+      },
+      "list": {
+        "label": "Lista",
+        "description": "La reserva ocupa la pantalla; el mazo es una lista de texto a la derecha."
+      },
+      "inspector": {
+        "label": "Inspector",
+        "description": "Filtros a la izquierda, la reserva en el centro, la carta señalada y el mazo a la derecha."
+      }
+    },
+    "phoneLayouts": {
+      "tabs": {
+        "label": "Pestañas",
+        "description": "Cambiar entre las listas de la reserva y del mazo."
+      },
+      "drawer": {
+        "label": "Cajón",
+        "description": "La reserva como cuadrícula de cartas, con el mazo en un cajón inferior."
+      }
+    }
   }
 }
