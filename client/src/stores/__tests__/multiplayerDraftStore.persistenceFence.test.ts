@@ -121,6 +121,8 @@ function makeDraftView(
       cmc: number;
       type_line: string;
     }> | null;
+    current_round: number;
+    pairings: unknown[];
   }> = {},
 ) {
   return {
@@ -166,11 +168,11 @@ function makeDraftView(
     addable_cards: ["Island", "Forest"],
     timer_remaining_ms: null,
     standings: [],
-    current_round: 0,
+    current_round: overrides.current_round ?? 0,
     next_pairing_round: 1,
     tournament_format: "Swiss",
     pod_policy: "Competitive",
-    pairings: [],
+    pairings: overrides.pairings ?? [],
     match_config: { match_type: "Bo1" },
   };
 }
@@ -200,11 +202,15 @@ function viewFromSessionJson(json: string | null) {
         cmc: number;
         type_line: string;
       }> | null;
+      current_round?: number;
+      pairings?: unknown[];
     };
     return makeDraftView({
       status: parsed.status ?? "Deckbuilding",
       pool: parsed.pool,
       current_pack: parsed.current_pack,
+      current_round: parsed.current_round,
+      pairings: parsed.pairings,
     });
   } catch {
     return makeDraftView();
@@ -2138,6 +2144,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       // Clearing exportFailure and reading host view flushes card-1 without re-reducing.
       wasmState.exportFailure = null;
       const recoveredAfterExport = await host.getHostView();
+      await Reflect.get(host, "mutationQueue");
       expect(recoveredAfterExport.pool.map((c) => c.instance_id)).toEqual(["card-0", "card-1"]);
       expect(wasmMock.submit_pick_for_seat).toHaveBeenCalledOnce();
       expect(useMultiplayerDraftStore.getState().view?.pool.map((c) => c.instance_id)).toEqual(["card-0", "card-1"]);
@@ -2172,6 +2179,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
 
       blockWrites = false;
       const recoveredAfterSave = await host.getHostView();
+      await Reflect.get(host, "mutationQueue");
       idbState.setHook = null;
       expect(recoveredAfterSave.pool.map((c) => c.instance_id)).toEqual(["card-0", "card-1", "card-2"]);
       expect(exportsAtRecoveredSave).toBe(1);
@@ -2564,6 +2572,102 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       await vi.waitFor(async () => {
         expect((await roomResult(0)).destroy).toHaveBeenCalledTimes(1);
       });
+    });
+  });
+
+  describe("a host whose publication gate is shut", () => {
+    const pairing = {
+      round: 2, table: 0, seat_a: 0, name_a: "Host", seat_b: 1, name_b: "Guest", match_id: "m-owed",
+      status: "Pending", winner_seat: null, score_a: null, score_b: null,
+    };
+
+    async function attachedHost() {
+      const initialized = vi.spyOn(DraftPodHostAdapter.prototype, "initialize");
+      const opened = await useMultiplayerDraftStore.getState().hostDraft({
+        poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+        kind: "Premier",
+        podSize: 2,
+        hostDisplayName: "Host",
+        tournamentFormat: "Swiss",
+        podPolicy: "Casual",
+        persistenceId: "store-owed-pod",
+      });
+      expect(opened).toMatchObject({ status: "opened" });
+      wasmMock.create_multiplayer_draft.mockImplementationOnce(() => {
+        wasmState.sessionJson = JSON.stringify({ status: "Drafting", pool: [], current_pack: [] });
+        return viewFromSessionJson(wasmState.sessionJson);
+      });
+      await useMultiplayerDraftStore.getState().startDraft(true);
+      const hostAdapter = initialized.mock.contexts[0] as DraftPodHostAdapter;
+      return Reflect.get(hostAdapter, "host") as P2PDraftHost;
+    }
+
+    type GatedHost = {
+      emit: (event: unknown) => void;
+      broadcastViews: () => Promise<void>;
+      persistSessionStrict: () => Promise<void>;
+      mutationQueue: Promise<void>;
+    };
+
+    async function shutGate(host: P2PDraftHost) {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      idbState.setHook = async (_key, _value, fallback) => {
+        idbState.setHook = null;
+        await held;
+        await fallback();
+      };
+      const overlap = (host as unknown as GatedHost).persistSessionStrict();
+      return async () => {
+        release();
+        await overlap;
+        await (host as unknown as GatedHost).mutationQueue;
+      };
+    }
+
+    it("installs the round and pairings of a dropped host event from the owed host view", async () => {
+      const host = await attachedHost();
+      const gated = host as unknown as GatedHost;
+      const reopen = await shutGate(host);
+      wasmState.sessionJson = JSON.stringify({ status: "Drafting", pool: [], current_round: 2, pairings: [pairing] });
+      gated.emit({ type: "pairingsGenerated", round: 2, pairings: [pairing] });
+      const broadcast = gated.broadcastViews();
+      await Promise.resolve();
+      // Nothing reached the store while the gate was shut.
+      expect(useMultiplayerDraftStore.getState().currentRound).toBe(0);
+      expect(useMultiplayerDraftStore.getState().pairings).toEqual([]);
+      await reopen();
+      await broadcast;
+      await vi.waitFor(() => expect(useMultiplayerDraftStore.getState().currentRound).toBe(2));
+      expect(useMultiplayerDraftStore.getState().pairings).toEqual([pairing]);
+    });
+
+    it("leaves the store's state alone for every informational host event", async () => {
+      const host = await attachedHost();
+      const gated = host as unknown as GatedHost;
+      const noop = [
+        { type: "seatJoined", seat: 1, name: "Guest" },
+        { type: "seatReconnected", seat: 1, name: "Guest" },
+        { type: "seatDisconnected", seat: 1, name: "Guest" },
+        { type: "seatKicked", seat: 1, name: "Guest" },
+        { type: "pickReceived", seat: 1 },
+        { type: "deckSubmitted", seat: 1 },
+        { type: "allDecksSubmitted" },
+        { type: "lobbyFull" },
+        { type: "matchResultReceived", matchId: "m", winnerSeat: 0 },
+      ];
+      const snapshot = () => {
+        const { view, phase, pairings, seats, timerRemainingMs, currentRound } = useMultiplayerDraftStore.getState();
+        return structuredClone({ view, phase, pairings, seats, timerRemainingMs, currentRound });
+      };
+      const before = snapshot();
+      for (const event of noop) {
+        gated.emit(event);
+        expect(snapshot()).toEqual(before);
+      }
+      // A twin event on the same host does change the state.
+      gated.emit({ type: "timerTick", remainingMs: 4_000 });
+      expect(useMultiplayerDraftStore.getState().timerRemainingMs).toBe(4_000);
     });
   });
 });

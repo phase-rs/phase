@@ -2838,6 +2838,8 @@ describe("P2PDraftHost persistence disposal", () => {
     expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "viewUpdated" }));
 
     await host.getHostView();
+    // The heal records the view; the drain publishes it as a queued mutation.
+    await Reflect.get(host, "mutationQueue");
     expect(exportSession).toHaveBeenCalledOnce();
     expect(submitPickForSeat).toHaveBeenCalledOnce();
     expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
@@ -4606,6 +4608,1244 @@ describe("P2PDraftHost persistence disposal", () => {
       expect(events.filter((t) => t === "viewUpdated")).toHaveLength(1);
       expect(events.filter((t) => t === "roundComplete")).toHaveLength(1);
       await host.dispose();
+    });
+  });
+
+  describe("owed publications", () => {
+    type OwedEntry = {
+      kind: string;
+      recipients?: Map<number, string | null>;
+      token?: string | null;
+      session?: unknown;
+    };
+    type OwedHost = {
+      adapter: Record<string, ReturnType<typeof vi.fn>>;
+      draftStarted: boolean;
+      activePodSize: number;
+      guestSessions: Map<number, unknown>;
+      seatTokens: Map<number, string>;
+      seatNames: Map<number, string>;
+      owed: Map<string, OwedEntry>;
+      mutationQueue: Promise<void>;
+      paused: boolean;
+      persistSessionStrict: () => Promise<void>;
+      handleGuestMessage: (seat: number, msg: unknown, session: unknown) => Promise<void>;
+      handleGuestDisconnect: (seat: number) => void;
+      reconcileEffectivePause: () => void;
+      broadcastViews: () => Promise<void>;
+      recordViews: (seats?: number[]) => void;
+      syncLobbyToGuests: () => void;
+      handleGuestSessionMessage: (seat: number, msg: unknown, session: unknown) => void;
+    };
+    type OwedSession = {
+      sent: DraftP2PMessage[];
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+      onDisconnect: ReturnType<typeof vi.fn>;
+      onMessage: ReturnType<typeof vi.fn>;
+    };
+
+    afterEach(() => {
+      saveDraftHostSession.mockReset();
+      saveDraftHostSession.mockResolvedValue(undefined);
+      vi.useRealTimers();
+    });
+
+    function fakeSession(): OwedSession {
+      const sent: DraftP2PMessage[] = [];
+      return {
+        sent,
+        send: vi.fn(async (message: DraftP2PMessage) => { sent.push(message); }),
+        close: vi.fn(),
+        onDisconnect: vi.fn((_callback: () => void) => vi.fn()),
+        onMessage: vi.fn(() => vi.fn()),
+      };
+    }
+
+    /** A started persistent pod whose guest seats each hold a recording session. */
+    function owedPod(options: {
+      podSize?: number;
+      podPolicy?: "Competitive" | "Casual";
+      adapter?: Record<string, ReturnType<typeof vi.fn>>;
+    } = {}) {
+      const podSize = options.podSize ?? 3;
+      const host = makePersistentPodHost({ podSize, podPolicy: options.podPolicy ?? "Casual" });
+      const priv = host as unknown as OwedHost;
+      const events: DraftHostEvent[] = [];
+      host.onEvent((event) => { events.push(event); });
+      const sessions = new Map<number, OwedSession>();
+      priv.draftStarted = true;
+      priv.activePodSize = podSize;
+      for (let seat = 1; seat < podSize; seat++) {
+        const session = fakeSession();
+        sessions.set(seat, session);
+        priv.guestSessions.set(seat, session);
+        priv.seatTokens.set(seat, `t${seat}`);
+        priv.seatNames.set(seat, `Guest ${seat}`);
+      }
+      priv.adapter = {
+        getViewForSeat: vi.fn(async () => simpleDraftingView()),
+        setSeatConnected: vi.fn(async () => simpleDraftingView()),
+        exportSession: vi.fn(async () => "{}"),
+        submitPickForSeat: vi.fn(async () => simpleDraftingView({ pick_number: 2 })),
+        allPicksSubmitted: vi.fn(async () => false),
+        ...options.adapter,
+      };
+      return { host, priv, events, sessions };
+    }
+
+    /** Lets every queued mutation, including a drain queued behind one, finish. */
+    async function settle(priv: OwedHost): Promise<void> {
+      for (let i = 0; i < 12; i++) {
+        await priv.mutationQueue;
+        if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0);
+        else await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    }
+
+    const typesOf = (session: OwedSession) => session.sent.map((message) => message.type);
+    const countOf = (session: OwedSession, type: string) => typesOf(session).filter((t) => t === type).length;
+    const eventCount = (events: DraftHostEvent[], type: string) => events.filter((e) => e.type === type).length;
+
+    /** A save that stays open until the returned release runs. */
+    function holdNextSave() {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      saveDraftHostSession.mockImplementationOnce(() => held);
+      return release;
+    }
+
+    it("publishes a pause once however often the effective pause is reconciled", async () => {
+      const { host, priv, sessions, events } = owedPod();
+      host.requestPause();
+      await settle(priv);
+      expect(host.isPaused).toBe(true);
+      priv.reconcileEffectivePause();
+      priv.reconcileEffectivePause();
+      for (const session of sessions.values()) expect(countOf(session, "draft_paused")).toBe(1);
+      expect(eventCount(events, "draftPaused")).toBe(1);
+      await host.dispose();
+    });
+
+    it("publishes the pause of a failed leave whose connection then dropped, once", async () => {
+      const { host, priv, sessions, events } = owedPod();
+      let disconnect!: () => void;
+      const leaver = sessions.get(1)!;
+      leaver.onDisconnect.mockImplementation((callback: () => void) => {
+        disconnect = callback;
+        return vi.fn();
+      });
+      saveDraftHostSession
+        .mockImplementationOnce(() => {
+          disconnect();
+          return Promise.reject(new Error("leave save failed"));
+        })
+        .mockRejectedValueOnce(new Error("recovery save failed"));
+      await expect(priv.handleGuestMessage(1, {
+        type: "draft_leave", draftProtocolVersion: DRAFT_PROTOCOL_VERSION, draftToken: "t1",
+      }, leaver)).rejects.toThrow("leave save failed");
+      // Reach guard: the pause was computed and the guests were told nothing.
+      expect(priv.paused).toBe(true);
+      expect(countOf(sessions.get(2)!, "draft_paused")).toBe(0);
+
+      await host.getHostView();
+      await settle(priv);
+      expect(countOf(sessions.get(2)!, "draft_paused")).toBe(1);
+      expect(eventCount(events, "draftPaused")).toBe(1);
+      await host.dispose();
+    });
+
+    it("publishes a pause whose save failed once the save heals", async () => {
+      const { host, priv, sessions, events } = owedPod();
+      saveDraftHostSession.mockRejectedValueOnce(new Error("pause save failed"));
+      host.requestPause();
+      await settle(priv);
+      // Reach guard: the failed save left the pause unannounced.
+      expect(sessions.get(1)!.sent.filter((m) => m.type === "draft_paused")).toHaveLength(0);
+      await host.getHostView();
+      await settle(priv);
+      for (const session of sessions.values()) expect(countOf(session, "draft_paused")).toBe(1);
+      expect(eventCount(events, "draftPaused")).toBe(1);
+      await host.dispose();
+    });
+
+    it("publishes a pause requested while another persist is open once it closes", async () => {
+      const { host, priv, sessions, events } = owedPod();
+      let overlap: Promise<void> = Promise.resolve();
+      saveDraftHostSession.mockImplementationOnce(() => {
+        // The pause's own save succeeds, and a persist outside the mutation
+        // queue opens before the pause reaches its publication.
+        overlap = priv.persistSessionStrict();
+        return Promise.resolve();
+      });
+      const release = holdNextSave();
+      host.requestPause();
+      await settle(priv);
+      // Reach guard: the overlap is open and the pause is still unannounced.
+      expect(priv.paused).toBe(true);
+      expect(countOf(sessions.get(1)!, "draft_paused")).toBe(0);
+      release();
+      await overlap;
+      await settle(priv);
+      for (const session of sessions.values()) expect(countOf(session, "draft_paused")).toBe(1);
+      expect(eventCount(events, "draftPaused")).toBe(1);
+      await host.dispose();
+    });
+
+    /** A started pod installed through a transaction whose engine binding the test controls. */
+    function installedPod(podSize = 3) {
+      const host = makePersistentPodHost({ podSize, podPolicy: "Casual" });
+      const priv = host as unknown as OwedHost & {
+        boundAdapter: Record<string, ReturnType<typeof vi.fn>>;
+        installedViaTransaction: boolean;
+      };
+      const events: DraftHostEvent[] = [];
+      host.onEvent((event) => { events.push(event); });
+      const sessions = new Map<number, OwedSession>();
+      const submitPickForSeat = vi.fn(async () => simpleDraftingView({ pick_number: 2 }));
+      const rebind = vi.fn();
+      Object.assign(priv.boundAdapter, {
+        submitPickForSeat,
+        getViewForSeat: vi.fn(async () => simpleDraftingView({ pick_number: 2 })),
+        allPicksSubmitted: vi.fn(async () => false),
+        exportSession: vi.fn(async () => '{"installed":true}'),
+        rebind,
+      });
+      priv.draftStarted = true;
+      priv.activePodSize = podSize;
+      priv.installedViaTransaction = true;
+      for (let seat = 1; seat < podSize; seat++) {
+        const session = fakeSession();
+        sessions.set(seat, session);
+        priv.guestSessions.set(seat, session);
+        priv.seatTokens.set(seat, `t${seat}`);
+        priv.seatNames.set(seat, `Guest ${seat}`);
+      }
+      const owner = { persistenceId: "pending-result-pod" } as unknown as DraftHostSessionOwner;
+      const engineOwner = { id: "engine-owner" } as unknown as DraftEngineSessionOwner;
+      const lease = { currentOwner: () => engineOwner } as unknown as DraftEngineOperationLease;
+      host.activateInstallation(owner);
+      return { host, priv, events, sessions, submitPickForSeat, owner, engineOwner, lease };
+    }
+
+    /** A pick whose save fails, then a capture that heals it while the host is quiesced. */
+    async function healedWhileQuiesced(pod: ReturnType<typeof installedPod>) {
+      saveOwnedDraftHostSession.mockRejectedValueOnce(new Error("IDB down"));
+      await expect(pod.host.submitHostPick(["c1"])).rejects.toThrow("IDB down");
+      await pod.host.quiesceInstallation();
+      await pod.host.captureInstallation(pod.lease);
+    }
+
+    it("delivers the views a quiesced capture healed once the same owner resumes", async () => {
+      const pod = installedPod();
+      await healedWhileQuiesced(pod);
+      // Reach guard: nothing was published while quiesced, and the views are owed.
+      for (const session of pod.sessions.values()) expect(countOf(session, "draft_state_update")).toBe(0);
+      expect([...pod.priv.owed.keys()]).toContain("views");
+
+      pod.host.resumeInstallation(pod.host.installedStorageOwner, pod.engineOwner);
+      await settle(pod.priv);
+      for (const session of pod.sessions.values()) expect(countOf(session, "draft_state_update")).toBe(1);
+      expect(eventCount(pod.events, "viewUpdated")).toBe(1);
+      expect(pod.submitPickForSeat).toHaveBeenCalledOnce();
+      await pod.host.dispose();
+    });
+
+    it("delivers nothing from a replaced predecessor and leaves its ledger empty", async () => {
+      const pod = installedPod();
+      await healedWhileQuiesced(pod);
+      expect(pod.priv.owed.size).toBeGreaterThan(0);
+
+      pod.host.retireInstallation();
+      expect(pod.priv.owed.size).toBe(0);
+      pod.host.resumeInstallation(pod.host.installedStorageOwner, pod.engineOwner);
+      pod.priv.handleGuestDisconnect(1);
+      await settle(pod.priv);
+      for (const session of pod.sessions.values()) expect(session.sent).toHaveLength(0);
+      expect(pod.priv.owed.size).toBe(0);
+      await pod.host.dispose();
+    });
+
+    it("delivers nothing from a blocked host and leaves its ledger empty", async () => {
+      const pod = installedPod();
+      await healedWhileQuiesced(pod);
+      expect(pod.priv.owed.size).toBeGreaterThan(0);
+
+      pod.host.blockInstallation();
+      expect(pod.priv.owed.size).toBe(0);
+      pod.host.resumeInstallation(pod.host.installedStorageOwner, pod.engineOwner);
+      await settle(pod.priv);
+      for (const session of pod.sessions.values()) expect(session.sent).toHaveLength(0);
+      expect(pod.priv.owed.size).toBe(0);
+      await pod.host.dispose();
+    });
+
+    /** Starts a broadcast whose first guest send stays open, then raises an overlapping persist. */
+    async function cutShortBroadcast(pod: ReturnType<typeof owedPod>) {
+      let releaseSend!: () => void;
+      const first = pod.sessions.get(1)!;
+      first.send.mockImplementationOnce(async (message: DraftP2PMessage) => {
+        first.sent.push(message);
+        await new Promise<void>((resolve) => { releaseSend = resolve; });
+      });
+      const broadcast = pod.priv.broadcastViews();
+      await vi.waitFor(() => expect(first.send).toHaveBeenCalled());
+      const releaseSave = holdNextSave();
+      const overlap = pod.priv.persistSessionStrict();
+      releaseSend();
+      await broadcast;
+      return { overlap, releaseSave };
+    }
+
+    it("delivers a cut-short broadcast to the seats it did not reach once the gate reopens", async () => {
+      const pod = owedPod();
+      const { overlap, releaseSave } = await cutShortBroadcast(pod);
+      // Reach guard: guest 1 was reached, guest 2 and the host were not.
+      expect(countOf(pod.sessions.get(1)!, "draft_state_update")).toBe(1);
+      expect(countOf(pod.sessions.get(2)!, "draft_state_update")).toBe(0);
+      expect(eventCount(pod.events, "viewUpdated")).toBe(0);
+
+      releaseSave();
+      await overlap;
+      await settle(pod.priv);
+      expect(countOf(pod.sessions.get(1)!, "draft_state_update")).toBe(1);
+      expect(countOf(pod.sessions.get(2)!, "draft_state_update")).toBe(1);
+      expect(eventCount(pod.events, "viewUpdated")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("keeps a seat whose view read was overtaken by a shut gate, and delivers it once the gate reopens", async () => {
+      let releaseRead!: () => void;
+      const reading = new Promise<void>((resolve) => { releaseRead = resolve; });
+      const readFor = vi.fn(async (seat: number) => {
+        if (seat === 2) await reading;
+        return simpleDraftingView();
+      });
+      const pod = owedPod({ adapter: { getViewForSeat: readFor } });
+      const broadcast = pod.priv.broadcastViews();
+      await vi.waitFor(() => expect(readFor).toHaveBeenCalledWith(2));
+      const releaseSave = holdNextSave();
+      const overlap = pod.priv.persistSessionStrict();
+      releaseRead();
+      await broadcast;
+      // The read finished behind the gate: seat 2 was not sent its view and is still owed.
+      expect(countOf(pod.sessions.get(2)!, "draft_state_update")).toBe(0);
+      expect([...(pod.priv.owed.get("views")?.recipients?.keys() ?? [])].sort()).toEqual([0, 2]);
+
+      releaseSave();
+      await overlap;
+      await settle(pod.priv);
+      expect(countOf(pod.sessions.get(2)!, "draft_state_update")).toBe(1);
+      expect(eventCount(pod.events, "viewUpdated")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("merges a second cut-short broadcast into the recipients still owed", async () => {
+      const pod = owedPod();
+      const { overlap, releaseSave } = await cutShortBroadcast(pod);
+      // A second broadcast cut short by the same gate names only seat 1; the
+      // seats still owed from the first keep their place beside it.
+      pod.priv.recordViews([1]);
+      expect([...(pod.priv.owed.get("views")?.recipients?.keys() ?? [])].sort()).toEqual([0, 1, 2]);
+
+      releaseSave();
+      await overlap;
+      await settle(pod.priv);
+      expect(countOf(pod.sessions.get(1)!, "draft_state_update")).toBe(2);
+      expect(countOf(pod.sessions.get(2)!, "draft_state_update")).toBe(1);
+      expect(eventCount(pod.events, "viewUpdated")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("publishes a resume whose save failed once the save heals", async () => {
+      const pod = owedPod();
+      pod.host.requestPause();
+      await settle(pod.priv);
+      expect(countOf(pod.sessions.get(1)!, "draft_paused")).toBe(1);
+      saveDraftHostSession.mockRejectedValueOnce(new Error("resume save failed"));
+      pod.host.requestResume();
+      await settle(pod.priv);
+      expect(countOf(pod.sessions.get(1)!, "draft_resumed")).toBe(0);
+
+      await pod.host.getHostView();
+      await settle(pod.priv);
+      for (const session of pod.sessions.values()) expect(countOf(session, "draft_resumed")).toBe(1);
+      expect(eventCount(pod.events, "draftResumed")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("delivers a lobby update dropped by an overlapping persist", async () => {
+      const pod = owedPod();
+      pod.priv.draftStarted = false;
+      const releaseSave = holdNextSave();
+      const overlap = pod.priv.persistSessionStrict();
+      pod.priv.syncLobbyToGuests();
+      for (const session of pod.sessions.values()) expect(countOf(session, "draft_lobby_update")).toBe(0);
+      expect(pod.priv.owed.has("lobby")).toBe(true);
+
+      releaseSave();
+      await overlap;
+      await settle(pod.priv);
+      for (const session of pod.sessions.values()) expect(countOf(session, "draft_lobby_update")).toBe(1);
+      expect(eventCount(pod.events, "lobbyUpdate")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("keeps a recorded lobby update across a compensated failed leave", async () => {
+      const pod = owedPod();
+      pod.priv.draftStarted = false;
+      const releaseSave = holdNextSave();
+      const overlap = pod.priv.persistSessionStrict();
+      pod.priv.syncLobbyToGuests();
+      expect(pod.priv.owed.has("lobby")).toBe(true);
+      const leaver = pod.sessions.get(1)!;
+      pod.priv.handleGuestSessionMessage(1, {
+        type: "draft_leave", draftProtocolVersion: DRAFT_PROTOCOL_VERSION, draftToken: "t1",
+      }, leaver);
+      saveDraftHostSession.mockRejectedValueOnce(new Error("leave save failed"));
+
+      releaseSave();
+      await overlap;
+      await settle(pod.priv);
+      // The leave was compensated, so the seat stays and the lobby is still owed to it.
+      expect(pod.priv.seatTokens.get(1)).toBe("t1");
+      expect(countOf(pod.sessions.get(2)!, "draft_lobby_update")).toBe(1);
+      expect(countOf(leaver, "draft_lobby_update")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    const leaveMessage = (token: string) => ({
+      type: "draft_leave", draftProtocolVersion: DRAFT_PROTOCOL_VERSION, draftToken: token,
+    });
+
+    /** Stops the drain so a test reads the ledger exactly as a site left it. */
+    function disableDrain(host: P2PDraftHost) {
+      return vi.spyOn(host as unknown as { requestOwedDrain: () => void }, "requestOwedDrain")
+        .mockImplementation(() => undefined);
+    }
+
+    const pausedFor = (session: OwedSession, reason: DraftPauseReason) =>
+      session.sent.filter((m) => m.type === "draft_paused" && m.reason === reason);
+
+    it("delivers a kick whose save failed to the kicked session once, leaving the others one lobby and view", async () => {
+      vi.useFakeTimers();
+      const pod = owedPod();
+      const kicked = pod.sessions.get(1)!;
+      const other = pod.sessions.get(2)!;
+      saveDraftHostSession.mockRejectedValueOnce(new Error("kick save failed"));
+      pod.host.kickPlayer(1);
+      await settle(pod.priv);
+      expect(countOf(kicked, "draft_kicked")).toBe(0);
+
+      await pod.host.getHostView();
+      await settle(pod.priv);
+      expect(countOf(kicked, "draft_kicked")).toBe(1);
+      expect(kicked.close).toHaveBeenCalledTimes(1);
+      expect(countOf(other, "draft_lobby_update")).toBe(1);
+      expect(countOf(other, "draft_state_update")).toBe(1);
+      expect(eventCount(pod.events, "seatKicked")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("never kicks a newer session that took the seat while the kick was owed", async () => {
+      vi.useFakeTimers();
+      const pod = owedPod();
+      const kicked = pod.sessions.get(1)!;
+      saveDraftHostSession.mockRejectedValueOnce(new Error("kick save failed"));
+      pod.host.kickPlayer(1);
+      await settle(pod.priv);
+      const successor = fakeSession();
+      pod.priv.guestSessions.set(1, successor);
+
+      await pod.host.getHostView();
+      await settle(pod.priv);
+      expect(countOf(kicked, "draft_kicked")).toBe(1);
+      expect(countOf(successor, "draft_kicked")).toBe(0);
+      expect(successor.close).not.toHaveBeenCalled();
+      await pod.host.dispose();
+    });
+
+    it("records a kick after clearing the seat, so the clear never removes it", async () => {
+      vi.useFakeTimers();
+      const pod = owedPod();
+      saveDraftHostSession.mockRejectedValueOnce(new Error("kick save failed"));
+      pod.host.kickPlayer(1);
+      await settle(pod.priv);
+      expect(pod.priv.owed.has("kick:1")).toBe(true);
+      await pod.host.getHostView();
+      await settle(pod.priv);
+      expect(countOf(pod.sessions.get(1)!, "draft_kicked")).toBe(1);
+      expect(eventCount(pod.events, "seatKicked")).toBe(1);
+      expect(pod.priv.owed.has("kick:1")).toBe(false);
+      await pod.host.dispose();
+    });
+
+    /** A started pod whose seat 1 dropped while storage was failing, so its disconnect is still owed. */
+    async function retainedDisconnectPod() {
+      const pod = owedPod();
+      saveDraftHostSession.mockRejectedValueOnce(new Error("disconnect save failed"));
+      pod.priv.handleGuestDisconnect(1);
+      await settle(pod.priv);
+      expect(pod.priv.owed.has("disconnect:1")).toBe(true);
+      return pod;
+    }
+
+    it("clears the retained disconnect of a kicked seat", async () => {
+      vi.useFakeTimers();
+      // Reach guard: without the kick the same retained entry is published once.
+      const control = await retainedDisconnectPod();
+      await control.host.getHostView();
+      await settle(control.priv);
+      expect(eventCount(control.events, "seatDisconnected")).toBe(1);
+
+      const pod = await retainedDisconnectPod();
+      pod.host.kickPlayer(1);
+      await settle(pod.priv);
+      await pod.host.getHostView();
+      await settle(pod.priv);
+      expect(eventCount(pod.events, "seatKicked")).toBe(1);
+      expect(eventCount(pod.events, "seatDisconnected")).toBe(0);
+      expect(pod.priv.owed.has("disconnect:1")).toBe(false);
+      await control.host.dispose();
+      await pod.host.dispose();
+    });
+
+    it("drops the seat from the owed views when its leave is durable, and keeps it when the leave is compensated", async () => {
+      const recipientsAt = (pod: ReturnType<typeof owedPod>) => [...(pod.priv.owed.get("views")?.recipients?.keys() ?? [])];
+      const leavePod = owedPod();
+      disableDrain(leavePod.host);
+      leavePod.priv.recordViews();
+      expect(recipientsAt(leavePod)).toContain(1);
+      // Read the ledger when the leaver's session closes: after the save, before the broadcast.
+      let atClose: number[] = [];
+      leavePod.sessions.get(1)!.close.mockImplementation(() => { atClose = recipientsAt(leavePod); });
+      await leavePod.priv.handleGuestMessage(1, leaveMessage("t1"), leavePod.sessions.get(1));
+      expect(atClose).toEqual(expect.arrayContaining([0, 2]));
+      expect(atClose).not.toContain(1);
+
+      const failedPod = owedPod();
+      disableDrain(failedPod.host);
+      failedPod.priv.recordViews();
+      saveDraftHostSession.mockRejectedValueOnce(new Error("leave save failed"));
+      await expect(
+        failedPod.priv.handleGuestMessage(1, leaveMessage("t1"), failedPod.sessions.get(1)),
+      ).rejects.toThrow("leave save failed");
+      expect(recipientsAt(failedPod)).toContain(1);
+      await leavePod.host.dispose();
+      await failedPod.host.dispose();
+    });
+
+    it("clears the retained disconnect of a lobby seat whose grace expires", async () => {
+      vi.useFakeTimers();
+      const pod = owedPod();
+      pod.priv.draftStarted = false;
+      disableDrain(pod.host);
+      pod.priv.handleGuestDisconnect(1);
+      expect(pod.priv.owed.has("disconnect:1")).toBe(true);
+      await (pod.priv as unknown as { expireReconnectGrace: (seat: number) => Promise<void> }).expireReconnectGrace(1);
+      expect(pod.priv.owed.has("disconnect:1")).toBe(false);
+      expect(eventCount(pod.events, "seatDisconnected")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("clears the retained disconnect of a started seat whose grace expires and keeps the expiry owed", async () => {
+      vi.useFakeTimers();
+      const pod = owedPod();
+      const drain = disableDrain(pod.host);
+      pod.priv.handleGuestDisconnect(1);
+      expect(pod.priv.owed.has("disconnect:1")).toBe(true);
+      saveDraftHostSession.mockRejectedValueOnce(new Error("expiry save failed"));
+      await expect(
+        (pod.priv as unknown as { expireReconnectGrace: (seat: number) => Promise<void> }).expireReconnectGrace(1),
+      ).rejects.toThrow("expiry save failed");
+      expect(pod.priv.owed.has("disconnect:1")).toBe(false);
+      expect(pod.priv.owed.has("graceExpired:1")).toBe(true);
+
+      drain.mockRestore();
+      await pod.host.getHostView();
+      await settle(pod.priv);
+      const order = pod.events.map((event) => event.type);
+      expect(order).toContain("seatKicked");
+      expect(order.slice(order.indexOf("seatKicked"))).not.toContain("seatDisconnected");
+      await pod.host.dispose();
+    });
+
+    it("clears the retained disconnect of a replaced seat and keeps the other seats' views", async () => {
+      vi.useFakeTimers();
+      const pod = owedPod({
+        adapter: { replaceSeatWithBot: vi.fn(async () => simpleDraftingView({ status: "Deckbuilding" })) },
+      });
+      disableDrain(pod.host);
+      pod.priv.handleGuestDisconnect(1);
+      pod.priv.recordViews();
+      expect(pod.priv.owed.has("disconnect:1")).toBe(true);
+      // Read the ledger from the replacement's own save, after its state change.
+      let seen: { disconnect: boolean; views: number[] } | null = null;
+      saveDraftHostSession.mockImplementationOnce(async () => {
+        seen = {
+          disconnect: pod.priv.owed.has("disconnect:1"),
+          views: [...(pod.priv.owed.get("views")?.recipients?.keys() ?? [])],
+        };
+      });
+      await pod.host.replaceSeatWithBot(1);
+      expect(seen).toEqual({ disconnect: false, views: expect.arrayContaining([2]) });
+      await pod.host.dispose();
+    });
+
+    it("matches an entry by seat and token, so a newer token on the seat keeps its entry", async () => {
+      vi.useFakeTimers();
+      const pod = owedPod();
+      type Clearing = { clearOwedForSeat: (seat: number, token: string | null) => void };
+      const priv = pod.priv as unknown as OwedHost & Clearing;
+      const entry = { kind: "disconnect", epoch: 0, seat: 1, token: "t2", session: fakeSession(), reduced: false };
+      priv.owed.set("disconnect:1", entry);
+      priv.clearOwedForSeat(1, "t1");
+      expect(priv.owed.has("disconnect:1")).toBe(true);
+      priv.clearOwedForSeat(1, "t2");
+      expect(priv.owed.has("disconnect:1")).toBe(false);
+
+      // Production path: a lobby seat's expiry for t1, then a new guest t2 whose disconnect is owed.
+      priv.draftStarted = false;
+      const drain = disableDrain(pod.host);
+      priv.handleGuestDisconnect(1);
+      await (priv as unknown as { expireReconnectGrace: (seat: number) => Promise<void> }).expireReconnectGrace(1);
+      drain.mockRestore();
+      priv.seatTokens.set(1, "t2");
+      priv.guestSessions.set(1, fakeSession());
+      const before = eventCount(pod.events, "seatDisconnected");
+      priv.handleGuestDisconnect(1);
+      await settle(priv);
+      expect(eventCount(pod.events, "seatDisconnected")).toBe(before + 1);
+      await pod.host.dispose();
+    });
+
+    it("publishes the pause and kick of a grace expiry whose save failed once the save heals", async () => {
+      vi.useFakeTimers();
+      const pod = owedPod();
+      const other = pod.sessions.get(2)!;
+      pod.priv.handleGuestDisconnect(1);
+      await settle(pod.priv);
+      expect(pausedFor(other, DraftPauseReason.PlayerDisconnected)).toHaveLength(1);
+      saveDraftHostSession.mockRejectedValueOnce(new Error("expiry save failed"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settle(pod.priv);
+      expect(pausedFor(other, DraftPauseReason.DisconnectGraceExpired)).toHaveLength(0);
+      expect(eventCount(pod.events, "seatKicked")).toBe(0);
+
+      await pod.host.getHostView();
+      await settle(pod.priv);
+      expect(pausedFor(other, DraftPauseReason.DisconnectGraceExpired)).toHaveLength(1);
+      expect(eventCount(pod.events, "seatKicked")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("publishes a grace expiry that an overlapping persist held back once the overlap ends", async () => {
+      vi.useFakeTimers();
+      const pod = owedPod();
+      const other = pod.sessions.get(2)!;
+      pod.priv.handleGuestDisconnect(1);
+      await settle(pod.priv);
+      let overlap: Promise<void> = Promise.resolve();
+      saveDraftHostSession.mockImplementationOnce(() => {
+        overlap = pod.priv.persistSessionStrict();
+        return Promise.resolve();
+      });
+      const release = holdNextSave();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settle(pod.priv);
+      expect(pausedFor(other, DraftPauseReason.DisconnectGraceExpired)).toHaveLength(0);
+      expect(pod.priv.owed.has("graceExpired:1")).toBe(true);
+
+      release();
+      await overlap;
+      await settle(pod.priv);
+      expect(pausedFor(other, DraftPauseReason.DisconnectGraceExpired)).toHaveLength(1);
+      expect(eventCount(pod.events, "seatKicked")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("records a lobby grace expiry before its save so the lobby update follows the heal", async () => {
+      vi.useFakeTimers();
+      const pod = owedPod();
+      pod.priv.draftStarted = false;
+      (pod.priv as unknown as { procedure: unknown }).procedure =
+        draftProcedureFixture({ pod_size: 3, human_seats: 3 });
+      const other = pod.sessions.get(2)!;
+      pod.priv.handleGuestDisconnect(1);
+      await settle(pod.priv);
+      const before = countOf(other, "draft_lobby_update");
+      saveDraftHostSession.mockRejectedValueOnce(new Error("expiry save failed"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settle(pod.priv);
+      expect(countOf(other, "draft_lobby_update")).toBe(before);
+
+      await pod.host.getHostView();
+      await settle(pod.priv);
+      expect(countOf(other, "draft_lobby_update")).toBe(before + 1);
+      expect(pod.priv.seatTokens.has(1)).toBe(false);
+      await pod.host.dispose();
+    });
+
+    /** A three-seat pod with two bot seats whose start persist can be followed by an overlap. */
+    async function botStartPod() {
+      const host = makePersistentPodHost({ podSize: 3, podPolicy: "Casual" });
+      const priv = host as unknown as OwedHost;
+      const events: DraftHostEvent[] = [];
+      host.onEvent((event) => { events.push(event); });
+      const view = () => simpleDraftingView({
+        seats: [
+          { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+          { seat_index: 1, display_name: "Bot 1", is_bot: true, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+          { seat_index: 2, display_name: "Bot 2", is_bot: true, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+        ],
+      });
+      const control: { saved: boolean; hold: Promise<void> | null } = { saved: false, hold: null };
+      priv.adapter = {
+        draftProcedure: vi.fn(async () => draftProcedureFixture({ pod_size: 3, human_seats: 1 })),
+        loadCardDatabase: vi.fn(async () => 0),
+        createMultiplayerDraft: vi.fn(async () => view()),
+        getViewForSeat: vi.fn(async () => {
+          if (control.saved && control.hold) await control.hold;
+          return view();
+        }),
+        submitPickForSeat: vi.fn(async () => view()),
+        allPicksSubmitted: vi.fn(async () => false),
+        exportSession: vi.fn(async () => "{}"),
+      };
+      await host.initialize();
+      return { host, priv, events, control };
+    }
+
+    it("delivers a start announcement that an overlap raised after the start save dropped", async () => {
+      const pod = await botStartPod();
+      let release!: () => void;
+      pod.control.hold = new Promise<void>((resolve) => { release = resolve; });
+      saveDraftHostSession.mockImplementationOnce(async () => { pod.control.saved = true; });
+      const starting = pod.host.startDraft(true);
+      await vi.waitFor(() => expect(pod.control.saved).toBe(true));
+      const releaseSave = holdNextSave();
+      const overlap = pod.priv.persistSessionStrict();
+      release();
+      // Reach guard: the announcement was dropped at the gate and is owed.
+      await vi.waitFor(() => expect(pod.priv.owed.has("event:draftStarted")).toBe(true));
+      expect(eventCount(pod.events, "draftStarted")).toBe(0);
+
+      releaseSave();
+      await overlap;
+      await starting;
+      await settle(pod.priv);
+      expect(eventCount(pod.events, "draftStarted")).toBe(1);
+      const started = pod.events.find((event) => event.type === "draftStarted");
+      expect(started?.type === "draftStarted" ? started.view.status : null).toBe("Drafting");
+      await pod.host.dispose();
+    });
+
+    it("announces the start once when nothing dropped it", async () => {
+      const pod = await botStartPod();
+      await pod.host.startDraft(true);
+      await settle(pod.priv);
+      expect(eventCount(pod.events, "draftStarted")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("delivers a round completion that an overlapping persist dropped", async () => {
+      const pod = owedPod();
+      const priv = pod.priv as unknown as OwedHost & {
+        pickStep: { key: string; drafting: boolean } | null;
+        finishPickRoundIfReady: () => Promise<boolean>;
+      };
+      priv.pickStep = { key: "Drafting:1:1", drafting: true };
+      pod.priv.adapter.getViewForSeat.mockImplementation(async () => simpleDraftingView({ status: "RoundComplete" }));
+      const releaseSave = holdNextSave();
+      const overlap = pod.priv.persistSessionStrict();
+      const finishing = priv.finishPickRoundIfReady();
+      await vi.waitFor(() => expect(pod.priv.owed.has("event:roundComplete")).toBe(true));
+      expect(eventCount(pod.events, "roundComplete")).toBe(0);
+
+      releaseSave();
+      await overlap;
+      await finishing;
+      await settle(pod.priv);
+      expect(eventCount(pod.events, "roundComplete")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("announces a round advance whose save failed once the save heals", async () => {
+      const advanceRound = vi.fn(async () => simpleDraftingView({ status: "Pairing" }));
+      const pod = owedPod({ adapter: { advanceRound } });
+      saveDraftHostSession.mockRejectedValueOnce(new Error("advance save failed"));
+      await pod.host.advanceRound();
+      expect(eventCount(pod.events, "error")).toBe(1);
+      expect(eventCount(pod.events, "roundAdvanced")).toBe(0);
+
+      await pod.host.getHostView();
+      await settle(pod.priv);
+      expect(eventCount(pod.events, "roundAdvanced")).toBe(1);
+      expect(advanceRound).toHaveBeenCalledOnce();
+      await pod.host.dispose();
+    });
+
+    it("announces a round advance once when no save failed", async () => {
+      const advanceRound = vi.fn(async () => simpleDraftingView({ status: "Pairing" }));
+      const pod = owedPod({ adapter: { advanceRound } });
+      await pod.host.advanceRound();
+      await settle(pod.priv);
+      expect(eventCount(pod.events, "roundAdvanced")).toBe(1);
+
+      await pod.host.getHostView();
+      await settle(pod.priv);
+      expect(eventCount(pod.events, "roundAdvanced")).toBe(1);
+      expect(pod.priv.owed.has("event:roundAdvanced")).toBe(false);
+      expect(advanceRound).toHaveBeenCalledOnce();
+      await pod.host.dispose();
+    });
+
+    /** `overrideMatchResult` after a failed pause save, against the same call with no failure. */
+    async function overrideAfter(failedSave: boolean) {
+      const pod = owedPod({
+        adapter: { reportMatchResult: vi.fn(async () => simpleDraftingView()) },
+      });
+      if (failedSave) {
+        saveDraftHostSession.mockRejectedValueOnce(new Error("pause save failed"));
+        pod.host.requestPause();
+        await settle(pod.priv);
+      }
+      await pod.host.overrideMatchResult("match-1", 0);
+      await settle(pod.priv);
+      return pod;
+    }
+
+    it("sends each seat the control count of views when a heal is followed by a live broadcast", async () => {
+      const control = await overrideAfter(false);
+      const healed = await overrideAfter(true);
+      for (const seat of [1, 2]) {
+        expect(countOf(healed.sessions.get(seat)!, "draft_state_update"))
+          .toBe(countOf(control.sessions.get(seat)!, "draft_state_update"));
+      }
+      expect(countOf(control.sessions.get(1)!, "draft_state_update")).toBeGreaterThan(0);
+      expect(eventCount(healed.events, "viewUpdated")).toBe(eventCount(control.events, "viewUpdated"));
+      await control.host.dispose();
+      await healed.host.dispose();
+    });
+
+    it("sends a reconnecting seat's heal and the live broadcast as one view to the other guest", async () => {
+      vi.useFakeTimers();
+      const pod = owedPod();
+      const other = pod.sessions.get(2)!;
+      pod.priv.guestSessions.delete(1);
+      (pod.priv as unknown as { disconnectedSeats: Map<number, unknown> }).disconnectedSeats
+        .set(1, { deadlineAt: Date.now() + 60_000, timer: null });
+      saveDraftHostSession.mockRejectedValueOnce(new Error("pause save failed"));
+      pod.host.requestPause();
+      await settle(pod.priv);
+      const returning = fakeSession();
+      const priv = pod.priv as unknown as {
+        handleReconnect: (s: unknown, t: string) => Promise<void>;
+        enqueueAuthoritativeMutation: (run: () => Promise<void>) => Promise<void>;
+      };
+      await priv.enqueueAuthoritativeMutation(() => priv.handleReconnect(returning, "t1"));
+      await settle(pod.priv);
+      expect(countOf(returning, "draft_reconnect_ack")).toBe(1);
+      expect(countOf(other, "draft_state_update")).toBe(1);
+      expect(countOf(other, "draft_paused")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    /** A host method a test reaches through the private-state cast. */
+    type OwedInternals = OwedHost & {
+      recordOwed: (entry: Record<string, unknown>) => void;
+      requestOwedDrain: () => void;
+      resumeInstallationTimers: () => void;
+      emit: (event: DraftHostEvent) => void;
+      handleReconnect: (session: unknown, token: string) => Promise<void>;
+      acceptMatchSettlement: (seat: number, settlement: unknown) => Promise<void>;
+      procedure: unknown;
+      paused: boolean;
+      matchBindings: Map<string, unknown>;
+    };
+    const internals = (pod: { priv: OwedHost }) => pod.priv as OwedInternals;
+
+    it("drops a reconnected seat's owed disconnect instead of announcing it", async () => {
+      vi.useFakeTimers();
+      const pod = await retainedDisconnectPod();
+      const returning = fakeSession();
+      // With the drain held off, the retraction alone is what removes the entry.
+      const drain = disableDrain(pod.host);
+      expect(pod.priv.owed.has("disconnect:1")).toBe(true);
+      await internals(pod).handleReconnect(returning, "t1");
+      expect(countOf(returning, "draft_reconnect_ack")).toBe(1);
+      expect(pod.priv.owed.has("disconnect:1")).toBe(false);
+      drain.mockRestore();
+      internals(pod).requestOwedDrain();
+      await settle(pod.priv);
+      expect(eventCount(pod.events, "seatDisconnected")).toBe(0);
+      await pod.host.dispose();
+    });
+
+    it("keeps an owed pause and lobby update across a compensated failed leave", async () => {
+      vi.useFakeTimers();
+      const pod = owedPod();
+      const drain = disableDrain(pod.host);
+      let overlap: Promise<void> = Promise.resolve();
+      saveDraftHostSession.mockImplementationOnce(() => {
+        overlap = pod.priv.persistSessionStrict();
+        return Promise.resolve();
+      });
+      const release = holdNextSave();
+      pod.host.requestPause();
+      await settle(pod.priv);
+      pod.priv.syncLobbyToGuests();
+      expect(pod.priv.owed.has("pause")).toBe(true);
+      expect(pod.priv.owed.has("lobby")).toBe(true);
+      release();
+      await overlap;
+
+      saveDraftHostSession.mockRejectedValueOnce(new Error("leave save failed"));
+      await expect(
+        pod.priv.handleGuestMessage(1, leaveMessage("t1"), pod.sessions.get(1)),
+      ).rejects.toThrow("leave save failed");
+      // The compensation discarded the leave and nothing else.
+      expect(pod.priv.owed.has("pause")).toBe(true);
+      expect(pod.priv.owed.has("lobby")).toBe(true);
+
+      drain.mockRestore();
+      internals(pod).requestOwedDrain();
+      await settle(pod.priv);
+      for (const session of pod.sessions.values()) {
+        expect(countOf(session, "draft_paused")).toBe(1);
+        expect(countOf(session, "draft_lobby_update")).toBe(1);
+      }
+      await pod.host.dispose();
+    });
+
+    it("discards an entry recorded under an earlier engine epoch without delivering it", async () => {
+      const pod = owedPod();
+      internals(pod).recordOwed({
+        kind: "lobby",
+        epoch: (pod.priv as unknown as { engineEpoch: number }).engineEpoch - 1,
+      });
+      expect(pod.priv.owed.has("lobby")).toBe(true);
+      internals(pod).requestOwedDrain();
+      await settle(pod.priv);
+      expect(pod.priv.owed.has("lobby")).toBe(false);
+      for (const session of pod.sessions.values()) expect(countOf(session, "draft_lobby_update")).toBe(0);
+      await pod.host.dispose();
+    });
+
+    it("delivers nothing from a disposed host and leaves its ledger empty", async () => {
+      const pod = owedPod();
+      internals(pod).recordOwed({ kind: "lobby", epoch: 0 });
+      pod.priv.recordViews();
+      expect(pod.priv.owed.size).toBeGreaterThan(0);
+      const disposing = pod.host.dispose();
+      expect(pod.priv.owed.size).toBe(0);
+      internals(pod).resumeInstallationTimers();
+      pod.priv.handleGuestDisconnect(1);
+      await disposing;
+      await settle(pod.priv);
+      for (const session of pod.sessions.values()) expect(session.send).not.toHaveBeenCalled();
+    });
+
+    it("skips the entries a drain had already snapshotted once the host is retired", async () => {
+      const pod = owedPod();
+      const first = pod.sessions.get(1)!;
+      let releaseSend!: () => void;
+      first.send.mockImplementationOnce(async (message: DraftP2PMessage) => {
+        first.sent.push(message);
+        await new Promise<void>((resolve) => { releaseSend = resolve; });
+      });
+      pod.priv.recordViews();
+      internals(pod).recordOwed({ kind: "lobby", epoch: 0 });
+      internals(pod).requestOwedDrain();
+      await vi.waitFor(() => expect(first.send).toHaveBeenCalled());
+      pod.host.retireInstallation();
+      releaseSend();
+      await settle(pod.priv);
+      for (const session of pod.sessions.values()) expect(countOf(session, "draft_lobby_update")).toBe(0);
+      expect(pod.priv.owed.size).toBe(0);
+      await pod.host.dispose();
+    });
+
+    it("runs one drain when two triggers arrive in the same tick with two entries owed", async () => {
+      vi.useFakeTimers();
+      const pod = owedPod();
+      const drain = vi.spyOn(pod.host as unknown as { drainOwed: () => Promise<void> }, "drainOwed");
+      pod.priv.recordViews();
+      internals(pod).recordOwed({ kind: "lobby", epoch: 0 });
+      pod.priv.handleGuestDisconnect(1);
+      internals(pod).resumeInstallationTimers();
+      await settle(pod.priv);
+      expect(drain).toHaveBeenCalledTimes(1);
+      const other = pod.sessions.get(2)!;
+      expect(countOf(other, "draft_state_update")).toBeGreaterThanOrEqual(1);
+      expect(countOf(other, "draft_lobby_update")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("delivers owed entries in the order they were first recorded", async () => {
+      const pod = owedPod();
+      const releaseSave = holdNextSave();
+      const overlap = pod.priv.persistSessionStrict();
+      pod.priv.syncLobbyToGuests();
+      pod.priv.recordViews();
+      pod.priv.syncLobbyToGuests();
+      releaseSave();
+      await overlap;
+      await settle(pod.priv);
+      for (const session of pod.sessions.values()) {
+        expect(typesOf(session).filter((t) => t === "draft_lobby_update" || t === "draft_state_update"))
+          .toEqual(["draft_lobby_update", "draft_state_update"]);
+      }
+      await pod.host.dispose();
+    });
+
+    it("delivers the owner projection and acknowledgement before the views of a deck retry", async () => {
+      const completeView = (status: string) => simpleDraftingView({
+        status,
+        seats: [0, 1, 2].map((seat) => ({
+          seat_index: seat, display_name: `S${seat}`, is_bot: false, connected: true,
+          has_submitted_deck: true, pick_status: "Pending", active_pack_count: 0,
+          drafted_card_count: 0, face_up_draft_cards: [],
+        })),
+      });
+      const adapter = () => ({
+        getViewForSeat: vi.fn(async () => completeView("Complete")),
+        submitDeckForSeat: vi.fn(async () => ({ ...completeView("Complete"), accepted_deck: undefined })),
+      });
+      const run = async (failFirst: boolean) => {
+        const pod = owedPod({ adapter: adapter() });
+        const submitter = pod.sessions.get(1)!;
+        if (failFirst) {
+          saveDraftHostSession.mockRejectedValueOnce(new Error("deck save failed"));
+          pod.priv.handleGuestSessionMessage(1, deckCommand("s1"), submitter);
+          await settle(pod.priv);
+        }
+        const mark = submitter.sent.length;
+        pod.priv.handleGuestSessionMessage(1, deckCommand("s1"), submitter);
+        await settle(pod.priv);
+        return { pod, tail: submitter.sent.slice(mark).map((m) => m.type) };
+      };
+      const control = await run(false);
+      const retried = await run(true);
+      expect(control.tail).toEqual(["draft_state_update", "draft_deck_submit_ack", "draft_state_update"]);
+      expect(retried.tail).toEqual(control.tail);
+      expect(countOf(retried.pod.sessions.get(2)!, "draft_state_update"))
+        .toBe(countOf(control.pod.sessions.get(2)!, "draft_state_update"));
+      await control.pod.host.dispose();
+      await retried.pod.host.dispose();
+    });
+
+    /** A guest pick (or shared-stack decision) after a failed host pick, against the same call with no failure. */
+    async function guestDecisionAfter(failedSave: boolean, shared: boolean) {
+      const pod = owedPod({
+        adapter: { submitSharedStackDecisionForSeat: vi.fn(async () => simpleDraftingView({ pick_number: 2 })) },
+      });
+      if (failedSave) {
+        saveDraftHostSession.mockRejectedValueOnce(new Error("host pick save failed"));
+        await expect(pod.host.submitHostPick(["c1"])).rejects.toThrow("host pick save failed");
+      } else {
+        await pod.host.submitHostPick(["c1"]);
+      }
+      const picker = pod.sessions.get(1)!;
+      const mark = picker.sent.length;
+      const bystander = pod.sessions.get(2)!;
+      const bystanderMark = bystander.sent.length;
+      const hostMark = eventCount(pod.events, "viewUpdated");
+      pod.priv.handleGuestSessionMessage(
+        1,
+        shared
+          ? { type: "draft_pile_decision", pile: 0, decision: "Take" }
+          : { type: "draft_pick", cardInstanceIds: ["c2"] },
+        picker,
+      );
+      await settle(pod.priv);
+      return {
+        pod,
+        picked: picker.sent.slice(mark).map((m) => m.type),
+        bystanderViews: bystander.sent.slice(bystanderMark).filter((m) => m.type === "draft_state_update").length,
+        hostViews: eventCount(pod.events, "viewUpdated") - hostMark,
+      };
+    }
+
+    it.each([["pick", false], ["shared-stack decision", true]])(
+      "sends a %s heal and the live broadcast as the control count of views",
+      async (_name, shared) => {
+        const control = await guestDecisionAfter(false, shared);
+        const healed = await guestDecisionAfter(true, shared);
+        expect(control.picked[0]).toBe("draft_pick_ack");
+        expect(healed.picked).toEqual(control.picked);
+        // The decision's own broadcast and the heal's owed views are one delivery, not two.
+        expect(healed.bystanderViews).toBe(control.bystanderViews);
+        expect(healed.hostViews).toBe(control.hostViews);
+        await control.pod.host.dispose();
+        await healed.pod.host.dispose();
+      },
+    );
+
+    it("sends a replacement's own heal and broadcast as the control count of views", async () => {
+      const botView = () => simpleDraftingView({
+        seats: [
+          { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+          { seat_index: 1, display_name: "Bot 1", is_bot: true, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+          { seat_index: 2, display_name: "Guest 2", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+        ],
+      });
+      const run = async (failedSave: boolean) => {
+        const replaceSeatWithBot = vi.fn(async () => botView());
+        const pod = owedPod({
+          adapter: { replaceSeatWithBot, getViewForSeat: vi.fn(async () => botView()) },
+        });
+        internals(pod).procedure = draftProcedureFixture({ pod_size: 3, human_seats: 2 });
+        saveDraftHostSession.mockResolvedValueOnce(undefined);
+        if (failedSave) saveDraftHostSession.mockRejectedValueOnce(new Error("bot chain save failed"));
+        await pod.host.replaceSeatWithBot(1);
+        await settle(pod.priv);
+        return { pod, replaceSeatWithBot };
+      };
+      const control = await run(false);
+      const healed = await run(true);
+      expect(eventCount(healed.pod.events, "error")).toBe(1);
+      expect(eventCount(control.pod.events, "error")).toBe(0);
+      expect(countOf(healed.pod.sessions.get(2)!, "draft_state_update"))
+        .toBe(countOf(control.pod.sessions.get(2)!, "draft_state_update"));
+      expect(eventCount(healed.pod.events, "viewUpdated")).toBe(eventCount(control.pod.events, "viewUpdated"));
+      expect(healed.replaceSeatWithBot).toHaveBeenCalledOnce();
+      await control.pod.host.dispose();
+      await healed.pod.host.dispose();
+    });
+
+    it("reports an error even while the gate is shut and never owes it", async () => {
+      const pod = owedPod();
+      const releaseSave = holdNextSave();
+      const overlap = pod.priv.persistSessionStrict();
+      internals(pod).emit({ type: "error", message: "boom" });
+      internals(pod).emit({ type: "viewUpdated", view: simpleDraftingView() });
+      expect(eventCount(pod.events, "error")).toBe(1);
+      expect(eventCount(pod.events, "viewUpdated")).toBe(0);
+      // The view is dropped and recorded; the error is neither.
+      expect([...pod.priv.owed.keys()]).toEqual(["views"]);
+      releaseSave();
+      await overlap;
+      await settle(pod.priv);
+      expect(eventCount(pod.events, "viewUpdated")).toBe(1);
+      expect(eventCount(pod.events, "error")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("re-sends the clock on the next tick and delivers an expiry the gate suppressed", async () => {
+      vi.useFakeTimers();
+      const pod = owedPod({ podPolicy: "Competitive" });
+      const priv = pod.priv as OwedHost & { startPickTimer: (pick?: number, ms?: number) => void };
+      priv.startPickTimer(0, 2_000);
+      const syncs = () => pod.sessions.get(2)!.sent.filter((m) => m.type === "draft_timer_sync");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(syncs()).toHaveLength(1);
+
+      const releaseSave = holdNextSave();
+      const overlap = priv.persistSessionStrict();
+      await vi.advanceTimersByTimeAsync(1_000);
+      // The tick that reaches zero while the gate is shut is suppressed whole.
+      expect(syncs()).toHaveLength(1);
+      expect(eventCount(pod.events, "timerExpired")).toBe(0);
+
+      releaseSave();
+      await overlap;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(syncs().length).toBeGreaterThan(1);
+      const ticks = pod.events.filter((event) => event.type === "timerTick");
+      expect(ticks[ticks.length - 1]).toEqual({ type: "timerTick", remainingMs: 0 });
+      expect(eventCount(pod.events, "timerExpired")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("answers a refused request with one error and owes nothing", async () => {
+      const pod = owedPod();
+      const priv = internals(pod);
+      priv.paused = true;
+      const picker = pod.sessions.get(1)!;
+      await pod.priv.handleGuestMessage(1, { type: "draft_pick", cardInstanceIds: ["c1"] }, picker);
+      expect(picker.sent.filter((m) => m.type === "draft_error")).toHaveLength(1);
+      expect(pod.priv.owed.size).toBe(0);
+      priv.paused = false;
+      await pod.priv.handleGuestMessage(1, { type: "draft_pick", cardInstanceIds: ["c1"] }, picker);
+      expect(countOf(picker, "draft_pick_ack")).toBe(1);
+      expect(picker.sent.filter((m) => m.type === "draft_error")).toHaveLength(1);
+      await pod.host.dispose();
+    });
+
+    it("acknowledges a settlement retry without a second reducer call after a failed acknowledgement", async () => {
+      const binding = {
+        podId: "p", matchId: "m1", round: 0, sessionKey: "k", lease: "l", nonce: "n", revision: 1, matchAuthoritySeat: 1,
+      };
+      const pairing = {
+        round: 0, table: 0, seat_a: 1, name_a: "A", seat_b: 2, name_b: "B", match_id: "m1",
+        status: "Pending", winner_seat: null, score_a: null, score_b: null,
+      };
+      const reportMatchResult = vi.fn(async () => simpleDraftingView({ pairings: [pairing] }));
+      const pod = owedPod({
+        adapter: {
+          reportMatchResult,
+          getViewForSeat: vi.fn(async () => simpleDraftingView({ pairings: [pairing] })),
+        },
+      });
+      internals(pod).matchBindings.set("m1", binding);
+      const settlement = { binding, receiptId: "r1", winnerSeat: 1 };
+      const submitter = pod.sessions.get(1)!;
+      submitter.send.mockImplementation(async (message: DraftP2PMessage) => {
+        if (message.type === "draft_match_settlement_ack") throw new Error("channel closed");
+        submitter.sent.push(message);
+      });
+      await internals(pod).acceptMatchSettlement(1, settlement);
+      await settle(pod.priv);
+      expect(reportMatchResult).toHaveBeenCalledOnce();
+      expect(countOf(submitter, "draft_match_settlement_ack")).toBe(0);
+
+      submitter.send.mockImplementation(async (message: DraftP2PMessage) => { submitter.sent.push(message); });
+      await internals(pod).acceptMatchSettlement(1, settlement);
+      await settle(pod.priv);
+      expect(reportMatchResult).toHaveBeenCalledOnce();
+      expect(countOf(submitter, "draft_match_settlement_ack")).toBe(1);
+      expect(pod.priv.owed.size).toBe(0);
+      await pod.host.dispose();
+    });
+
+    it("rejects a commander launch whose send failed and delivers the retried launch", async () => {
+      const pod = owedPod({ podSize: 2 });
+      const guest = pod.sessions.get(1)!;
+      const deck = { main: [], sideboard: [], commander: [] } as never;
+      const decks = { liveSeatDecks: [{ seat: 0, deck }, { seat: 1, deck }], engineSeatDecks: [] };
+      const launch = () => pod.host.sendCommanderLaunches(
+        simpleDraftingView(), "game-1", "room-1", decks as never, vi.fn(async () => {}), new AbortController().signal,
+      );
+      guest.send.mockRejectedValueOnce(new Error("channel closed"));
+      await expect(launch()).rejects.toThrow("channel closed");
+      expect(pod.priv.owed.size).toBe(0);
+      await launch();
+      expect(countOf(guest, "draft_commander_launch")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("rolls a failed admission back and admits the guest's second attempt once", async () => {
+      const pod = owedPod({ podSize: 3 });
+      pod.priv.draftStarted = false;
+      pod.priv.guestSessions.clear();
+      pod.priv.seatTokens.clear();
+      pod.priv.seatNames.clear();
+      internals(pod).procedure = draftProcedureFixture({ pod_size: 3, human_seats: 3 });
+      const joining = fakeSession();
+      const admit = (session: OwedSession) => (pod.priv as unknown as {
+        handleNewGuest: (s: unknown, name: string) => Promise<void>;
+      }).handleNewGuest(session, "Guest");
+      saveDraftHostSession.mockRejectedValueOnce(new Error("admission save failed"));
+      await admit(joining);
+      expect(pod.priv.seatTokens.size).toBe(0);
+      expect(joining.close).toHaveBeenCalled();
+
+      const second = fakeSession();
+      await admit(second);
+      expect(countOf(second, "draft_welcome")).toBe(1);
+      expect([...pod.priv.owed.values()].filter((entry) => entry.kind !== "lobby")).toHaveLength(0);
+      await pod.host.dispose();
     });
   });
 });

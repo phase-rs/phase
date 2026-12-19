@@ -362,6 +362,135 @@ export type DraftHostEvent =
 
 type DraftHostEventListener = (event: DraftHostEvent) => void;
 
+/** The host events that no later view carries, so a dropped one stays owed. */
+type OwedEventPayload = Extract<
+  DraftHostEvent,
+  { type: "draftStarted" | "roundComplete" | "roundAdvanced" }
+>;
+
+/**
+ * A publication that a committed result owes the guests or the host's own
+ * consumers. It is memory only: it is never persisted and never on the wire.
+ * Each entry records the engine epoch it was made in, so an entry that
+ * outlives its installation is never delivered.
+ */
+type OwedPublication =
+  | { kind: "views"; epoch: number; recipients: Map<number, string | null> }
+  | { kind: "lobby"; epoch: number }
+  | { kind: "pause"; epoch: number }
+  | { kind: "graceExpired"; epoch: number; seat: number; token: string | null }
+  | {
+      kind: "kick";
+      epoch: number;
+      seat: number;
+      token: string | null;
+      session: DraftPeerSession | undefined;
+      reason: string;
+    }
+  | {
+      kind: "disconnect";
+      epoch: number;
+      seat: number;
+      token: string | null;
+      session: DraftPeerSession;
+      reduced: boolean;
+    }
+  | { kind: "event"; epoch: number; event: OwedEventPayload };
+
+type GraceExpiredEntry = Extract<OwedPublication, { kind: "graceExpired" }>;
+type KickEntry = Extract<OwedPublication, { kind: "kick" }>;
+type DisconnectEntry = Extract<OwedPublication, { kind: "disconnect" }>;
+
+/** `delivered` and `dropped` leave the ledger; `kept` waits for the gate. */
+type OwedOutcome = "delivered" | "kept" | "dropped";
+
+function owedKey(entry: OwedPublication): string {
+  switch (entry.kind) {
+    case "views":
+    case "lobby":
+    case "pause":
+      return entry.kind;
+    case "graceExpired":
+    case "kick":
+    case "disconnect":
+      return `${entry.kind}:${entry.seat}`;
+    case "event":
+      return `event:${entry.event.type}`;
+    default:
+      return assertNever(entry);
+  }
+}
+
+/** The seats an entry is owed to, each with the token the entry was made for. */
+function owedScope(entry: OwedPublication): ReadonlyMap<number, string | null> {
+  switch (entry.kind) {
+    case "views":
+      return entry.recipients;
+    case "graceExpired":
+    case "kick":
+    case "disconnect":
+      return new Map([[entry.seat, entry.token]]);
+    case "lobby":
+    case "pause":
+    case "event":
+      return new Map();
+    default:
+      return assertNever(entry);
+  }
+}
+
+/**
+ * What the publish gate does with each host event it drops. A new event type
+ * does not compile until it is dispositioned here.
+ */
+type EventDisposition =
+  | "owedViews"
+  | "owedEvent"
+  | "senderOwed"
+  | "rebuilt"
+  | "ephemeral"
+  | "noop"
+  | "seatAddressed"
+  | "exempt";
+
+const EVENT_DISPOSITION = {
+  seatJoined: "noop",
+  seatReconnected: "noop",
+  seatDisconnected: "noop",
+  seatKicked: "noop",
+  lobbyUpdate: "senderOwed",
+  lobbyFull: "noop",
+  draftStarted: "owedEvent",
+  pickReceived: "noop",
+  roundComplete: "owedEvent",
+  draftComplete: "rebuilt",
+  deckSubmitted: "noop",
+  allDecksSubmitted: "noop",
+  draftPaused: "senderOwed",
+  draftResumed: "senderOwed",
+  error: "exempt",
+  viewUpdated: "owedViews",
+  deckOwnerAccepted: "owedViews",
+  pairingsGenerated: "rebuilt",
+  matchStart: "seatAddressed",
+  commanderLaunch: "seatAddressed",
+  matchResultReceived: "noop",
+  roundAdvanced: "owedEvent",
+  timerExpired: "ephemeral",
+  timerTick: "ephemeral",
+  bo3SideboardPrompt: "seatAddressed",
+  bo3ChoosePlayDraw: "seatAddressed",
+  bo3GameStart: "seatAddressed",
+  bo3SideboardPromptSent: "seatAddressed",
+  bo3BothSideboardsSubmitted: "seatAddressed",
+  bo3GameStarted: "seatAddressed",
+  bo3AuthorizedCommand: "seatAddressed",
+} as const satisfies Record<DraftHostEvent["type"], EventDisposition>;
+
+function isOwedEventPayload(event: DraftHostEvent): event is OwedEventPayload {
+  return event.type === "draftStarted" || event.type === "roundComplete" || event.type === "roundAdvanced";
+}
+
 /**
  * The deck funnel's two callers.  An inbound wire command names the connection
  * that delivered it; the public host-local API has no wire recipient at all,
@@ -682,6 +811,8 @@ export class P2PDraftHost {
   /** Explicit host intent, independent from transient disconnected seats. */
   private manualPause = false;
   private paused = false;
+  /** What guests and the host's consumers were last told: `null` means running. */
+  private publishedPause: DraftPauseReason | null = null;
   private timerInterval: ReturnType<typeof setInterval> | null = null;
   private timerRemainingMs = 0;
   private timerEndAt = 0;
@@ -732,10 +863,13 @@ export class P2PDraftHost {
   private pendingSharedStackPostSave = false;
   private dispatchedIntergameCommands = new Set<string>();
   private emittedBothSideboards = new Set<string>();
-  private pendingDisconnectPublications = new Map<
-    number,
-    { session: DraftPeerSession; token: string | undefined; reduced: boolean; inFlight: boolean }
-  >();
+  /**
+   * The publications a committed result still owes, keyed by `owedKey`. A
+   * delivery removes what it delivers; a gate that drops one leaves it here.
+   */
+  private owed = new Map<string, OwedPublication>();
+  private owedDrain: Promise<void> | null = null;
+  private owedDrainAgain = false;
   /** Authoritative guest actions cannot race a snapshot/export boundary. */
   private mutationQueue = Promise.resolve();
   private pendingMutations = 0;
@@ -992,9 +1126,22 @@ export class P2PDraftHost {
       this.preparedEvents.push(event);
       return;
     }
-    if (!this.canPublish() && event.type !== "error") return;
+    const disposition: EventDisposition = EVENT_DISPOSITION[event.type];
+    if (!this.canPublish() && disposition !== "exempt") {
+      this.recordDroppedEvent(event, disposition);
+      return;
+    }
+    if (disposition === "owedEvent") this.owed.delete(`event:${event.type}`);
     for (const listener of this.listeners) {
       listener(event);
+    }
+  }
+
+  private recordDroppedEvent(event: DraftHostEvent, disposition: EventDisposition): void {
+    if (disposition === "owedViews") {
+      this.recordViews([0]);
+    } else if (disposition === "owedEvent" && isOwedEventPayload(event)) {
+      this.recordOwed({ kind: "event", epoch: this.engineEpoch, event });
     }
   }
 
@@ -1082,7 +1229,7 @@ export class P2PDraftHost {
       || this.resultState.kind !== "clean"
       || this.pendingPersistRequests > 0
     ) {
-      return this.flushPendingResult({ broadcastOnRecovery: false });
+      return this.flushPendingResult();
     }
     return undefined;
   }
@@ -1236,7 +1383,7 @@ export class P2PDraftHost {
     const previousAdapter = this.adapter;
     this.adapter = DraftAdapter.forLease(lease, this.boundAdapter);
     try {
-      await this.flushPendingResult({ broadcastOnRecovery: false });
+      await this.flushPendingResult();
       if (this.persistenceId) {
         const json = this.draftStarted ? await this.adapter.exportSession() : null;
         try {
@@ -1333,15 +1480,17 @@ export class P2PDraftHost {
           seat,
           this.reconnectDeadlines.get(seat) ?? Date.now() + this.gracePeriodMs,
         );
-        this.pendingDisconnectPublications.set(seat, {
+        this.recordOwed({
+          kind: "disconnect",
+          epoch: this.engineEpoch,
+          seat,
+          token: record.token ?? null,
           session: record.session,
-          token: record.token,
           reduced: false,
-          inFlight: false,
         });
       }
     }
-    this.drainPendingDisconnectPublications();
+    this.requestOwedDrain();
     const connections = this.preparedConnections.splice(0);
     for (const conn of connections) {
       this.handleNewConnection(conn);
@@ -1364,7 +1513,7 @@ export class P2PDraftHost {
     this.boundAdapter.retire?.();
     this.suspendInstallationTimers();
     this.deferredDisconnects.clear();
-    this.pendingDisconnectPublications.clear();
+    this.clearOwedPublications();
     this.guestLandSuggestionReservations.clear();
     this.closePreparedConnections();
     if (this.storage?.type === "owned" && this.storage.owner !== this.terminalOwner) {
@@ -1380,7 +1529,7 @@ export class P2PDraftHost {
     this.boundAdapter.retire?.();
     this.suspendInstallationTimers();
     this.deferredDisconnects.clear();
-    this.pendingDisconnectPublications.clear();
+    this.clearOwedPublications();
     this.guestLandSuggestionReservations.clear();
     this.closePreparedConnections();
     if (this.storage?.type === "owned" && this.storage.owner !== this.terminalOwner) {
@@ -1757,7 +1906,7 @@ export class P2PDraftHost {
           return;
         }
         reconnectDeadlineAt = grace.deadlineAt;
-        this.pendingDisconnectPublications.delete(reconnectSeat);
+        this.owed.delete(`disconnect:${reconnectSeat}`);
         this.clearReconnectGrace(reconnectSeat);
         this.guestSessions.set(reconnectSeat, session);
         session.onMessage((msg) => {
@@ -2662,7 +2811,7 @@ export class P2PDraftHost {
         // This is also the retry path after an IDB failure: it flushes the
         // immutable pending snapshot before issuing a receipt, without ever
         // submitting the deck to the reducer again.
-        await this.flushPendingResult({ broadcastOnRecovery: false });
+        await this.flushPendingResult();
         receiptDurable = true;
       } else {
         if (
@@ -2671,7 +2820,7 @@ export class P2PDraftHost {
           || this.deckAcceptanceRevision !== this.persistedDeckAcceptanceRevision
         ) {
           flushingPreviousWrite = true;
-          await this.flushPendingResult({ broadcastOnRecovery: false });
+          await this.flushPendingResult();
           flushingPreviousWrite = false;
         }
         const exact = hasExactDraftDeckIntent(intent);
@@ -2869,27 +3018,80 @@ export class P2PDraftHost {
 
   private async broadcastViews(): Promise<void> {
     if (this.resultState.kind !== "clean" || this.pendingPersistRequests > 0) {
-      await this.flushPendingResult({ broadcastOnRecovery: false });
+      await this.flushPendingResult();
     } else if (this.deckAcceptanceRevision !== this.persistedDeckAcceptanceRevision) {
       await this.persistSessionStrict();
     }
-    if (!this.canPublish()) return;
-    for (const [seat, session] of this.guestSessions) {
-      if (this.disconnectedSeats.has(seat)) continue;
+    this.recordViews();
+    await this.deliverViews();
+  }
+
+  /** The seats a view broadcast is owed to: each live guest, then the host. */
+  private viewRecipientSeats(): number[] {
+    const seats: number[] = [];
+    for (const seat of this.guestSessions.keys()) {
+      if (!this.disconnectedSeats.has(seat)) seats.push(seat);
+    }
+    seats.push(0);
+    return seats;
+  }
+
+  private recordViews(seats: Iterable<number> = this.viewRecipientSeats()): void {
+    const recipients = new Map<number, string | null>();
+    for (const seat of seats) {
+      recipients.set(seat, seat === 0 ? null : (this.seatTokens.get(seat) ?? null));
+    }
+    if (recipients.size > 0) {
+      this.recordOwed({ kind: "views", epoch: this.engineEpoch, recipients });
+    }
+  }
+
+  /**
+   * Delivers the owed views. A recipient leaves the entry before its view is
+   * read and returns to it if the gate flips before the send, so a broadcast
+   * cut short leaves exactly the recipients it did not reach.
+   */
+  private async deliverViews(): Promise<OwedOutcome> {
+    const entry = this.owed.get("views");
+    if (entry?.kind !== "views") return "delivered";
+    const seats = [...entry.recipients.keys()];
+    const order = [...seats.filter((seat) => seat !== 0), ...seats.filter((seat) => seat === 0)];
+    for (const seat of order) {
+      const token = entry.recipients.get(seat);
+      if (token === undefined) continue;
+      if (!this.canPublish()) return "kept";
+      const session = this.guestSessions.get(seat);
+      if (
+        seat !== 0
+        && (
+          !session
+          || this.disconnectedSeats.has(seat)
+          || (this.seatTokens.get(seat) ?? null) !== token
+        )
+      ) {
+        // A seat with no deliverable session receives its view at reconnect.
+        entry.recipients.delete(seat);
+        continue;
+      }
+      entry.recipients.delete(seat);
       try {
         const view = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(seat));
-        if (!this.canPublish() || this.guestSessions.get(seat) !== session) continue;
-        await session.send({ type: "draft_state_update", view, ...this.ownerProjection(seat) });
+        if (!this.canPublish()) {
+          if (this.owed.get("views") === entry) entry.recipients.set(seat, token);
+          return "kept";
+        }
+        if (seat === 0) {
+          this.emit({ type: "viewUpdated", view });
+        } else if (this.guestSessions.get(seat) === session) {
+          await session?.send({ type: "draft_state_update", view, ...this.ownerProjection(seat) });
+        }
       } catch (err) {
-        console.error(`[P2PDraftHost] broadcast view error seat ${seat}:`, err);
+        if (seat !== 0) console.error(`[P2PDraftHost] broadcast view error seat ${seat}:`, err);
       }
     }
-    // Update host's own view
-    try {
-      const hostView = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
-      if (!this.canPublish()) return;
-      this.emit({ type: "viewUpdated", view: hostView });
-    } catch { /* best-effort */ }
+    if (entry.recipients.size > 0) return "kept";
+    if (this.owed.get("views") === entry) this.owed.delete("views");
+    return "delivered";
   }
 
   private broadcastToGuests(msg: DraftP2PMessage): void {
@@ -2901,7 +3103,14 @@ export class P2PDraftHost {
   }
 
   private syncLobbyToGuests(): void {
-    if (!this.canPublish()) return;
+    this.recordOwed({ kind: "lobby", epoch: this.engineEpoch });
+    this.deliverLobby();
+  }
+
+  /** Sends the current lobby snapshot and discharges the owed lobby entry. */
+  private deliverLobby(): boolean {
+    if (!this.canPublish()) return false;
+    this.owed.delete("lobby");
     const joined = this.occupiedSeatCount();
     const total = this.podSize;
     const seats = this.buildSeatPublicViews();
@@ -2916,6 +3125,7 @@ export class P2PDraftHost {
     }
 
     this.emit({ type: "lobbyUpdate", seats, joined, total });
+    return true;
   }
 
   // ── Disconnect / Reconnect ─────────────────────────────────────────
@@ -2952,7 +3162,6 @@ export class P2PDraftHost {
     let attemptedDisconnect = false;
     try {
       this.guestSessions.delete(seat);
-      this.pendingDisconnectPublications.delete(seat);
       this.clearReconnectGrace(seat);
       this.reconnectDeadlines.delete(seat);
       this.perSeatWorkspaceSnapshots.delete(seat);
@@ -2971,6 +3180,8 @@ export class P2PDraftHost {
       }
 
       await this.persistSessionStrict();
+      // The leave is durable: nothing is owed to or about this seat's token.
+      this.clearOwedForSeat(seat, draftToken);
     } catch (error) {
       // A failed leave transition leaves the prior durable session
       // authoritative. Restore its complete in-memory counterpart before
@@ -3084,13 +3295,15 @@ export class P2PDraftHost {
       seat,
       this.reconnectDeadlines.get(seat) ?? Date.now() + this.gracePeriodMs,
     );
-    this.pendingDisconnectPublications.set(seat, {
+    this.recordOwed({
+      kind: "disconnect",
+      epoch: this.engineEpoch,
+      seat,
+      token: token ?? null,
       session,
-      token,
       reduced: false,
-      inFlight: false,
     });
-    this.drainPendingDisconnectPublications();
+    this.requestOwedDrain();
   }
 
   private armUnscheduledReconnectGraces(): void {
@@ -3102,56 +3315,192 @@ export class P2PDraftHost {
     }
   }
 
-  private drainPendingDisconnectPublications(): void {
-    if (!this.canArmTimers()) return;
-    for (const [seat, entry] of [...this.pendingDisconnectPublications.entries()]) {
-      if (this.guestSessions.has(seat) || this.seatTokens.get(seat) !== entry.token) {
-        this.pendingDisconnectPublications.delete(seat);
-        continue;
+  // ── Owed publications ────────────────────────────────────────────────
+
+  private clearOwedPublications(): void {
+    this.owed.clear();
+    this.publishedPause = null;
+  }
+
+  /** Notes that a publication is owed, keeping the earlier position of a repeat. */
+  private recordOwed(entry: OwedPublication): void {
+    if (
+      this.persistenceClosed
+      || this.lifecycle === "retired"
+      || this.lifecycle === "blocked"
+      || this.lifecycle === "closed"
+    ) {
+      return;
+    }
+    const key = owedKey(entry);
+    const existing = this.owed.get(key);
+    if (existing?.kind === "views" && entry.kind === "views") {
+      for (const [seat, token] of entry.recipients) existing.recipients.set(seat, token);
+      return;
+    }
+    if (existing && (entry.kind === "lobby" || entry.kind === "pause")) return;
+    this.owed.set(key, entry);
+  }
+
+  /**
+   * The one seat-scoped clear: removes every entry owed to this seat under this
+   * token, and the seat from a recipient set. A seat reused under a newer token
+   * keeps its entries.
+   */
+  private clearOwedForSeat(seat: number, token: string | null): void {
+    for (const [key, entry] of [...this.owed]) {
+      const scope = owedScope(entry);
+      if (!scope.has(seat) || scope.get(seat) !== token) continue;
+      if (entry.kind === "views") {
+        entry.recipients.delete(seat);
+        if (entry.recipients.size === 0) this.owed.delete(key);
+      } else {
+        this.owed.delete(key);
       }
-      if (entry.inFlight) continue;
-      this.publishDisconnectedSeat(seat, entry);
     }
   }
 
-  private publishDisconnectedSeat(
-    seat: number,
-    entry: { session: DraftPeerSession; token: string | undefined; reduced: boolean; inFlight: boolean },
-  ): void {
-    entry.inFlight = true;
-    void this.enqueueAuthoritativeMutation(async () => {
-      if (
-        this.pendingDisconnectPublications.get(seat) !== entry
-        || this.guestSessions.has(seat)
-        || this.seatTokens.get(seat) !== entry.token
-      ) {
-        return;
-      }
-      if (!entry.reduced) {
-        if (this.draftStarted) {
-          await this.awaitEngineMutation(() => this.adapter.setSeatConnected(seat, false));
-        }
-        entry.reduced = true;
-        await this.persistSessionStrict();
-      }
-      if (this.pendingDisconnectPublications.get(seat) !== entry) {
-        return;
-      }
-      this.pendingDisconnectPublications.delete(seat);
-      if (this.draftStarted) {
-        await this.broadcastViews();
+  private async deliverOwed(entry: OwedPublication): Promise<OwedOutcome> {
+    switch (entry.kind) {
+      case "views":
+        return this.deliverViews();
+      case "lobby":
+        return this.deliverLobby() ? "delivered" : "kept";
+      case "pause":
+        if (!this.canPublish()) return "kept";
+        this.owed.delete("pause");
         this.reconcileEffectivePause();
-      } else {
-        this.syncLobbyToGuests();
-      }
-      this.emit({ type: "seatDisconnected", seatIndex: seat });
-    })
+        return "delivered";
+      case "graceExpired":
+        return this.deliverGraceExpired(entry);
+      case "kick":
+        return this.deliverKick(entry);
+      case "disconnect":
+        return this.deliverDisconnect(entry);
+      case "event":
+        if (!this.canPublish()) return "kept";
+        this.emit(entry.event);
+        return "delivered";
+      default:
+        return assertNever(entry);
+    }
+  }
+
+  /**
+   * Asks for the one drain. It runs behind the running mutation, so a handler's
+   * own acknowledgement and owner projection precede the views it owes.
+   */
+  private requestOwedDrain(): void {
+    if (this.owed.size === 0 || !this.canArmTimers()) return;
+    if (this.owedDrain !== null) {
+      this.owedDrainAgain = true;
+      return;
+    }
+    this.owedDrain = Promise.resolve();
+    const drain: Promise<void> = this.enqueueAuthoritativeMutation(() => this.drainOwed())
       .catch((error: unknown) => {
-        this.reportDetachedMutationFailure("guest disconnect", error);
+        if (
+          (this.lifecycle === "standalone" || this.lifecycle === "installed")
+          && !this.persistenceClosed
+          && this.resultState.kind !== "blocked"
+        ) {
+          this.reportDetachedMutationFailure("owed publication", error);
+        }
       })
       .finally(() => {
-        entry.inFlight = false;
+        if (this.owedDrain === drain) this.owedDrain = null;
+        if (this.owedDrainAgain) {
+          this.owedDrainAgain = false;
+          this.requestOwedDrain();
+        }
       });
+    this.owedDrain = drain;
+  }
+
+  private async drainOwed(): Promise<void> {
+    for (let progressed = true; progressed;) {
+      progressed = false;
+      for (const [key, entry] of [...this.owed]) {
+        if (this.owed.get(key) !== entry) continue;
+        if (entry.epoch !== this.engineEpoch) {
+          this.owed.delete(key);
+          continue;
+        }
+        if (!this.canPublish()) return;
+        let outcome: OwedOutcome;
+        try {
+          outcome = await this.deliverOwed(entry);
+        } catch (error) {
+          this.reportDetachedMutationFailure(
+            entry.kind === "disconnect" ? "guest disconnect" : "owed publication",
+            error,
+          );
+          return;
+        }
+        if (outcome === "kept") continue;
+        if (this.owed.get(key) === entry) this.owed.delete(key);
+        progressed = true;
+      }
+    }
+  }
+
+  private async deliverDisconnect(entry: DisconnectEntry): Promise<OwedOutcome> {
+    const seat = entry.seat;
+    const key = owedKey(entry);
+    if (this.guestSessions.has(seat) || (this.seatTokens.get(seat) ?? null) !== entry.token) {
+      return "dropped";
+    }
+    if (!this.canPublish()) return "kept";
+    if (!entry.reduced) {
+      if (this.draftStarted) {
+        await this.awaitEngineMutation(() => this.adapter.setSeatConnected(seat, false));
+      }
+      entry.reduced = true;
+      await this.persistSessionStrict();
+    }
+    // A reconnect retracts the entry while the seat is being reduced.
+    if (this.owed.get(key) !== entry) return "dropped";
+    this.owed.delete(key);
+    if (this.draftStarted) {
+      await this.broadcastViews();
+      this.reconcileEffectivePause();
+    } else {
+      this.syncLobbyToGuests();
+    }
+    this.emit({ type: "seatDisconnected", seatIndex: seat });
+    return "delivered";
+  }
+
+  private deliverKick(entry: KickEntry): OwedOutcome {
+    if (!this.canPublish()) return "kept";
+    this.owed.delete(owedKey(entry));
+    if (entry.session) {
+      entry.session.send({ type: "draft_kicked", reason: entry.reason });
+      entry.session.close("Kicked");
+    }
+    this.emit({ type: "seatKicked", seatIndex: entry.seat, reason: entry.reason });
+    this.syncLobbyToGuests();
+    this.reconcileEffectivePause();
+    return "delivered";
+  }
+
+  private deliverGraceExpired(entry: GraceExpiredEntry): OwedOutcome {
+    if (
+      !this.expiredDisconnectedSeats.has(entry.seat)
+      || (this.seatTokens.get(entry.seat) ?? null) !== entry.token
+    ) {
+      return "dropped";
+    }
+    if (!this.canPublish()) return "kept";
+    this.owed.delete(owedKey(entry));
+    this.emit({
+      type: "seatKicked",
+      seatIndex: entry.seat,
+      reason: DraftPauseReason.DisconnectGraceExpired,
+    });
+    this.publishPause(DraftPauseReason.DisconnectGraceExpired);
+    this.reconcileEffectivePause();
+    return "delivered";
   }
 
   private scheduleReconnectGrace(seat: number, deadlineAt: number): void {
@@ -3207,19 +3556,19 @@ export class P2PDraftHost {
    */
   private reconcileEffectivePause(): void {
     const shouldPause = this.manualPause || this.disconnectedSeats.size > 0 || this.expiredDisconnectedSeats.size > 0;
-    if (shouldPause === this.paused) return;
+    if (shouldPause === this.paused) {
+      // A pause computed while the gate was shut or a save failed is still
+      // owed; publishing compares against what was last published.
+      this.publishPause();
+      return;
+    }
     this.paused = shouldPause;
     if (shouldPause) {
       this.freezeActiveTimer();
-      const reason = this.manualPause
-        ? DraftPauseReason.PausedByHost
-        : DraftPauseReason.PlayerDisconnected;
-      this.broadcastToGuests({ type: "draft_paused", reason });
-      this.emit({ type: "draftPaused", reason });
+      this.publishPause();
       return;
     }
-    this.broadcastToGuests({ type: "draft_resumed" });
-    this.emit({ type: "draftResumed" });
+    this.publishPause();
     if (this.resumeFrozenTimer()) return;
     if (this.draftStarted && this.podPolicy === "Competitive") {
       const epoch = this.engineEpoch;
@@ -3250,18 +3599,51 @@ export class P2PDraftHost {
     }
   }
 
+  /**
+   * Tells guests and the host's consumers the effective pause state, once. The
+   * message and event go out only when paused-ness differs from what was last
+   * published, or when a forced reason (a grace expiry's) differs from the
+   * reason last published. While the gate is shut nothing is sent; an
+   * unforced pause stays owed and a forced one is owed by its own entry.
+   */
+  private publishPause(forced?: DraftPauseReason): void {
+    const reason: DraftPauseReason | null = forced
+      ?? (this.paused
+        ? (this.manualPause ? DraftPauseReason.PausedByHost : DraftPauseReason.PlayerDisconnected)
+        : null);
+    if (forced === undefined ? (reason === null) === (this.publishedPause === null) : this.publishedPause === forced) {
+      this.owed.delete("pause");
+      return;
+    }
+    if (this.lifecycle !== "provisional" && !this.canPublish()) {
+      if (forced === undefined) this.recordOwed({ kind: "pause", epoch: this.engineEpoch });
+      return;
+    }
+    this.owed.delete("pause");
+    this.publishedPause = reason;
+    if (reason !== null) {
+      this.broadcastToGuests({ type: "draft_paused", reason });
+      this.emit({ type: "draftPaused", reason });
+      return;
+    }
+    this.broadcastToGuests({ type: "draft_resumed" });
+    this.emit({ type: "draftResumed" });
+  }
+
   /** One durable terminal transition for live and recovered reconnect grace. */
   private async expireReconnectGrace(seat: number): Promise<void> {
     // Grace expiry remains an effective pause: a missing player cannot
     // silently resume the pod just because their reconnect window ended.
     if (!this.disconnectedSeats.has(seat)) return;
-    this.pendingDisconnectPublications.delete(seat);
+    const token = this.seatTokens.get(seat) ?? null;
     this.clearReconnectGrace(seat);
     this.reconnectDeadlines.delete(seat);
     if (!this.draftStarted) {
       this.seatTokens.delete(seat);
       this.seatNames.delete(seat);
       this.perSeatWorkspaceSnapshots.delete(seat);
+      this.clearOwedForSeat(seat, token);
+      this.recordOwed({ kind: "lobby", epoch: this.engineEpoch });
       await this.persistSessionStrict();
       this.syncLobbyToGuests();
       this.emit({ type: "seatDisconnected", seatIndex: seat });
@@ -3269,14 +3651,12 @@ export class P2PDraftHost {
     }
     await this.awaitEngineMutation(() => this.adapter.setSeatConnected(seat, false));
     this.expiredDisconnectedSeats.add(seat);
+    // The clear comes first so it never removes the entry recorded here.
+    this.clearOwedForSeat(seat, token);
+    const owed: GraceExpiredEntry = { kind: "graceExpired", epoch: this.engineEpoch, seat, token };
+    this.recordOwed(owed);
     await this.persistSessionStrict();
-    this.broadcastToGuests({
-      type: "draft_paused",
-      reason: DraftPauseReason.DisconnectGraceExpired,
-    });
-    this.emit({ type: "seatKicked", seatIndex: seat, reason: DraftPauseReason.DisconnectGraceExpired });
-    this.emit({ type: "draftPaused", reason: DraftPauseReason.DisconnectGraceExpired });
-    this.reconcileEffectivePause();
+    this.deliverGraceExpired(owed);
   }
 
   // ── Timer management ─────────────────────────────────────────────────
@@ -3312,7 +3692,7 @@ export class P2PDraftHost {
   private resumeInstallationTimers(): void {
     if (!this.canArmTimers()) return;
     this.armUnscheduledReconnectGraces();
-    this.drainPendingDisconnectPublications();
+    this.requestOwedDrain();
     if (this.timerContext && this.timerInterval === null) {
       const remaining = Math.max(0, this.timerEndAt - Date.now());
       switch (this.timerContext) {
@@ -4504,6 +4884,9 @@ export class P2PDraftHost {
   private async advanceRoundInner(): Promise<void> {
     try {
       await this.awaitEngineMutation(() => this.adapter.advanceRound());
+      // Recorded before the save: a failed save is swallowed below, and the
+      // announcement is still owed once the result heals.
+      this.recordOwed({ kind: "event", epoch: this.engineEpoch, event: { type: "roundAdvanced" } });
       await this.persistSessionStrict();
       this.emit({ type: "roundAdvanced" });
       await this.generatePairingsInner();
@@ -4525,12 +4908,16 @@ export class P2PDraftHost {
       const seed = this.draftSeed ?? hashStringToSeed(this.draftCode || this.roomCode || "draft");
       const replaced = await this.awaitEngineMutation(() => this.adapter.replaceSeatWithBot(seat, this.botNameForSeat(seat, seed)));
       const stillDrafting = replaced.status === "Drafting";
+      const token = this.seatTokens.get(seat) ?? null;
       const grace = this.disconnectedSeats.get(seat);
       if (grace) this.clearReconnectGrace(seat);
       this.reconnectDeadlines.delete(seat);
       this.expiredDisconnectedSeats.delete(seat);
       this.seatTokens.delete(seat);
       this.seatNames.delete(seat);
+      // The clear comes first so it never removes the pause recorded here.
+      this.clearOwedForSeat(seat, token);
+      this.recordOwed({ kind: "pause", epoch: this.engineEpoch });
       await this.persistSessionStrict();
 
       // A seat that just BECAME a bot may be the one the shared stack is
@@ -5054,7 +5441,6 @@ export class P2PDraftHost {
 
     const session = this.guestSessions.get(seat);
     if (session) this.guestSessions.delete(seat);
-    this.pendingDisconnectPublications.delete(seat);
 
     // Cancel grace timer if active
     const grace = this.disconnectedSeats.get(seat);
@@ -5062,20 +5448,26 @@ export class P2PDraftHost {
     this.reconnectDeadlines.delete(seat);
     this.expiredDisconnectedSeats.delete(seat);
 
+    // The clear comes first so it never removes the entry recorded here.
+    this.clearOwedForSeat(seat, token ?? null);
+    const owed: KickEntry = {
+      kind: "kick",
+      epoch: this.engineEpoch,
+      seat,
+      token: token ?? null,
+      session,
+      reason,
+    };
+    this.recordOwed(owed);
     await this.persistSessionStrict();
-    if (session) {
-      session.send({ type: "draft_kicked", reason });
-      session.close("Kicked");
-    }
-    this.emit({ type: "seatKicked", seatIndex: seat, reason });
-    this.syncLobbyToGuests();
-    this.reconcileEffectivePause();
+    this.deliverKick(owed);
   }
 
   requestPause(): void {
     void this.enqueueAuthoritativeMutation(async () => {
       if (this.manualPause) return;
       this.manualPause = true;
+      this.recordOwed({ kind: "pause", epoch: this.engineEpoch });
       await this.persistSessionStrict();
       this.reconcileEffectivePause();
     }).catch((error: unknown) => console.error("[P2PDraftHost] pause persistence failed:", error));
@@ -5085,6 +5477,7 @@ export class P2PDraftHost {
     void this.enqueueAuthoritativeMutation(async () => {
       if (!this.manualPause) return;
       this.manualPause = false;
+      this.recordOwed({ kind: "pause", epoch: this.engineEpoch });
       await this.persistSessionStrict();
       // RESUME RE-DRIVES A STUCK BOT, and this is the pod-policy-independent
       // half of the recovery. If a bot turn failed loudly, the shared-stack
@@ -5272,9 +5665,7 @@ export class P2PDraftHost {
     return this.resultState;
   }
 
-  private async flushPendingResult(
-    options: { broadcastOnRecovery?: boolean } = {},
-  ): Promise<void> {
+  private async flushPendingResult(): Promise<void> {
     if (this.resultState.kind === "blocked") {
       throw new Error(this.resultState.reason);
     }
@@ -5289,11 +5680,11 @@ export class P2PDraftHost {
       return;
     }
     await this.enqueuePersistSession(undefined, false, true);
+    // The healed result may never have been published, whether or not the gate
+    // is open now: the views are owed and the one drain delivers them.
+    if (this.draftStarted) this.recordViews();
     if (this.canPublish()) {
       this.resumeInstallationTimers();
-      if (options.broadcastOnRecovery !== false && this.draftStarted) {
-        await this.broadcastViews();
-      }
     }
   }
 
@@ -5496,7 +5887,7 @@ export class P2PDraftHost {
    */
   async restoreFromPersisted(session: PersistedDraftHostSession): Promise<DraftPlayerView | null> {
     this.pickStep = null;
-    this.pendingDisconnectPublications.clear();
+    this.clearOwedPublications();
     this.dispatchedIntergameCommands.clear();
     this.emittedBothSideboards.clear();
     this.pendingSharedStackPostSave = false;
@@ -5851,7 +6242,7 @@ export class P2PDraftHost {
     }
     this.disconnectedSeats.clear();
     this.deferredDisconnects.clear();
-    this.pendingDisconnectPublications.clear();
+    this.clearOwedPublications();
     this.dispatchedIntergameCommands.clear();
     this.emittedBothSideboards.clear();
     this.pendingSharedStackPostSave = false;
