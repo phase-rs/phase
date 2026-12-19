@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
 import {
+  blockArrowTailCandidates,
   routeArc,
   routeAttackArrow,
+  routeBlockArrow,
   straightArrowPath,
   trimArrowToPoint,
   visibleOtherArrowHeads,
@@ -26,11 +28,16 @@ import {
 import { useArrowMotionScale } from "./useArrowGrowth.ts";
 import { cardsInMotion } from "./useLiveElementRects.ts";
 
-/** One arrow to route this pass. `sourceRect` marks an attack arrow whose tail
- *  may leave the visible outline; otherwise the route starts at `from`. */
+/** One arrow to route this pass. `sourceRect` marks an arrow whose tail may
+ *  leave the visible outline (an attack arrow's lower edges by default, or a
+ *  block arrow's facing edges when `tailMode` is `"block"`); otherwise the
+ *  route starts at `from`. */
 export interface ArrowRouteRequest {
   key: string;
   sourceRect?: RectLike;
+  /** Which outline tail candidates a `sourceRect` arrow may choose from.
+   *  Defaults to the attack arrow's lower-edge candidates. */
+  tailMode?: "attack" | "block";
   from: Point;
   to: Point;
   obstacles: readonly ArcObstacle[];
@@ -51,9 +58,10 @@ export interface ArrowRouteRequest {
 export interface ArrowRouteRouter {
   routeArc: typeof routeArc;
   routeAttackArrow: typeof routeAttackArrow;
+  routeBlockArrow: typeof routeBlockArrow;
 }
 
-const DEFAULT_ROUTER: ArrowRouteRouter = { routeArc, routeAttackArrow };
+const DEFAULT_ROUTER: ArrowRouteRouter = { routeArc, routeAttackArrow, routeBlockArrow };
 const EMPTY_GROWING: ReadonlySet<string> = new Set();
 const EMPTY_HEADS: readonly ArrowHeadMark[] = [];
 
@@ -188,7 +196,8 @@ function geometryKey(request: ArrowRouteRequest): string {
   const bounds = request.bounds
     ? `b${Math.round(request.bounds.left)},${Math.round(request.bounds.top)},${Math.round(request.bounds.width)},${Math.round(request.bounds.height)}`
     : "";
-  return `${start}>${Math.round(request.to.x)},${Math.round(request.to.y)}@${Math.round(request.strokeWidth)}|${bounds}`;
+  const mode = request.tailMode === "block" ? "k" : "";
+  return `${mode}${start}>${Math.round(request.to.x)},${Math.round(request.to.y)}@${Math.round(request.strokeWidth)}|${bounds}`;
 }
 
 function captureGeometry(request: ArrowRouteRequest): CachedGeometry {
@@ -263,14 +272,24 @@ function routeFull(
   otherHeads: readonly ArrowHeadMark[],
 ): string {
   const d = request.sourceRect
-    ? router.routeAttackArrow(request.sourceRect, request.to, request.obstacles, {
-      excludeIds: request.excludeIds,
-      strokeWidth: request.strokeWidth,
-      gap: request.endpointGap,
-      bounds: request.bounds,
-      tipProjection: request.tipProjection,
-      otherHeads,
-    }).d
+    ? request.tailMode === "block"
+      ? router.routeBlockArrow(request.sourceRect, request.from, request.to, request.obstacles, {
+        excludeIds: request.excludeIds,
+        strokeWidth: request.strokeWidth,
+        gap: request.endpointGap,
+        bounds: request.bounds,
+        tipProjection: request.tipProjection,
+        otherHeads,
+        minBend: request.minBend,
+      }).d
+      : router.routeAttackArrow(request.sourceRect, request.to, request.obstacles, {
+        excludeIds: request.excludeIds,
+        strokeWidth: request.strokeWidth,
+        gap: request.endpointGap,
+        bounds: request.bounds,
+        tipProjection: request.tipProjection,
+        otherHeads,
+      }).d
     : router.routeArc(request.from, request.to, request.obstacles, {
       excludeIds: request.excludeIds,
       strokeWidth: request.strokeWidth,
@@ -353,6 +372,38 @@ function classifyAttackTail(request: ArrowRouteRequest, point: Point): RouteTail
   return best;
 }
 
+/** Which block tail candidate a routed path left from, expressed as a tail the
+ *  route cache can rebuild when the source rect moves. */
+function classifyBlockTail(request: ArrowRouteRequest, point: Point): RouteTail {
+  const source = request.sourceRect;
+  if (!source) return { kind: "from" };
+  const gap = request.endpointGap ?? ARROW_ENDPOINT_GAP;
+  const candidates = blockArrowTailCandidates(source, request.from, request.to, gap);
+  const frame = sourceOutlineFrame(source);
+  let best: RouteTail = { kind: "from" };
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (let index = 0; index < candidates.length; index++) {
+    const candidate = candidates[index];
+    const distance = Math.hypot(candidate.x - point.x, candidate.y - point.y);
+    if (!Number.isFinite(distance) || distance >= bestDistance) continue;
+    bestDistance = distance;
+    if (index === 0 || samePoint(candidate, request.from)) {
+      best = { kind: "from" };
+      continue;
+    }
+    const dx = candidate.x - frame.centerX;
+    const dy = candidate.y - frame.centerY;
+    const localX = dx * frame.cos + dy * frame.sin;
+    const localY = -dx * frame.sin + dy * frame.cos;
+    best = {
+      kind: "outline",
+      x: localX / (frame.halfWidth + gap),
+      y: localY / (frame.halfHeight + gap),
+    };
+  }
+  return best;
+}
+
 function formFromPath(
   d: string,
   request: ArrowRouteRequest,
@@ -364,7 +415,12 @@ function formFromPath(
   if (!request.sourceRect) return { shape, tail: { kind: "from" } };
   const parsed = parseArcRoutePath(d);
   if (!parsed) return null;
-  return { shape, tail: classifyAttackTail(request, parsed.from) };
+  return {
+    shape,
+    tail: request.tailMode === "block"
+      ? classifyBlockTail(request, parsed.from)
+      : classifyAttackTail(request, parsed.from),
+  };
 }
 
 function samePoint(a: Point, b: Point): boolean {

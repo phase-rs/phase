@@ -20,6 +20,9 @@ export interface ArrowLine {
 export interface LinePosition {
   from: Point;
   to: Point;
+  /** The measured source box (the blocker's card or the seat plate standing in
+   *  for it), for routing a block arrow's tail along its visible outline. */
+  sourceRect: LiveRect;
 }
 
 /**
@@ -72,10 +75,10 @@ export function useRafPositions(
       group.forEach(({ key, fromRect, toRect }, index) => {
         // `to` is the visible tip's target; the router pulls the path end back
         // along the chosen route's actual end tangent by the head projection.
-        positions.set(
-          key,
-          blockArrowEndpoints(fromRect, toRect, gap, index, group.length, BLOCK_HEAD_SPACING * scale),
+        const endpoints = blockArrowEndpoints(
+          fromRect, toRect, gap, index, group.length, BLOCK_HEAD_SPACING * scale,
         );
+        positions.set(key, { ...endpoints, sourceRect: fromRect });
       });
     }
     return positions;

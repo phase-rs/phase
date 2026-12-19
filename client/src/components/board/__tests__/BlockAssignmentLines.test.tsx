@@ -499,6 +499,81 @@ describe("BlockAssignmentLines", () => {
     expect(offset).toBeLessThan(chordLength * 0.3);
   });
 
+  it("leaves an ordinary block with the target straight above from the centre of the top edge", () => {
+    usePreferencesStore.setState({ vfxQuality: "minimal" });
+    const blocker = buildGameObject({ name: "Arrow Test Permanent", id: 20, controller: 2 });
+    const attacker = buildGameObject({ name: "Arrow Test Permanent", id: 100, controller: 3 });
+    const gameState = buildGameState({
+      players: buildPlayers([0, 1, 2, 3]),
+      seat_order: [0, 1, 2, 3],
+      objects: buildObjectMap(blocker, attacker),
+      derived: { blocker_assignment_pairs: [[20, 100]] },
+    });
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+
+    const blockerAnchor = document.createElement("div");
+    blockerAnchor.dataset.objectId = "20";
+    blockerAnchor.dataset.permanentCard = "20";
+    blockerAnchor.getBoundingClientRect = () => new DOMRect(300, 400, 60, 84);
+    const attackerAnchor = document.createElement("div");
+    attackerAnchor.dataset.objectId = "100";
+    attackerAnchor.getBoundingClientRect = () => new DOMRect(300, 150, 60, 84);
+    document.body.append(blockerAnchor, attackerAnchor);
+
+    render(<BlockAssignmentLines />);
+    flushAnimationFrames();
+
+    const path = parseArcRoutePath(
+      document.querySelector('[data-arrow-key="20:100"] [data-arrow-line]')?.getAttribute("d") ?? "",
+    );
+    expect(path).not.toBeNull();
+    expect(path!.from.x).toBeCloseTo(330, 1);
+    expect(path!.from.y).toBeLessThan(400);
+    expect(path!.from.y).toBeGreaterThan(400 - 20);
+  });
+
+  it("keeps a far-left block's drawn path off the blocker's own name band", () => {
+    usePreferencesStore.setState({ vfxQuality: "minimal" });
+    const blocker = buildGameObject({ name: "Arrow Test Permanent", id: 20, controller: 2 });
+    const attacker = buildGameObject({ name: "Arrow Test Permanent", id: 100, controller: 3 });
+    const gameState = buildGameState({
+      players: buildPlayers([0, 1, 2, 3]),
+      seat_order: [0, 1, 2, 3],
+      objects: buildObjectMap(blocker, attacker),
+      derived: { blocker_assignment_pairs: [[20, 100]] },
+    });
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+
+    const blockerRect = new DOMRect(300, 250, 60, 84);
+    const blockerAnchor = document.createElement("div");
+    blockerAnchor.dataset.objectId = "20";
+    blockerAnchor.dataset.permanentCard = "20";
+    blockerAnchor.getBoundingClientRect = () => blockerRect;
+    const attackerAnchor = document.createElement("div");
+    attackerAnchor.dataset.objectId = "100";
+    attackerAnchor.getBoundingClientRect = () => new DOMRect(0, 100, 60, 84);
+    document.body.append(blockerAnchor, attackerAnchor);
+
+    render(<BlockAssignmentLines />);
+    flushAnimationFrames();
+
+    const path = parseArcRoutePath(
+      document.querySelector('[data-arrow-key="20:100"] [data-arrow-line]')?.getAttribute("d") ?? "",
+    );
+    expect(path).not.toBeNull();
+    const inNameBand = (x: number, y: number) => (
+      x >= blockerRect.left && x <= blockerRect.right
+      && y >= blockerRect.top && y <= blockerRect.top + blockerRect.height * 0.2
+    );
+    for (let step = 0; step <= 200; step++) {
+      const t = step / 200;
+      const inv = 1 - t;
+      const x = inv * inv * path!.from.x + 2 * inv * t * path!.control.x + t * t * path!.to.x;
+      const y = inv * inv * path!.from.y + 2 * inv * t * path!.control.y + t * t * path!.to.y;
+      expect(inNameBand(x, y)).toBe(false);
+    }
+  });
+
   it("keeps another pair's block at the quiet weight with no glow or flow", () => {
     usePreferencesStore.setState({ vfxQuality: "full" });
     const blocker = buildGameObject({ name: "Arrow Test Permanent", id: 20, controller: 2 });

@@ -3,12 +3,15 @@ import {
   getArcPath,
   routeArc,
   routeAttackArrow,
+  routeBlockArrow,
+  blockArrowTailCandidates,
   straightArrowPath,
   trimArrowEndpoints,
   blockArrowEndpoints,
   trimArrowToAim,
   trimArrowToPoint,
   CLOSE_ANCHOR_REACH,
+  type ArcObstacle,
   type Point,
 } from "../arcPath";
 import {
@@ -624,6 +627,133 @@ describe("blockArrowEndpoints", () => {
     const blocker = { left: 100, top: 200, width: 80, height: 110 };
     const attacker = { left: 400, top: 220, width: 80, height: 110 };
     expect(blockArrowEndpoints(blocker, attacker, gap)).toEqual(trimArrowEndpoints(blocker, attacker, gap, CLOSE_ANCHOR_REACH));
+  });
+});
+
+describe("routeBlockArrow", () => {
+  const gap = 6;
+  const strokeWidth = 4;
+  const minBend = 0.12;
+
+  function inCardNameBand(point: Point, card: { left: number; top: number; width: number; height: number }) {
+    return point.x >= card.left && point.x <= card.left + card.width
+      && point.y >= card.top && point.y <= card.top + card.height * 0.2;
+  }
+
+  function inCountBand(
+    point: Point,
+    card: { left: number; top: number; width: number; height: number },
+    band: { left: number; top: number; right: number; bottom: number },
+  ) {
+    return point.x >= card.left + card.width * band.left
+      && point.x <= card.left + card.width * band.right
+      && point.y >= card.top + card.height * band.top
+      && point.y <= card.top + card.height * band.bottom;
+  }
+
+  it("leaves an ordinary block from the centre of the top edge", () => {
+    const blocker = { left: 100, top: 400, width: 80, height: 110 };
+    const attacker = { left: 100, top: 100, width: 80, height: 120 };
+    const endpoints = blockArrowEndpoints(blocker, attacker, gap);
+    const blockerObstacle: ArcObstacle = { id: "blocker", ...blocker };
+    const route = routeBlockArrow(blocker, endpoints.from, endpoints.to, [blockerObstacle], {
+      excludeIds: ["attacker"],
+      strokeWidth,
+      gap,
+      minBend,
+    });
+
+    expect(route.from).toEqual(endpoints.from);
+    expect(route.from.x).toBe(blocker.left + blocker.width / 2);
+    expect(sampleArc(route.d, 200).some((point) => inCardNameBand(point, blocker))).toBe(false);
+  });
+
+  it("keeps the blocker's own name bar protected with the target far to the left", () => {
+    // A quarter-turned blocker whose name band is its left edge; a target far
+    // left and just below makes the previous centre-tail gentle bend run
+    // across that band.
+    const blocker = {
+      left: 158,
+      top: 270,
+      width: 84,
+      height: 60,
+      outline: { width: 60, height: 84, angleDeg: -90 },
+    };
+    const attacker = { left: -600, top: 331, width: 80, height: 120 };
+    const endpoints = blockArrowEndpoints(blocker, attacker, gap);
+    const blockerObstacle: ArcObstacle = { id: "blocker", ...blocker };
+    const inSideNameBand = (point: Point) => (
+      point.x >= blocker.left && point.x <= blocker.left + 84 * 0.2
+      && point.y >= blocker.top && point.y <= blocker.top + blocker.height
+    );
+
+    // Reach guard: the old route excluded the blocker, so its first gentle
+    // bend crossed the blocker's own name band.
+    const blockerExcluded = routeArc(endpoints.from, endpoints.to, [], {
+      strokeWidth,
+      gap,
+      minBend,
+    });
+    expect(sampleArc(blockerExcluded, 400).some(inSideNameBand)).toBe(true);
+
+    const route = routeBlockArrow(blocker, endpoints.from, endpoints.to, [blockerObstacle], {
+      excludeIds: ["attacker"],
+      strokeWidth,
+      gap,
+      minBend,
+    });
+
+    expect(sampleArc(route.d, 400).some(inSideNameBand)).toBe(false);
+  });
+
+  it("routes around a neighbouring card's name and count bands lying across the centre-top route", () => {
+    const blocker = { left: 100, top: 400, width: 80, height: 110 };
+    const attacker = { left: 110, top: 100, width: 80, height: 120 };
+    const endpoints = blockArrowEndpoints(blocker, attacker, gap);
+    const blockerObstacle: ArcObstacle = { id: "blocker", ...blocker };
+    const neighbour = { left: 110, top: 300, width: 70, height: 80 };
+    const countBand = { left: 0.05, top: 0.2, right: 0.35, bottom: 0.9 };
+    const neighbourObstacle: ArcObstacle = { id: "neighbour", ...neighbour, countBand };
+    const inProtectedBand = (point: Point) => (
+      inCardNameBand(point, neighbour) || inCountBand(point, neighbour, countBand)
+    );
+
+    // Reach guard: the centre-tail route cannot clear the neighbouring card
+    // within the bend cap and runs across its protected bands.
+    const centreOnly = routeArc(endpoints.from, endpoints.to, [neighbourObstacle], {
+      excludeIds: ["attacker"],
+      strokeWidth,
+      gap,
+      minBend,
+    });
+    expect(sampleArc(centreOnly, 400).some(inProtectedBand)).toBe(true);
+
+    const route = routeBlockArrow(
+      blocker,
+      endpoints.from,
+      endpoints.to,
+      [blockerObstacle, neighbourObstacle],
+      { excludeIds: ["attacker"], strokeWidth, gap, minBend },
+    );
+
+    // Whichever tail it leaves from, the chosen route clears the neighbour's name and count bands.
+    expect(sampleArc(route.d, 400).some(inProtectedBand)).toBe(false);
+  });
+
+  it("offers quarter-edge, corner and upper side-edge tails toward a target more to the side", () => {
+    const blocker = { left: 100, top: 400, width: 80, height: 110 };
+    const endpoints = blockArrowEndpoints(
+      blocker,
+      { left: -900, top: 100, width: 80, height: 120 },
+      gap,
+    );
+    const tails = blockArrowTailCandidates(blocker, endpoints.from, endpoints.to, gap);
+
+    expect(tails[0]).toEqual(endpoints.from);
+    expect(tails[1]).toEqual({ x: 120, y: 394 });
+    // Near the corner toward the target, still on the facing edge.
+    expect(tails[2]).toEqual({ x: 106, y: 394 });
+    expect(tails[3]).toEqual({ x: 94, y: 427.5 });
   });
 });
 

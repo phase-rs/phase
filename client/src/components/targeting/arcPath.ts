@@ -733,10 +733,114 @@ export function routeArc(
   return pathFromControl(from, to, { x: bestControlX, y: bestControlY });
 }
 
+/** One candidate route's path and obstacle score. */
+interface CandidateRoute {
+  d: string;
+  band: number;
+  out: number;
+}
+
+function isBetterBandOut(
+  band: number,
+  out: number,
+  bestBand: number,
+  bestOut: number,
+): boolean {
+  if (band !== bestBand) return band < bestBand;
+  return out < bestOut;
+}
+
 /** One gentle bend of at least `least` px, swept up to `cap` on both sides
  *  until the curve clears the protected bands; the clearest candidate wins
  *  when none is clear. The first side tried bows the line up and away from the
  *  chord's lower side, so arrows rising from a row arc over it. */
+function routeBentResult(
+  from: Point,
+  to: Point,
+  dist: number,
+  least: number,
+  cap: number,
+  active: readonly ObstacleBand[],
+  bounds: BoundsField | null,
+  strokeWidth: number,
+  tipProjection: number,
+): CandidateRoute {
+  const candidateScore: ObstacleScore = { band: 0, out: 0 };
+  const sides: readonly (1 | -1)[] = to.x >= from.x ? [-1, 1] : [1, -1];
+  const steps = Math.max(1, BEND_STEPS);
+  let hasBest = false;
+  let bestBand = 0;
+  let bestOut = 0;
+  let bestD: string | null = null;
+  for (let step = 0; step <= steps; step++) {
+    const offset = least + ((cap - least) * step) / steps;
+    for (const side of sides) {
+      const control = controlPoint(from, to, dist, offset, side);
+      quadraticObstacleScore(
+        from, control.x, control.y, to, active, bounds, strokeWidth, tipProjection,
+        candidateScore, null,
+      );
+      const d = pathFromControl(from, to, control);
+      if (isClearScore(candidateScore)) return { d, band: 0, out: 0 };
+      if (!hasBest || isBetterBandOut(candidateScore.band, candidateScore.out, bestBand, bestOut)) {
+        hasBest = true;
+        bestBand = candidateScore.band;
+        bestOut = candidateScore.out;
+        bestD = d;
+      }
+    }
+  }
+  return {
+    d: bestD ?? pathFromControl(from, to, controlPoint(from, to, dist, least, sides[0])),
+    band: bestBand,
+    out: bestOut,
+  };
+}
+
+/** Straight-first one-gentle-bend search on a fixed tail, matching
+ *  {@link routeArc}'s default (no `minBend`) search. */
+function routeStraightFirstResult(
+  from: Point,
+  to: Point,
+  dist: number,
+  cap: number,
+  active: readonly ObstacleBand[],
+  bounds: BoundsField | null,
+  strokeWidth: number,
+  tipProjection: number,
+): CandidateRoute {
+  const candidateScore: ObstacleScore = { band: 0, out: 0 };
+  const straight = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+  quadraticObstacleScore(
+    from, straight.x, straight.y, to, active, bounds, strokeWidth, tipProjection,
+    candidateScore, null,
+  );
+  if (isClearScore(candidateScore)) {
+    return { d: pathFromControl(from, to, straight), band: 0, out: 0 };
+  }
+  let bestBand = candidateScore.band;
+  let bestOut = candidateScore.out;
+  let bestD = pathFromControl(from, to, straight);
+  for (let step = 1; step <= BEND_STEPS; step++) {
+    const offset = (cap * step) / BEND_STEPS;
+    for (const side of [1, -1] as const) {
+      const control = controlPoint(from, to, dist, offset, side);
+      quadraticObstacleScore(
+        from, control.x, control.y, to, active, bounds, strokeWidth, tipProjection,
+        candidateScore, null,
+      );
+      const d = pathFromControl(from, to, control);
+      if (isClearScore(candidateScore)) return { d, band: 0, out: 0 };
+      if (isBetterBandOut(candidateScore.band, candidateScore.out, bestBand, bestOut)) {
+        bestBand = candidateScore.band;
+        bestOut = candidateScore.out;
+        bestD = d;
+      }
+    }
+  }
+  return { d: bestD, band: bestBand, out: bestOut };
+}
+
 function routeBent(
   from: Point,
   to: Point,
@@ -748,27 +852,9 @@ function routeBent(
   strokeWidth: number,
   tipProjection: number,
 ): string {
-  const candidateScore: ObstacleScore = { band: 0, out: 0 };
-  const bestScore: ObstacleScore = { band: 0, out: 0 };
-  let best: Point | null = null;
-  const sides: readonly (1 | -1)[] = to.x >= from.x ? [-1, 1] : [1, -1];
-  const steps = Math.max(1, BEND_STEPS);
-  for (let step = 0; step <= steps; step++) {
-    const offset = least + ((cap - least) * step) / steps;
-    for (const side of sides) {
-      const control = controlPoint(from, to, dist, offset, side);
-      quadraticObstacleScore(
-        from, control.x, control.y, to, active, bounds, strokeWidth, tipProjection,
-        candidateScore, null,
-      );
-      if (isClearScore(candidateScore)) return pathFromControl(from, to, control);
-      if (best === null || isBetterScore(candidateScore, bestScore)) {
-        copyScore(bestScore, candidateScore);
-        best = control;
-      }
-    }
-  }
-  return pathFromControl(from, to, best ?? controlPoint(from, to, dist, least, sides[0]));
+  return routeBentResult(
+    from, to, dist, least, cap, active, bounds, strokeWidth, tipProjection,
+  ).d;
 }
 
 /** Result of routing an attack arrow: the SVG path and where its tail starts. */
@@ -1114,6 +1200,120 @@ export function blockArrowEndpoints(
   };
 }
 
+/** Where a block arrow may leave its source box: the block endpoints' `from`
+ *  (the centre of the edge facing the target), the quarter-width point on that
+ *  edge toward the target side, and — when the target is more to the side than
+ *  above or below — the upper part of the facing side edge. Each candidate
+ *  sits `gap` outside the visible outline (the turned card when it has one). */
+export function blockArrowTailCandidates(
+  source: RectLike,
+  from: Point,
+  to: Point,
+  gap: number = ARROW_ENDPOINT_GAP,
+): Point[] {
+  const centerX = source.left + source.width / 2;
+  const centerY = source.top + source.height / 2;
+  const outline = source.outline;
+  const halfWidth = (outline ? outline.width : source.width) / 2;
+  const halfHeight = (outline ? outline.height : source.height) / 2;
+  const radians = outline ? (outline.angleDeg * Math.PI) / 180 : 0;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  const onOutline = (localX: number, localY: number): Point => outline
+    ? { x: centerX + localX * cos - localY * sin, y: centerY + localX * sin + localY * cos }
+    : { x: centerX + localX, y: centerY + localY };
+  const dx = to.x - centerX;
+  const dy = to.y - centerY;
+  const localX = dx * cos + dy * sin;
+  const localY = -dx * sin + dy * cos;
+  const side = localX >= 0 ? 1 : -1;
+  const candidates: Point[] = [from];
+  // Points on the edge facing the target: centre (`from`) and a quarter of the
+  // width toward the target side when the facing edge is the top or bottom.
+  if (localY <= -halfHeight || localY >= halfHeight) {
+    const direction = localY < 0 ? -1 : 1;
+    // Quarter of the card width = half of the half-width.
+    candidates.push(onOutline(side * halfWidth * 0.5, direction * (halfHeight + gap)));
+    // Near the corner toward the target, still on the facing edge.
+    candidates.push(onOutline(side * halfWidth * 0.85, direction * (halfHeight + gap)));
+  }
+  // Upper part of the side edge facing the target when the target is more to
+  // the side than above or below; kept below the top name band.
+  if (Math.abs(localX) > Math.abs(localY)) {
+    candidates.push(onOutline(side * (halfWidth + gap), -halfHeight * 0.5));
+  }
+  const unique: Point[] = [];
+  for (const point of candidates) {
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+    if (unique.some((seen) => Math.hypot(seen.x - point.x, seen.y - point.y) < 1)) continue;
+    unique.push(point);
+  }
+  return unique;
+}
+
+/** A block arrow may bow a little further than an attack arrow, so it can arc over a row of cards. */
+const BLOCK_MAX_BEND_SHARE = 0.4;
+
+/** Result of routing a block arrow: the SVG path and where its tail starts. */
+export interface BlockArrowRoute {
+  d: string;
+  from: Point;
+}
+
+/**
+ * Block-arrow route that chooses where the tail leaves its source box.
+ *
+ * Every candidate tail from {@link blockArrowTailCandidates} is routed with the
+ * same minimum bend (`options.minBend`) and obstacle scoring as the rest of the
+ * router. The plain centre tail is tried first, so an ordinary unobstructed
+ * block keeps the tail it had before; the first clear route wins, otherwise
+ * the best score (fewest protected-band crossings, then leaving the bounds).
+ */
+export function routeBlockArrow(
+  source: RectLike,
+  from: Point,
+  to: Point,
+  obstacles: readonly ArcObstacle[] = [],
+  options: RouteArcOptions = {},
+): BlockArrowRoute {
+  const gap = options.gap ?? ARROW_ENDPOINT_GAP;
+  const tails = blockArrowTailCandidates(source, from, to, gap);
+  const active = activeObstacles(obstacles, options, to);
+  const strokeWidth = options.strokeWidth ?? ARROW_QUIET_WIDTH;
+  const bounds = activeBounds(options.bounds, strokeWidth);
+  const tipProjection = options.tipProjection ?? 0;
+  const minBend = Math.max(0, options.minBend ?? 0);
+  let hasBest = false;
+  let bestBand = 0;
+  let bestOut = 0;
+  let bestD = "";
+  let bestFrom: Point = from;
+  for (const tail of tails) {
+    const dx = to.x - tail.x;
+    const dy = to.y - tail.y;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+    if (dist === 0) continue;
+    const cap = dist * BLOCK_MAX_BEND_SHARE;
+    const least = Math.min(cap, dist * minBend);
+    const route = least > 0
+      ? routeBentResult(
+        tail, to, dist, least, cap, active, bounds, strokeWidth, tipProjection,
+      )
+      : routeStraightFirstResult(
+        tail, to, dist, cap, active, bounds, strokeWidth, tipProjection,
+      );
+    if (route.band === 0 && route.out === 0) return { d: route.d, from: tail };
+    if (!hasBest || isBetterBandOut(route.band, route.out, bestBand, bestOut)) {
+      hasBest = true;
+      bestBand = route.band;
+      bestOut = route.out;
+      bestD = route.d;
+      bestFrom = tail;
+    }
+  }
+  if (!hasBest) return { d: straightArrowPath(from, to), from };
+  return { d: bestD, from: bestFrom };
+}
 
 /**
  * An arrow whose target is a body box but whose aim is an interior point, such

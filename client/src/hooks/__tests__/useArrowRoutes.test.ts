@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   routeArc,
   routeAttackArrow,
+  routeBlockArrow,
   straightArrowPath,
   trimArrowToPoint,
   type ArcObstacle,
@@ -81,12 +82,15 @@ function arcRequest(
 function makeRouter(routeArcImpl: typeof routeArc = routeArc) {
   const routeArcSpy = vi.fn(routeArcImpl);
   const routeAttackArrowSpy = vi.fn(routeAttackArrow);
+  const routeBlockArrowSpy = vi.fn(routeBlockArrow);
   return {
     routeArcSpy,
     routeAttackArrowSpy,
+    routeBlockArrowSpy,
     router: {
       routeArc: routeArcSpy,
       routeAttackArrow: routeAttackArrowSpy,
+      routeBlockArrow: routeBlockArrowSpy,
     } as unknown as ArrowRouteRouter,
   };
 }
@@ -207,6 +211,54 @@ describe("useCachedArrowRoutes", () => {
       expect(shape.along).toBeCloseTo(shapes[0].along, 6);
       expect(shape.offset).toBeCloseTo(shapes[0].offset, 6);
     }
+  });
+
+  it("routes block arrows through routeBlockArrow with minBend and keys them by source rect", () => {
+    const sourceRect = { left: 100, top: 300, width: 60, height: 84 };
+    const request: ArrowRouteRequest = {
+      key: "block",
+      sourceRect,
+      tailMode: "block",
+      from: { x: 130, y: 294 },
+      to: { x: 400, y: 200 },
+      obstacles: [],
+      excludeIds: [2],
+      strokeWidth: 6,
+      endpointGap: 6,
+      minBend: 0.12,
+    };
+    const {
+      routeArcSpy,
+      routeAttackArrowSpy,
+      routeBlockArrowSpy,
+      router,
+    } = makeRouter();
+    const { result, rerender } = renderHook(
+      ({ requests }: { requests: ArrowRouteRequest[] }) =>
+        useCachedArrowRoutes(requests, NO_GROWING, router),
+      { initialProps: { requests: [request] } },
+    );
+
+    expect(routeBlockArrowSpy).toHaveBeenCalledTimes(1);
+    expect(routeAttackArrowSpy).not.toHaveBeenCalled();
+    expect(routeArcSpy).not.toHaveBeenCalled();
+    expect(routeBlockArrowSpy.mock.calls[0][4]).toMatchObject({
+      minBend: 0.12,
+      excludeIds: [2],
+      gap: 6,
+    });
+    const first = result.current.get("block");
+
+    rerender({
+      requests: [{
+        ...request,
+        sourceRect: { ...sourceRect, left: 120 },
+        from: { x: 150, y: 294 },
+      }],
+    });
+
+    expect(routeBlockArrowSpy).toHaveBeenCalledTimes(2);
+    expect(result.current.get("block")).not.toBe(first);
   });
 
   it("passes the visible bounds to both arrow routers", () => {

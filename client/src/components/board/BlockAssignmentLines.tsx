@@ -17,6 +17,7 @@ import {
 import { ArrowHeadMarker, CombatArrow } from "../targeting/CombatArrow.tsx";
 import {
   ARROW_CONCERNING_WIDTH,
+  ARROW_ENDPOINT_GAP,
   ARROW_HEAD_TIP_PROJECTION,
   ARROW_QUIET_WIDTH,
   ARROW_TONE_COLORS,
@@ -124,11 +125,17 @@ export function BlockAssignmentLines() {
       const strokeWidth = (concerning ? ARROW_CONCERNING_WIDTH : ARROW_QUIET_WIDTH) * scale;
       requests.push({
         key: pairKey,
+        sourceRect: pos.sourceRect,
+        tailMode: "block",
         from: pos.from,
         to: pos.to,
         obstacles,
-        excludeIds: [blockerId, attackerId],
+        // The blocker stays an obstacle so its own name bar, P/T box and count
+        // badge are protected; only the attacker is excluded because the head
+        // lands inside its art.
+        excludeIds: [attackerId],
         strokeWidth,
+        endpointGap: ARROW_ENDPOINT_GAP * scale,
         // The router places the visible tip along the route's end tangent.
         tipProjection: ARROW_HEAD_TIP_PROJECTION * strokeWidth,
         bounds,
