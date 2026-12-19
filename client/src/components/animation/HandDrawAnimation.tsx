@@ -22,6 +22,15 @@ import { createHandSettleTracker, drawHandSurface, measureDrawHandCard, type Car
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const clamp = (t: number) => Math.min(1, Math.max(0, t));
 const ease = (t: number) => 1 - (1 - t) ** 3;
+/** The viewport box a pose covers, "left,top,width,height": the flight publishes where it is aiming. */
+function poseBox(pose: CardPose): string {
+  const turn = (pose.angleDeg * Math.PI) / 180;
+  const cos = Math.abs(Math.cos(turn));
+  const sin = Math.abs(Math.sin(turn));
+  const w = pose.w * cos + pose.h * sin;
+  const h = pose.w * sin + pose.h * cos;
+  return `${pose.x - w / 2},${pose.y - h / 2},${w},${h}`;
+}
 const side = { position: "absolute", inset: 0, backfaceVisibility: "hidden" } as const;
 const fill = { width: "100%", height: "100%", objectFit: "cover" } as const;
 
@@ -192,6 +201,8 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
             gliding = true;
           }
         }
+        // What the flight is heading for this frame (the slot it predicts before the commit, the live card after).
+        node.setAttribute("data-draw-aim", poseBox(aimed));
         const pose = from ? between(from, aimed, ease(t)) : aimed;
         if (from) {
           // The arc's lift is gone before the slow tail of a late commit: sin(pi t) alone still

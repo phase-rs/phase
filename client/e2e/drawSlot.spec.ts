@@ -58,12 +58,15 @@ interface Box { left: number; top: number; width: number; height: number }
 interface Flight {
   /** The last place the flight painted before it handed over to the hand card. */
   parked: Box;
+  /** The slot the flight was aiming at when the hand committed the card. */
+  aimed: Box;
 }
 
 /** Records every flight from inside the page's own frames. */
-async function recordFlights(page: Page) {
-  await page.evaluate(() => {
+async function recordFlights(page: Page, handCard: string, count: number) {
+  await page.evaluate(({ handCard, count }) => {
     const seen: { parked?: unknown } = {};
+    let aimed: unknown;
     Object.assign(window, { drawFlight: seen });
     const sample = () => {
       const flight = document.querySelector<HTMLElement>("[data-hand-draw-flight]");
@@ -71,12 +74,18 @@ async function recordFlights(page: Page) {
       // the one just before it hands over, not the one at the commit.
       if (flight && getComputedStyle(flight).visibility === "visible") {
         const { left, top, width, height } = flight.getBoundingClientRect();
-        seen.parked = { parked: { left, top, width, height } };
+        // Where the flight was heading when the hand committed the card: the slot it predicted.
+        const aim = flight.getAttribute("data-draw-aim");
+        if (aim !== null && document.querySelectorAll(handCard).length === count) {
+          const [aimLeft, aimTop, aimWidth, aimHeight] = aim.split(",").map(Number);
+          aimed = { left: aimLeft, top: aimTop, width: aimWidth, height: aimHeight };
+        }
+        seen.parked = { parked: { left, top, width, height }, aimed };
       }
       requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
-  });
+  }, { handCard, count });
 }
 
 async function load(
@@ -111,7 +120,7 @@ async function drawForTurn(page: Page, handCard: string, count: number, during?:
   // An empty hand already matches on the menu: wait for the player's priority.
   await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await expect(page.locator(handCard)).toHaveCount(count);
-  await recordFlights(page);
+  await recordFlights(page, handCard, count);
   await page.keyboard.press("Space");
   // Something the player does while the card is in the air (raise or lower the hand).
   await during?.();
@@ -148,7 +157,7 @@ function expectSameSlot(parked: Box, slot: Box) {
 async function opponentDrawForTurn(page: Page, handCard: string, count: number) {
   await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await expect(page.locator(handCard)).toHaveCount(count);
-  await recordFlights(page);
+  await recordFlights(page, handCard, count);
   await page.keyboard.press("Space");
   await expect(page.locator(handCard)).toHaveCount(count + 1);
   await expect(page.locator("[data-hand-draw-flight]")).toHaveCount(0);
@@ -186,6 +195,8 @@ for (const [width, height, hand, preferences] of [
     await page.setViewportSize({ width, height });
     await load(page, hand, 0, preferences);
     const { flight, slot } = await drawForTurn(page, "[data-hand-card]", hand);
+    // The slot it predicted when the hand committed, then the place it landed.
+    expectSameSlot(flight.aimed, slot);
     expectSameSlot(flight.parked, slot);
   });
 }
@@ -203,6 +214,7 @@ for (const [width, height, hand] of [[1920, 1080, 7], [1366, 768, 7]] as const) 
     await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(1);
     const { flight, slot } = await drawForTurn(page, "[data-hand-card]", hand);
     await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(1);
+    expectSameSlot(flight.aimed, slot);
     expectSameSlot(flight.parked, slot);
   });
 }
