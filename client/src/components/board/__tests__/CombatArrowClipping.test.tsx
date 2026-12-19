@@ -9,7 +9,7 @@ import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts"
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { AttackTargetLines } from "../AttackTargetLines.tsx";
 import { BlockAssignmentLines } from "../BlockAssignmentLines.tsx";
-import { ARROW_CONCERNING_WIDTH, ARROW_HEAD_TIP_PROJECTION } from "../../targeting/arrowVisuals.ts";
+import { ARROW_CONCERNING_WIDTH, ARROW_ENDPOINT_GAP, ARROW_HEAD_TIP_PROJECTION } from "../../targeting/arrowVisuals.ts";
 
 // Mount each independently wired production reader. Only browser layout and
 // RAF delivery are controlled; visibleRect, hooks, stores and SVGs are real.
@@ -141,7 +141,9 @@ describe.each(["blocker pair", "attacker HUD", "blocker HUD"] as const)("%s clip
     scrollOffset = 120;
     act(() => { scrollport.dispatchEvent(new Event("scroll", { bubbles: false })); });
     settlePolling();
-    expect(endpoint().toY).toBeGreaterThan(100);
+    // The visible part of the target is y 100-140. A block arrow lands a gap above its
+    // visible top edge, at its centre; the path ends up to one head projection before that.
+    expect(endpoint().toY).toBeGreaterThan(100 - ARROW_ENDPOINT_GAP - ARROW_HEAD_TIP_PROJECTION * ARROW_CONCERNING_WIDTH);
     expect(endpoint().toY).toBeLessThan(140);
 
     scrollOffset = 260;
@@ -149,7 +151,8 @@ describe.each(["blocker pair", "attacker HUD", "blocker HUD"] as const)("%s clip
     act(() => { scrollport.dispatchEvent(new Event("scroll", { bubbles: false })); });
     settlePolling();
     expect(endpoint().toY).toBeGreaterThanOrEqual(90);
-    // The path ends one head projection short of the visible tip, which sits on the clipped edge.
-    expect(endpoint().toY).toBeLessThanOrEqual(100 + ARROW_HEAD_TIP_PROJECTION * ARROW_CONCERNING_WIDTH);
+    // The visible tip lands a gap inside the clipped edge, as on a visible card's
+    // edge; the path ends up to one head projection short of it.
+    expect(endpoint().toY).toBeLessThanOrEqual(100 + ARROW_ENDPOINT_GAP + ARROW_HEAD_TIP_PROJECTION * ARROW_CONCERNING_WIDTH);
   });
 });

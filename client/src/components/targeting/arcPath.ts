@@ -82,6 +82,10 @@ export interface RouteArcOptions {
    *  this arrow's own tip are skipped so converging arrows do not shove each
    *  other. */
   otherHeads?: readonly ArrowHeadMark[];
+  /** Least bend, as a share of the chord: the arrow always arcs at least this
+   *  much, gently, instead of being drawn straight. Block arrows use it so each
+   *  reads as its own line from its blocker. 0 (default) is straight-first. */
+  minBend?: number;
 }
 
 function controlPoint(from: Point, to: Point, dist: number, offset: number, side: 1 | -1): Point {
@@ -691,6 +695,9 @@ export function routeArc(
   const active = activeObstacles(obstacles, options, to);
   const strokeWidth = options.strokeWidth ?? ARROW_QUIET_WIDTH;
   const bounds = activeBounds(options.bounds, strokeWidth);
+  const cap = dist * MAX_BEND_SHARE;
+  const least = Math.min(cap, dist * Math.max(0, options.minBend ?? 0));
+  if (least > 0) return routeBent(from, to, dist, least, cap, active, bounds, strokeWidth, options.tipProjection ?? 0);
   if (active.length === 0 && bounds === null) return straightArrowPath(from, to);
 
   const tipProjection = options.tipProjection ?? 0;
@@ -706,7 +713,6 @@ export function routeArc(
   let bestControlY = straight.y;
   if (isClearScore(bestScore)) return pathFromControl(from, to, straight);
 
-  const cap = dist * MAX_BEND_SHARE;
   for (let step = 1; step <= BEND_STEPS; step++) {
     const offset = (cap * step) / BEND_STEPS;
     for (const side of [1, -1] as const) {
@@ -725,6 +731,44 @@ export function routeArc(
     }
   }
   return pathFromControl(from, to, { x: bestControlX, y: bestControlY });
+}
+
+/** One gentle bend of at least `least` px, swept up to `cap` on both sides
+ *  until the curve clears the protected bands; the clearest candidate wins
+ *  when none is clear. The first side tried bows the line up and away from the
+ *  chord's lower side, so arrows rising from a row arc over it. */
+function routeBent(
+  from: Point,
+  to: Point,
+  dist: number,
+  least: number,
+  cap: number,
+  active: readonly ObstacleBand[],
+  bounds: BoundsField | null,
+  strokeWidth: number,
+  tipProjection: number,
+): string {
+  const candidateScore: ObstacleScore = { band: 0, out: 0 };
+  const bestScore: ObstacleScore = { band: 0, out: 0 };
+  let best: Point | null = null;
+  const sides: readonly (1 | -1)[] = to.x >= from.x ? [-1, 1] : [1, -1];
+  const steps = Math.max(1, BEND_STEPS);
+  for (let step = 0; step <= steps; step++) {
+    const offset = least + ((cap - least) * step) / steps;
+    for (const side of sides) {
+      const control = controlPoint(from, to, dist, offset, side);
+      quadraticObstacleScore(
+        from, control.x, control.y, to, active, bounds, strokeWidth, tipProjection,
+        candidateScore, null,
+      );
+      if (isClearScore(candidateScore)) return pathFromControl(from, to, control);
+      if (best === null || isBetterScore(candidateScore, bestScore)) {
+        copyScore(bestScore, candidateScore);
+        best = control;
+      }
+    }
+  }
+  return pathFromControl(from, to, best ?? controlPoint(from, to, dist, least, sides[0]));
 }
 
 /** Result of routing an attack arrow: the SVG path and where its tail starts. */
@@ -1027,6 +1071,49 @@ export function trimArrowEndpoints(
     gap, gap + tipProjection, closeReach,
   );
 }
+
+/** Least gap between the heads of blockers landing on one attacker, in px
+ *  before screen scaling. */
+export const BLOCK_HEAD_SPACING = 24;
+/** Share of the attacker's height above its facing edge where a block arrow
+ *  lands: inside the lower card, on the art, clear of the P/T box in the
+ *  corner and of the attack arrow leaving that edge. */
+export const BLOCK_LANDING_DEPTH = 1 / 3;
+
+/** A block arrow's ends. It leaves the blocker at the centre of its edge that
+ *  faces the attacker, `gap` outside the visible outline (the turned card when
+ *  it has one), and lands inside the attacker, a third of its height in from
+ *  its facing edge. When `count` blockers land on one attacker, the `index`-th
+ *  head is spread across its middle, `spacing` px or more apart (ordered as the
+ *  caller orders the blockers, left to right, so the lines do not cross).
+ *  Cards side by side, with no facing top or bottom edge, keep the facing edges
+ *  along the line between their centres. */
+export function blockArrowEndpoints(
+  from: RectLike,
+  to: RectLike,
+  gap: number = ARROW_ENDPOINT_GAP,
+  index = 0,
+  count = 1,
+  spacing: number = BLOCK_HEAD_SPACING,
+): { from: Point; to: Point } {
+  const above = to.top + to.height <= from.top;
+  const below = to.top >= from.top + from.height;
+  if (!above && !below) return trimArrowEndpoints(from, to, gap, CLOSE_ANCHOR_REACH);
+  const direction = above ? -1 : 1;
+  const fromCenter = centerOf(from);
+  const toCenter = centerOf(to);
+  const reach = edgeDistance(to, 0, -direction);
+  const width = to.outline ? to.outline.width : to.width;
+  // Spread across the middle 60% of the card, never closer than `spacing`.
+  const step = count > 1 ? Math.max(spacing, (width * 0.6) / (count - 1)) : 0;
+  const spread = Math.min(step, count > 1 ? (width * 0.8) / (count - 1) : 0);
+  const shift = (index - (count - 1) / 2) * spread;
+  return {
+    from: { x: fromCenter.x, y: fromCenter.y + direction * (edgeDistance(from, 0, direction) + gap) },
+    to: { x: toCenter.x + shift, y: toCenter.y - direction * reach * (1 - 2 * BLOCK_LANDING_DEPTH) },
+  };
+}
+
 
 /**
  * An arrow whose target is a body box but whose aim is an interior point, such

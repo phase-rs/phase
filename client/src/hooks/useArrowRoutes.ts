@@ -44,6 +44,8 @@ export interface ArrowRouteRequest {
   tipProjection?: number;
   /** Visible rect the drawn curve and head must stay inside. */
   bounds?: RectLike;
+  /** Least bend as a share of the chord (see `RouteArcOptions.minBend`). */
+  minBend?: number;
 }
 
 export interface ArrowRouteRouter {
@@ -275,6 +277,7 @@ function routeFull(
       bounds: request.bounds,
       tipProjection: request.tipProjection,
       otherHeads,
+      minBend: request.minBend,
     });
   return trimArcRouteToTip(d, request.to, request.tipProjection ?? 0);
 }

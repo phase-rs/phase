@@ -1,15 +1,12 @@
 import { useMemo } from "react";
 
-import {
-  CLOSE_ANCHOR_REACH,
-  trimArrowEndpoints,
-  type Point,
-} from "../components/targeting/arcPath.ts";
+import { BLOCK_HEAD_SPACING, blockArrowEndpoints, type Point } from "../components/targeting/arcPath.ts";
 import { ARROW_ENDPOINT_GAP } from "../components/targeting/arrowVisuals.ts";
 import { screenScale } from "../utils/screenScale.ts";
 import {
   useLiveElementRects,
   type AnchorSelectors,
+  type LiveRect,
 } from "./useLiveElementRects.ts";
 
 /** One arrow: what it is called for growth/focus identity, and the DOM anchors
@@ -52,6 +49,9 @@ export function useRafPositions(
   return useMemo(() => {
     const positions = new Map<string, LinePosition>();
     const gap = ARROW_ENDPOINT_GAP * scale;
+    // Blockers landing on one attacker spread their heads across it, ordered
+    // left to right by blocker so the lines do not cross.
+    const byTarget = new Map<string, { key: string; fromRect: LiveRect; toRect: LiveRect }[]>();
     for (const line of lines) {
       const fromKey = line.from[0];
       const toKey = line.to[0];
@@ -59,12 +59,20 @@ export function useRafPositions(
       const fromRect = rects.get(fromKey);
       const toRect = rects.get(toKey);
       if (!fromRect || !toRect) continue;
-      // `to` is the visible tip's target; the router pulls the path end back
-      // along the chosen route's actual end tangent by the head projection.
-      positions.set(
-        line.key,
-        trimArrowEndpoints(fromRect, toRect, gap, CLOSE_ANCHOR_REACH),
-      );
+      const group = byTarget.get(toKey) ?? [];
+      group.push({ key: line.key, fromRect, toRect });
+      byTarget.set(toKey, group);
+    }
+    for (const group of byTarget.values()) {
+      group.sort((a, b) => (a.fromRect.left + a.fromRect.width / 2) - (b.fromRect.left + b.fromRect.width / 2));
+      group.forEach(({ key, fromRect, toRect }, index) => {
+        // `to` is the visible tip's target; the router pulls the path end back
+        // along the chosen route's actual end tangent by the head projection.
+        positions.set(
+          key,
+          blockArrowEndpoints(fromRect, toRect, gap, index, group.length, BLOCK_HEAD_SPACING * scale),
+        );
+      });
     }
     return positions;
   }, [lines, rects, scale]);

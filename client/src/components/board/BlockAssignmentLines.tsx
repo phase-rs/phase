@@ -35,6 +35,9 @@ const EMPTY_BLOCKER_ASSIGNMENT_PAIRS: readonly BlockerAssignmentPair[] = [];
  *  to the HUD plate of the seat that controls it, so a block declared by an
  *  off-screen seat — or a block on an attacker whose card is off screen — still
  *  draws instead of silently disappearing. */
+/** A block arrow's least bend, as a share of its length. */
+export const BLOCK_ARROW_MIN_BEND = 0.12;
+
 export function BlockAssignmentLines() {
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
   const combatMode = useUiStore((s) => s.combatMode);
@@ -129,6 +132,9 @@ export function BlockAssignmentLines() {
         // The router places the visible tip along the route's end tangent.
         tipProjection: ARROW_HEAD_TIP_PROJECTION * strokeWidth,
         bounds,
+        // Each block arcs gently up from its blocker, so several blocks on one
+        // attacker read as separate lines rather than one flat smear.
+        minBend: BLOCK_ARROW_MIN_BEND,
       });
     }
     return requests;

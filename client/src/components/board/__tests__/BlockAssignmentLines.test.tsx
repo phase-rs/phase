@@ -7,10 +7,7 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { GAME_Z_LAYER } from "../../../constants/ui.ts";
 import { parseArcRoutePath } from "../../../hooks/arrowRouteGlide.ts";
-import {
-  CLOSE_ANCHOR_REACH,
-  trimArrowEndpoints,
-} from "../../targeting/arcPath.ts";
+import { blockArrowEndpoints } from "../../targeting/arcPath.ts";
 import {
   ARROW_ENDPOINT_GAP,
   ARROW_HEAD_TIP_PROJECTION,
@@ -413,12 +410,7 @@ describe("BlockAssignmentLines", () => {
           x: path!.to.x + (dx / length) * tipProjection,
           y: path!.to.y + (dy / length) * tipProjection,
         };
-        const intended = trimArrowEndpoints(
-          fromRect,
-          toRect,
-          ARROW_ENDPOINT_GAP * scale,
-          CLOSE_ANCHOR_REACH,
-        ).to;
+        const intended = blockArrowEndpoints(fromRect, toRect, ARROW_ENDPOINT_GAP * scale).to;
         expect(drawnTip.x).toBeCloseTo(intended.x, 2);
         expect(drawnTip.y).toBeCloseTo(intended.y, 2);
       } finally {

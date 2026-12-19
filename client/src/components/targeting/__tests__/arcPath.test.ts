@@ -5,6 +5,7 @@ import {
   routeAttackArrow,
   straightArrowPath,
   trimArrowEndpoints,
+  blockArrowEndpoints,
   trimArrowToAim,
   trimArrowToPoint,
   CLOSE_ANCHOR_REACH,
@@ -15,6 +16,7 @@ import {
   ARROW_HEAD_REF_X,
   ARROW_HEAD_TIP_PROJECTION,
 } from "../arrowVisuals";
+import { parseArcRoutePath } from "../../../hooks/arrowRouteGlide";
 
 describe("getArcPath", () => {
   it("draws a quadratic arc between two distinct points with a finite control point", () => {
@@ -573,6 +575,72 @@ describe("an end outside the visible bounds", () => {
 
     expect(route.d).toBe(straightArrowPath(route.from, to));
     expect(route.d.endsWith(`${to.x} ${to.y}`)).toBe(true);
+  });
+});
+
+describe("blockArrowEndpoints", () => {
+  const gap = 6;
+  it("leaves the blocker's top centre and lands inside the attacker, a third up from its bottom", () => {
+    const blocker = { left: 100, top: 400, width: 80, height: 110 };
+    const attacker = { left: 300, top: 100, width: 80, height: 120 };
+    const { from, to } = blockArrowEndpoints(blocker, attacker, gap);
+    expect(from).toEqual({ x: 140, y: 400 - gap });
+    expect(to.x).toBe(340);
+    expect(to.y).toBeCloseTo(220 - 40, 6);
+  });
+
+  it("mirrors when the attacker is below the blocker", () => {
+    const blocker = { left: 100, top: 100, width: 80, height: 110 };
+    const attacker = { left: 120, top: 400, width: 80, height: 120 };
+    const { from, to } = blockArrowEndpoints(blocker, attacker, gap);
+    expect(from).toEqual({ x: 140, y: 210 + gap });
+    expect(to.y).toBeCloseTo(400 + 40, 6);
+  });
+
+  it("lands inside a turned attacker's visible outline", () => {
+    const blocker = { left: 100, top: 400, width: 80, height: 110 };
+    // A tapped 80x120 card turned 90 degrees: its painted box is 120x80 around the same centre (340, 155).
+    const attacker = { left: 280, top: 115, width: 120, height: 80, outline: { width: 80, height: 120, angleDeg: 90 } };
+    // Its visible half-height toward the blocker is 40 (the turned card's half-width).
+    expect(blockArrowEndpoints(blocker, attacker, gap).to.y).toBeCloseTo(155 + 40 / 3, 6);
+  });
+
+  it("spreads several blockers' heads across the attacker, at least the spacing apart", () => {
+    const attacker = { left: 300, top: 100, width: 100, height: 120 };
+    const heads = [0, 1, 2].map((index) =>
+      blockArrowEndpoints({ left: 100 + index * 150, top: 400, width: 80, height: 110 }, attacker, gap, index, 3, 24).to);
+    expect(heads[0].x).toBeLessThan(heads[1].x);
+    expect(heads[1].x).toBeCloseTo(350, 6);
+    for (let index = 1; index < heads.length; index++) {
+      expect(heads[index].x - heads[index - 1].x).toBeGreaterThanOrEqual(24);
+    }
+    for (const head of heads) {
+      expect(head.x).toBeGreaterThan(300);
+      expect(head.x).toBeLessThan(400);
+    }
+  });
+
+  it("falls back to the facing edges when the cards overlap vertically", () => {
+    const blocker = { left: 100, top: 200, width: 80, height: 110 };
+    const attacker = { left: 400, top: 220, width: 80, height: 110 };
+    expect(blockArrowEndpoints(blocker, attacker, gap)).toEqual(trimArrowEndpoints(blocker, attacker, gap, CLOSE_ANCHOR_REACH));
+  });
+});
+
+describe("routeArc minBend", () => {
+  it("bends a clear arrow by at least the least bend, bowing upward", () => {
+    const from = { x: 100, y: 400 };
+    const to = { x: 400, y: 380 };
+    const path = parseArcRoutePath(routeArc(from, to, [], { minBend: 0.12 }));
+    expect(path).not.toBeNull();
+    const dist = Math.hypot(to.x - from.x, to.y - from.y);
+    const mid = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+    expect(Math.hypot(path!.control.x - mid.x, path!.control.y - mid.y)).toBeGreaterThanOrEqual(dist * 0.12 - 1e-6);
+    expect(path!.control.y).toBeLessThan(mid.y);
+  });
+
+  it("stays straight without it when nothing is in the way", () => {
+    expect(routeArc({ x: 100, y: 400 }, { x: 400, y: 380 }, [])).toBe(straightArrowPath({ x: 100, y: 400 }, { x: 400, y: 380 }));
   });
 });
 
