@@ -42,6 +42,8 @@ interface GameBoardProps {
   commandUnderPilesFor?: PlayerId | null;
   /** That dock's measured size: what the seat strip and the seat's own area keep clear for it. */
   commandReserve?: MeasuredBox & { reachesCreatures?: boolean };
+  /** The page draws this viewer's command dock in the action rail: the own command cell stays empty. */
+  commandInRail?: boolean;
   onKickPlayer?: (playerId: PlayerId) => void;
   onViewZone?: (
     zone: "graveyard" | "exile" | "library",
@@ -61,6 +63,7 @@ export const GameBoard = memo(function GameBoard({
   playerHud,
   commandUnderPilesFor = null,
   commandReserve = NO_RESERVE,
+  commandInRail = false,
   onKickPlayer,
   onViewZone = () => {},
   tableWashHost = null,
@@ -382,6 +385,7 @@ export const GameBoard = memo(function GameBoard({
           fitSeat={splitBoardActive}
           creatureOverride={sortedPlayerCreatures}
           hud={playerHud}
+          commandInRail={commandInRail}
         />
       </div>
     </BoardInteractionContext.Provider>

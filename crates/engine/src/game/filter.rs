@@ -8339,6 +8339,7 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
         trigger_definitions: Vec::new(),
         trigger_source_context: None,
         departure_copy: None,
+        pile_hand_controller: None,
         power: (lki.power.read(Reader::Bookkeeping)).into(),
         toughness: (lki.toughness.read(Reader::Bookkeeping)).into(),
         // CR 208.4b + CR 613.4b: Carry base P/T into the synthesized record so
@@ -30196,6 +30197,7 @@ mod tests {
             trigger_definitions: Vec::new(),
             trigger_source_context: None,
             departure_copy: None,
+            pile_hand_controller: None,
             power: (Some(2)).into(),
             toughness: (Some(3)).into(),
             base_power: (Some(2)).into(),
