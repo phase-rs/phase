@@ -127,6 +127,35 @@ for (const [width, height] of [[375, 812], [812, 375]] as const) {
   });
 }
 
+// A small default font makes the choices short, so each grows its tap area further up; on a narrow
+// phone they wrap, and the line gap keeps that area off the choice above.
+test.describe("phone 320x812 with a 10px default font, wrapped choices", () => {
+  test.use({ viewport: { width: 320, height: 812 }, hasTouch: true });
+  test("each choice keeps 44px and the upper choice's bottom edge is its own", async ({ page }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: 10, fixed: 10 } });
+    await loadTargetChoice(page);
+    await page.evaluate(installReach);
+    const read = () => page.locator(`${actionRow} > button`).evaluateAll((buttons) => {
+      const boxes = buttons.map((button) => button.getBoundingClientRect());
+      const lines = [...new Set(boxes.map((box) => Math.round(box.top)))].sort((a, b) => a - b);
+      return {
+        lines: lines.length,
+        reach: buttons.map((button) => (window as unknown as ReachWindow).reachOf(button)).filter((r) => !r.centre || !r.tall).length,
+        // Each choice on an upper line owns its bottom edge.
+        edges: buttons.filter((_button, i) => Math.round(boxes[i].top) < lines[lines.length - 1]).map((button) => {
+          const box = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(box.left + box.width / 2, box.bottom - 0.5));
+        }),
+      };
+    });
+    await expect.poll(async () => {
+      const state = await read();
+      return { wrapped: state.lines > 1, short: state.reach, edgesOwn: state.edges.length > 0 && state.edges.every(Boolean) };
+    }).toEqual({ wrapped: true, short: 0, edgesOwn: true });
+  });
+});
+
 // A plate the player moved up until it sits just above the choices, where the row has stopped
 // following it (the prompt caps it): every choice still takes 44px, and the plate's own face,
 // right down to its bottom edge, still takes the tap.

@@ -177,6 +177,13 @@ function useBoardChoiceAnchor(
       // Only where the tap area is drawn (a touch phone).
       const reach = Math.max(0, ...Array.from(actions.querySelectorAll<HTMLElement>(":scope > button"), (choice) =>
         getComputedStyle(choice, "::before").position === "absolute" ? 44 - choice.offsetHeight : 0));
+      // Wrapped lines sit a whole tap area apart (44px, at the choices' zoom when it enlarges them),
+      // so a choice's tap area, which grows upward from its bottom edge, never reaches over the
+      // choice above it (small default fonts make choices short).
+      const zoom = Math.max(1, ...Array.from(actions.querySelectorAll<HTMLElement>(":scope > button"), (choice) =>
+        choice.offsetHeight ? choice.getBoundingClientRect().height / choice.offsetHeight : 1));
+      const rowGap = reach > 0 ? `max(1rem, ${Math.ceil(44 * zoom)}px)` : "";
+      if (actions.style.rowGap !== rowGap) actions.style.rowGap = rowGap;
       const row = actions.getBoundingClientRect();
       const restingTop = row.top - nudge;
       const overlap = hud?.height && hud.left < row.right && hud.right > row.left && hud.bottom <= restingTop
