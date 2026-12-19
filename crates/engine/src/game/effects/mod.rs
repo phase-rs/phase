@@ -71083,8 +71083,9 @@ mod tests {
     /// detaches from the discard template, so the scoped Draw runs after the
     /// discard instruction settles; this test checks the split and the scope.
     /// Covers the SYNTHETIC count-1 own-scope prepositional
-    /// `ZoneChangedThisWay` form (no printed card exists; nearest printed cards are Garruk, Veiled Butcher's thresholded decline
-    /// Draw and Kroxa, Titan of Death's Hunger's count-1 subject-only sibling)
+    /// `ZoneChangedThisWay` form (no printed card exists; nearest printed cards
+    /// are Garruk, Veiled Butcher's thresholded decline Draw and Kroxa, Titan of
+    /// Death's Hunger's count-1 subject-only sibling)
     /// and Garruk's actual thresholded receipt-gated Draw; a Kroxa-shaped child
     /// (`ContinuationStep`, no own scope) stays attached and reads its own
     /// iteration's ledger.
