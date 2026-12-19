@@ -1300,8 +1300,7 @@ select.select-dark option {
 
 @media (orientation: portrait) {
   [data-slim-player-hand] {
-    /* An upright screen shows whole cards: clear the fan's deepest arc and the
-       bottom corners of its tilted cards. */
+    /* An upright screen shows half of each card, as the other sizes' resting hand shows its peek. */
     --hand-card-peek: calc(var(--hand-card-h) * 0.5);
   }
 }
