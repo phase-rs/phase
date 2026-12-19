@@ -1306,15 +1306,13 @@ function WorkspaceDeckBuilder({
       ?? row.instance_ids[row.instance_ids.length - 1];
     const virtual = !poolById.has(instanceId);
     const printed = row.instance_ids.map((id) => poolById.get(id)).find((card) => card !== undefined);
-    const colors = printed?.colors ?? [];
+    const { colors } = row;
     return {
       key: `${section}:${row.name}`,
       name: row.name,
       count: row.count,
       instanceIds: row.instance_ids,
-      colorClass: section === "lands"
-        ? landColor(row.name)
-        : colors.length > 1 ? "bg-amber-400" : COLOR_BAR_CLASSES[colors[0] ?? ""] ?? "bg-slate-500",
+      colorClass: colors.length > 1 ? "bg-amber-400" : COLOR_BAR_CLASSES[colors[0] ?? ""] ?? "bg-slate-500",
       manaCost: cardDataCache.get(row.name)?.mana_cost,
       preview: {
         name: row.name,

@@ -567,7 +567,7 @@
     }
   },
   "deckBuilder": {
-    "saveFailed": "No se pudo guardar el diseño. Se mantiene tu selección anterior.",
+    "saveFailed": "No se pudo guardar el diseño.",
     "title": "Constructor de mazos",
     "wideLayout": "Diseño de escritorio y tableta",
     "phoneLayout": "Diseño de teléfono",

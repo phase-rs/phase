@@ -36,6 +36,7 @@ pub struct CardSearchQuery {
     pub text: String,
     /// WUBRG color letters the card's colors must include (superset match,
     /// mirroring Scryfall's `c:` operator — CR 105.2).
+    /// Use C to require an empty color set.
     #[serde(default)]
     pub colors: Vec<String>,
     /// A type word (core type, supertype, or subtype), matched case-insensitively.
@@ -100,6 +101,10 @@ impl CardDatabase {
         // ["commit", "//", "memory"]; the "//" would otherwise fail every
         // face's haystack (split/DFC/Adventure faces are indexed individually).
         let words: Vec<&str> = needle.split_whitespace().filter(|w| *w != "//").collect();
+        let colorless = query
+            .colors
+            .iter()
+            .any(|c| c.trim().eq_ignore_ascii_case("C"));
         let requested_colors: Vec<ManaColor> = query
             .colors
             .iter()
@@ -119,12 +124,14 @@ impl CardDatabase {
             if !words.is_empty() && !self.text_matches(&name_lower, header, &words) {
                 continue;
             }
-            if !requested_colors.is_empty() {
+            if colorless || !requested_colors.is_empty() {
                 // CR 105.2 + CR 202.3d + CR 709.4b + CR 712.8a: off-stack a split
                 // card's colors are the combined colors of both halves, a
                 // double-faced card's its front face's.
                 let colors = self.off_stack_colors(header);
-                if !requested_colors.iter().all(|c| colors.contains(c)) {
+                if (colorless && !colors.is_empty())
+                    || !requested_colors.iter().all(|c| colors.contains(c))
+                {
                     continue;
                 }
             }
@@ -614,6 +621,25 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(result_names(&res), vec!["Lightning Bolt", "Shock"]);
+    }
+
+    #[test]
+    fn devoid_is_colorless_in_search_despite_red_mana_cost() {
+        let db = crate::test_support::shared_card_db();
+        let search = |color: &str, text: &str| {
+            db.search(&CardSearchQuery {
+                text: text.to_owned(),
+                colors: vec![color.to_owned()],
+                ..Default::default()
+            })
+            .results
+            .into_iter()
+            .any(|card| card.name == text)
+        };
+        assert!(search("C", "Kozilek's Return"));
+        assert!(!search("R", "Kozilek's Return"));
+        assert!(!search("C", "Lightning Bolt"));
+        assert!(search("R", "Lightning Bolt"));
     }
 
     #[test]

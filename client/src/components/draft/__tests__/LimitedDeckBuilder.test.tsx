@@ -1130,7 +1130,7 @@ describe("LimitedDeckBuilder", () => {
     expect(within(section("Noncreature spells")).getByRole("button", { name: "Move Shock to Pool" })).toBeInTheDocument();
     expect(within(section("Lands")).getByRole("button", { name: "Move Evolving Wilds to Pool" })).toBeInTheDocument();
     const plains = within(section("Lands")).getByRole("button", { name: "Remove Plains" });
-    expect(plains).toHaveClass("max-[1200px]:min-h-11");
+    expect(plains).toHaveClass("max-[1200px]:min-h-11", "max-[1200px]:min-w-11");
     expect(plains.querySelector("[data-deck-text-row-count]")).toHaveTextContent("2");
     // The rail: its Layout choice and the Deck's controls above, the list in the
     // middle, and the curve, counts and Submit pinned below it.
@@ -1293,6 +1293,7 @@ describe("LimitedDeckBuilder", () => {
     const minus = within(sheet).getByRole("button", { name: "Move Wind Drake to Pool" });
     expect(minus).toHaveTextContent("−");
     expect(minus).toHaveClass("h-11", "w-11");
+    expect(minus.previousElementSibling).toHaveClass("min-h-11", "min-w-11");
     await waitFor(() => expect(sheet.querySelector('[data-land-row="Plains"]')).toBeInTheDocument());
     fireEvent.click(within(sheet.querySelector<HTMLElement>('[data-land-row="Plains"]')!).getByRole("button", { name: "Add Plains" }));
     expect(addBasic).toHaveBeenCalledWith("Plains");
@@ -5246,6 +5247,22 @@ describe("review round: authorized additions in the Add Lands picker", () => {
     expect(designation).toHaveAttribute("title", label);
     expect(header("mixed")).toHaveAccessibleName(`Column 2: ${physicalLabel} and ${label}, 2 cards`);
     expect(header("mixed").querySelector("[data-sort-designation]")).toBeNull();
+  });
+
+  it.each(["drafted", "added"])("shows a blue bar for Counterspell in List (%s)", async (source) => {
+    const name = "Counterspell";
+    registerFakeWorkspaceCards({ [name]: { core_types: ["Instant"], colors: ["U"], mana_value: 2 } });
+    const physical = { ...view.pool[0], name, colors: ["U"], type_line: "Instant", cmc: 2 };
+    const drafted = source === "drafted";
+    const id = drafted ? physical.instance_id : "added";
+    const { container } = render(<ReviewBuilder
+      view={{ ...view, pool: drafted ? [physical] : [], addable_cards: [name] }}
+      initial={{ ...createDraftWorkspaceState(), placements: { [id]: deckAt(0) },
+        virtualBasics: drafted ? [] : [{ instanceId: id, name }] }}
+      initialPreferences={{ ...createDefaultDraftWorkspacePreferences(), builderLayout: "list" }}
+    />);
+    await settleWorkspaceAnalysis();
+    expect(container.querySelector('[data-deck-text-row="Counterspell"] > span')).toHaveClass("bg-blue-400");
   });
 
   it("keeps the creature destination through a Stacks to List round trip", async () => {

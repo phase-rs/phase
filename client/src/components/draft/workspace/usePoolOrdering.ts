@@ -292,7 +292,17 @@ export function usePoolOrdering(input: OrderingInput) {
       initializeStacks?.retry();
       return false;
     }
-    const nextPreferences = { ...latest.preferences, [zone]: zonePreferences };
+    // Commit only the requested arrangement. Headers can change during projection.
+    const nextPreferences = {
+      ...latest.preferences,
+      [zone]: {
+        ...latest.preferences[zone],
+        sort: zonePreferences.sort,
+        order: zonePreferences.order,
+        ...(requested.rows === undefined ? {} : { rows: requested.rows }),
+        ...(requested.columnCount === undefined ? {} : { columnCount: requested.columnCount }),
+      },
+    };
     // Rows first, by the engine's creature classification; then the columns.
     const groups = zone === "deck" ? latest.deckGroups ?? latest.groups : latest.groups;
     const rowsArranged = zonePreferences.rows === latest.preferences[zone].rows && !initializeStacks

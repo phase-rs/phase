@@ -1904,6 +1904,8 @@ fn restorable_draft_session_from_json(json: &str) -> Result<DraftSession, String
     session
         .validate_persisted_snapshot()
         .map_err(|error| format!("Invalid draft snapshot: {error}"))?;
+    CARD_DB
+        .with(|cell| draft_core::cube::refresh_cube_copies(&mut session, cell.borrow().as_ref()))?;
     Ok(session)
 }
 
@@ -3646,12 +3648,14 @@ pub fn import_local_fifo_session(json: &str, difficulty: u8) -> Result<JsValue, 
 
 /// Pure-Rust core for [`import_local_fifo_session`].
 fn import_local_fifo_session_inner(json: &str, difficulty: u8) -> Result<LocalFifoSession, String> {
-    let session: DraftSession = serde_json::from_str(json)
+    let mut session: DraftSession = serde_json::from_str(json)
         .map_err(|e| format!("Failed to deserialize draft session: {e}"))?;
     admit_local_fifo_runtime(&session)?;
     session
         .validate_persisted_snapshot()
         .map_err(|e| format!("Invalid draft snapshot: {e}"))?;
+    CARD_DB
+        .with(|cell| draft_core::cube::refresh_cube_copies(&mut session, cell.borrow().as_ref()))?;
     // The revision moves on every committed application, so the seed offset
     // differs between save points of one draft.
     let revision = session

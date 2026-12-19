@@ -984,7 +984,7 @@ export function DraftWorkspace({
         menuLayout="dropdown"
         restoreFocusOnSelect
         disabled={interactionLocked}
-        className={tabletLayout ? "min-h-11" : "min-h-8"}
+        className={tabletLayout ? "min-h-11 min-w-11" : "min-h-8"}
         onSelect={(value) => {
           const layout = DRAFT_BUILDER_LAYOUTS.find((candidate) => candidate === value);
           if (layout !== undefined) chooseBuilderLayout(layout);
@@ -1481,7 +1481,7 @@ export function DraftWorkspace({
             filter={poolFilter}
             disabled={interactionLocked}
             onChange={setPoolFilter}
-            className="min-h-11 min-w-0 flex-1"
+            className="min-h-11 min-w-11 flex-1"
           />
           {phoneLayoutSwitch}
         </div>

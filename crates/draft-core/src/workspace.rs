@@ -604,12 +604,13 @@ pub enum DraftWorkspaceDeckSectionKind {
     Unresolved,
 }
 
-/// CR 205.4c: the classification of a resolved land in the Deck listing.
+/// CR 205.4c: the land classification of a resolved card in the Deck listing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DraftWorkspaceLandKind {
     Basic,
     Nonbasic,
+    Nonland,
 }
 
 /// Every copy of one name in one section of the Deck.
@@ -623,7 +624,9 @@ pub struct DraftWorkspaceDeckRow {
     /// CR 202.3d + CR 709.4b + CR 712.8a: the whole card's off-stack mana
     /// value; `None` for an unresolved row.
     pub mana_value: Option<u32>,
-    /// Absent for spells and unresolved cards.
+    /// Off-stack colors, in the same notation as the pool.
+    pub colors: Vec<String>,
+    /// Absent only when the card could not be resolved.
     pub land_kind: Option<DraftWorkspaceLandKind>,
 }
 
@@ -910,15 +913,16 @@ fn deck_sections<'a>(
                 instance_ids: Vec::new(),
                 count: 0,
                 mana_value: card.map(|card| card.mana_value),
-                land_kind: card
-                    .filter(|_| kind == DraftWorkspaceDeckSectionKind::Lands)
-                    .map(|card| {
-                        if card.is_basic_land() {
-                            DraftWorkspaceLandKind::Basic
-                        } else {
-                            DraftWorkspaceLandKind::Nonbasic
-                        }
-                    }),
+                colors: card.map(|card| card.colors.clone()).unwrap_or_default(),
+                land_kind: card.map(|card| {
+                    if !card.is_land() {
+                        DraftWorkspaceLandKind::Nonland
+                    } else if card.is_basic_land() {
+                        DraftWorkspaceLandKind::Basic
+                    } else {
+                        DraftWorkspaceLandKind::Nonbasic
+                    }
+                }),
             });
         row.instance_ids.push(instance_id.to_string());
         row.count += 1;
@@ -1915,7 +1919,10 @@ mod tests {
                 (Some(DraftWorkspaceLandKind::Nonbasic), Some(0))
             ]
         );
-        assert_eq!(analysis.sections[1].rows[1].land_kind, None);
+        assert_eq!(
+            analysis.sections[1].rows[1].land_kind,
+            Some(DraftWorkspaceLandKind::Nonland)
+        );
         assert_eq!(analysis.sections[3].rows[0].land_kind, None);
         assert_eq!(analysis.sections[1].rows[1].mana_value, Some(4));
         assert_eq!(analysis.sections[3].rows[0].mana_value, None);

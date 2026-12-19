@@ -96,7 +96,7 @@ export function PoolOrderingControls({
             aria-haspopup="dialog"
             disabled={disabled}
             onClick={toggle}
-            className={menuButtonClass({ tone: "neutral", size: "xs", className: "min-h-11 shrink-0" })}
+            className={menuButtonClass({ tone: "neutral", size: "xs", className: "min-h-11 min-w-11 shrink-0" })}
           >
             {groupLabel}
           </button>
@@ -118,7 +118,7 @@ export function PoolOrderingControls({
           items={groups.map((key) => ({ value: key, label: t(`workspace.sort.${key}`) }))}
           menuLayout="dropdown"
           restoreFocusOnSelect
-          className="min-h-9 max-[1200px]:min-h-11"
+          className="min-h-9 max-[1200px]:min-h-11 max-[1200px]:min-w-11"
           disabled={disabled}
           onSelect={(key) => changeGroup(key as DraftBoardSort)}
         />
@@ -135,7 +135,7 @@ export function PoolOrderingControls({
           }))}
           menuLayout="dropdown"
           restoreFocusOnSelect
-          className="min-h-9 max-[1200px]:min-h-11"
+          className="min-h-9 max-[1200px]:min-h-11 max-[1200px]:min-w-11"
           disabled={disabled}
           onSelect={(key) => changeOrder(key as DraftBoardOrder)}
         />

@@ -3142,10 +3142,13 @@ describe("explicit workspace ordering and filters", () => {
     fireEvent.click(screen.getByRole("option", { name: "Name" }));
     expect(preferenceChanges).not.toHaveBeenCalled();
     expect(project).toHaveBeenLastCalledWith(cards.slice(0, 2), expect.objectContaining({ grouping: "type", order: "name" }));
+    const headers = deck.getByRole("checkbox", { name: "Show headers" });
+    fireEvent.click(headers);
+    const showHeaders = preferenceChanges.mock.lastCall?.[0].deck.showHeaders;
     await act(async () => second.resolve(["a", "b"]));
     await act(async () => first.resolve(["b", "a"]));
-    expect(preferenceChanges).toHaveBeenCalledOnce();
-    expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ sort: "type", order: "name" });
+    expect(preferenceChanges).toHaveBeenCalledTimes(2);
+    expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ sort: "type", order: "name", showHeaders });
   });
 
   it("sizes filter controls for touch", () => {
@@ -3560,10 +3563,10 @@ describe("Pool-first compact order and phone tabs", () => {
   ].map((button) => button.textContent);
 
   const virtualWorkspace = state({ ...initial.placements, v: { zone: "deck", row: 0, column: 0, order: 1 } },
-    [{ instanceId: "v", name: "Shock" }]);
+    [{ instanceId: "v", name: "Counterspell" }]);
   const virtualAnalysis = async () => ({
     ...await analyzeWorkspaceDeckFake({ physical_deck: [cards[2]], virtual_deck: [], authorized_addition_names: [] }),
-    virtual_spells: [card("v", "Shock")],
+    virtual_spells: [card("v", "Counterspell")],
   });
 
   it("blocks manual Deck sorts during analysis and rejects a replaced virtual snapshot", async () => {
@@ -3588,6 +3591,12 @@ describe("Pool-first compact order and phone tabs", () => {
     rerender(show(await virtualAnalysis(), false));
     await act(async () => held.resolve(["v", "d"]));
     expect(workspaceChanges).not.toHaveBeenCalled();
+
+    order.mockImplementation(projectPoolListingFake());
+    fireEvent.click(deck.getByRole("button", { name: "Then order by" }));
+    fireEvent.click(screen.getByRole("option", { name: "Name" }));
+    await waitFor(() => expect(workspaceChanges).toHaveBeenCalledOnce());
+    expect(lastWorkspaceChange(workspaceChanges).placements.v.column).toBe(2);
   });
 
   it("arranges compact Deck virtual spells separately from the physical list", async () => {
@@ -4515,7 +4524,7 @@ describe("builder Stacks layout", () => {
       }
     });
 
-  it("revokes an old Stacks activation even when the Deck board stays mounted", async () => {
+  it.each([false, true])("revokes an old Stacks activation with re-entry before completion %s", async (reenter) => {
     const first = heldProjection();
     const second = heldProjection();
     vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
@@ -4523,9 +4532,10 @@ describe("builder Stacks layout", () => {
     const { workspaceChanges } = renderStacks();
     chooseBuilderLayout("Stacks");
     chooseBuilderLayout("Deck rail");
+    if (reenter) chooseBuilderLayout("Stacks");
     await act(async () => first.resolve(["creature", "spell", "land"]));
     expect(workspaceChanges).not.toHaveBeenCalled();
-    chooseBuilderLayout("Stacks");
+    if (!reenter) chooseBuilderLayout("Stacks");
     await act(async () => second.resolve(["creature", "spell", "land"]));
     expect(workspaceChanges).toHaveBeenCalledOnce();
   });

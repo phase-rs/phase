@@ -567,7 +567,7 @@
     }
   },
   "deckBuilder": {
-    "saveFailed": "Não foi possível salvar o layout. A seleção anterior foi mantida.",
+    "saveFailed": "Não foi possível salvar o layout.",
     "title": "Construtor de deck",
     "wideLayout": "Layout para computador e tablet",
     "phoneLayout": "Layout para telefone",

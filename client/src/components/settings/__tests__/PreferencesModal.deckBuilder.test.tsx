@@ -27,7 +27,7 @@ describe("PreferencesModal Deck builder section", () => {
 
   const section = () => screen.getByText("Deck builder").closest("section")!;
 
-  it("keeps the saved layout and alerts without publishing a rejected write", () => {
+  it("keeps both layout choices for the session and alerts when storage is blocked", () => {
     render(<PreferencesModal onClose={vi.fn()} initialTab="visual" />);
     const heard = vi.fn();
     const unsubscribe = subscribeDraftBuilderLayoutChoices(heard);
@@ -35,13 +35,19 @@ describe("PreferencesModal Deck builder section", () => {
     try {
       fireEvent.click(within(section()).getByRole("radio", { name: "Stacks" }));
       expect(write).toHaveBeenCalled();
+      fireEvent.click(within(section()).getByRole("radio", { name: "Drawer" }));
+      expect(within(section()).getByRole("radio", { name: "Stacks" })).toBeChecked();
+      expect(within(section()).getByRole("radio", { name: "Drawer" })).toBeChecked();
+      expect(within(section()).getByRole("alert")).toHaveTextContent("Could not save the layout");
+      const choices = { builderLayout: "stacks", phoneBuilderLayout: "drawer" };
+      expect(loadDraftWorkspacePreferences()).toMatchObject(choices);
+      expect(heard).toHaveBeenLastCalledWith(choices);
     } finally {
       write.mockRestore();
       unsubscribe();
+      cleanup();
+      saveDraftBuilderLayoutChoices({ builderLayout: "rail", phoneBuilderLayout: "tabs" });
     }
-    expect(heard).not.toHaveBeenCalled();
-    expect(within(section()).getByRole("radio", { name: "Deck rail" })).toBeChecked();
-    expect(within(section()).getByRole("alert")).toHaveTextContent("Could not save the layout");
   });
 
   it("offers every wide layout and both phone layouts, each with a line of description", () => {

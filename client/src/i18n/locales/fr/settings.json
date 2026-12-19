@@ -567,7 +567,7 @@
     }
   },
   "deckBuilder": {
-    "saveFailed": "Impossible d’enregistrer la disposition. Votre choix précédent reste sélectionné.",
+    "saveFailed": "Impossible d’enregistrer la disposition.",
     "title": "Constructeur de deck",
     "wideLayout": "Disposition ordinateur et tablette",
     "phoneLayout": "Disposition téléphone",

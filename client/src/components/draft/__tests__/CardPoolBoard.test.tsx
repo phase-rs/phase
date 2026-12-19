@@ -2289,12 +2289,17 @@ describe("card pool board primitives", () => {
   it.each([true, false])("moves down after the last visible neighbour with hidden tail %s", (hidden) => {
     const ids = hidden ? ["a", "b", "c"] : ["a", "b"];
     const changed = vi.fn();
-    render(<CardPoolBoard zone="deck" deckOnlyIds={NO_DECK_ONLY_IDS} pool={ids.map((id) => card(id))}
-      poolGroups={groups(ids)} workspace={placedState(ids)} preferences={{ ...preferences, rows: "one" }}
+    const board = (workspace: DraftWorkspaceState) => <CardPoolBoard zone="deck" deckOnlyIds={NO_DECK_ONLY_IDS} pool={ids.map((id) => card(id))}
+      poolGroups={groups(ids)} workspace={workspace} preferences={{ ...preferences, rows: "one" }}
       visiblePoolIds={hidden ? new Set(["a", "b"]) : undefined} cardPreviewMode="none" cardPreviewHoverDelayMs={0}
-      onWorkspaceChange={changed} onPreferencesChange={vi.fn()} />);
-    fireEvent.keyDown(screen.getByRole("button", { name: "Inspect a" }), { key: "ArrowDown", ctrlKey: true });
+      onWorkspaceChange={changed} onPreferencesChange={vi.fn()} />;
+    const { rerender } = render(board(placedState(ids)));
+    const moved = () => screen.getByRole("button", { name: "Inspect a" });
+    moved().focus();
+    fireEvent.keyDown(moved(), { key: "ArrowDown", ctrlKey: true });
     expect(changed).toHaveBeenCalledOnce();
+    rerender(board(changed.mock.calls[0][0]));
+    expect(moved()).toHaveFocus();
     expect(changed.mock.calls[0][0].placements).toMatchObject({ b: { order: 0 }, a: { order: 1 } });
     if (hidden) expect(changed.mock.calls[0][0].placements.c.order).toBe(2);
   });
@@ -2335,8 +2340,10 @@ describe("card pool board primitives", () => {
 
     const { container } = render(<Harness />);
     const remove = screen.getByRole("button", { name: "Remove column 3" });
+    remove.focus();
     fireEvent.click(remove);
     await waitFor(() => expect(arrange).toHaveBeenCalledOnce());
+    expect(remove).toHaveFocus();
     expect(container.querySelector('[aria-atomic="true"]')).toBeEmptyDOMElement();
     fireEvent.click(remove);
     await waitFor(() => expect(container.querySelector('[aria-atomic="true"]')).toHaveTextContent(

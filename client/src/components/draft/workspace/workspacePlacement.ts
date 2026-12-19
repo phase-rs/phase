@@ -1198,8 +1198,13 @@ export function clearWorkspaceDeck(
     return a.column - b.column || a.row - b.row || a.order - b.order;
   });
   let workspace = state;
+  const lastColumn = clampedPreferences(preferences.sideboard, groups.workspace_capabilities).columnCount - 1;
   for (const card of returning) {
-    workspace = activateWorkspaceInstance(workspace, pool, groups, preferences, card.instance_id);
+    workspace = moveWorkspaceInstance(workspace, pool, groups, preferences, card.instance_id, {
+      zone: "sideboard",
+      column: Math.min(state.placements[card.instance_id].column, lastColumn),
+      beforeInstanceId: null,
+    }, NO_DECK_ONLY_IDS);
   }
 
   // Clear empties the Deck: an addition already in the Pool is the player's

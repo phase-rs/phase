@@ -1558,7 +1558,8 @@ export interface DraftWorkspaceDeckRow {
   instance_ids: string[];
   count: number;
   mana_value: number | null;
-  land_kind: "basic" | "nonbasic" | null;
+  colors: string[];
+  land_kind: "basic" | "nonbasic" | "nonland" | null;
 }
 
 /** One Deck section, its rows in order (`draft_core::workspace::DraftWorkspaceDeckSection`). */

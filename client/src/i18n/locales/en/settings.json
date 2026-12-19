@@ -567,7 +567,7 @@
     }
   },
   "deckBuilder": {
-    "saveFailed": "Could not save the layout. Your previous choice is still selected.",
+    "saveFailed": "Could not save the layout.",
     "title": "Deck builder",
     "wideLayout": "Desktop and tablet layout",
     "phoneLayout": "Phone layout",

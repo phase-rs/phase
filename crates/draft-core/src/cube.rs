@@ -8,7 +8,10 @@ use engine::types::card_type::{CardType, CoreType};
 use engine::types::mana::ManaColor;
 
 use crate::pack_source::PackSource;
-use crate::types::{DeckAddableCards, DraftCardInstance, DraftConfig, DraftError, DraftPack};
+use crate::types::{
+    DeckAddableCards, DraftCardInstance, DraftConfig, DraftError, DraftPack, DraftSession,
+    DraftSource,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CubeListEntry {
@@ -129,7 +132,13 @@ pub fn cube_cards_from_entries(
 
         let entry_card = DeckEntry::from_resolved_face(db, face, 1);
         for copy in 0..entry.count {
-            cards.push(card_instance_from_entry(db, &entry_card, cards.len(), copy));
+            let index = cards.len();
+            cards.push(card_instance_from_entry(
+                db,
+                &entry_card,
+                format!("cube-source-{index}-{copy}"),
+                (index + 1).to_string(),
+            ));
         }
     }
 
@@ -183,17 +192,17 @@ pub fn resolve_addable_cards(
 fn card_instance_from_entry(
     db: &CardDatabase,
     entry: &DeckEntry,
-    index: usize,
-    copy: u32,
+    instance_id: String,
+    collector_number: String,
 ) -> DraftCardInstance {
     let face = entry.off_stack_face();
     DraftCardInstance {
-        instance_id: format!("cube-source-{index}-{copy}"),
-        name: face.name.clone(),
+        instance_id,
         set_code: "CUBE".to_string(),
-        collector_number: format!("{}", index + 1),
+        collector_number,
         printing: None,
         rarity: "cube".to_string(),
+        name: face.name.clone(),
         colors: card_colors(db, entry),
         cmc: u8::try_from(entry.off_stack_mana_value()).unwrap_or(u8::MAX),
         type_line: type_line(entry.off_stack_card_type()),
@@ -202,6 +211,62 @@ fn card_instance_from_entry(
             .as_deref()
             .and_then(draft_effect_from_oracle_text),
     }
+}
+
+/// Refresh saved Cube copies, including undealt packs and the FIFO audit inventory.
+/// Old snapshots cached the characteristics of just one face.
+pub fn refresh_cube_copies(
+    session: &mut DraftSession,
+    db: Option<&CardDatabase>,
+) -> Result<(), String> {
+    if !matches!(session.config.source, DraftSource::Cube { .. }) {
+        return Ok(());
+    }
+    let refresh = |card: &mut DraftCardInstance| -> Result<(), String> {
+        let db = db.ok_or("Cannot restore Cube without the card database")?;
+        let face = db
+            .get_face_by_name(&card.name)
+            .ok_or_else(|| format!("Cannot restore Cube: card not found: {}", card.name))?;
+        let entry = DeckEntry::from_resolved_face(db, face, 1);
+        *card = DraftCardInstance {
+            printing: card.printing.take(),
+            set_code: std::mem::take(&mut card.set_code),
+            rarity: std::mem::take(&mut card.rarity),
+            ..card_instance_from_entry(
+                db,
+                &entry,
+                std::mem::take(&mut card.instance_id),
+                std::mem::take(&mut card.collector_number),
+            )
+        };
+        Ok(())
+    };
+    session.pools.iter_mut().flatten().try_for_each(refresh)?;
+    for pack in session
+        .packs_by_seat
+        .iter_mut()
+        .flatten()
+        .chain(session.current_pack.iter_mut().flatten())
+    {
+        pack.0.iter_mut().try_for_each(refresh)?;
+    }
+    if let Some(fifo) = &mut session.fifo {
+        for queued in fifo.seats.iter_mut().flat_map(|seat| &mut seat.queue) {
+            queued.pack.0.iter_mut().try_for_each(refresh)?;
+        }
+        for record in fifo.cards.values_mut() {
+            refresh(&mut record.card)?;
+        }
+    }
+    if let Some(stack) = &mut session.shared_stack {
+        stack
+            .main_stack
+            .iter_mut()
+            .chain(stack.piles.iter_mut().flatten())
+            .chain(stack.forced_draws.iter_mut().flatten())
+            .try_for_each(refresh)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn card_colors(db: &CardDatabase, entry: &DeckEntry) -> Vec<String> {
@@ -542,17 +607,8 @@ mod tests {
         use crate::view::{
             project_pool_listing, DraftPoolGroupKind, PoolGroupingKey, PoolListingRequest,
         };
-        let db = CardDatabase::from_json_str(&serde_json::json!({
-            "kozilek's return": {
-                "name": "Kozilek's Return",
-                "mana_cost": { "type": "Cost", "shards": ["Red"], "generic": 2 },
-                "card_type": { "supertypes": [], "core_types": ["Instant"], "subtypes": [] },
-                "power": null, "toughness": null, "loyalty": null, "defense": null,
-                "oracle_text": "Devoid", "non_ability_text": null, "flavor_name": null,
-                "keywords": [], "abilities": [], "triggers": [], "static_abilities": [], "replacements": [],
-                "color_override": [], "color_identity": ["Red"], "legalities": {}
-            }
-        }).to_string()).unwrap();
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("integration fixture loads");
         let cards =
             cube_cards_from_entries(&parse_cube_list("1 Kozilek's Return").unwrap(), &db).unwrap();
         let listing = |color| {

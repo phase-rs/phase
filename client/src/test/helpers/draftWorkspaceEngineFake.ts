@@ -107,6 +107,7 @@ function lookup(name: string, physical?: DraftCardInstance): FakeWorkspaceCard |
     supertypes: ["Legendary", "Basic", "Snow", "World"].filter((type) => words.includes(type)),
     subtypes: [],
     mana_value: physical.cmc,
+    colors: physical.colors,
   };
 }
 
@@ -209,7 +210,8 @@ function deckSections(
         instance_ids: [],
         count: 0,
         mana_value: card === null ? null : card.mana_value ?? 0,
-        land_kind: card && isLand(card) ? isBasicLand(card) ? "basic" : "nonbasic" : null,
+        colors: card?.colors ?? [],
+        land_kind: !card ? null : !isLand(card) ? "nonland" : isBasicLand(card) ? "basic" : "nonbasic",
       };
       row.instance_ids.push(id);
       row.count += 1;

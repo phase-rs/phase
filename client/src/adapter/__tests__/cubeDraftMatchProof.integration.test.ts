@@ -80,7 +80,7 @@ const GYRUDA = "Gyruda, Doom of Depths";
 /** Bala Ged Recovery // Bala Ged Sanctuary, by either face's name. */
 const BALA_GED = ["Bala Ged Recovery", "Bala Ged Sanctuary"] as const;
 /** Real printed records every card export in this file carries beside the synthetic cards. */
-const PRINTED_RECORDS = fixtureCardRecords([...BALA_GED, GYRUDA]);
+const PRINTED_RECORDS = fixtureCardRecords([...BALA_GED, GYRUDA, "Fire", "Ice", "Counterspell"]);
 
 function cardData(): string {
   return JSON.stringify({ ...syntheticCardRecords(), ...Object.fromEntries(PRINTED_RECORDS) });
@@ -163,11 +163,11 @@ async function draftTwenty(
  * A two-seat legacy cube pod made by the P2P constructor, the one route that
  * still makes a legacy cube session now that a public cube start is local FIFO.
  */
-function createLegacyCubePod(adapter: DraftAdapter, cubeName: string, seed: number): Promise<DraftPlayerView> {
+function createLegacyCubePod(adapter: DraftAdapter, cubeName: string, seed: number, list = cubeList): Promise<DraftPlayerView> {
   return adapter.createMultiplayerDraft(
     {
       type: "Cube",
-      data: { cube_list_text: cubeList, cube_name: cubeName, cube_draft_settings: settings(20) },
+      data: { cube_list_text: list, cube_name: cubeName, cube_draft_settings: settings(20) },
     },
     [
       { type: "Human", player_id: 0, display_name: "Host" },
@@ -477,6 +477,44 @@ describe("custom Cube submission to real Limited game", () => {
     return { owner: started.owner, view };
   }
 
+  it("restores old single-face Cube copies with the fresh import's groups and filters", async () => {
+    const adapter = new DraftAdapter();
+    const { owner, view } = await draftPicking(adapter, "40 Fire", ["Fire"]);
+    const json = await withDraftEngineOperation((lease) => lease.exportLocalFifoSession(owner));
+    const singleFaceSave = (snapshot: string) => JSON.stringify(JSON.parse(snapshot), (_, value) =>
+      value?.name === "Fire" && value.instance_id ? { ...value, cmc: 2, colors: ["R"] } : value);
+    const legacy = singleFaceSave(json);
+    expect(JSON.parse(legacy).pools[0][0]).toMatchObject({ name: "Fire", cmc: 2, colors: ["R"] });
+    const restored = await withDraftEngineOperation((lease) => lease.importLocalFifoSession(legacy, 0));
+    const listing = (pool: DraftPlayerView["pool"]) => adapter.projectPoolListing(pool, {
+      grouping: "color", order: "mana_value",
+      filter: { query: "", colors: ["multicolor"], types: [], rarities: [], mana_value: { min: 4, max: 4 } },
+    });
+    const result = await listing(restored.view.pool);
+    expect(result.matching).toBe(20);
+    expect(result).toEqual(await listing(view.pool));
+
+    const pod = await createLegacyCubePod(adapter, "Split cards", 291, "40 Fire");
+    const savedPod = singleFaceSave(await adapter.exportSession());
+    const resumed = await adapter.importSession(savedPod, 0);
+    expect(resumed.current_pack).toEqual(pod.current_pack);
+    expect((await listing(resumed.current_pack ?? [])).matching).toBeGreaterThan(0);
+  });
+
+  it("reports blue for both drafted and added Counterspell rows", async () => {
+    const { view } = await draftPicking(new DraftAdapter(), "40 Counterspell", ["Counterspell"]);
+    for (const physical of [true, false]) {
+      const analysis = await analyzeWorkspaceDeck({
+        physical_deck: physical ? [view.pool[0]] : [],
+        virtual_deck: physical ? [] : [{ instance_id: "added", name: "Counterspell", zone: "deck" }],
+        authorized_addition_names: ["Counterspell"],
+      });
+      expect(analysis.sections.flatMap((section) => section.rows)).toMatchObject([
+        { name: "Counterspell", colors: ["U"] },
+      ]);
+    }
+  });
+
   // CR 712.8a: "While a double-faced card is outside the game or in a zone
   // other than the battlefield or stack, it has only the characteristics of its
   // front face." CR 702.139a: a companion's condition must be "fulfilled by
@@ -491,8 +529,8 @@ describe("custom Cube submission to real Limited game", () => {
   it("refuses Gyruda for a Bala Ged deck under either face's name, with identical statistics", async () => {
     const statistics = [];
     for (const name of BALA_GED) {
-      const { owner, view } = await draftPicking(new DraftAdapter(), `20 ${name}\n20 ${GYRUDA}`, [name, GYRUDA]);
-      const copy = view.pool.find((card) => card.name === name);
+      const { owner, view } = await draftPicking(new DraftAdapter(), `20 ${name}\n20 ${GYRUDA}`, [BALA_GED[0], GYRUDA]);
+      const copy = view.pool.find((card) => card.name === BALA_GED[0]);
       if (!copy) throw new Error(`${name} was not drafted`);
       expect(view.pool.some((card) => card.name === GYRUDA), "Gyruda is drafted, outside the deck").toBe(true);
 
@@ -505,7 +543,7 @@ describe("custom Cube submission to real Limited game", () => {
       });
       statistics.push(analysis.statistics);
 
-      const deck = [name, ...Array<string>(19).fill("Forest")];
+      const deck = [copy.name, ...Array<string>(19).fill("Forest")];
       await expect(submitLocalDeck(owner, deck, GYRUDA))
         .rejects.toThrow(`companion '${GYRUDA}' is not a legal companion for this starting deck`);
       expect((await withDraftEngineOperation((lease) => lease.localFifoView(owner)))

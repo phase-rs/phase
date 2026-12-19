@@ -8,7 +8,7 @@ export interface DeckTextListRow {
   count: number;
   /** The row's copies, so a keyboard move into the Deck can focus the row that holds its copy. */
   instanceIds: readonly string[];
-  /** The color bar's class, from the card's colors (or a basic land's color). */
+  /** The color bar's class, from the engine's row colors. */
   colorClass: string;
   /** The card's printed mana cost in brace notation, when the card data has it. */
   manaCost?: string;
@@ -55,7 +55,7 @@ export function DeckTextList({
       ? null
       : <p data-deck-text-list-empty className="px-1 text-xs text-fg-muted">{emptyLabel}</p>;
   }
-  const rowClass = `max-[1200px]:min-h-11 flex w-full items-center gap-2 overflow-hidden rounded-[6px] border border-hairline bg-black/24 text-left text-fg ${columns === 2 ? "min-h-7 text-xs" : "min-h-8 text-sm"}`;
+  const rowClass = `max-[1200px]:min-h-11 max-[1200px]:min-w-11 flex w-full items-center gap-2 overflow-hidden rounded-[6px] border border-hairline bg-black/24 text-left text-fg ${columns === 2 ? "min-h-7 text-xs" : "min-h-8 text-sm"}`;
   const cardFace = (row: DeckTextListRow) => (
     <>
       <span aria-hidden="true" className={`w-1.5 self-stretch ${row.colorClass}`} />
@@ -100,7 +100,7 @@ export function DeckTextList({
                     <button
                       type="button"
                       onClick={() => onCardHover?.(row.preview)}
-                      className="flex min-h-11 min-w-0 flex-1 items-center gap-2 self-stretch text-left focus-visible:outline-2 focus-visible:outline-amber-300"
+                      className="flex min-h-11 min-w-11 flex-1 items-center gap-2 self-stretch text-left focus-visible:outline-2 focus-visible:outline-amber-300"
                     >
                       {cardFace(row)}
                     </button>

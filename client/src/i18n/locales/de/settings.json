@@ -567,7 +567,7 @@
     }
   },
   "deckBuilder": {
-    "saveFailed": "Das Layout konnte nicht gespeichert werden. Deine bisherige Auswahl bleibt bestehen.",
+    "saveFailed": "Das Layout konnte nicht gespeichert werden.",
     "title": "Deckbau",
     "wideLayout": "Layout für Desktop und Tablet",
     "phoneLayout": "Layout für Smartphones",

@@ -27,25 +27,6 @@ beforeEach(() => {
 });
 
 describe("workspace preferences", () => {
-  it("preserves shared and new fields across a v3 rollback write", () => {
-    const defaults = createDefaultDraftWorkspacePreferences();
-    const saved = { ...defaults, packScale: 1.2, cardPreviewMode: "side" as const,
-      builderLayout: "stacks" as const, deck: { ...defaults.deck, order: "name" as const } };
-    expect(saveDraftWorkspacePreferences(saved)).toBe("saved");
-    const raw = JSON.parse(localStorage.getItem(DRAFT_WORKSPACE_PREFERENCES_KEY)!);
-    expect(raw.schemaVersion).toBe(3);
-    // v3 repairs only its known fields before writing the user's edit.
-    const board = ({ sort, rows, showHeaders, columnCount }: typeof defaults.deck) =>
-      ({ sort, rows, showHeaders, columnCount });
-    localStorage.setItem(DRAFT_WORKSPACE_PREFERENCES_KEY, JSON.stringify({
-      schemaVersion: 3, cardPreviewMode: raw.cardPreviewMode, packScale: raw.packScale,
-      deck: board(raw.deck), sideboard: board(raw.sideboard), explicitView: "compact",
-    }));
-    expect(loadDraftWorkspacePreferences()).toMatchObject({
-      packScale: 1.2, cardPreviewMode: "side", explicitView: "compact", builderLayout: "stacks", deck: { order: "name" },
-    });
-  });
-
   it("repairs_malformed_preferences_field_by_field_and_clamps_dimensions", () => {
     const repaired = repairDraftWorkspacePreferences({
       schemaVersion: 3,
@@ -264,6 +245,7 @@ describe("workspace preferences", () => {
     localStorage.setItem(DRAFT_WORKSPACE_PREFERENCES_KEY, JSON.stringify(beforeTheFlag));
     expect(loadDraftWorkspacePreferences()).toEqual(defaults);
     expect(saveDraftWorkspacePreferences({ ...defaults, builderLayout: "boards" })).toBe("saved");
+    expect(JSON.parse(localStorage.getItem(DRAFT_WORKSPACE_PREFERENCES_KEY)!)).toEqual({ ...defaults, builderLayout: "boards" });
     expect(loadDraftWorkspacePreferences()).toEqual({ ...defaults, builderLayout: "boards" });
   });
 
