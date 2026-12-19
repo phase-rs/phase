@@ -702,7 +702,7 @@ interface RowEntry {
 /** Below this face height a card's name bar can no longer be read, so a
  *  crowded lane shows the counted pile instead. */
 const MIN_FITTED_FACE_PX = 44;
-/** The pile's "Creatures · N" button at its own width, which a card beside it has to leave free. */
+/** Width the pile's launcher leaves free before its own text has been measured. */
 const PILE_BUTTON_PX = 88;
 
 /** How much larger or smaller than its layout a card is painted right now: it grows or shrinks into place when its group opens or
@@ -849,7 +849,8 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
   const tapAngle = permanentTapAngle(compact, tapRotation);
   useTiltClearance(rowRef, tapAngle <= 45, !isPhone);
   const ink = useGroupOutsets(probe, entries);
-  const [lane, setLane] = useState<{ width: number; height: number; baseHeight: number; scale: number; besideRail: boolean }>();
+  const [lane, setLane] = useState<{ width: number; height: number; baseHeight: number; scale: number; besideRail: boolean; zoom: number }>();
+  const [pileButtonPx, setPileButtonPx] = useState(PILE_BUTTON_PX);
   const hasRegroup = Boolean(regroup);
   useLayoutEffect(() => {
     const cell = probe.current?.parentElement?.parentElement;
@@ -878,8 +879,8 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
       const height = Math.max(0, (cell.clientHeight - px(css.paddingTop) - px(css.paddingBottom) + gap) * zoom - controls);
       const besideRail = cell.closest("[data-rail-padded]") !== null;
       setLane(prev => prev?.width === width && prev.height === height && prev.baseHeight === baseHeight
-        && prev.scale === scale && prev.besideRail === besideRail
-        ? prev : { width, height, baseHeight, scale, besideRail });
+        && prev.scale === scale && prev.besideRail === besideRail && prev.zoom === zoom
+        ? prev : { width, height, baseHeight, scale, besideRail, zoom });
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -887,6 +888,16 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
     const stop = observeViewportSize(measure);
     return () => { observer.disconnect(); stop(); };
   }, [hasRegroup, splitOverview]);
+  // The launcher's own zoom cancels the seat and row zoom (`KEEP_TAP_SIZE`), so its painted width is the
+  // full-size width the lane arithmetic subtracts. Measure it after every render that mounts it: a
+  // translated label or a narrower pane can change its natural width while the lane stays the same.
+  useLayoutEffect(() => {
+    const launcher = launcherRef.current?.querySelector<HTMLElement>("[data-creature-pile-launcher]");
+    if (!launcher) return;
+    const painted = launcher.getBoundingClientRect().width;
+    const natural = Math.ceil(painted > 0 ? painted : launcher.scrollWidth);
+    if (natural > 0) setPileButtonPx(prev => (prev === natural ? prev : natural));
+  });
 
   // A tap or untap moves a card's neighbours without re-rendering them: measured as one group, and without a slide past a quarter
   // turn, they all move together, where the turning card would otherwise sweep through a neighbour that had not yet moved.
@@ -963,7 +974,9 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
     renderMode={entry.renderMode} representativeId={representativeId}
     pileAttack={entry.forcedExpanded ? "stationary" : "advancing"}
     canCollapse={Boolean(entry.manualExpanded) && !entry.forcedExpanded}
-    onExpand={() => onExpand(entry.group.ids[0])} />;
+    onExpand={() => entry.forcedExpanded
+      ? launcherRef.current?.querySelector<HTMLButtonElement>("button")?.click()
+      : onExpand(entry.group.ids[0])} />;
 
   const plain = lane && height > 0
     ? (spendGap && plainFull ? plainFull : solvePlain(lane.width, height, lane.besideRail))
@@ -1020,9 +1033,10 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
     // when that leaves the card larger, and a lane too short for any readable face shows the button alone.
     const faceIn = (width: number, height: number) =>
       Math.min((width - m.extraWidth) / m.widthFactor, (height - m.extraHeight) / (m.heightFactor + 2 * m.spill));
-    const beside = faceIn(lane.width - PILE_BUTTON_PX - 8, height);
+    const beside = faceIn(lane.width - pileButtonPx - 8, height);
     const stacked = beside < MIN_FITTED_FACE_PX && faceIn(lane.width, height - (regroup ? 2 : 1) * (44 + 8)) > beside;
     const buttonOnly = isPhone && !stacked && beside < MIN_FITTED_FACE_PX;
+    const controlMaxWidth = `max(50%, ${Math.ceil(pileButtonPx / (lane.zoom || 1))}px)`;
     return <>{ruler}<div ref={rowRef} data-expanded-groups={expandedCount} data-battlefield-row="creatures" data-opponent-cards={opponent ? "" : undefined}
       data-pile-layout={buttonOnly ? "button" : stacked ? "stacked" : "beside"}
       className={`relative flex w-full min-w-0 items-center gap-2 ${stacked || buttonOnly ? "flex-col justify-center" : ""}`}
@@ -1059,7 +1073,8 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
           </div>
         </div>
       </div>}
-      <div className={`relative z-20 min-w-0 ${stacked || buttonOnly ? "flex max-w-full shrink-0 flex-col items-center gap-2" : "max-w-[max(50%,88px)] [@media(pointer:coarse)]:flex [@media(pointer:coarse)]:flex-col [@media(pointer:coarse)]:gap-2"}`}>
+      <div className={`relative z-20 min-w-0 ${stacked || buttonOnly ? "flex max-w-full shrink-0 flex-col items-center gap-2" : "[@media(pointer:coarse)]:flex [@media(pointer:coarse)]:flex-col [@media(pointer:coarse)]:gap-2"}`}
+        style={stacked || buttonOnly ? undefined : { maxWidth: controlMaxWidth }}>
         {overflow != null && <span ref={launcherRef} className="contents">{overflow}</span>}
         {regroup}
       </div>

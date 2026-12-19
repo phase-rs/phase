@@ -9,6 +9,7 @@ import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObj
 import { buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
 import { groupByName } from "../../../viewmodel/battlefieldProps.ts";
 import { BattlefieldRow } from "../BattlefieldRow.tsx";
+import { BattlefieldZoneOverflow } from "../BattlefieldZoneOverflow.tsx";
 import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
 import { AttackTargetPicker } from "../../controls/AttackTargetPicker.tsx";
 
@@ -63,6 +64,34 @@ function row(objects: GameObject[], attackers: AttackerInfo[] = [], fitted = fal
     incomingAttackerCounts: new Map(), manaTappableObjectIds: new Set(), selectableSacrificeObjectIds: new Set(),
     selectableManaCostCreatureIds: new Set(), showActivationRings: true, undoableTapObjectIds: new Set(), validAttackerIds: new Set(), validTargetObjectIds: new Set(targets),
   }}><BattlefieldRow groups={groups} rowType="creatures" fitted={fitted} /></BoardInteractionContext.Provider>, { container });
+}
+
+function overflowRow(objects: GameObject[], attackers: AttackerInfo[], laneSize = { width: 120, height: 90 }) {
+  const state = buildGameState({
+    players: buildPlayers([0, 1, 2, 3, 4, 5, 6, 7]),
+    objects: buildObjectMap(...objects), battlefield: objects.map(object => object.id),
+    derived: { attack_targets: Object.fromEntries(attackers.map(attacker => [String(attacker.object_id), attacker.attack_target] as const)) },
+    combat: {
+      attackers, blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [],
+      pending_blocker_declaration_events: [], damage_assignments: {}, first_strike_done: false,
+      damage_step_index: null, pending_damage: [], regular_damage_done: false,
+    },
+  });
+  useGameStore.setState({ gameState: state, waitingFor: state.waiting_for, gameMode: "ai", legalActionsByObject: {} });
+  const groups = groupByName(objects, undefined, undefined, undefined, false);
+  const container = document.createElement("div");
+  Object.defineProperties(container, {
+    clientWidth: { get: () => laneSize.width },
+    clientHeight: { get: () => laneSize.height },
+  });
+  container.getBoundingClientRect = () => new DOMRect(0, 0, laneSize.width, laneSize.height);
+  document.body.append(container);
+  return render(<BoardInteractionContext.Provider value={{
+    activatableObjectIds: new Set(), blockableAttackerIds: new Set(), boardChoiceObjectIds: new Set(),
+    committedAttackerIds: new Set(attackers.map(attacker => attacker.object_id)), committedBlockerIds: new Set(),
+    incomingAttackerCounts: new Map(), manaTappableObjectIds: new Set(), selectableSacrificeObjectIds: new Set(),
+    selectableManaCostCreatureIds: new Set(), showActivationRings: true, undoableTapObjectIds: new Set(), validAttackerIds: new Set(), validTargetObjectIds: new Set(),
+  }}><BattlefieldZoneOverflow groups={groups} zone="creatures" side="left" opponentCards multiplayerOpponent /></BoardInteractionContext.Provider>, { container });
 }
 
 beforeEach(() => {
@@ -187,6 +216,31 @@ describe("truthful combat piles", () => {
     const visual = pile.querySelector<HTMLElement>("[data-group-visual]")!;
     expect(visual.querySelector("[data-pile-ring]")).toHaveClass("ring-orange-400");
     expect(visual.style.transform).not.toContain("translateY");
+  });
+
+  it("opens the drawer from a combat-opened pile's count without changing its saved expansion", () => {
+    const objects = [1, 2, 3, 4, 5].map(id => bear(id));
+    const attackers: AttackerInfo[] = objects.map((object, index) => ({
+      object_id: object.id, defending_player: index === 0 ? 1 : 7,
+      attack_target: { type: "Player", data: index === 0 ? 1 : 7 },
+    }));
+    const { container } = overflowRow(objects, attackers);
+    expect(container.querySelectorAll("[data-permanent-card]")).toHaveLength(1);
+    const count = container.querySelector<HTMLButtonElement>("[data-pile-count-button]")!;
+    expect(count).not.toBeNull();
+
+    fireEvent.click(count);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    const state = useGameStore.getState().gameState!;
+    act(() => useGameStore.setState({
+      gameState: {
+        ...state,
+        combat: { ...state.combat!, attackers: [] },
+        derived: { ...(state.derived ?? {}), attack_targets: {} },
+      },
+    }));
+    expect(container.querySelectorAll("[data-permanent-card]")).toHaveLength(1);
   });
 
   it("exposes different unsubmitted picker destinations and regroups when that draft closes", () => {

@@ -27,6 +27,7 @@ import {
   buildTargetSelectionWaitingFor,
   buildTriggerTargetSelectionWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
+import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers.ts";
 import { AttachmentFan } from "../AttachmentFan.tsx";
 import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
 import { PermanentCard } from "../PermanentCard.tsx";
@@ -316,6 +317,7 @@ describe("PermanentCard", () => {
       // itself is always published — object 2 hangs on the host and object 3 on
       // object 2 — because the fan and the badge now read it from here.
       viewerInteraction: membershipOnly([2, 3]),
+      pendingUndoId: null,
     });
     useUiStore.setState({
       selectedObjectId: null,
@@ -325,6 +327,7 @@ describe("PermanentCard", () => {
       pendingBlocker: null,
       selectedAttackers: [],
       blockerAssignments: new Map(),
+      blockOffer: null,
       combatClickHandler: null,
       selectedCardIds: [],
       pendingAbilityChoice: null,
@@ -528,6 +531,7 @@ describe("PermanentCard", () => {
     const gameState = { ...makeState(), waiting_for: waitingFor };
     useGameStore.setState({ gameState, waitingFor });
     useUiStore.setState({ combatMode: "blockers" });
+    seedBlockRooms({ 1: [1] });
 
     const { container } = renderPermanent();
 
@@ -535,6 +539,25 @@ describe("PermanentCard", () => {
     expect(highlight).toContain("outline-dashed");
     expect(highlight).toContain("outline-sky-400");
     expect(highlight).not.toContain("ring-sky-400");
+  });
+
+  it("drops the blocker outline while an undo is pending and restores it with a live offer", () => {
+    const waitingFor: WaitingFor = { type: "DeclareBlockers", data: {
+      player: 0, valid_blocker_ids: [1], valid_block_targets: { 1: [10] },
+    } };
+    const gameState = { ...makeState(), waiting_for: waitingFor };
+    useGameStore.setState({ gameState, waitingFor });
+    useUiStore.setState({ combatMode: "blockers" });
+    seedBlockRooms({ 1: [1] });
+
+    const { container } = renderPermanent();
+    expect(affordanceHighlightClass(container)).toContain("outline-sky-400");
+
+    act(() => useGameStore.setState({ pendingUndoId: 7 }));
+    expect(affordanceHighlightClass(container)).toBeUndefined();
+
+    act(() => useGameStore.setState({ pendingUndoId: null }));
+    expect(affordanceHighlightClass(container)).toContain("outline-sky-400");
   });
 
   it("keeps a solid sky ring on the blocker awaiting its assignment", () => {

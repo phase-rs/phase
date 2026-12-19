@@ -9,6 +9,7 @@ import type { GameObject, Keyword, ObjectId } from "../../adapter/types.ts";
 import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
+import { canPickBlocker, useBlockDraft } from "../../game/choiceDraft.ts";
 import {
   ATTACHMENT_CONTROL_ATTRIBUTE,
   retainTouchTracking,
@@ -499,6 +500,7 @@ export const PermanentCard = memo(function PermanentCard({
   const combatMode = useUiStore((s) => s.combatMode);
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
   const toggleAttacker = useUiStore((s) => s.toggleAttacker);
+  const { offer: blockOffer, assignments: draftBlockerAssignments } = useBlockDraft();
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
   const pendingBlocker = useUiStore((s) => s.pendingBlocker);
   const combatClickHandler = useUiStore((s) => s.combatClickHandler);
@@ -1059,10 +1061,11 @@ export const PermanentCard = memo(function PermanentCard({
   const isAttacking = isSelectingAttacker || isCommittedAttacker;
   const canAttackNow = canActForWaitingState
     && combatMode === "attackers" && isValidAttacker;
+  // The outline follows the same live offer as the click: none while an Undo is pending.
   const canBlockNow = canActForWaitingState
-    && combatMode === "blockers" && waitingFor?.type === "DeclareBlockers"
-    && waitingFor.data.valid_blocker_ids.includes(objectId)
-    && (waitingFor.data.valid_block_targets[objectId]?.length ?? 0) > 0;
+    && combatMode === "blockers"
+    && waitingFor?.type === "DeclareBlockers"
+    && canPickBlocker(blockOffer, draftBlockerAssignments, objectId);
   const isBlocking =
     (combatMode === "blockers"
       && (pendingBlocker === objectId || blockerAssignments.has(objectId)))

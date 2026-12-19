@@ -152,7 +152,7 @@ export function BattlefieldZoneOverflow({
   const launcher = isCreatures ? (
     <button type="button" data-creature-pile-launcher="" data-grouped-ids={objectIds.join(" ")}
       style={KEEP_TAP_SIZE}
-      className="max-w-full truncate rounded border border-white/30 bg-slate-950 px-1 text-xs text-white [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
+      className="shrink-0 whitespace-nowrap rounded border border-white/30 bg-slate-950 px-1 text-xs text-white [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
       aria-label={t("battlefieldOverflow.creatures.open", { count: objectIds.length })}
       onClick={() => setOpen(true)}>
       {t("battlefieldOverflow.creatures.label")} · {objectIds.length}
