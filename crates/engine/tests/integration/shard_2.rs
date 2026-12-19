@@ -439,6 +439,7 @@ mod court_of_ambition;
 mod court_of_cunning_multi_target_mill;
 mod coverage_summary_determinism;
 mod coveted_falcon_control_gained_this_way;
+mod cr121_opponent_draw_projection;
 mod cr605_1a_library_criterion;
 mod cr733_resolved_attachment;
 mod cr733_resolved_combat_membership;
