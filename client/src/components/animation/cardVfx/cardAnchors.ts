@@ -529,9 +529,13 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
     // Anchor the prediction to the same top + padding the grown container
     // will share, with the row's own height, so the empty container's
     // collapsed bottom never pulls the predicted slot upward.
-    top: `${(parseFloat(containerStyle.paddingTop) || 0) + topShift}px`,
+    // The slim hand's band is bottom-anchored (`justify-end`), so a collapsed empty
+    // hand grows upward: its cards stand on the container's bottom edge, not its top.
+    ...(slim
+      ? { bottom: `${parseFloat(containerStyle.paddingBottom) || 0}px` }
+      : { top: `${(parseFloat(containerStyle.paddingTop) || 0) + topShift}px` }),
     height: "var(--hand-card-h)",
-    transform: liftStyle?.transform || "none",
+    transform: slim ? "none" : liftStyle?.transform || "none",
     visibility: "hidden",
     pointerEvents: "none",
   });
