@@ -381,3 +381,42 @@ describe("useLiveElementRects", () => {
     expect(frames.size).toBe(0);
   });
 });
+
+describe("outlined", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+  });
+
+  function turnedCard(): HTMLElement {
+    const card = document.createElement("div");
+    Object.defineProperty(card, "offsetWidth", { configurable: true, value: 60 });
+    Object.defineProperty(card, "offsetHeight", { configurable: true, value: 84 });
+    document.body.append(card);
+    card.style.transform = "matrix(0, 1, -1, 0, 0, 0)";
+    return card;
+  }
+
+  it("reuses a card's turned outline while a scroll only moves it", () => {
+    const card = turnedCard();
+    const first = outlined(card, { left: 10, top: 20, width: 84, height: 60 });
+    expect(first.outline?.angleDeg).toBeCloseTo(90);
+    const styles = vi.spyOn(window, "getComputedStyle");
+
+    // Scrolled 200px down: same size, same transform, so no style is read again.
+    const moved = outlined(card, { left: 10, top: 220, width: 84, height: 60 });
+
+    expect(styles).not.toHaveBeenCalled();
+    expect(moved).toEqual({ left: 10, top: 220, width: 84, height: 60, outline: first.outline });
+  });
+
+  it("measures the outline again when the card turns back", () => {
+    const card = turnedCard();
+    outlined(card, { left: 10, top: 20, width: 84, height: 60 });
+
+    card.style.transform = "none";
+    const upright = outlined(card, { left: 22, top: 8, width: 60, height: 84 });
+
+    expect(upright.outline).toBeUndefined();
+  });
+});

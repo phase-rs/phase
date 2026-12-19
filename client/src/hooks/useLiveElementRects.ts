@@ -117,13 +117,79 @@ export function outlined(element: Element, box: LiveRect): LiveRect {
   if (!(element instanceof HTMLElement) || element.offsetWidth <= 0 || element.offsetHeight <= 0) {
     return box;
   }
+  // Working out the turn walks every ancestor's computed style, which on a
+  // crowded board every frame of a scroll is most of the arrows' cost. A card
+  // carried by a scroll keeps its turn, so the outline is reused while the
+  // card's bounds, layout size and own transform are unchanged; a turn or a
+  // tilt changes the bounds.
+  const cached = outlineCache.get(element);
+  if (
+    cached
+    && Math.abs(cached.width - box.width) <= RECT_EPSILON
+    && Math.abs(cached.height - box.height) <= RECT_EPSILON
+    && cached.offsetWidth === element.offsetWidth
+    && cached.offsetHeight === element.offsetHeight
+    && cached.transform === element.style.transform
+  ) {
+    return cached.outline ? { ...box, outline: cached.outline } : box;
+  }
+  const outline = measureOutline(element, box);
+  outlineCache.set(element, {
+    width: box.width,
+    height: box.height,
+    offsetWidth: element.offsetWidth,
+    offsetHeight: element.offsetHeight,
+    transform: element.style.transform,
+    outline,
+  });
+  return outline ? { ...box, outline } : box;
+}
+
+interface CachedOutline {
+  width: number;
+  height: number;
+  offsetWidth: number;
+  offsetHeight: number;
+  transform: string;
+  outline: LiveOutline | undefined;
+}
+
+const outlineCache = new WeakMap<Element, CachedOutline>();
+
+function measureOutline(element: HTMLElement, box: LiveRect): LiveOutline | undefined {
   const { pose: { w, h, angleDeg } } = measureSurface(element, { left: 0, top: 0 } as DOMRectReadOnly);
-  if (Math.abs(angleDeg) < 0.01) return box;
+  if (Math.abs(angleDeg) < 0.01) return undefined;
   const radians = angleDeg * Math.PI / 180;
   const boundsWidth = Math.abs(Math.cos(radians)) * w + Math.abs(Math.sin(radians)) * h;
   // CSS zoom scales painted bounds but not offsetWidth or the transform matrix.
   const zoom = boundsWidth > 0 ? box.width / boundsWidth : 1;
-  return { ...box, outline: { width: w * zoom, height: h * zoom, angleDeg } };
+  return { width: w * zoom, height: h * zoom, angleDeg };
+}
+
+interface ScrollingAncestor {
+  parent: Element;
+  scrollsX: boolean;
+  scrollsY: boolean;
+}
+
+const scrollingAncestorCache = new WeakMap<Element, { parent: Element | null; ancestors: readonly ScrollingAncestor[] }>();
+
+/** The ancestors of `element` that scroll, nearest first. Finding them reads
+ *  every ancestor's computed style, so the list is kept while the element
+ *  stays under the same parent: a scroll moves cards, not which boxes scroll. */
+function scrollingAncestors(element: Element): readonly ScrollingAncestor[] {
+  const cached = scrollingAncestorCache.get(element);
+  if (cached && cached.parent === element.parentElement) return cached.ancestors;
+  const ancestors: ScrollingAncestor[] = [];
+  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+    if (parent === document.body || parent === document.documentElement) break;
+    const { overflowX, overflowY } = getComputedStyle(parent);
+    const scrollsX = overflowX === "auto" || overflowX === "scroll";
+    const scrollsY = overflowY === "auto" || overflowY === "scroll";
+    if (scrollsX || scrollsY) ancestors.push({ parent, scrollsX, scrollsY });
+  }
+  scrollingAncestorCache.set(element, { parent: element.parentElement, ancestors });
+  return ancestors;
 }
 
 /** The part of `rect` that shows inside the window and every scrolling
@@ -138,12 +204,7 @@ function visiblePart(element: Element, rect: LiveRect): LiveRect | null {
     return null;
   }
   let clipped = false;
-  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
-    if (parent === document.body || parent === document.documentElement) break;
-    const { overflowX, overflowY } = getComputedStyle(parent);
-    const scrollsX = overflowX === "auto" || overflowX === "scroll";
-    const scrollsY = overflowY === "auto" || overflowY === "scroll";
-    if (!scrollsX && !scrollsY) continue;
+  for (const { parent, scrollsX, scrollsY } of scrollingAncestors(element)) {
     const frame = parent.getBoundingClientRect();
     if (scrollsX) {
       const beforeLeft = left;
@@ -174,6 +235,20 @@ function visiblePart(element: Element, rect: LiveRect): LiveRect | null {
  *  themselves. */
 export function cardsInMotion(): boolean {
   if (typeof document.getAnimations !== "function") return false;
+  // Asked by every overlay render; the answer holds for one animation frame.
+  const frame = document.timeline?.currentTime;
+  if (typeof frame === "number" && frame === motionAnswer.frame) return motionAnswer.moving;
+  const moving = anyCardAnimating();
+  if (typeof frame === "number") {
+    motionAnswer.frame = frame;
+    motionAnswer.moving = moving;
+  }
+  return moving;
+}
+
+const motionAnswer: { frame: number | null; moving: boolean } = { frame: null, moving: false };
+
+function anyCardAnimating(): boolean {
   return document.getAnimations().some((animation) => {
     if (animation.playState !== "running") return false;
     const end = animation.effect?.getComputedTiming().endTime;
