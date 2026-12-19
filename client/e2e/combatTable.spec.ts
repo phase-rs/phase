@@ -166,6 +166,19 @@ async function point(page: Page, target: Locator, touch = false) {
   if (touch) await page.touchscreen.tap(x, y);
   else await page.mouse.click(x, y);
 }
+/** Waits until a corner button shows its own words: no crossfade on it or its labels is still in the half that hides
+ *  them, and no picture of an old button is still fading out over the panel. */
+async function settledCornerButton(page: Page, target: Locator) {
+  await expect(target).toBeVisible();
+  await page.waitForFunction((element) => {
+    const fading = (el: Element) => (el.getAnimations?.() ?? []).some((animation) => animation.playState === "running"
+      && (animation.effect as KeyframeEffect | null)?.getKeyframes?.().some((frame) => "opacity" in frame));
+    const button = element as HTMLElement;
+    if ([button, ...Array.from(button.querySelectorAll("[data-corner-label]"))].some(fading)) return false;
+    return Array.from(document.querySelectorAll(".corner-action-fading > *"))
+      .every((picture) => Number(getComputedStyle(picture).opacity) === 0);
+  }, await target.elementHandle(), { timeout: 10_000 });
+}
 // Tailwind publishes its palette in oklch, so compare against the token as the
 // browser computes it, never an rgb literal.
 async function outlined(target: Locator, token: "orange-400" | "sky-400") {
@@ -259,6 +272,11 @@ for (const [width, height] of [[1920, 1080], [1440, 900], [1024, 768]] as const)
   test(`2 players ${width}x${height}: a tapped attacker stays inside its own area and never covers opposing name bars`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await load(page, 2, "attack", false, "art_crop", true);
+    await point(page, card(page, 100));
+    // The corner button crossfades from "Attack with None" to the confirmation, and a press in the first half of that
+    // fade is ignored (useCornerPressGuard). Click only once the confirmation's words show and the old label is gone.
+    const confirm = page.getByRole("button", { name: "Confirm Attackers (1)", exact: true });
+    await settledCornerButton(page, confirm);
     const frames = page.evaluate(async () => {
       const failures: { frame: number; id: string | null }[] = [];
       let excess = 0;
@@ -296,10 +314,11 @@ for (const [width, height] of [[1920, 1080], [1440, 900], [1024, 768]] as const)
       }
       return { failures, excess, room, tapped };
     });
-    await point(page, card(page, 100));
-    await point(page, page.getByRole("button", { name: "Confirm Attackers (1)", exact: true }));
+    await point(page, confirm);
     await page.mouse.move(0, 0);
     const measured = await frames;
+    // The attack was declared: the attacker is tapped. Without it the measurements below would prove nothing.
+    await expect(card(page, 100)).toHaveAttribute("data-tap-angle", /\S/);
     expect(measured.room, "precondition: a full 30px step would cross the line").toBeLessThan(30);
     // No frame crosses the line: the step is aimed short of it by the spring's first swing.
     expect(measured.excess).toBeLessThanOrEqual(1);
