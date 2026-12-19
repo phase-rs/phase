@@ -12745,6 +12745,28 @@ fn quantity_expr_counts_population_matching(
     filter::quantity_expr_operands_contain(expr, filter_pred)
 }
 
+/// CR 608.2c: Whether `condition` reads the resolution-local "this way"
+/// zone-change ledger (`last_zone_changed_ids`) — the ledger-only half of the
+/// "this way" outcome predicates. `ZoneChangedThisWay` and
+/// `DiscardedCardMatchesFilter` are the direct leaves; `QuantityCheck` /
+/// `QuantityQuality` match only when an operand counts a population filtered by
+/// `TargetFilter::LastZoneChanged`.
+///
+/// Deliberately excludes settled-discard receipt readers
+/// ([`condition_reads_settled_discard_receipt`]): those read the separate
+/// `settled_discards_this_way` receipt, not the sidecar's
+/// `last_zone_changed_ids` channel, so classifying them as ledger readers would
+/// route a receipt reader such as Mog, Moogle Warrior's detached optional
+/// discard tail onto the paused sidecar route even though it consumes no
+/// ledger.
+///
+/// Callers keyed to the `last_zone_changed_ids` ledger itself:
+/// - `tail_reads_zone_change_ledger` (paused sidecar ledger ownership);
+/// - `keeps_this_way_ledger_for_following_head`;
+/// - `sub_ability_target_belongs_to_reflexive_context`;
+/// - `detach_after_player_scope_local_chain` via
+///   [`condition_gates_on_this_way_outcome`] (which adds the receipt gate).
+/// Predicate helper, not rule-implementing code.
 fn condition_depends_on_zone_change_this_way(condition: &AbilityCondition) -> bool {
     match condition {
         AbilityCondition::ZoneChangedThisWay { .. }
@@ -12763,6 +12785,62 @@ fn condition_depends_on_zone_change_this_way(condition: &AbilityCondition) -> bo
             .any(condition_depends_on_zone_change_this_way),
         _ => false,
     }
+}
+
+/// CR 608.2c + CR 608.2e + CR 608.2f: whether `condition` gates on the
+/// resolution-local settled-discard receipt (`settled_discards_this_way`).
+/// True only for a `QuantityCheck` whose `lhs` or `rhs` contains
+/// `QuantityRef::FilteredTrackedSetSize { caused_by: Some(ThisWayCause::Discarded),
+/// destination: None }` — the thresholded per-player filtered decline gate
+/// (e.g. Garruk, Veiled Butcher's "didn't discard two nonland cards this
+/// way"). `QuantityQuality` has no receipt reader path, and other causes or an
+/// unbounded tracked set stay unmatched. Recurses through `Not` / `And` / `Or`.
+/// Predicate helper, not rule-implementing code.
+fn condition_reads_settled_discard_receipt(condition: &AbilityCondition) -> bool {
+    fn quantity_expr_reads_discard_receipt(expr: &QuantityExpr) -> bool {
+        expr.any_ref(&mut |qty| {
+            matches!(
+                qty,
+                QuantityRef::FilteredTrackedSetSize {
+                    caused_by: Some(ThisWayCause::Discarded),
+                    destination: None,
+                    ..
+                }
+            )
+        })
+    }
+    match condition {
+        AbilityCondition::QuantityCheck { lhs, rhs, .. } => {
+            quantity_expr_reads_discard_receipt(lhs) || quantity_expr_reads_discard_receipt(rhs)
+        }
+        AbilityCondition::Not { condition } => condition_reads_settled_discard_receipt(condition),
+        AbilityCondition::And { conditions } | AbilityCondition::Or { conditions } => conditions
+            .iter()
+            .any(condition_reads_settled_discard_receipt),
+        _ => false,
+    }
+}
+
+/// CR 608.2c + CR 608.2e + CR 608.2f: whether `condition` gates on a
+/// resolution-local "this way" outcome — either the zone-change ledger
+/// ([`condition_depends_on_zone_change_this_way`]) or the settled-discard
+/// receipt ([`condition_reads_settled_discard_receipt`]).
+///
+/// Only `detach_after_player_scope_local_chain`'s
+/// `next_is_scoped_player_zone_change_gated` check uses this combined
+/// predicate: it keeps a gated clause that names the iterated player inside
+/// each seat's scoped template rather than detaching it into a
+/// once-after-all-seats aggregate tail. Sidecar ledger ownership
+/// (`tail_reads_zone_change_ledger`), following-head ledger retention
+/// (`keeps_this_way_ledger_for_following_head`), and reflexive target ownership
+/// (`sub_ability_target_belongs_to_reflexive_context`) stay on the ledger-only
+/// predicate — receipt readers do not consume the sidecar's
+/// `last_zone_changed_ids` channel, and Mog, Moogle Warrior's detached tail (a
+/// receipt reader that names no scoped player) must remain off the sidecar
+/// route.
+fn condition_gates_on_this_way_outcome(condition: &AbilityCondition) -> bool {
+    condition_depends_on_zone_change_this_way(condition)
+        || condition_reads_settled_discard_receipt(condition)
 }
 
 /// CR 608.2c + CR 111.1: Whether a condition reads the resolution-local
@@ -16428,6 +16506,12 @@ fn node_references_scoped_player(node: &ResolvedAbility) -> bool {
 /// "each opponent loses 1 life"), an aggregate tail (Malfegor's "for each card
 /// discarded this way"), and a trigger-bound player (Mog's end-step trigger)
 /// read every seat's receipt.
+///
+/// A `QuantityCheck` over `FilteredTrackedSetSize { caused_by:
+/// Some(Discarded) }` now passes the printed clause reader into quantity
+/// resolution (`QuantityContext::condition_reader` via
+/// `evaluate_condition_for_reader`), using this same predicate; `None`
+/// callers keep the legacy ability-node read.
 pub(crate) fn discard_receipt_reader_scope(node: &ResolvedAbility) -> Option<PlayerId> {
     if bound_to_a_player_by_an_instruction(node) && node_references_scoped_player(node) {
         node.scoped_player
@@ -16571,10 +16655,17 @@ fn detach_after_player_scope_local_chain(
     // its implicit controller rebound, once per player. Detached, it resolves
     // once, after `publish_player_scope_clause_results` has published every
     // player's zone changes as the clause's aggregate ledger.
+    //
+    // The combined "this way" outcome predicate also recognizes a settled
+    // discard receipt reader (`QuantityCheck` over
+    // `FilteredTrackedSetSize { caused_by: Some(Discarded), destination: None }`,
+    // e.g. Garruk, Veiled Butcher's "didn't discard two nonland cards this
+    // way"): a receipt-gated clause that names the iterated player is likewise
+    // per-seat and stays in the scoped template.
     let next_is_scoped_player_zone_change_gated = next
         .condition
         .as_ref()
-        .is_some_and(condition_depends_on_zone_change_this_way)
+        .is_some_and(condition_gates_on_this_way_outcome)
         && node_references_scoped_player(&next);
     // CR 608.2c: When the parser distributes "each player reveals the top card
     // of their library, loses life equal to that card's mana value, then puts
@@ -40743,14 +40834,25 @@ fn evaluate_condition_for_reader(
             ) {
                 return false;
             }
-            // CR 608.2c: a conditional second effect — evaluate the quantity
-            // comparison at resolution time. Thread the full `ability` so
-            // target-relative scopes (e.g. `PlayerScope::Target`,
-            // `ParentObjectTargetController`) resolve against `ability.targets`.
-            let l =
-                crate::game::quantity::resolve_quantity_for_ability_condition(state, lhs, ability);
-            let r =
-                crate::game::quantity::resolve_quantity_for_ability_condition(state, rhs, ability);
+            // CR 608.2c + CR 109.5: a conditional second effect — evaluate the
+            // quantity comparison at resolution time. Thread the full `ability`
+            // so target-relative scopes (e.g. `PlayerScope::Target`,
+            // `ParentObjectTargetController`) resolve against `ability.targets`;
+            // a condition quantity that reads the settled-discard receipt
+            // derives its seat from the printed clause (`reader`), like
+            // `ZoneChangedThisWay`.
+            let l = crate::game::quantity::resolve_quantity_for_ability_condition_with_reader(
+                state,
+                lhs,
+                ability,
+                Some(reader),
+            );
+            let r = crate::game::quantity::resolve_quantity_for_ability_condition_with_reader(
+                state,
+                rhs,
+                ability,
+                Some(reader),
+            );
             comparator.evaluate(l, r)
         }
         AbilityCondition::QuantityQuality { quantity, quality } => {
@@ -41312,6 +41414,7 @@ fn evaluate_condition_for_reader(
                 recipient: None,
                 threshold_candidate: None,
                 scoped_player: ability.scoped_player,
+                condition_reader: None,
                 damage_source: None,
                 // No spell scope at a condition gate; a resolving ability is
                 // in scope, so no stamped granter is carried either.
@@ -68042,6 +68145,84 @@ mod tests {
         assert!(!condition_depends_on_zone_change_this_way(&check(
             player_count(controls(TargetFilter::LastCreated, one()))
         )));
+    }
+
+    /// CR 608.2c + CR 608.2e + CR 608.2f: the "this way" outcome predicates
+    /// split ledger readers from settled-discard receipt readers. The
+    /// thresholded per-player filtered decline gate (`QuantityCheck` over a
+    /// settled discard receipt) is a receipt reader only: the ledger-only
+    /// predicate rejects it, while the combined gate used by
+    /// `detach_after_player_scope_local_chain` recognizes it so the gated
+    /// continuation stays inside each seat's scoped template. The receipt
+    /// predicate accepts only `QuantityCheck` over `FilteredTrackedSetSize
+    /// { caused_by: Some(Discarded), destination: None }`: `QuantityQuality`,
+    /// a `caused_by: None` tracked set, a sacrifice receipt, and the ledger
+    /// `LastZoneChanged` population stay unmatched by it. Keeping the receipt
+    /// reader out of the ledger-only predicate keeps Mog, Moogle Warrior's
+    /// detached tail off the paused sidecar route.
+    #[test]
+    fn condition_depends_on_zone_change_this_way_recognizes_filtered_tracked_set_discard_quantity_check(
+    ) {
+        let receipt_expr = |caused_by: Option<ThisWayCause>| QuantityExpr::Ref {
+            qty: QuantityRef::FilteredTrackedSetSize {
+                filter: Box::new(TargetFilter::Typed(TypedFilter::creature())),
+                caused_by,
+                destination: None,
+            },
+        };
+        let check = |lhs: QuantityExpr| AbilityCondition::QuantityCheck {
+            lhs,
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 2 },
+        };
+        let discard_receipt = check(receipt_expr(Some(ThisWayCause::Discarded)));
+        let last_zone_changed = check(QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount {
+                filter: TargetFilter::LastZoneChanged,
+            },
+        });
+        let unbounded = check(receipt_expr(None));
+        let sacrifice_receipt = check(receipt_expr(Some(ThisWayCause::Sacrificed)));
+        let quality = AbilityCondition::QuantityQuality {
+            quantity: receipt_expr(Some(ThisWayCause::Discarded)),
+            quality: crate::types::ability::NumberQuality::Prime,
+        };
+
+        // Ledger-only predicate: true for LastZoneChanged, false for receipts.
+        assert!(condition_depends_on_zone_change_this_way(
+            &last_zone_changed
+        ));
+        assert!(!condition_depends_on_zone_change_this_way(&discard_receipt));
+        assert!(!condition_depends_on_zone_change_this_way(&unbounded));
+        assert!(!condition_depends_on_zone_change_this_way(
+            &sacrifice_receipt
+        ));
+        assert!(!condition_depends_on_zone_change_this_way(&quality));
+
+        // Receipt predicate: true only for the Discarded receipt QuantityCheck.
+        assert!(condition_reads_settled_discard_receipt(&discard_receipt));
+        assert!(!condition_reads_settled_discard_receipt(&last_zone_changed));
+        assert!(!condition_reads_settled_discard_receipt(&unbounded));
+        assert!(!condition_reads_settled_discard_receipt(&sacrifice_receipt));
+        assert!(!condition_reads_settled_discard_receipt(&quality));
+        assert!(condition_reads_settled_discard_receipt(
+            &AbilityCondition::Not {
+                condition: Box::new(discard_receipt.clone()),
+            }
+        ));
+        assert!(condition_reads_settled_discard_receipt(
+            &AbilityCondition::And {
+                conditions: vec![unbounded.clone(), discard_receipt.clone()],
+            }
+        ));
+
+        // Combined gate: true for both receipt and ledger outcomes, false for
+        // every non-outcome negative.
+        assert!(condition_gates_on_this_way_outcome(&discard_receipt));
+        assert!(condition_gates_on_this_way_outcome(&last_zone_changed));
+        assert!(!condition_gates_on_this_way_outcome(&unbounded));
+        assert!(!condition_gates_on_this_way_outcome(&sacrifice_receipt));
+        assert!(!condition_gates_on_this_way_outcome(&quality));
     }
 
     /// CR 608.2c + CR 611.2c + CR 113.1a: every carrier that the scoped

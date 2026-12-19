@@ -89,6 +89,12 @@ pub struct QuantityContext<'a> {
     /// Current player for an "each player/opponent" resolution pass. Distinct
     /// from `controller`, which remains the printed ability's controller.
     pub scoped_player: Option<PlayerId>,
+    /// CR 608.2c + CR 109.5: the printed clause whose continuation condition is
+    /// being evaluated, when it differs from the parent instruction supplying
+    /// this context. `FilteredTrackedSetSize { caused_by: Some(Discarded) }`
+    /// derives its receipt seat from this clause (`discard_receipt_reader_scope`),
+    /// matching `ZoneChangedThisWay`. `None` preserves the legacy ability-node read.
+    pub condition_reader: Option<&'a ResolvedAbility>,
     /// CR 120.1: The per-iteration damage source of an `EachSourceDealsDamage`
     /// batch. Set by the per-source resolver
     /// (`resolve_quantity_with_targets_and_damage_source`); `None` in every
@@ -129,6 +135,7 @@ impl<'a> QuantityContext<'a> {
             recipient: None,
             threshold_candidate: None,
             scoped_player: None,
+            condition_reader: None,
             damage_source: None,
             spell: None,
             event_amount: None,
@@ -4551,6 +4558,26 @@ pub(crate) fn resolve_quantity_with_targets_and_trigger_context(
     trigger_context: Option<StackTriggerContext<'_>>,
     threshold_candidate: Option<ObjectId>,
 ) -> i32 {
+    resolve_quantity_with_targets_and_reader(
+        state,
+        expr,
+        ability,
+        trigger_context,
+        threshold_candidate,
+        None,
+    )
+}
+
+/// CR 608.2c + CR 109.5: internal resolver carrying the printed-clause reader
+/// for condition quantities (see `QuantityContext::condition_reader`).
+fn resolve_quantity_with_targets_and_reader(
+    state: &GameState,
+    expr: &QuantityExpr,
+    ability: &ResolvedAbility,
+    trigger_context: Option<StackTriggerContext<'_>>,
+    threshold_candidate: Option<ObjectId>,
+    condition_reader: Option<&ResolvedAbility>,
+) -> i32 {
     let controller = ability.original_controller.unwrap_or(ability.controller);
     match expr {
         QuantityExpr::Fixed { value } => *value,
@@ -4560,6 +4587,7 @@ pub(crate) fn resolve_quantity_with_targets_and_trigger_context(
             controller,
             QuantityContext {
                 threshold_candidate,
+                condition_reader,
                 ..ability_quantity_context(ability).with_stack_trigger_context(trigger_context)
             },
             &ability.targets,
@@ -4568,12 +4596,13 @@ pub(crate) fn resolve_quantity_with_targets_and_trigger_context(
             None,
         ),
         other => fold_compose(other, |inner| {
-            resolve_quantity_with_targets_and_trigger_context(
+            resolve_quantity_with_targets_and_reader(
                 state,
                 inner,
                 ability,
                 trigger_context,
                 threshold_candidate,
+                condition_reader,
             )
         }),
     }
@@ -4591,6 +4620,7 @@ fn ability_quantity_context(ability: &ResolvedAbility) -> QuantityContext<'_> {
         recipient: None,
         threshold_candidate: None,
         scoped_player: ability.scoped_player,
+        condition_reader: None,
         damage_source: None,
         event_amount: None,
         spell: None,
@@ -4673,12 +4703,40 @@ pub(crate) fn resolve_quantity_for_ability_condition(
     expr: &QuantityExpr,
     ability: &ResolvedAbility,
 ) -> i32 {
+    resolve_quantity_for_ability_condition_with_reader(state, expr, ability, None)
+}
+
+/// CR 608.2c + CR 109.5: resolve a condition quantity while carrying the printed
+/// clause whose condition is being evaluated (`condition_reader`), so a
+/// `FilteredTrackedSetSize { caused_by: Some(Discarded) }` read derives its
+/// receipt seat from that clause (`discard_receipt_reader_scope`), matching
+/// `ZoneChangedThisWay`. Both `original_controller` branches thread the reader.
+pub(crate) fn resolve_quantity_for_ability_condition_with_reader(
+    state: &GameState,
+    expr: &QuantityExpr,
+    ability: &ResolvedAbility,
+    condition_reader: Option<&ResolvedAbility>,
+) -> i32 {
     let Some(original_controller) = ability.original_controller else {
-        return resolve_quantity_with_targets(state, expr, ability);
+        return resolve_quantity_with_targets_and_reader(
+            state,
+            expr,
+            ability,
+            None,
+            None,
+            condition_reader,
+        );
     };
     let mut condition_ability = ability.clone();
     condition_ability.controller = original_controller;
-    resolve_quantity_with_targets(state, expr, &condition_ability)
+    resolve_quantity_with_targets_and_reader(
+        state,
+        expr,
+        &condition_ability,
+        None,
+        None,
+        condition_reader,
+    )
 }
 
 /// Resolve a QuantityExpr with ability targets/chosen-X plus a per-object
@@ -4819,6 +4877,7 @@ pub fn resolve_quantity_with_parked_targets(
                 recipient: None,
                 threshold_candidate: None,
                 scoped_player: parked.scoped_player,
+                condition_reader: None,
                 damage_source: None,
                 spell: None,
                 event_amount: None,
@@ -7056,11 +7115,15 @@ fn resolve_ref_exact(
                 *caused_by == Some(crate::types::ability::ThisWayCause::Discarded)
                     && destination.is_none()
             }) {
+                let reader_scope = match ctx.condition_reader {
+                    Some(reader) => crate::game::effects::discard_receipt_reader_scope(reader),
+                    None => ability.and_then(crate::game::effects::discard_receipt_reader_scope),
+                };
                 return i64::from(usize_to_i32_saturating(
                     crate::game::filter::count_settled_discards_for_player(
                         state,
                         results,
-                        ability.and_then(crate::game::effects::discard_receipt_reader_scope),
+                        reader_scope,
                         filter,
                         &filter_ctx,
                     ),
@@ -9018,6 +9081,7 @@ pub(crate) fn distinct_counter_kinds_among(
             recipient: None,
             threshold_candidate: None,
             scoped_player: None,
+            condition_reader: None,
             damage_source: None,
             spell: None,
             event_amount: None,
@@ -12035,7 +12099,7 @@ mod tests {
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{
         AttackDeclarationRecord, DamageRecord, ExileLink, ExileLinkKind, ManaSpentSourceSnapshot,
-        WaitingFor, ZoneChangeRecord,
+        SettledDiscard, SettledDiscardReceipt, WaitingFor, ZoneChangeRecord,
     };
     use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
     use crate::types::keywords::Keyword;
@@ -31657,6 +31721,80 @@ mod tests {
             ),
             "P0 controls the DEALER (CR 120.1) and must NOT match; matching here is the \
              dealer-derived binding this reference replaces"
+        );
+    }
+
+    /// CR 608.2c + CR 109.5: `condition_reader` scopes a
+    /// `FilteredTrackedSetSize { caused_by: Some(Discarded) }` receipt read to
+    /// the printed clause's seat in both `original_controller` branches of
+    /// `resolve_quantity_for_ability_condition_with_reader`; the legacy wrapper
+    /// and a `None` reader keep reading every seat's receipt.
+    #[test]
+    fn condition_reader_scopes_filtered_tracked_set_discard_receipt_for_both_controller_branches() {
+        let mut state = GameState::new_two_player(42);
+        state.settled_discards_this_way = Some(Box::new(SettledDiscardReceipt::new(vec![
+            SettledDiscard {
+                player: P0,
+                public_departure: None,
+            },
+            SettledDiscard {
+                player: P1,
+                public_departure: None,
+            },
+        ])));
+        let expr = QuantityExpr::Ref {
+            qty: QuantityRef::FilteredTrackedSetSize {
+                filter: Box::new(TargetFilter::Any),
+                caused_by: Some(ThisWayCause::Discarded),
+                destination: None,
+            },
+        };
+        let source = ObjectId(1);
+        let mut parent = ResolvedAbility::new(Effect::NoOp, vec![], source, P0);
+        parent.scoped_player = Some(P0);
+        let mut reader = ResolvedAbility::new(Effect::NoOp, vec![], source, P0);
+        reader.scoped_player = Some(P0);
+        reader.condition = Some(AbilityCondition::ScopedPlayerMatches {
+            filter: PlayerFilter::Opponent,
+        });
+
+        assert_eq!(
+            resolve_quantity_for_ability_condition_with_reader(
+                &state,
+                &expr,
+                &parent,
+                Some(&reader),
+            ),
+            1,
+            "reader-scoped receipt counts only P0's settled discard"
+        );
+        assert_eq!(
+            resolve_quantity_for_ability_condition(&state, &expr, &parent),
+            2,
+            "legacy wrapper keeps the aggregate receipt read"
+        );
+        assert_eq!(
+            resolve_quantity_for_ability_condition_with_reader(&state, &expr, &parent, None),
+            2,
+            "None reader keeps the aggregate receipt read"
+        );
+
+        let mut parent_with_original_controller = parent.clone();
+        parent_with_original_controller.original_controller = Some(P0);
+        assert_eq!(
+            resolve_quantity_for_ability_condition_with_reader(
+                &state,
+                &expr,
+                &parent_with_original_controller,
+                Some(&reader),
+            ),
+            1,
+            "reader-scoped receipt works through the original_controller reset branch"
+        );
+        assert_eq!(
+            resolve_quantity_for_ability_condition(&state, &expr, &parent_with_original_controller),
+            2,
+            "legacy wrapper keeps the aggregate receipt read in the original_controller branch"
         );
     }
 }

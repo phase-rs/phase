@@ -4028,14 +4028,16 @@ fn equal_to_vote_tally_suffix(input: &str) -> bool {
     res.is_ok()
 }
 
-/// CR 608.2e + CR 608.2c + CR 101.3: True when every "for each " occurrence in
-/// the classified text is the "for each opponent who doesn't / does not /
-/// can't / cannot" decline-iteration phrase and no other dynamic-quantity
-/// marker is present. Such text's iteration is carried by a `player_scope`
-/// node, not a `QuantityExpr`. Covers both the optional-decline shape
-/// (Braids-class, CR 118.12 optional-cost branch) and the mandatory-impossible
-/// shape (Refurbished-Familiar-class, CR 101.3 + CR 118.12 mandatory-cost
-/// branch).
+/// CR 608.2e + CR 608.2c + CR 109.5 + CR 101.3: True when every "for each "
+/// occurrence in the classified text is the "for each opponent/player/other
+/// player who doesn't / does not / can't / cannot / didn't / did not"
+/// decline-iteration phrase and no other dynamic-quantity marker is present.
+/// Such text's iteration is carried by a `player_scope` node, not a
+/// `QuantityExpr`. Covers the optional-decline shape (Braids-class, CR 118.12
+/// optional-cost branch), the mandatory-impossible shape (Refurbished-Familiar-
+/// class, CR 101.3 + CR 118.12 mandatory-cost branch), and the past-tense
+/// thresholded/filtered decline tail (`for each opponent who didn't discard
+/// two nonland cards this way`, Garruk, Veiled Butcher −3, CR 608.2c + CR 109.5).
 fn cleaned_for_each_is_only_decline_iteration(cleaned: &str) -> bool {
     // allow-noncombinator: swallow detector marker scan on classified text
     if !cleaned.contains("for each ") {
@@ -4072,6 +4074,12 @@ fn decline_iteration_prefix(input: &str) -> bool {
         tag("for each opponent who does not"),
         tag("for each opponent who can't"),
         tag("for each opponent who cannot"),
+        tag("for each opponent who didn't"),
+        tag("for each opponent who did not"),
+        tag("for each player who didn't"),
+        tag("for each player who did not"),
+        tag("for each other player who didn't"),
+        tag("for each other player who did not"),
     ))
     .parse(input)
     .is_ok()
@@ -7642,8 +7650,9 @@ mod tests {
     }
 
     use super::{
-        any_ability_has_unimplemented, def_tree_has_cast_graveyard_redirect_rider,
-        def_tree_has_optional, def_tree_has_target_replacement, def_tree_has_unimplemented,
+        any_ability_has_unimplemented, decline_iteration_prefix,
+        def_tree_has_cast_graveyard_redirect_rider, def_tree_has_optional,
+        def_tree_has_target_replacement, def_tree_has_unimplemented,
         detect_combat_history_relation, detect_replacement,
         dynamic_markers_are_all_recorded_unrecognized, effect_has_internal_optionality,
         trigger_tree_has_optional, twice_is_activation_limit,
@@ -19328,6 +19337,34 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
             optional_you_may_count(&you_may),
             1,
             "a ConditionalSelection override must not represent a 'you may': {you_may:?}"
+        );
+    }
+
+    /// CR 608.2c + CR 608.2e + CR 109.5: the past-tense filtered decline
+    /// prefix ("for each opponent who didn't ...", Garruk, Veiled Butcher −3)
+    /// is a per-player decline iteration, not a dynamic quantity, so the
+    /// swallow detector suppresses DynamicQty. Existing decline prefixes stay
+    /// accepted and a non-decline "for each opponent who ..." is not suppressed.
+    #[test]
+    fn decline_iteration_prefix_accepts_thresholded_filtered_form() {
+        for prefix in [
+            "for each opponent who didn't discard two nonland cards this way, you draw a card",
+            "for each opponent who did not discard a nonland card this way, you draw a card",
+            "for each player who didn't discard a creature card this way loses 4 life",
+            "for each player who did not sacrifice a creature discards two cards",
+            "for each other player who didn't discard a card this way, you draw a card",
+            "for each other player who did not discard a card this way, you draw a card",
+            "for each opponent who doesn't sacrifice a permanent, that player loses 2 life",
+            "for each opponent who cannot discard a card, that player loses 2 life",
+        ] {
+            assert!(
+                decline_iteration_prefix(prefix),
+                "decline iteration prefix must be recognized: {prefix}"
+            );
+        }
+        assert!(
+            !decline_iteration_prefix("for each opponent who controls a creature"),
+            "a non-decline for-each prefix must not be suppressed"
         );
     }
 }
