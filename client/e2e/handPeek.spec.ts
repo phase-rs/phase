@@ -99,10 +99,12 @@ for (const [width, height] of [[1440, 900], [2000, 860], [1024, 1366], [3840, 21
             const exposed = Math.min(barTop, box.bottom) - Math.max(0, box.top);
             expect(exposed, "the card has a visible portion above the bar").toBeGreaterThan(8);
             if (width > height) {
-              expect(exposed, "resting peek height").toBeLessThanOrEqual(height * 0.144 + 4);
+              // Over half of a card stands above the bar (0.55 of its height), plus a tilted card's corner.
+              expect(exposed, "resting peek height").toBeLessThanOrEqual(height * 0.16 + 4);
             } else {
-              expect(box.top, "the entire tilted card fits on screen").toBeGreaterThanOrEqual(0);
-              expect(box.bottom, "the entire tilted card fits above the bar").toBeLessThanOrEqual(barTop + 1);
+              // An upright screen shows half of each card, the rest running on behind the bar.
+              expect(box.top, "the tilted card is on screen").toBeGreaterThanOrEqual(0);
+              expect(exposed, "about half of the card stands above the bar").toBeLessThanOrEqual(box.height * 0.65);
             }
           }
         }).toPass({ timeout: 5_000 });

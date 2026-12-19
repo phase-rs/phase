@@ -18,6 +18,7 @@ import {
   OPPONENT_HAND_VERTICAL_SCALE,
   opponentHandShowsCount,
   playerHandFanSizingStyle,
+  SLIM_HAND_RAISE_PX,
   slimHandRestingPose,
 } from "../../hand/handFanPresentation.ts";
 import { organizeCards } from "../../modal/cardChoice/gridSelection.ts";
@@ -832,7 +833,9 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
     const peek = probe ? { width: probe.width, drop: probe.width * HAND_CARD_HEIGHT_SCALE - probe.height } : null;
     for (const [i, { el: slot, position }] of slots.entries()) {
       const id = ids[i];
-      const resting = peek ? slimHandRestingPose(fan, position, peek) : null;
+      // The hand's own raise, read where it is set, so a raised hand's draw lands raised.
+      const raise = container.hasAttribute("data-hand-raised") ? -SLIM_HAND_RAISE_PX : 0;
+      const resting = peek ? slimHandRestingPose(fan, position, peek, raise) : null;
       const rotation = resting ? resting.rotation : fan.rotation(position);
       const y = resting ? resting.y : metrics.restingY + fan.arc(position);
       slot.style.transform = `translateY(${y}px) rotate(${rotation}deg)`;

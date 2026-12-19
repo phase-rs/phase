@@ -142,7 +142,7 @@ describe("player hand fan presentation", () => {
     }
   });
 
-  it("gives the hand and a draw's landing one resting pose that follows the peek", () => {
+  it("builds the slim resting pose from the peek drop and the hand's raise", () => {
     const fan = handFanGeometry(7, "--hand-card-w", 1, 1, true);
     const width = 140;
     for (let position = 0; position < 7; position++) {
@@ -153,6 +153,8 @@ describe("player hand fan presentation", () => {
       // A lower peek (larger drop) moves every card down by exactly that much.
       expect(shallow.y - deep.y).toBeCloseTo(30);
       expect(deep.rotation).toBe(fan.rotation(position));
+      // A raised hand lifts every card by the raise and nothing else.
+      expect(slimHandRestingPose(fan, position, { drop: 90, width }, -50).y - deep.y).toBeCloseTo(-50);
     }
   });
 
