@@ -38,49 +38,73 @@ fn sepulchral_primordial_offers_a_graveyard_target_per_opponent() {
         })
         .expect("cast Sepulchral Primordial");
 
-    let mut chosen = 0;
-    for _ in 0..64 {
+    // Resolve the creature spell; the ETB trigger's targets are then chosen as it
+    // is put on the stack (CR 115.1d / CR 603.3d).
+    let mut expected_creatures = vec![p1_creature, p2_creature].into_iter();
+    let mut prompts = 0;
+    let mut steps = 0;
+    while prompts < 2 {
+        steps += 1;
+        assert!(steps <= 16, "target prompts never appeared");
         match runner.state().waiting_for.clone() {
             WaitingFor::TriggerTargetSelection {
-                target_slots,
-                selection,
-                ..
-            }
-            | WaitingFor::TargetSelection {
+                player,
                 target_slots,
                 selection,
                 ..
             } => {
+                assert_eq!(player, P0, "the controller announces every target");
                 let slot = &target_slots[selection.current_slot];
-                let pick = [p1_creature, p2_creature]
-                    .into_iter()
-                    .find(|id| slot.legal_targets.contains(&TargetRef::Object(*id)))
-                    .expect("slot offers an opponent graveyard creature");
-                chosen += 1;
+                assert!(slot.optional, "\"up to one\" target must be skippable");
+                let expected = expected_creatures.next().expect("at most two prompts");
+                assert_eq!(
+                    slot.legal_targets,
+                    vec![TargetRef::Object(expected)],
+                    "each prompt offers only that opponent's graveyard creature"
+                );
+                // Nothing has been returned while targets are still being chosen.
+                for id in [p1_creature, p2_creature] {
+                    assert_eq!(
+                        runner.state().objects[&id].zone,
+                        engine::types::zones::Zone::Graveyard
+                    );
+                }
+                prompts += 1;
                 runner
                     .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Object(pick)),
+                        target: Some(TargetRef::Object(expected)),
                     })
                     .expect("legal graveyard target");
             }
             WaitingFor::Priority { .. } => {
-                if runner.state().stack.is_empty() && chosen > 0 {
-                    break;
-                }
-                runner.act(GameAction::PassPriority).expect("pass");
+                runner.act(GameAction::PassPriority).expect("pass priority");
             }
-            _ => {
-                // optional-effect prompt etc.
-                if runner
-                    .act(GameAction::DecideOptionalEffect { accept: true })
-                    .is_err()
-                {
-                    break;
-                }
-            }
+            other => panic!("unexpected prompt before targets chosen: {other:?}"),
         }
     }
-    assert_eq!(chosen, 2, "one target prompt per opponent");
+
+    // Resolve the trigger: accept each optional return, fail on anything else.
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OptionalEffectChoice { player, .. } => {
+                assert_eq!(player, P0);
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept optional return");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt while resolving trigger: {other:?}"),
+        }
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            && runner.state().stack.is_empty(),
+        "trigger fully resolved: {:?}",
+        runner.state().waiting_for
+    );
     for id in [p1_creature, p2_creature] {
         let obj = &runner.state().objects[&id];
         assert_eq!(obj.zone, engine::types::zones::Zone::Battlefield);
