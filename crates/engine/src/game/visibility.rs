@@ -11358,6 +11358,11 @@ mod tests {
     /// `record_drawn_card` records a draw whenever the drawn object leaves the
     /// library, wherever it ends up. The projection requires the last earlier
     /// move for the same object to end in the hand.
+    ///
+    /// The event lists below are made-up inputs for the filter: they pin its
+    /// gate on the last earlier move, not engine output. The Hand → Graveyard
+    /// list in particular is not something a draw produces. The real draw run
+    /// through the engine is `cr121_opponent_draw_projection`.
     #[test]
     fn draw_projection_is_gated_on_last_arrival_in_hand() {
         let state = GameState::new_two_player(42);
