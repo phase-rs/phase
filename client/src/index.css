@@ -3139,7 +3139,7 @@ html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-step
 html[data-strip="1"] [data-density="5"] .two-mains-step-slot { width: calc(44px * var(--k)); font-size: calc(9px * var(--k)); }
 html:not([data-strip="1"]) .two-mains-step-slot { display: none; }
 /* Hug: the row is as wide as its controls (no equal-share outer columns), the face is that width plus even padding, centred. */
-html[data-strip="1"] [data-hud-bar-content] { grid-template-columns: auto auto auto; }
+html[data-strip="1"] [data-hud-bar-content] { grid-template-columns: max-content max-content max-content; } /* never narrower than the content: a row too wide overflows, so the fit ladder sees it (auto tracks shrank and drew items on top of each other) */
 html[data-strip="1"] {
   --strip-pad: calc(28px * var(--k));
 }
