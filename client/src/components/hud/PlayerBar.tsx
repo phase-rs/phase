@@ -580,10 +580,10 @@ export function PlayerBar({
         )}
         {/* Whose turn, in words, only when it is not yours; always read out. */}
         <span
-          data-glide={turnActive || fold > 1 ? undefined : `who-${step.turn}`}
+          data-glide={(turnActive && !stripMode) || fold > 1 ? undefined : `who-${step.turn}`}
           data-testid="bar-turn-owner"
           title={step.turn}
-          className={turnActive || fold > 1 ? "sr-only" : "two-mains-who"}
+          className={(turnActive && !stripMode) || fold > 1 ? "sr-only" : "two-mains-who"}
         >
           {step.turn}
         </span>
