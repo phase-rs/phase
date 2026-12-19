@@ -1981,6 +1981,7 @@ pub(super) fn prior_graveyard_arrival(
     }
     let (origin, constraint, filter) =
         grouped_graveyard_card_arrival(def).expect("first-event arrival");
+    #[expect(clippy::disallowed_methods, reason = "chronological turn ledger index")]
     let Some((first_event, first)) = admitted
         .iter()
         .filter_map(|event| match event {
