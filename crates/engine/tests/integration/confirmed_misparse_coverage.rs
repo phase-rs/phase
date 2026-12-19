@@ -5,8 +5,8 @@ use std::sync::LazyLock;
 
 use engine::database::CardDatabase;
 use engine::game::coverage::{
-    analyze_coverage, card_face_coverage_with_subtypes, card_face_gaps, CardCoverageResult,
-    GapDetail, GapDiagnosis, ENTRY_CONSUMER_GAP, ENTRY_PROJECTION_GAP,
+    analyze_coverage, card_face_coverage, card_face_coverage_with_subtypes, card_face_gaps,
+    CardCoverageResult, GapDetail, GapDiagnosis, ENTRY_CONSUMER_GAP, ENTRY_PROJECTION_GAP,
 };
 use engine::game::deck_loading::default_scheme_deck_entries;
 use engine::game::deck_validation::{
@@ -651,6 +651,99 @@ fn metalworker_stale_census_row_is_retired() {
 
     let restored = stamped_export(&marked, committed);
     assert_eq!(restored, raw);
+}
+
+const SAND_SCOUT_KEY: &str = "sand scout";
+const SAND_SCOUT_ORACLE: &str = "When this creature enters, if an opponent controls more lands than you, search your library for a Desert card, put it onto the battlefield tapped, then shuffle.\nWhenever one or more land cards are put into your graveyard from anywhere, create a 1/1 red, green, and white Sand Warrior creature token. This ability triggers only once each turn.";
+
+/// Sand Scout is not in the committed fixture, so build its face through the
+/// production MTGJSON -> Oracle path from its verbatim Oracle text and printed
+/// type line ({1}{W} Creature — Human Scout, 2/2).
+fn sand_scout_face() -> CardFace {
+    use engine::database::mtgjson::{AtomicCard, AtomicIdentifiers, SetRelatedCards};
+    let card = AtomicCard {
+        name: "Sand Scout".to_string(),
+        mana_cost: Some("{1}{W}".to_string()),
+        colors: vec!["W".to_string()],
+        color_identity: vec!["W".to_string()],
+        power: Some("2".to_string()),
+        toughness: Some("2".to_string()),
+        loyalty: None,
+        defense: None,
+        text: Some(SAND_SCOUT_ORACLE.to_string()),
+        layout: "normal".to_string(),
+        type_line: Some("Creature — Human Scout".to_string()),
+        types: vec!["Creature".to_string()],
+        subtypes: vec!["Human".to_string(), "Scout".to_string()],
+        supertypes: Vec::new(),
+        keywords: None,
+        side: None,
+        face_name: None,
+        mana_value: 2.0,
+        legalities: Default::default(),
+        leadership_skills: None,
+        printings: Vec::new(),
+        rulings: Vec::new(),
+        is_game_changer: false,
+        identifiers: AtomicIdentifiers {
+            scryfall_oracle_id: None,
+            scryfall_id: None,
+        },
+        foreign_data: Vec::new(),
+        related_cards: SetRelatedCards::default(),
+    };
+    engine::database::synthesis::build_oracle_face(&card, None)
+}
+
+/// Sand Scout's land-to-graveyard trigger parses gap-free (same supported shape
+/// as Crawling Sensation / The Gitrog Monster / Titania, Voice of Gaea), so the
+/// historical `other` census row no longer describes the card and is retired.
+/// Runtime witness: `sand_scout_land_graveyard_token.rs`.
+#[test]
+fn sand_scout_stale_census_row_is_retired() {
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(
+        committed.class_of(SAND_SCOUT_KEY),
+        None,
+        "the stale row is retired"
+    );
+
+    let face = sand_scout_face();
+    let coverage = card_face_coverage(&face);
+    assert!(
+        coverage.is_supported(),
+        "Sand Scout must be fully supported, gaps: {:?}",
+        coverage.gap_handlers()
+    );
+    assert!(coverage.gaps.is_empty());
+    assert!(card_face_gaps(&face).is_empty());
+
+    let raw: Map<String, Value> = [(
+        SAND_SCOUT_KEY.to_string(),
+        serde_json::to_value(&face).unwrap(),
+    )]
+    .into_iter()
+    .collect();
+    let baseline = report(&database(&raw));
+    assert!(baseline[SAND_SCOUT_KEY].supported);
+    assert!(baseline[SAND_SCOUT_KEY].gap_details.is_empty());
+
+    let old = one_row(SAND_SCOUT_KEY, MisparseClass::Other);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[SAND_SCOUT_KEY].supported);
+    assert_eq!(handlers(&before[SAND_SCOUT_KEY]), ["Misparse:other"]);
+    assert_eq!(
+        serde_json::to_value(&before[SAND_SCOUT_KEY].parse_details).unwrap(),
+        serde_json::to_value(&baseline[SAND_SCOUT_KEY].parse_details).unwrap(),
+        "stamping the old row leaves parse_details unchanged"
+    );
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(
+        restored, raw,
+        "restoring the committed registry clears the old marker"
+    );
 }
 
 /// Shoreline Looter: "draw a card. Then discard a card unless there are seven
