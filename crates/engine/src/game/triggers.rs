@@ -13497,6 +13497,8 @@ fn as_enters_roller(roll: &GameEvent) -> Option<ObjectId> {
         | GameEvent::DamageDealt { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
+        // CR 733.1: no abilities trigger from an undone cast.
+        | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
         | GameEvent::ObjectIntensified { .. }

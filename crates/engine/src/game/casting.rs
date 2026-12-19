@@ -38478,7 +38478,7 @@ fn clear_cast_scoped_creature_type_choice(state: &mut GameState, object_id: Obje
 pub fn handle_cancel_cast(
     state: &mut GameState,
     pending: &PendingCast,
-    _events: &mut Vec<GameEvent>,
+    events: &mut Vec<GameEvent>,
 ) {
     use crate::types::game_state::ForeignLibraryLookAction;
 
@@ -38680,6 +38680,20 @@ pub fn handle_cancel_cast(
             if source.zone == Zone::Battlefield {
                 source.prepared = Some(PreparedState);
             }
+        }
+    }
+
+    // CR 601.2 + CR 733.1: Emit the cancellation once, after every restore step,
+    // so viewers can return the card to its origin zone. Activated abilities
+    // have no card to return and emit nothing. The object's `zone` field stayed
+    // at its origin throughout the cast pipeline (see `announce_spell_on_stack`).
+    if pending.activation_ability_index.is_none() {
+        if let Some(object) = state.objects.get(&pending.object_id) {
+            events.push(GameEvent::SpellCastCancelled {
+                player_id: pending.ability.controller,
+                object_id: pending.object_id,
+                returned_to: object.zone,
+            });
         }
     }
 }

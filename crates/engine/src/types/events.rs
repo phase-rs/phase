@@ -1837,6 +1837,15 @@ pub enum GameEvent {
         /// current controller.
         countered_by_controller: PlayerId,
     },
+    /// CR 601.2 + CR 733.1: casting a spell was reversed before it finished. The
+    /// spell returns to the zone it came from, and (CR 733.1) no abilities trigger
+    /// and no effects apply as a result of the undone action.
+    SpellCastCancelled {
+        player_id: PlayerId,
+        object_id: ObjectId,
+        /// CR 733.1: the zone the spell returned to (hand, graveyard for a flashback cast, exile, command zone, library).
+        returned_to: Zone,
+    },
     CounterAdded {
         object_id: ObjectId,
         counter_type: CounterType,

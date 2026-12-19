@@ -469,6 +469,9 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. }
+        // CR 733.1: the cancelled cast's undo is not narrated; the client
+        // flight consumes the event.
+        | GameEvent::SpellCastCancelled { .. }
         // CR 714.2: bookkeeping the engine publishes so meta-triggers can
         // observe a chapter ability finishing; the chapter's own effects carry
         // the player-visible signal.
@@ -642,6 +645,8 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. }
+        // CR 733.1: undoing a cast is neutral bookkeeping, not damage or loss.
+        | GameEvent::SpellCastCancelled { .. }
         // CR 714.2: neither good nor bad news on its own — the drain or token
         // the observing trigger produces is what carries tone.
         | GameEvent::SagaChapterAbilityResolved { .. }
@@ -771,6 +776,8 @@ fn should_exclude_event(event: &GameEvent) -> bool {
         GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. } => true,
+        // CR 733.1: a cancelled cast is not narrated; its undo has no log line.
+        GameEvent::SpellCastCancelled { .. } => true,
         // ReplacementApplied is engine bookkeeping. The resulting life,
         // counter, zone, or damage event carries the player-facing outcome.
         GameEvent::ReplacementApplied { .. } => true,
@@ -997,6 +1004,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::StackResolved { .. }
         // CR 714.2: a chapter ability finishing resolution is a stack event.
         | GameEvent::SagaChapterAbilityResolved { .. }
+        | GameEvent::SpellCastCancelled { .. }
         | GameEvent::SpellCountered { .. } => LogCategory::Stack,
 
         GameEvent::AttackersDeclared { .. }
@@ -1355,6 +1363,10 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             text(" counters "),
             card_seg(state, *object_id),
         ],
+
+        // CR 733.1: a cancelled cast is not narrated; the client flight consumes
+        // the event and the card never left its origin zone on the log's model.
+        GameEvent::SpellCastCancelled { .. } => vec![],
 
         GameEvent::Attached {
             attachment_id,
