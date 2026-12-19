@@ -4524,6 +4524,23 @@ pub(crate) fn resolution_cost_includes_impossible_event(
         // CR 702.24a: `expand_per_counter` resolves this into a concrete cost before the
         // predicate is consulted.
         AbilityCost::PerCounter { .. } => false,
+        // CR 614.17b + CR 609.3: an opponent's unless-cost that forces the
+        // protected payer to sacrifice or discard is an event that can't happen
+        // for them (Tamiyo, Collector of Tales class), so the cost is
+        // unchoosable. `ability.controller` is the spell/ability forcing the
+        // payment (the cause); `payer` is the acting player the static protects.
+        AbilityCost::Sacrifice(_) => crate::game::static_abilities::forced_action_muzzled(
+            state,
+            ability.controller,
+            payer,
+            crate::types::ability::CostCategory::SacrificesPermanent,
+        ),
+        AbilityCost::Discard { .. } => crate::game::static_abilities::forced_action_muzzled(
+            state,
+            ability.controller,
+            payer,
+            crate::types::ability::CostCategory::Discards,
+        ),
         // No counter-placement event is performed while paying any remaining variant.
         AbilityCost::Mana { .. }
         | AbilityCost::ManaDynamic { .. }
@@ -4531,9 +4548,7 @@ pub(crate) fn resolution_cost_includes_impossible_event(
         | AbilityCost::Untap
         | AbilityCost::SayPhrase { .. }
         | AbilityCost::Loyalty { .. }
-        | AbilityCost::Sacrifice(_)
         | AbilityCost::PayLife { .. }
-        | AbilityCost::Discard { .. }
         | AbilityCost::Exile { .. }
         | AbilityCost::ExileMaterials { .. }
         | AbilityCost::CollectEvidence { .. }
