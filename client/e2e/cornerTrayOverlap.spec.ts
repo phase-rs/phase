@@ -1236,6 +1236,16 @@ test("with the log open, dragging the rail to either edge keeps the commander on
     await drag(dx);
     await page.keyboard.press("Escape");
     await expect(page.locator('[data-flex-splitter="top"]')).toHaveCount(0);
+    // A drop past the edge is saved at the edge: the saved offset is the one shown, not the raw drop.
+    const offsets = await page.evaluate(() => {
+      const saved = JSON.parse(localStorage.getItem("phase-preferences") ?? "null") as
+        { state?: { flexLayout?: { widgets?: { actionRail?: { dx: number; dy: number } } } } } | null;
+      const rail = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']")!;
+      return { saved: saved?.state?.flexLayout?.widgets?.actionRail?.dx ?? null, shown: new DOMMatrix(getComputedStyle(rail).transform).e };
+    });
+    expect(offsets.saved, `saved after a drag of ${dx}`).not.toBeNull();
+    expect(Math.abs(offsets.saved! - offsets.shown), `saved ${offsets.saved}, shown ${offsets.shown}`).toBeLessThanOrEqual(1);
+    expect(Math.abs(offsets.saved!), "the drop went past the edge, so the saved offset is not the raw drag").toBeLessThan(Math.abs(dx) - 100);
     await expect.poll(() => commander.evaluate((card) => {
       const log = document.querySelector("[aria-label='Game log panel']")?.getBoundingClientRect();
       const b = card.getBoundingClientRect();
@@ -1310,7 +1320,14 @@ test("the commander in the rail's home takes no input during a reconnect and cas
   // Each gesture, with what it should do: a hover or a tap shows the card, and the card takes keyboard focus.
   const gestures = async (works: boolean) => {
     const seen: Record<string, boolean> = {};
-    const settle = async () => { await page.mouse.move(2, 2); await page.keyboard.press("Escape"); await expect(preview).toHaveCount(0); };
+    // The pointer moves off the card, and a press lands away from it: a tap's preview stays until a press elsewhere.
+    const settle = async () => {
+      await page.mouse.move(6, 6);
+      await page.mouse.move(2, 2);
+      await page.evaluate(() => document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: 2, clientY: 2 })));
+      await page.keyboard.press("Escape");
+      await expect(preview).toHaveCount(0);
+    };
     // A preview comes and goes within moments: look for it while it lasts.
     const quiet = async () => {
       for (let sample = 0; sample < 12; sample++) {
@@ -1323,14 +1340,30 @@ test("the commander in the rail's home takes no input during a reconnect and cas
     await page.mouse.move(at.x, at.y);
     seen.hover = await quiet();
     await settle();
+    // A real touchscreen tap: a touch enter opens no hover preview, so only the card's click can show it.
     at = await centre();
-    await page.mouse.click(at.x, at.y);
+    await page.touchscreen.tap(Math.round(at.x), Math.round(at.y));
     seen.tap = await quiet();
     await settle();
     // The keyboard reaches the card only while the home is live: an inert home takes no focus.
-    await card.evaluate((el) => (el as HTMLElement).focus());
-    seen.keyboard = await card.evaluate((el) => document.activeElement === el);
-    await card.evaluate((el) => (el as HTMLElement).blur());
+    // Real Tab presses walk the page's whole focus order once, until the card takes focus or the walk comes round again.
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      (window as unknown as { tabWalk: WeakSet<Element> }).tabWalk = new WeakSet();
+    });
+    let step = "new";
+    for (let press = 0; press < 400 && step === "new"; press++) {
+      await page.keyboard.press("Tab");
+      step = await card.evaluate((el) => {
+        const at = document.activeElement;
+        if (at === el) return "card";
+        const walk = (window as unknown as { tabWalk: WeakSet<Element> }).tabWalk;
+        if (!at || at === document.body) return walk.has(document.body) ? "round" : (walk.add(document.body), "new");
+        return walk.has(at) ? "round" : (walk.add(at), "new");
+      });
+    }
+    seen.keyboard = step === "card";
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await settle();
     expect(seen, works ? "after the reconnect" : "during the reconnect").toEqual({ hover: works, tap: works, keyboard: works });
   };
@@ -1352,15 +1385,20 @@ test("the commander in the rail's home takes no input during a reconnect and cas
   await page.waitForTimeout(300);
   expect(casts(), "a drag started before the banner sends nothing on release").toBe(0);
 
-  await gestures(false);
   // A fresh drag during the banner does not start either.
   at = await centre();
   await page.mouse.move(at.x, at.y);
   await page.mouse.down();
   await page.mouse.move(at.x, at.y - 140, { steps: 10 });
+  // Nothing is lifted while the button is held: a card that lifted and then refused to drop would show here.
+  for (let sample = 0; sample < 12; sample++) {
+    expect(await page.locator("[data-command-card-carried]").count(), "no card lifts during the reconnect").toBe(0);
+    await page.waitForTimeout(25);
+  }
   await page.mouse.up();
   await page.waitForTimeout(300);
   expect(casts()).toBe(0);
+  await gestures(false);
 
   release();
   await expect(reconnecting).toBeHidden();
