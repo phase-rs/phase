@@ -56003,20 +56003,14 @@ fn parse_effect_chain_ir_body(
 
         // CR 700.3: A private library partition consumes its disposition,
         // leaving any later chunks to the regular sequence parser.
-        if let Some((pile, source, last_idx)) = private_pile_chunks(text, &chunks, chunk_idx, kind)
-        {
-            builder
-                .clause(
-                    source,
-                    parsed_clause(pile),
-                    chunks[last_idx].boundary_after,
-                    ClauseDisposition::Emit {
-                        followup: None,
-                        intrinsic: None,
-                    },
-                )
-                .starting_with(starting_with.clone())
-                .push();
+        if let Some(last_idx) = push_private_pile_chunks(
+            &mut builder,
+            text,
+            &chunks,
+            chunk_idx,
+            kind,
+            starting_with.as_ref(),
+        ) {
             swallowed_chunk_indices.extend(chunk_idx + 1..=last_idx);
             continue;
         }
@@ -64222,12 +64216,17 @@ fn is_counter_spell_clause(lower: &str) -> bool {
 
 /// Match the original sentence punctuation and map the disposition end back
 /// onto the chunk stream. A partial final chunk cannot be consumed here.
-fn private_pile_chunks<'a>(
-    text: &'a str,
+/// Keep the effect and clause builder temporaries out of the recursive
+/// chain parser's debug stack frame.
+#[inline(never)]
+fn push_private_pile_chunks(
+    builder: &mut ClauseIrBuilder,
+    text: &str,
     chunks: &[ClauseChunk],
     first_idx: usize,
     kind: AbilityKind,
-) -> Option<(Effect, &'a str, usize)> {
+    starting_with: Option<&TurnOrderAnchor>,
+) -> Option<usize> {
     let first = strip_leading_sequence_connector(&chunks[first_idx].text).trim();
     parse_private_pile_separator_head(first).ok()?;
 
@@ -64253,7 +64252,19 @@ fn private_pile_chunks<'a>(
         }
         last_idx = idx;
     }
-    Some((effect, text[start..end].trim_end(), last_idx))
+    builder
+        .clause(
+            text[start..end].trim_end(),
+            parsed_clause(effect),
+            chunks[last_idx].boundary_after,
+            ClauseDisposition::Emit {
+                followup: None,
+                intrinsic: None,
+            },
+        )
+        .starting_with(starting_with.cloned())
+        .push();
+    Some(last_idx)
 }
 
 /// Byte offset of `chunk_text` in `text` at or after `from`, via `take_until`.
