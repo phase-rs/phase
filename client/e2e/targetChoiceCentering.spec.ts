@@ -108,7 +108,7 @@ for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160], [1024, 
   });
 }
 
-// These fixtures check at least 44px of tappable height for choices clear of the action rail: the button's own ::before
+// These fixtures check at least 44px of tappable height for choices with no card or control under their faces: the button's own ::before
 // grows its tap area upward when the button itself is shorter (just below it
 // lie the hand and the plate, which paint over the choices).
 for (const [width, height] of [[375, 812], [812, 375]] as const) {
@@ -155,6 +155,7 @@ test.describe("phone 320x812 with a 10px default font, wrapped choices", () => {
         // A choice over a card grows no tap area (see the 44px test); every other keeps 44px.
         reach: buttons.map((button) => ({ capped: button.style.getPropertyValue("--board-choice-reach") !== "", ...(window as unknown as ReachWindow).reachOf(button) }))
           .filter((r) => !r.centre || (!r.tall && !r.capped)).length,
+        uncapped: buttons.some((button) => button.style.getPropertyValue("--board-choice-reach") === ""),
         // Each choice on an upper line owns its bottom edge.
         edges: buttons.filter((_button, i) => Math.round(boxes[i].top) < lines[lines.length - 1]).map((button) => {
           const box = button.getBoundingClientRect();
@@ -164,8 +165,8 @@ test.describe("phone 320x812 with a 10px default font, wrapped choices", () => {
     });
     await expect.poll(async () => {
       const state = await read();
-      return { wrapped: state.lines > 1, short: state.reach, edgesOwn: state.edges.length > 0 && state.edges.every(Boolean) };
-    }).toEqual({ wrapped: true, short: 0, edgesOwn: true });
+      return { wrapped: state.lines > 1, short: state.reach, uncapped: state.uncapped, edgesOwn: state.edges.length > 0 && state.edges.every(Boolean) };
+    }).toEqual({ wrapped: true, short: 0, uncapped: true, edgesOwn: true });
   });
 });
 

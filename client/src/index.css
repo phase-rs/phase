@@ -928,7 +928,7 @@ select.select-dark option {
   --corner-zoom: min(var(--corner-scale, 1), var(--corner-grow-cap, 99));
 }
 
-/* Touch-phone choices get at least 44px of tappable height unless their faces overlap an action-rail control. */
+/* Touch-phone choices get at least 44px of tappable height unless their faces overlap a card or a control. */
 [data-board-choice-actions] > button {
   @variant touch-phone {
     position: relative;
