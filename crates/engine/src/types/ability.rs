@@ -3291,7 +3291,8 @@ pub enum KeywordAction {
         paid_creature_ids: Vec<ObjectId>,
     },
     /// CR 702.171a: this permanent becomes saddled until end of turn.
-    /// Paid-creature ids are captured for logging and trigger context only.
+    /// CR 702.171c + CR 707.10: these riders remain pending until the first
+    /// resolution of the original or a copy clears them from the other entries.
     Saddle {
         #[serde(alias = "mount_id", serialize_with = "serialize_keyword_pin")]
         source: ObjectIncarnationRef,

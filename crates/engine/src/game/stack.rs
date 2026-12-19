@@ -4753,6 +4753,53 @@ pub(super) fn report_mutate_merge(
     }
 }
 
+/// CR 702.171a + CR 307.5: Saddle requires an empty stack, so matching
+/// Saddle entries still on the stack can only share this activation.
+/// CR 707.10 + CR 702.171c: copies share one payment. The first entry
+/// to resolve handles the riders, leaving each other entry free to grant
+/// the designation. Countering a copy before it resolves consumes nothing.
+fn consume_shared_saddle_payment(
+    state: &mut GameState,
+    source: ObjectIncarnationRef,
+    payers: &[ObjectId],
+) {
+    if payers.is_empty() {
+        return;
+    }
+    let pending: Vec<_> = state
+        .stack
+        .iter()
+        .filter_map(|entry| {
+            let StackEntryKind::KeywordAction {
+                action:
+                    KeywordAction::Saddle {
+                        source: other,
+                        paid_creature_ids,
+                    },
+            } = &entry.kind
+            else {
+                return None;
+            };
+            (*other == source && paid_creature_ids.as_slice() == payers).then_some(entry.id)
+        })
+        .collect();
+    for id in pending {
+        edit_stack_entry(state, id, |entry| {
+            let StackEntryKind::KeywordAction {
+                action:
+                    KeywordAction::Saddle {
+                        paid_creature_ids, ..
+                    },
+            } = &mut entry.kind
+            else {
+                unreachable!("matched a pending Saddle entry");
+            };
+            paid_creature_ids.clear();
+        })
+        .expect("editing the payment keeps the entry on the stack");
+    }
+}
+
 /// CR 113.3b + CR 113.7a: Resolve an activated keyword ability from the stack.
 ///
 /// CR 400.7 + CR 702.26b + CR 609.3: a missing or phased-out source
@@ -4854,12 +4901,13 @@ fn resolve_keyword_action(
             source,
             paid_creature_ids,
         } => {
+            consume_shared_saddle_payment(state, source, &paid_creature_ids);
             let mount_id = source.object_id;
             // CR 400.7 + CR 702.26d: phasing preserves the Mount's history.
             // A new permanent at the same id inherits no riders.
             if ObjectIdentityBinding::new(source, Zone::Battlefield).is_current(state) {
                 effects::saddle::mark_saddled(state, mount_id, paid_creature_ids, events);
-            } else {
+            } else if !paid_creature_ids.is_empty() {
                 // CR 702.171c: the creatures still paid the saddle cost.
                 events.push(GameEvent::Saddled {
                     mount_id: None,

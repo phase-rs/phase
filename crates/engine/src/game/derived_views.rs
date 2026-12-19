@@ -4945,8 +4945,7 @@ fn trigger_event_display_with_record(
                 player: Some(*player_id),
             })
         }
-        // CR 400.7: neither event pins its permanent or records its controller.
-        // Preserve the recorded count without attributing it to a later object.
+        // CR 400.7: keep the display generic. The source pin identifies the original permanent, but the event stores no controller.
         GameEvent::VehicleCrewed {
             vehicle_id: id,
             creatures,

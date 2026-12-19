@@ -1055,3 +1055,160 @@ fn checked_restore_rejects_v17_station_choice_without_resolving_source() {
     };
     assert_eq!(err, MISSING_SOURCE);
 }
+
+// CR 707.10 + CR 702.171c: copying Saddle doesn't tap Canyon Vaulter again.
+fn check_copied_saddle(response: Response) {
+    use engine::types::ability::TargetRef;
+
+    let db = shared_card_db().expect("printed integration cards");
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let mount = s.add_real_card(P0, "Drover Grizzly", Zone::Battlefield, db);
+    let rider = s.add_real_card(P0, "Canyon Vaulter", Zone::Battlefield, db);
+    let engine = s.add_real_card(P0, "Lithoform Engine", Zone::Battlefield, db);
+    let spell = match response {
+        Response::None => None,
+        Response::Flicker => Some(s.add_real_card(P0, "Ghostly Flicker", Zone::Hand, db)),
+        Response::PhaseOut => Some(s.add_real_card(P0, "Reality Ripple", Zone::Hand, db)),
+        Response::TakeControl => unreachable!(),
+    };
+    let island = s.add_basic_land(P0, ManaColor::Blue);
+    for _ in 0..4 {
+        s.add_basic_land(P0, ManaColor::Blue);
+    }
+    let mut r = s.build();
+    let before = r.state().objects[&mount].incarnation;
+    assert!(!r.state().objects[&rider].tapped);
+    r.act(Activation::Saddle.action(mount, None)).unwrap();
+    assert!(matches!(&r.state().waiting_for,
+        WaitingFor::SaddleMount { player: P0, mount_id, eligible_creatures, .. }
+            if *mount_id == mount && eligible_creatures == &[rider]));
+    r.act(Activation::Saddle.action(mount, Some(rider)))
+        .unwrap();
+    assert!(r.state().objects[&rider].tapped);
+    assert_eq!(r.state().stack.len(), 1);
+    let original = r.state().stack[0].id;
+    assert!(
+        matches!(&r.state().stack[0].kind, StackEntryKind::KeywordAction {
+        action: KeywordAction::Saddle { paid_creature_ids, .. }
+    } if paid_creature_ids == &[rider])
+    );
+
+    r.act(GameAction::ActivateAbility {
+        source_id: engine,
+        ability_index: 0,
+        payment_mode: Default::default(),
+    })
+    .unwrap();
+    if let WaitingFor::TargetSelection {
+        player: P0,
+        target_slots,
+        ..
+    } = &r.state().waiting_for
+    {
+        assert_eq!(target_slots.len(), 1);
+        assert_eq!(target_slots[0].legal_targets, [TargetRef::Object(original)]);
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(original)),
+        })
+        .unwrap();
+    }
+    assert_eq!(r.state().stack.len(), 2);
+    let ability = &r.state().stack[1];
+    assert_eq!(ability.source_id, engine);
+    assert_eq!(
+        ability.ability().unwrap().targets,
+        [TargetRef::Object(original)]
+    );
+    let id = ability.id;
+    resolve(&mut r, id, [P0, P1]);
+    assert_eq!(r.state().stack.len(), 2);
+    let copy = r.state().stack[1].id;
+    assert_ne!(copy, original);
+    assert_eq!(r.state().stack[1].kind, r.state().stack[0].kind);
+
+    let flicker = response == Response::Flicker;
+    if let Some(spell) = spell {
+        let land_before = r.state().objects[&island].incarnation;
+        if flicker {
+            r.cast(spell).target_objects(&[mount, island]).commit();
+        } else {
+            r.cast(spell).target_object(mount).commit();
+        }
+        resolve(&mut r, spell, [P0, P1]);
+        assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
+        assert_eq!(
+            r.state().objects[&island].incarnation != land_before,
+            flicker
+        );
+    }
+    assert_eq!(r.state().objects[&mount].zone, Zone::Battlefield);
+    assert_eq!(r.state().objects[&mount].incarnation != before, flicker);
+    assert_eq!(
+        r.state().objects[&mount].is_phased_out(),
+        response == Response::PhaseOut
+    );
+
+    let mut triggers = Vec::new();
+    for (entry, remaining) in [(copy, 1), (original, 0)] {
+        resolve(&mut r, entry, [P0, P1]);
+        if entry == copy {
+            let saved =
+                serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+            let restored = restore(saved).expect("pending original Saddle after copy resolution");
+            assert_eq!(restored.stack, r.state().stack);
+            r = GameRunner::from_state(restored);
+        }
+        if r.state().stack.len() > remaining {
+            let trigger = r.state().stack.back().unwrap();
+            assert_eq!(trigger.source_id, rider);
+            let StackEntryKind::TriggeredAbility {
+                trigger_event: Some(event),
+                ..
+            } = &trigger.kind
+            else {
+                panic!("expected Canyon Vaulter's triggered ability");
+            };
+            assert_eq!(
+                event,
+                &GameEvent::Saddled {
+                    mount_id: (response == Response::None).then_some(mount),
+                    source: Some(ObjectIncarnationRef::of(mount, before)),
+                    creatures: vec![rider],
+                }
+            );
+            let id = trigger.id;
+            resolve(&mut r, id, [P0, P1]);
+            triggers.push(entry);
+        }
+        assert_eq!(r.state().stack.len(), remaining);
+    }
+    assert_eq!(
+        triggers,
+        [copy],
+        "one payment and one Canyon Vaulter trigger"
+    );
+    let permanent = &r.state().objects[&mount];
+    assert_eq!(permanent.is_saddled, response == Response::None);
+    if flicker {
+        assert!(permanent.saddled_by.is_empty());
+        assert!(!permanent.has_keyword(&Keyword::Flying));
+    } else {
+        assert_eq!(permanent.saddled_by, [rider]);
+    }
+}
+
+#[test]
+fn copied_saddle_unchanged() {
+    check_copied_saddle(Response::None);
+}
+
+#[test]
+fn copied_saddle_after_flicker() {
+    check_copied_saddle(Response::Flicker);
+}
+
+#[test]
+fn copied_saddle_after_phase_out() {
+    check_copied_saddle(Response::PhaseOut);
+}
