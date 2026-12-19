@@ -12,11 +12,17 @@ export interface DrawApproachState {
   progress: number;
   /** Progress per durationMs; 1 is the nominal pace. */
   rate: number;
+  /** Time spent finishing a committed approach (progress past `APPROACH_SLOW_FROM`), ms. */
+  finishedMs?: number;
 }
 
 export const APPROACH_SLOW_FROM = 0.8;
 export const APPROACH_CAP = 0.9995;
-export const CATCH_MS = 100;
+/** A committed approach finishes in about this long: the hand fan opens around the card in that time. */
+export const FINISH_MS = 260;
+const FINISH_MIN_REMAINING_MS = 40;
+/** A committed approach this close to the end lands: the curve's own ease makes the last 0.3% sub-pixel. */
+const COMMIT_SNAP = 0.003;
 export const RATE_LAG_MS = 60;
 /** How long a draw's target glides from the provisional slot to its own node. */
 export const DRAW_RETARGET_MS = 100;
@@ -61,8 +67,10 @@ export function stepDrawApproach(
 ): DrawApproachState {
   const { progress, rate } = state;
   if (!(durationMs > 0)) return { progress: 1, rate: 0 };
-  if (progress >= 1) return { progress: 1, rate };
+  if (progress >= 1) return { progress: 1, rate, finishedMs: state.finishedMs };
   const dt = Math.max(0, dtMs);
+  const finishing = committed && progress >= APPROACH_SLOW_FROM;
+  const finishedMs = (state.finishedMs ?? 0) + (finishing ? dt : 0);
   let target: number;
   let slowing = false;
   if (progress < APPROACH_SLOW_FROM) {
@@ -71,7 +79,10 @@ export function stepDrawApproach(
     target = Math.max(0, (APPROACH_CAP - progress) / (APPROACH_CAP - APPROACH_SLOW_FROM));
     slowing = true;
   } else {
-    target = Math.max(rate, (1 - progress) / (CATCH_MS / durationMs));
+    // A linear slowdown that ends exactly when the finish budget does: the speed keeps falling to zero
+    // as the card lands, and nothing speeds up to catch a late commit.
+    const remainingMs = Math.max(FINISH_MIN_REMAINING_MS, FINISH_MS - (state.finishedMs ?? 0));
+    target = (2 * (1 - progress)) / (remainingMs / durationMs);
   }
   let nextRate = rate + (target - rate) * Math.min(1, dt / RATE_LAG_MS);
   // The rate lag would carry the decelerating draw past the cap. Advancing the
@@ -82,9 +93,9 @@ export function stepDrawApproach(
   let nextProgress = progress + (progressRate * dt) / durationMs;
   if (!committed) {
     nextProgress = Math.min(nextProgress, APPROACH_CAP - Number.EPSILON);
-  } else if (nextProgress > 1 - 0.0005) {
+  } else if (nextProgress > 1 - COMMIT_SNAP) {
     nextProgress = 1;
   }
   nextProgress = Math.min(Math.max(nextProgress, 0), 1);
-  return { progress: nextProgress, rate: nextRate };
+  return { progress: nextProgress, rate: nextRate, finishedMs };
 }

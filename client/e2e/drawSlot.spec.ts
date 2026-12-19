@@ -58,12 +58,15 @@ interface Box { left: number; top: number; width: number; height: number }
 interface Flight {
   /** The last place the flight painted before it handed over to the hand card. */
   parked: Box;
+  /** The slot the flight was aiming at when the hand committed the card. */
+  aimed: Box;
 }
 
 /** Records every flight from inside the page's own frames. */
 async function recordFlights(page: Page) {
   await page.evaluate(() => {
     const seen: { parked?: unknown } = {};
+    let aimed: unknown;
     Object.assign(window, { drawFlight: seen });
     const sample = () => {
       const flight = document.querySelector<HTMLElement>("[data-hand-draw-flight]");
@@ -71,7 +74,13 @@ async function recordFlights(page: Page) {
       // the one just before it hands over, not the one at the commit.
       if (flight && getComputedStyle(flight).visibility === "visible") {
         const { left, top, width, height } = flight.getBoundingClientRect();
-        seen.parked = { parked: { left, top, width, height } };
+        // Where the flight was heading when the hand committed the card: the slot it predicted.
+        const aim = flight.getAttribute("data-draw-aim");
+        if (aim !== null && document.querySelectorAll(handCard).length === count) {
+          const [aimLeft, aimTop, aimWidth, aimHeight] = aim.split(",").map(Number);
+          aimed = { left: aimLeft, top: aimTop, width: aimWidth, height: aimHeight };
+        }
+        seen.parked = { parked: { left, top, width, height }, aimed };
       }
       requestAnimationFrame(sample);
     };
@@ -186,6 +195,8 @@ for (const [width, height, hand, preferences] of [
     await page.setViewportSize({ width, height });
     await load(page, hand, 0, preferences);
     const { flight, slot } = await drawForTurn(page, "[data-hand-card]", hand);
+    // The slot it predicted when the hand committed, then the place it landed.
+    expectSameSlot(flight.aimed, slot);
     expectSameSlot(flight.parked, slot);
   });
 }
@@ -203,6 +214,7 @@ for (const [width, height, hand] of [[1920, 1080, 7], [1366, 768, 7]] as const) 
     await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(1);
     const { flight, slot } = await drawForTurn(page, "[data-hand-card]", hand);
     await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(1);
+    expectSameSlot(flight.aimed, slot);
     expectSameSlot(flight.parked, slot);
   });
 }
