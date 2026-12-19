@@ -56,6 +56,7 @@ type Listener = (layout: GameLayout) => void;
 interface Watch {
   layout: GameLayout;
   listeners: Set<Listener>;
+  measure: () => void;
   detach: () => void;
 }
 
@@ -69,13 +70,15 @@ const watches = new Map<HTMLElement, Watch>();
 export function watchGameLayout(board: HTMLElement, listener: Listener): () => void {
   let watch = watches.get(board);
   if (!watch) {
-    const created: Watch = { layout: measureGameLayout(board), listeners: new Set(), detach: () => {} };
+    const created: Watch = { layout: measureGameLayout(board), listeners: new Set(), measure: () => {}, detach: () => {} };
     const measure = () => {
       const next = measureGameLayout(board);
       if (sameLayout(next, created.layout)) return;
       created.layout = next;
-      for (const each of [...created.listeners]) each(next);
+      // A reader may unsubscribe another while being told: one that has left is not told.
+      for (const each of [...created.listeners]) if (created.listeners.has(each)) each(next);
     };
+    created.measure = measure;
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     observer?.observe(board);
     window.addEventListener("resize", measure);
@@ -85,6 +88,9 @@ export function watchGameLayout(board: HTMLElement, listener: Listener): () => v
     };
     watches.set(board, created);
     watch = created;
+  } else {
+    // The column can move without resizing, which no observer reports: a new reader reads it fresh.
+    watch.measure();
   }
   const current = watch;
   current.listeners.add(listener);

@@ -59,6 +59,33 @@ describe("watchGameLayout", () => {
     expect(live()).toHaveLength(0);
   });
 
+  it("does not tell a reader that another unsubscribed while being told", () => {
+    const column = board();
+    let stopSecond = () => {};
+    // The first reader, told of a change, unsubscribes the second before its turn.
+    const stopFirst = watchGameLayout(column, (layout) => {
+      if (layout.boardColumn?.right === 1180) stopSecond();
+    });
+    const second = vi.fn();
+    stopSecond = watchGameLayout(column, second);
+    expect(second).toHaveBeenCalledTimes(1);
+    width = 1180;
+    live()[0].callback();
+    expect(second).toHaveBeenCalledTimes(1);
+    stopFirst();
+  });
+
+  it("measures afresh for a reader that joins after the column moved without resizing", () => {
+    const column = board();
+    const stopFirst = watchGameLayout(column, vi.fn());
+    width = 1300;
+    const next = vi.fn<(layout: GameLayout) => void>();
+    const stop = watchGameLayout(column, next);
+    expect(next.mock.calls[0][0].boardColumn).toMatchObject({ right: 1300 });
+    stop();
+    stopFirst();
+  });
+
   it("tells no one when a resize leaves the layout as it was", () => {
     const listener = vi.fn();
     const stop = watchGameLayout(board(), listener);
@@ -81,10 +108,16 @@ describe("watchGameLayout", () => {
 
   it("stops listening to the window once the last reader leaves, and starts afresh for the next", () => {
     const column = board();
+    const remove = vi.spyOn(window, "removeEventListener");
     const listener = vi.fn();
     watchGameLayout(column, listener)();
+    expect(remove.mock.calls.filter(([type]) => type === "resize")).toHaveLength(1);
+    expect(live()).toHaveLength(0);
+    const measured = vi.mocked(column.getBoundingClientRect);
+    measured.mockClear();
     width = 900;
     window.dispatchEvent(new Event("resize"));
+    expect(measured).not.toHaveBeenCalled();
     expect(listener).toHaveBeenCalledTimes(1);
     const next = vi.fn<(layout: GameLayout) => void>();
     const stop = watchGameLayout(column, next);
