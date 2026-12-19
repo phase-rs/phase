@@ -1362,13 +1362,18 @@ fn count_matching_trigger_event_subjects(
         // CR 701.44c: the exploring permanent is judged on the event's
         // snapshot (its LKI when it has left), the same predicate
         // `match_explored` uses; a redacted viewer copy counts nothing.
+        // CR 702.26b + CR 702.26d: a phased-out explorer counts for nothing
+        // (`explorer_observable`, also as `match_explored` uses it).
         GameEvent::Explored { explorer, .. } => explorer.as_deref().map_or(0, |explorer| {
-            u32::from(observed_subject_matches_filter(
-                state,
-                Some(filter),
-                explorer,
-                source_context,
-            ))
+            u32::from(
+                explorer_observable(state, explorer)
+                    && observed_subject_matches_filter(
+                        state,
+                        Some(filter),
+                        explorer,
+                        source_context,
+                    ),
+            )
         }),
         GameEvent::ObjectTouched { object_id, .. } => count_one(*object_id),
         // Un-card events carry no object subject.
@@ -4860,6 +4865,10 @@ pub(super) fn match_always(
 /// against the event's snapshot of the exploring permanent — CR 701.44c: its
 /// last known information when it left the battlefield (or ceased to exist)
 /// before the explore completed, never the live object at the same id.
+/// CR 603.10 + CR 702.26b + CR 702.26d: an explorer still on the battlefield
+/// but phased out immediately after its explore is treated as though it does
+/// not exist and not under its controller's control, so no "a creature (you
+/// control) explores" condition matches it (`explorer_observable`).
 pub(super) fn match_explored(
     event: &GameEvent,
     trigger: &TriggerDefinition,
@@ -4879,9 +4888,31 @@ pub(super) fn match_explored(
     }
     // CR 400.2: a snapshot dropped from a viewer's copy names no explorer, so
     // it matches nothing (fail closed).
-    explorer
-        .as_deref()
-        .is_some_and(|explorer| observed_subject_matches(state, trigger, explorer, source_context))
+    explorer.as_deref().is_some_and(|explorer| {
+        explorer_observable(state, explorer)
+            && observed_subject_matches(state, trigger, explorer, source_context)
+    })
+}
+
+/// CR 701.44b + CR 603.10 + CR 702.26b + CR 702.26d + CR 701.44c: an explore's
+/// explorer, as explore triggers see it. Trigger conditions read objects as
+/// they exist immediately after the explore: an explorer still on the
+/// battlefield but phased out is treated as though it does not exist, so no
+/// "a creature (you control) explores" condition matches it, whatever the
+/// filter. A departed explorer is judged on its snapshot (its last known
+/// information, CR 701.44c), exactly as before; a phased-in one on its live
+/// snapshot.
+///
+/// The phasing is read live on the snapshot's exact incarnation. `match_explored`
+/// reads it in the action that published the explore, when nothing can have
+/// changed it. The "that many" count (`count_matching_trigger_event_subjects`)
+/// may read it later, at the trigger's resolution; no printed card reaches that
+/// count for an explore, and a permanent phases in only during an untap step.
+fn explorer_observable(
+    state: &GameState,
+    explorer: &crate::types::events::EventObjectSnapshot,
+) -> bool {
+    !super::effects::explore::explorer_phased_out(state, explorer.identity)
 }
 
 /// CR 701.57a: Discover — fires when a discover effect resolves.
@@ -19722,6 +19753,63 @@ mod tests {
             &test_trigger_source_context(&state, source_id),
             &state
         ));
+    }
+
+    /// CR 603.10 + CR 702.26b + CR 702.26d: an explorer still on the
+    /// battlefield but phased out when its explore is checked is treated as
+    /// though it does not exist, so neither the explore matcher nor the
+    /// "that many" subject count sees it; phased back in, both do.
+    #[test]
+    fn explore_triggers_skip_a_phased_out_explorer() {
+        use crate::game::game_object::{PhaseOutCause, PhaseStatus};
+
+        let mut state = setup();
+        let source_id = create_object(
+            &mut state,
+            CardId(343),
+            PlayerId(0),
+            "Wildgrowth Walker".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, source_id);
+        let explorer = create_object(
+            &mut state,
+            CardId(344),
+            PlayerId(0),
+            "Merfolk Branchwalker".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, explorer);
+        let trigger = parse_trigger_line(
+            "Whenever a creature you control explores, put a +1/+1 counter on this creature and you gain 3 life.",
+            "Wildgrowth Walker",
+        );
+        let filter = trigger
+            .valid_card
+            .clone()
+            .expect("the trigger names \"a creature you control\"");
+        let event = GameEvent::Explored {
+            explorer: state.capture_event_object_snapshot(explorer).map(Box::new),
+            revealed: Some(ExploredCard::Land),
+        };
+
+        state.objects.get_mut(&explorer).unwrap().phase_status = PhaseStatus::PhasedOut {
+            cause: PhaseOutCause::Directly,
+        };
+        let context = test_trigger_source_context(&state, source_id);
+        assert!(!match_explored(&event, &trigger, &context, &state));
+        assert_eq!(
+            count_matching_trigger_event_subjects(&state, &context, &filter, &event),
+            0
+        );
+
+        state.objects.get_mut(&explorer).unwrap().phase_status = PhaseStatus::PhasedIn;
+        let context = test_trigger_source_context(&state, source_id);
+        assert!(match_explored(&event, &trigger, &context, &state));
+        assert_eq!(
+            count_matching_trigger_event_subjects(&state, &context, &filter, &event),
+            1
+        );
     }
 
     /// CR 701.44a + CR 701.44b: each qualified trigger fires only on its own

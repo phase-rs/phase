@@ -37,13 +37,20 @@
 use std::sync::Arc;
 
 use engine::database::{CardDatabase, ComboTable};
+use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::object_reads::Reader;
 use engine::game::replay::{ReplayError, ReplayPlayer};
+use engine::game::scenario::GameRunner;
+use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::events::GameEvent;
+use engine::types::game_state::{GameState, PersistedGameState, PersistedRestoreError, WaitingFor};
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use engine::types::player::PlayerId;
 use engine::types::replay::ReplayLog;
+use engine::types::triggers::ExploredCard;
+use engine::types::zones::Zone;
 
 const FIXTURE: &[u8] =
     include_bytes!("../fixtures/explore_replaced_v0_146_v11_walker_tracker_branchwalker.json");
@@ -170,5 +177,289 @@ fn released_v0_146_walker_tracker_branchwalker_recording_replays_to_its_explore_
                     )
         ),
         "{error:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// F1 of #12201's round-3 review: a released v0.146.0 recording of Reality
+// Ripple phasing out the exploring Branchwalker.
+// ---------------------------------------------------------------------------
+
+/// Recorded by the released v0.146.0 writer (format 11): P0 (4 Wildgrowth
+/// Walker, 4 Merfolk Branchwalker, 52 Forest) against P1 (4 Reality Ripple, 56
+/// Island). Full record, including the generator source and its verbatim
+/// output, in the `.provenance` file beside it. Plain JSON (26828 bytes).
+const PHASED_OUT_FIXTURE: &[u8] =
+    include_bytes!("../fixtures/explore_phased_out_v0_146_v11_walker_ripple_branchwalker.json");
+
+/// "GEN branchwalker ETB trigger left the stack at seq 393": P1's pass that
+/// resolved Branchwalker's trigger while Branchwalker was phased out.
+const PHASED_OUT_EXPLORE_SEQ: u32 = 393;
+/// "GEN reality ripple CastSpell: seq 388".
+const RIPPLE_CAST_SEQ: u32 = 388;
+/// "GEN total_actions=394".
+const PHASED_OUT_TOTAL_ACTIONS: u32 = 394;
+/// "GEN branchwalker=ObjectId(53)".
+const PHASED_OUT_BRANCHWALKER: ObjectId = ObjectId(53);
+/// "GEN revealed card ObjectId(58) (Forest)".
+const REVEALED_FOREST: ObjectId = ObjectId(58);
+/// The writer's observed trigger state before, after and at the end: "P0
+/// life=20 P1 life=20 walker_plus1=0", and "wildgrowth walker triggers put on
+/// the stack after that explore: 0".
+const RECORDED_LIFE: [i32; 2] = [20, 20];
+const RECORDED_WALKER_PLUS1: u32 = 0;
+
+fn walker_id(state: &GameState) -> ObjectId {
+    *state
+        .battlefield
+        .iter()
+        .find(|id| {
+            let object = &state.objects[id];
+            object.name == "Wildgrowth Walker" && object.controller == P0
+        })
+        .expect("Wildgrowth Walker is on P0's battlefield")
+}
+
+fn walker_trigger_pending(state: &GameState) -> bool {
+    let walker = walker_id(state);
+    state.stack.iter().any(|entry| entry.source_id == walker)
+        || state
+            .deferred_triggers
+            .iter()
+            .any(|deferred| deferred.pending.source_id == walker)
+}
+
+/// F1 (CR 701.44b + CR 603.10 + CR 702.26b + CR 702.26d): the released
+/// writer's recording of Reality Ripple phasing out the exploring
+/// Branchwalker replays on this head through the production loader, and its
+/// resolving pass reproduces the recorded trigger state: the Forest goes to
+/// hand, and Wildgrowth Walker does not trigger off the phased-out explorer.
+#[test]
+fn released_v0_146_phased_out_branchwalker_recording_replays_without_a_walker_trigger() {
+    let log: ReplayLog =
+        serde_json::from_slice(PHASED_OUT_FIXTURE).expect("decode the released recording");
+    assert_eq!(log.format_version, Some(11), "the released writer's format");
+    let db = Arc::new(
+        CardDatabase::from_integration_fixture().expect("load the integration card database"),
+    );
+    let mut player = ReplayPlayer::load(log, Some(&db), &ComboTable::default())
+        .expect("the production loader accepts the released recording");
+    assert_eq!(player.len(), PHASED_OUT_TOTAL_ACTIONS);
+    let ripple = player
+        .action_at(RIPPLE_CAST_SEQ)
+        .expect("the recording holds P1's Reality Ripple cast");
+    assert_eq!(ripple.actor, PlayerId(1));
+    assert!(matches!(ripple.action, GameAction::CastSpell { .. }));
+
+    // Reach: before the resolving pass, Branchwalker is phased out on the
+    // battlefield with its ETB trigger the only stack entry.
+    let before = player
+        .seek(PHASED_OUT_EXPLORE_SEQ)
+        .unwrap_or_else(|error| panic!("the prefix replays: {error:?}"));
+    let branchwalker = &before.objects[&PHASED_OUT_BRANCHWALKER];
+    assert_eq!(branchwalker.name, "Merfolk Branchwalker");
+    assert_eq!(branchwalker.zone, Zone::Battlefield);
+    assert!(
+        branchwalker.is_phased_out(),
+        "reach: Reality Ripple resolved"
+    );
+    assert_eq!(before.stack.len(), 1);
+    assert_eq!(before.stack[0].source_id, PHASED_OUT_BRANCHWALKER);
+    assert_eq!(walker_plus1(before), RECORDED_WALKER_PLUS1);
+    assert_eq!(
+        [before.players[0].life, before.players[1].life],
+        RECORDED_LIFE
+    );
+    assert_eq!(before.objects[&REVEALED_FOREST].name, "Forest");
+    assert_eq!(before.objects[&REVEALED_FOREST].zone, Zone::Library);
+
+    // DISCRIMINATING: the resolving pass replays and queues no Walker trigger.
+    let after = player
+        .seek(PHASED_OUT_EXPLORE_SEQ + 1)
+        .unwrap_or_else(|error| panic!("the resolving pass replays: {error:?}"));
+    assert_eq!(after.objects[&REVEALED_FOREST].zone, Zone::Hand);
+    assert!(after.players[0].hand.contains(&REVEALED_FOREST));
+    assert!(
+        !walker_trigger_pending(after),
+        "no Wildgrowth Walker trigger off the phased-out explorer"
+    );
+    assert_eq!(walker_plus1(after), RECORDED_WALKER_PLUS1);
+    assert_eq!(
+        [after.players[0].life, after.players[1].life],
+        RECORDED_LIFE
+    );
+
+    let end = player
+        .seek(PHASED_OUT_TOTAL_ACTIONS)
+        .unwrap_or_else(|error| panic!("the whole recording replays: {error:?}"));
+    assert_eq!(walker_plus1(end), RECORDED_WALKER_PLUS1);
+    assert_eq!([end.players[0].life, end.players[1].life], RECORDED_LIFE);
+    assert!(end.stack.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// F2 of #12201's round-3 review: saves written by the released v0.146.0 writer
+// while Twists and Turns' explore waited behind its scry.
+// ---------------------------------------------------------------------------
+
+/// Saved by the released v0.146.0 writer (`PersistedGameState::capture`) at
+/// the Twists and Turns scry prompt after Unsummon returned Branchwalker to
+/// P0's hand. Full record in `tests/fixtures/legacy_saves/v0_146_0.provenance`.
+const UNSUMMONED_SAVE: &[u8] =
+    include_bytes!("../fixtures/legacy_saves/v0_146_0/twists_scry_unsummoned_branchwalker.json.gz");
+/// The same board without Unsummon: Branchwalker is still on the battlefield.
+const ON_BATTLEFIELD_SAVE: &[u8] = include_bytes!(
+    "../fixtures/legacy_saves/v0_146_0/twists_scry_branchwalker_on_battlefield.json.gz"
+);
+
+fn decode_save(fixture: &[u8]) -> PersistedGameState {
+    serde_json::from_reader(flate2::read::GzDecoder::new(fixture))
+        .expect("decode the released save")
+}
+
+fn named(state: &GameState, name: &str) -> ObjectId {
+    let mut ids = state
+        .objects
+        .iter()
+        .filter(|(_, object)| object.name == name)
+        .map(|(id, _)| *id);
+    let id = ids
+        .next()
+        .unwrap_or_else(|| panic!("{name} is in the save"));
+    assert!(ids.next().is_none(), "one {name} in the save");
+    id
+}
+
+/// The parked replacement chain's explore link: an `Effect::Explore` naming
+/// `explorer` by id only (no keyed pin), produced by a replacement.
+fn assert_legacy_explore_link(state: &GameState, explorer: ObjectId) {
+    let frame = state
+        .resolution_stack
+        .active_ability_continuation()
+        .expect("the explore waits in an ability continuation");
+    let link = &frame.pending.chain;
+    assert!(matches!(link.effect, Effect::Explore), "{:?}", link.effect);
+    assert_eq!(link.targets, vec![TargetRef::Object(explorer)]);
+    assert!(
+        link.target_incarnations
+            .iter()
+            .all(|pin| pin.incarnation == LEGACY_INCARNATION),
+        "the old writer recorded no keyed explorer pin: {:?}",
+        link.target_incarnations
+    );
+    assert!(!link.replacement_applied.is_empty());
+}
+
+/// F2 (CR 701.44c + CR 400.7): a v0.146.0 save paused at Twists and Turns'
+/// scry, with Branchwalker returned to hand by Unsummon, names its explorer by
+/// object id only. That object left the battlefield, so which incarnation
+/// explores cannot be recovered; restore refuses the save with a typed
+/// compatibility error instead of silently losing the explore.
+#[test]
+fn released_v0_146_save_with_an_unbound_explore_behind_a_scry_is_refused() {
+    let saved = decode_save(UNSUMMONED_SAVE);
+    let PersistedGameState::Trusted(envelope) = &saved else {
+        panic!("the released writer exported a trusted save");
+    };
+    let recorded = envelope.as_ref().clone().into_game_state();
+    let branchwalker = named(&recorded, "Merfolk Branchwalker");
+    let forest = named(&recorded, "Forest");
+    let WaitingFor::ScryChoice { player, cards } = &recorded.waiting_for else {
+        panic!("saved at the scry prompt, got {:?}", recorded.waiting_for);
+    };
+    assert_eq!((*player, cards.clone()), (P0, vec![forest]));
+    assert_eq!(
+        recorded.objects[&branchwalker].zone,
+        Zone::Hand,
+        "reach: bounced"
+    );
+    assert_eq!(recorded.library_of(P0).front(), Some(&forest));
+    assert_legacy_explore_link(&recorded, branchwalker);
+
+    let raw = serde_json::from_slice::<PersistedGameState>(
+        &serde_json::to_vec(&PersistedGameState::Raw(Box::new(recorded.clone())))
+            .expect("encode the raw save"),
+    )
+    .expect("decode the raw save");
+    for saved in [saved, raw] {
+        let Err(error) = saved.into_game_state() else {
+            panic!("restore accepted a save whose explore cannot be completed");
+        };
+        assert!(
+            matches!(
+                error,
+                PersistedRestoreError::LegacyExploreIdentityNotRestorable
+            ),
+            "{error:?}"
+        );
+        assert!(
+            error
+                .to_string()
+                .starts_with("RESTORE_INCOMPATIBLE_EXPLORE_IDENTITY:"),
+            "{error}"
+        );
+    }
+}
+
+/// F2 paired positive: the same save without Unsummon, Branchwalker still on
+/// the battlefield, restores; answering the scry (Forest kept on top) lets the
+/// live Branchwalker explore, and the Forest goes to P0's hand.
+#[test]
+fn released_v0_146_save_with_its_explorer_on_the_battlefield_resumes() {
+    let saved = decode_save(ON_BATTLEFIELD_SAVE);
+    let restored = saved
+        .into_game_state()
+        .unwrap_or_else(|error| panic!("the save restores: {error}"));
+    let branchwalker = named(&restored, "Merfolk Branchwalker");
+    let forest = named(&restored, "Forest");
+    assert_eq!(restored.objects[&branchwalker].zone, Zone::Battlefield);
+    assert_legacy_explore_link(&restored, branchwalker);
+    let explorer = ObjectIncarnationRef::from_object(&restored.objects[&branchwalker]);
+
+    let mut runner = GameRunner::from_state(restored);
+    let mut events = runner
+        .act(GameAction::SelectCards {
+            cards: vec![forest],
+        })
+        .expect("the scry answer is accepted")
+        .events;
+    for _ in 0..8 {
+        if runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        events.extend(
+            runner
+                .act(GameAction::PassPriority)
+                .expect("pass priority")
+                .events,
+        );
+    }
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.state().objects[&forest].zone, Zone::Hand);
+    assert!(runner.state().players[0].hand.contains(&forest));
+    let explored: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::Explored {
+                explorer: Some(snapshot),
+                revealed,
+            } => Some((snapshot.identity, *revealed)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(explored, vec![(explorer, Some(ExploredCard::Land))]);
+    assert_eq!(
+        runner.state().objects[&branchwalker]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        0
     );
 }

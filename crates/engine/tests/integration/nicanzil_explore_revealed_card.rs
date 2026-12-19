@@ -31,7 +31,9 @@ use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{EventObjectSnapshot, GameEvent};
-use engine::types::game_state::{ExploreCompletion, StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    ExploreCompletion, ReplacementChoiceKind, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
@@ -2708,4 +2710,710 @@ fn departed_explorer_replacement_order_is_its_last_controllers_choice() {
         assert_eq!(snapshot.identity, original);
         assert_eq!(snapshot.controller, P0);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Round 3 of #12201's maintainer review: F1 (a phased-out explorer is
+// observed by no "creature you control explores" trigger) and F3 (the
+// explore's +1/+1 counter settles any CR 616.1 order choice before the
+// revealed card is dealt with and before the explore is published).
+// ---------------------------------------------------------------------------
+
+/// Reality Ripple {1}{U} Instant — verbatim Oracle text.
+const REALITY_RIPPLE: &str = "Target artifact, creature, or land phases out. (While it's phased out, it's treated as though it doesn't exist. It phases in before its controller untaps during their next untap step.)";
+
+/// Hardened Scales {G} Enchantment — verbatim Oracle text.
+const HARDENED_SCALES: &str = "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.";
+
+/// Branching Evolution {2}{G} Enchantment — verbatim Oracle text.
+const BRANCHING_EVOLUTION: &str = "If one or more +1/+1 counters would be put on a creature you control, twice that many +1/+1 counters are put on that creature instead.";
+
+/// Whether P1 phases the exploring Branchwalker out with Reality Ripple while
+/// its "it explores" trigger waits on the stack.
+#[derive(Clone, Copy, Debug)]
+enum ExplorerPhasing {
+    RealityRippleInResponse,
+    Untouched,
+}
+
+/// Put Reality Ripple (zero cost) in P1's hand.
+fn add_reality_ripple(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(P1, "Reality Ripple", true, REALITY_RIPPLE)
+        .with_mana_cost(ManaCost::zero())
+        .id()
+}
+
+fn branchwalker_trigger_on_stack(runner: &GameRunner, branchwalker: ObjectId) -> bool {
+    runner.state().stack.iter().any(|entry| {
+        entry.source_id == branchwalker
+            && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+    })
+}
+
+/// With Branchwalker's ETB trigger on the stack, P1 casts Reality Ripple on
+/// Branchwalker and it resolves while the trigger waits (public actions only).
+fn phase_out_in_response(
+    runner: &mut GameRunner,
+    events: &mut Vec<GameEvent>,
+    ripple: ObjectId,
+    branchwalker: ObjectId,
+) {
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { player }
+                if player == P1 && branchwalker_trigger_on_stack(runner, branchwalker) =>
+            {
+                break;
+            }
+            WaitingFor::Priority { .. } => act(runner, GameAction::PassPriority, events),
+            WaitingFor::OrderTriggers { triggers, .. } => act(
+                runner,
+                GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                },
+                events,
+            ),
+            other => panic!("unexpected prompt before the response: {other:?}"),
+        }
+    }
+    let committed = runner.cast(ripple).target_objects(&[branchwalker]).commit();
+    events.extend(committed.events().iter().cloned());
+    for _ in 0..16 {
+        if runner.state().stack.len() == 1
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        act(runner, GameAction::PassPriority, events);
+    }
+    // Reach: Ripple resolved; Branchwalker is phased out yet still on the
+    // battlefield (CR 702.26d), its trigger the only stack entry.
+    assert_eq!(zone(runner, branchwalker), Zone::Battlefield);
+    assert!(
+        runner.state().objects[&branchwalker].is_phased_out(),
+        "reach: Reality Ripple phased Branchwalker out"
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    assert!(branchwalker_trigger_on_stack(runner, branchwalker));
+}
+
+/// Whether `source` has a triggered ability on the stack or waiting to be put
+/// there.
+fn trigger_pending_from(runner: &GameRunner, source: ObjectId) -> bool {
+    runner.state().stack.iter().any(|entry| {
+        entry.source_id == source && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+    }) || deferred_sources(runner).contains(&source)
+}
+
+/// F1: Wildgrowth Walker and Branchwalker revealing a Forest, with or without
+/// P1 phasing Branchwalker out in response to its trigger.
+fn walker_land_explore(phasing: ExplorerPhasing) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let walker = scenario
+        .add_creature_from_oracle(P0, "Wildgrowth Walker", 1, 3, WILDGROWTH_WALKER)
+        .id();
+    let branchwalker = scenario
+        .add_creature_to_hand_from_oracle(P0, "Merfolk Branchwalker", 2, 1, MERFOLK_BRANCHWALKER)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let forest = scenario.add_land_to_library_top(P0, "Forest").id();
+    let ripple = match phasing {
+        ExplorerPhasing::RealityRippleInResponse => Some(add_reality_ripple(&mut scenario)),
+        ExplorerPhasing::Untouched => None,
+    };
+    let mut runner = scenario.build();
+    let life_before = runner.state().players[0].life;
+    let mut events = Vec::new();
+
+    cast(&mut runner, branchwalker, &mut events);
+    if let Some(ripple) = ripple {
+        phase_out_in_response(&mut runner, &mut events, ripple, branchwalker);
+    }
+    // Pass one action at a time until Branchwalker's trigger has left the
+    // stack: the pass that resolves it (land branch, no prompt).
+    for _ in 0..16 {
+        if runner.state().resolving_stack_entry.is_none()
+            && !branchwalker_trigger_on_stack(&runner, branchwalker)
+            && zone(&runner, branchwalker) == Zone::Battlefield
+        {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => act(&mut runner, GameAction::PassPriority, &mut events),
+            WaitingFor::OrderTriggers { triggers, .. } => act(
+                &mut runner,
+                GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                },
+                &mut events,
+            ),
+            other => panic!("a land explore opens no prompt, got {other:?}"),
+        }
+    }
+    assert_eq!(zone(&runner, forest), Zone::Hand, "the Forest went to hand");
+    assert!(runner.state().players[0].hand.contains(&forest));
+    let pairs = explore_pairs(&events);
+    assert_eq!(pairs.len(), 1, "one explore, events: {events:?}");
+    assert_eq!(pairs[0].0.identity.object_id, branchwalker);
+    assert_eq!(pairs[0].1, Some(ExploredCard::Land));
+
+    match phasing {
+        ExplorerPhasing::RealityRippleInResponse => {
+            assert!(runner.state().objects[&branchwalker].is_phased_out());
+            // DISCRIMINATING (CR 603.10 + CR 702.26b + CR 702.26d): the
+            // phased-out explorer is not "a creature you control".
+            assert!(
+                !trigger_pending_from(&runner, walker),
+                "no Wildgrowth Walker trigger off a phased-out explorer"
+            );
+            assert!(runner.state().stack.is_empty());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            settle(&mut runner, &mut events, "nothing is left to resolve");
+            assert_eq!(counters(&runner, walker), 0);
+            assert_eq!(runner.state().players[0].life, life_before);
+            assert_eq!(counters(&runner, branchwalker), 0);
+        }
+        ExplorerPhasing::Untouched => {
+            assert!(
+                trigger_pending_from(&runner, walker),
+                "reach: Walker saw it"
+            );
+            settle(&mut runner, &mut events, "Walker's trigger resolves");
+            assert_eq!(counters(&runner, walker), 1);
+            assert_eq!(runner.state().players[0].life, life_before + 3);
+        }
+    }
+    assert_eq!(explore_pairs(&events).len(), 1);
+}
+
+/// F1 (CR 701.44b + CR 603.10 + CR 702.26b + CR 702.26d): Branchwalker
+/// phased out in response to its trigger still explores (the Forest goes to
+/// hand), but Wildgrowth Walker does not trigger.
+#[test]
+fn phased_out_explorer_triggers_no_wildgrowth_walker() {
+    walker_land_explore(ExplorerPhasing::RealityRippleInResponse);
+}
+
+/// F1 paired positive: the same board without Reality Ripple.
+#[test]
+fn phased_in_explorer_triggers_wildgrowth_walker() {
+    walker_land_explore(ExplorerPhasing::Untouched);
+}
+
+/// F1, Nicanzil's land mode: a phased-out explorer revealing a Forest offers
+/// no land placement. Paired positive:
+/// `nicanzil_land_reveal_puts_a_land_from_hand_onto_battlefield_tapped`.
+#[test]
+fn phased_out_explorer_offers_no_nicanzil_land_placement() {
+    let Board {
+        mut scenario,
+        nicanzil,
+        branchwalker,
+    } = board();
+    let island = scenario.add_land_to_hand(P0, "Island").id();
+    let forest = scenario.add_land_to_library_top(P0, "Forest").id();
+    let ripple = add_reality_ripple(&mut scenario);
+    let mut runner = scenario.build();
+    let mut events = Vec::new();
+
+    cast(&mut runner, branchwalker, &mut events);
+    phase_out_in_response(&mut runner, &mut events, ripple, branchwalker);
+    let prompt = advance(&mut runner, &mut events);
+    assert!(
+        prompt.is_none(),
+        "no Nicanzil land placement is offered, got {prompt:?}"
+    );
+    assert_eq!(zone(&runner, forest), Zone::Hand);
+    assert_eq!(zone(&runner, island), Zone::Hand, "nothing was put down");
+    let pairs = explore_pairs(&events);
+    assert_eq!(pairs.len(), 1, "events: {events:?}");
+    assert_eq!(pairs[0].0.identity.object_id, branchwalker);
+    assert_eq!(pairs[0].1, Some(ExploredCard::Land));
+    assert_eq!(counters(&runner, nicanzil), 0);
+    assert!(!deferred_sources(&runner).contains(&nicanzil));
+}
+
+/// Which order P0 applies Hardened Scales and Branching Evolution in to one
+/// +1/+1 counter: Hardened Scales first gives (1 + 1) × 2 = 4, Branching
+/// Evolution first gives 1 × 2 + 1 = 3 (CR 616.1).
+#[derive(Clone, Copy, Debug)]
+enum CounterOrder {
+    HardenedScalesFirst,
+    BranchingEvolutionFirst,
+}
+
+impl CounterOrder {
+    fn first(self) -> &'static str {
+        match self {
+            Self::HardenedScalesFirst => "Hardened Scales",
+            Self::BranchingEvolutionFirst => "Branching Evolution",
+        }
+    }
+
+    fn counters(self) -> u32 {
+        match self {
+            Self::HardenedScalesFirst => 4,
+            Self::BranchingEvolutionFirst => 3,
+        }
+    }
+}
+
+/// What is on top of P0's library when Branchwalker explores.
+#[derive(Clone, Copy, Debug)]
+enum ScalesLibrary {
+    GrizzlyBearsOnTop,
+    Empty,
+}
+
+/// Which explore observer P0 controls.
+#[derive(Clone, Copy, Debug)]
+enum ScalesObserver {
+    Nicanzil,
+    WildgrowthWalker,
+}
+
+struct ScalesBoard {
+    runner: GameRunner,
+    branchwalker: ObjectId,
+    observer: ObjectId,
+    bears: Option<ObjectId>,
+}
+
+/// Hardened Scales and Branching Evolution under P0, `observer` on the
+/// battlefield, Branchwalker in hand at zero cost, `library` as given.
+fn scales_board(library: ScalesLibrary, observer: ScalesObserver) -> ScalesBoard {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES);
+    scenario.add_enchantment_from_oracle(P0, "Branching Evolution", BRANCHING_EVOLUTION);
+    let observer = match observer {
+        ScalesObserver::Nicanzil => scenario
+            .add_creature_from_oracle(P0, "Nicanzil, Current Conductor", 2, 3, NICANZIL)
+            .id(),
+        ScalesObserver::WildgrowthWalker => scenario
+            .add_creature_from_oracle(P0, "Wildgrowth Walker", 1, 3, WILDGROWTH_WALKER)
+            .id(),
+    };
+    let bears = match library {
+        ScalesLibrary::GrizzlyBearsOnTop => Some(
+            scenario
+                .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+                .id(),
+        ),
+        ScalesLibrary::Empty => None,
+    };
+    let branchwalker = scenario
+        .add_creature_to_hand_from_oracle(P0, "Merfolk Branchwalker", 2, 1, MERFOLK_BRANCHWALKER)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let runner = scenario.build();
+    if matches!(library, ScalesLibrary::Empty) {
+        assert!(runner.state().players[0].library.is_empty());
+    }
+    ScalesBoard {
+        runner,
+        branchwalker,
+        observer,
+        bears,
+    }
+}
+
+/// Assert the open prompt is P0's CR 616.1 order choice between exactly
+/// Hardened Scales and Branching Evolution, and apply `order`.
+fn answer_counter_order(runner: &mut GameRunner, order: CounterOrder, events: &mut Vec<GameEvent>) {
+    let index = match &runner.state().waiting_for {
+        WaitingFor::ReplacementChoice {
+            player,
+            candidates,
+            kind,
+            ..
+        } => {
+            assert_eq!(*player, P0, "CR 616.1: the affected object's controller");
+            assert_eq!(*kind, ReplacementChoiceKind::Order);
+            let names: BTreeSet<&str> = candidates
+                .iter()
+                .map(|candidate| candidate.source_name.as_str())
+                .collect();
+            assert_eq!(
+                names,
+                BTreeSet::from(["Hardened Scales", "Branching Evolution"]),
+                "both counter replacements are offered"
+            );
+            assert_eq!(candidates.len(), 2);
+            candidates
+                .iter()
+                .position(|candidate| candidate.source_name == order.first())
+                .unwrap()
+        }
+        other => panic!("expected the counter ReplacementChoice, got {other:?}"),
+    };
+    act(runner, GameAction::ChooseReplacement { index }, events);
+}
+
+/// Advance until Branchwalker's trigger resolves and assert the counter's
+/// order choice is open, with the Bears revealed (if any) and no explore
+/// published yet.
+fn expect_counter_order_before_publication(board: &mut ScalesBoard, events: &mut Vec<GameEvent>) {
+    match advance(&mut board.runner, events) {
+        Some(WaitingFor::ReplacementChoice { .. }) => {}
+        other => panic!("expected the explore counter's order choice, got {other:?}"),
+    }
+    if let Some(bears) = board.bears {
+        assert!(
+            reveal_index(events, bears).is_some(),
+            "reach: Bears revealed"
+        );
+    }
+    assert_zero_pair(events, "the explore is not published before its counter");
+    assert_eq!(counters(&board.runner, board.branchwalker), 0);
+    assert!(!trigger_pending_from(&board.runner, board.observer));
+}
+
+/// F3 (CR 701.44a + CR 616.1 + CR 701.44b): a nonland reveal's counter
+/// placement under two counter replacements waits for P0's order choice; the
+/// revealed card's disposition opens only after it, and the explore is
+/// published exactly once, after the disposition.
+fn nonland_explore_counter_order(order: CounterOrder) {
+    let mut board = scales_board(ScalesLibrary::GrizzlyBearsOnTop, ScalesObserver::Nicanzil);
+    let (branchwalker, nicanzil, bears) =
+        (board.branchwalker, board.observer, board.bears.unwrap());
+    let mut events = Vec::new();
+
+    cast(&mut board.runner, branchwalker, &mut events);
+    // DISCRIMINATING: the order choice is open, not the DigChoice.
+    expect_counter_order_before_publication(&mut board, &mut events);
+    let runner = &mut board.runner;
+
+    let start = events.len();
+    answer_counter_order(runner, order, &mut events);
+    assert_eq!(counters(runner, branchwalker), order.counters());
+    match &runner.state().waiting_for {
+        WaitingFor::DigChoice {
+            player,
+            cards,
+            explore_completion: Some(completion),
+            ..
+        } => {
+            assert_eq!(*player, P0);
+            assert_eq!(cards, &vec![bears]);
+            assert_eq!(completion.explorer.object_id, branchwalker);
+            assert_eq!(completion.revealed, Some(ExploredCard::Nonland));
+        }
+        other => panic!("expected the explore DigChoice, got {other:?}"),
+    }
+    assert_zero_pair(&events[start..], "the order answer publishes nothing");
+
+    let start = events.len();
+    act(
+        runner,
+        GameAction::SelectCards { cards: vec![] },
+        &mut events,
+    );
+    let pairs = explore_pairs(&events[start..]);
+    assert_eq!(pairs.len(), 1, "events: {events:?}");
+    assert_eq!(pairs[0].0.identity.object_id, branchwalker);
+    assert_eq!(pairs[0].1, Some(ExploredCard::Nonland));
+    assert_eq!(
+        pairs[0]
+            .0
+            .counters
+            .read(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
+        Some(order.counters()),
+        "the published explorer carries its settled counters"
+    );
+    assert_eq!(zone(runner, bears), Zone::Graveyard);
+
+    // Nicanzil's nonland trigger: its own counter is a second order choice.
+    match advance(runner, &mut events) {
+        Some(WaitingFor::ReplacementChoice { .. }) => {}
+        other => panic!("expected Nicanzil's counter order choice, got {other:?}"),
+    }
+    answer_counter_order(runner, order, &mut events);
+    settle(runner, &mut events, "Nicanzil's trigger resolved");
+    assert_eq!(explored_events(&events), 1);
+    assert_eq!(counters(runner, nicanzil), order.counters());
+    assert!(runner.state().stack.is_empty());
+}
+
+#[test]
+fn nicanzil_nonland_explore_settles_hardened_scales_first_before_the_disposition_and_publishes_once(
+) {
+    nonland_explore_counter_order(CounterOrder::HardenedScalesFirst);
+}
+
+#[test]
+fn nicanzil_nonland_explore_settles_branching_evolution_first_before_the_disposition_and_publishes_once(
+) {
+    nonland_explore_counter_order(CounterOrder::BranchingEvolutionFirst);
+}
+
+/// F3 sibling (CR 701.44a ruling: "If no card is revealed … the exploring
+/// creature receives a +1/+1 counter"): the empty-library explore's counter
+/// settles its order choice before the explore is published, so Wildgrowth
+/// Walker sees the explore only after it.
+fn empty_library_walker(order: CounterOrder) {
+    let mut board = scales_board(ScalesLibrary::Empty, ScalesObserver::WildgrowthWalker);
+    let (branchwalker, walker) = (board.branchwalker, board.observer);
+    let life_before = board.runner.state().players[0].life;
+    let mut events = Vec::new();
+
+    cast(&mut board.runner, branchwalker, &mut events);
+    expect_counter_order_before_publication(&mut board, &mut events);
+    let runner = &mut board.runner;
+
+    let start = events.len();
+    answer_counter_order(runner, order, &mut events);
+    assert_eq!(counters(runner, branchwalker), order.counters());
+    let answer = &events[start..];
+    let pairs = explore_pairs(answer);
+    assert_eq!(pairs.len(), 1, "events: {answer:?}");
+    assert_eq!(pairs[0].1, None);
+    let counter_at = answer
+        .iter()
+        .position(|event| {
+            matches!(event, GameEvent::CounterAdded { object_id, .. } if *object_id == branchwalker)
+        })
+        .expect("the explorer's counter lands in the answer");
+    let explored_at = answer
+        .iter()
+        .position(|event| matches!(event, GameEvent::Explored { .. }))
+        .unwrap();
+    assert!(counter_at < explored_at, "counter before publication");
+
+    // Walker's trigger: its own counter is a second order choice.
+    match advance(runner, &mut events) {
+        Some(WaitingFor::ReplacementChoice { .. }) => {}
+        other => panic!("expected Walker's counter order choice, got {other:?}"),
+    }
+    answer_counter_order(runner, order, &mut events);
+    settle(runner, &mut events, "Walker's trigger resolved");
+    assert_eq!(counters(runner, walker), order.counters());
+    assert_eq!(runner.state().players[0].life, life_before + 3);
+    assert_eq!(explored_events(&events), 1);
+}
+
+#[test]
+fn empty_library_explore_settles_hardened_scales_first_before_walker_sees_it() {
+    empty_library_walker(CounterOrder::HardenedScalesFirst);
+}
+
+#[test]
+fn empty_library_explore_settles_branching_evolution_first_before_walker_sees_it() {
+    empty_library_walker(CounterOrder::BranchingEvolutionFirst);
+}
+
+/// F3 sibling, negative: the empty-library explore revealed nothing, so
+/// neither Nicanzil trigger fires once its counter settles.
+#[test]
+fn empty_library_explore_with_counter_order_fires_no_nicanzil_trigger() {
+    let mut board = scales_board(ScalesLibrary::Empty, ScalesObserver::Nicanzil);
+    let (branchwalker, nicanzil) = (board.branchwalker, board.observer);
+    let mut events = Vec::new();
+
+    cast(&mut board.runner, branchwalker, &mut events);
+    expect_counter_order_before_publication(&mut board, &mut events);
+    let runner = &mut board.runner;
+    answer_counter_order(runner, CounterOrder::HardenedScalesFirst, &mut events);
+    settle(runner, &mut events, "no observer trigger");
+    let pairs = explore_pairs(&events);
+    assert_eq!(pairs.len(), 1, "reach: the explore was published");
+    assert_eq!(pairs[0].1, None);
+    assert_eq!(counters(runner, branchwalker), 4);
+    assert_eq!(counters(runner, nicanzil), 0);
+}
+
+/// F3 negative (paired positive for the two-replacement rows): with Hardened
+/// Scales alone there is no order to choose; the counter lands (1 + 1 = 2) and
+/// the DigChoice opens directly, the explore still published only after it.
+#[test]
+fn explore_with_one_counter_replacement_asks_nothing() {
+    let Board {
+        mut scenario,
+        nicanzil,
+        branchwalker,
+    } = board();
+    scenario.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES);
+    let bears = scenario
+        .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+        .id();
+    let mut runner = scenario.build();
+    let mut events = Vec::new();
+
+    cast(&mut runner, branchwalker, &mut events);
+    expect_dig_choice(&mut runner, &mut events, bears);
+    assert_eq!(counters(&runner, branchwalker), 2);
+    assert_zero_pair(&events, "published only after the disposition");
+    let start = events.len();
+    act(
+        &mut runner,
+        GameAction::SelectCards { cards: vec![] },
+        &mut events,
+    );
+    assert_eq!(explore_pairs(&events[start..]).len(), 1);
+    settle(&mut runner, &mut events, "Nicanzil's trigger resolved");
+    assert_eq!(counters(&runner, nicanzil), 2);
+    assert_eq!(explored_events(&events), 1);
+}
+
+/// F3 hostile (R8: a nonland card left on top is revealed again): under
+/// Topography Tracker each of the two explores settles its own counter order
+/// before its disposition, and each is published once, after it.
+#[test]
+fn tracker_doubled_explore_settles_each_counter_order_in_turn() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES);
+    scenario.add_enchantment_from_oracle(P0, "Branching Evolution", BRANCHING_EVOLUTION);
+    let nicanzil = scenario
+        .add_creature_from_oracle(P0, "Nicanzil, Current Conductor", 2, 3, NICANZIL)
+        .id();
+    let tracker = scenario
+        .add_creature_from_oracle(P0, "Topography Tracker", 2, 2, TOPOGRAPHY_TRACKER)
+        .id();
+    let bears = scenario
+        .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+        .id();
+    let branchwalker = scenario
+        .add_creature_to_hand_from_oracle(P0, "Merfolk Branchwalker", 2, 1, MERFOLK_BRANCHWALKER)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+    let mut events = Vec::new();
+
+    cast(&mut runner, branchwalker, &mut events);
+    // First explore: its counter's order choice, before any DigChoice.
+    match advance(&mut runner, &mut events) {
+        Some(WaitingFor::ReplacementChoice { .. }) => {}
+        other => panic!("expected the first explore counter's order choice, got {other:?}"),
+    }
+    // CR 603.2g: only the replaced explore's unpaired bookkeeping so far.
+    assert_eq!(
+        explored_events(&events),
+        0,
+        "nothing published before the first counter: events: {events:?}"
+    );
+    assert_eq!(unpaired_explore_resolutions(&events), 1);
+    answer_counter_order(&mut runner, CounterOrder::HardenedScalesFirst, &mut events);
+    assert_eq!(counters(&runner, branchwalker), 4);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DigChoice { .. }
+    ));
+    // CR 603.2g: only the replaced explore's unpaired bookkeeping so far.
+    assert_eq!(
+        explored_events(&events),
+        0,
+        "published only after the first disposition: events: {events:?}"
+    );
+    assert_eq!(unpaired_explore_resolutions(&events), 1);
+    let start = events.len();
+    act(
+        &mut runner,
+        GameAction::SelectCards { cards: vec![bears] },
+        &mut events,
+    );
+    assert_eq!(explore_pairs(&events[start..]).len(), 1, "first explore");
+    // Second explore reveals the same Bears (put back): its own order choice.
+    match runner.state().waiting_for.clone() {
+        WaitingFor::ReplacementChoice { .. } => {}
+        WaitingFor::Priority { .. } | WaitingFor::OrderTriggers { .. } => {
+            match advance(&mut runner, &mut events) {
+                Some(WaitingFor::ReplacementChoice { .. }) => {}
+                other => panic!("expected the second explore counter's order, got {other:?}"),
+            }
+        }
+        other => panic!("expected the second explore counter's order, got {other:?}"),
+    }
+    assert_eq!(
+        explore_pairs(&events).len(),
+        1,
+        "the second explore is not published before its counter"
+    );
+    answer_counter_order(
+        &mut runner,
+        CounterOrder::BranchingEvolutionFirst,
+        &mut events,
+    );
+    assert_eq!(counters(&runner, branchwalker), 7, "4 + 3");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DigChoice { .. }
+    ));
+    let start = events.len();
+    act(
+        &mut runner,
+        GameAction::SelectCards { cards: vec![bears] },
+        &mut events,
+    );
+    assert_eq!(explore_pairs(&events[start..]).len(), 1, "second explore");
+    assert_eq!(explored_events(&events), 2);
+    assert_eq!(counters(&runner, tracker), 0, "Tracker is unaffected");
+
+    // Nicanzil's two nonland triggers, each with its own order choice.
+    for _ in 0..2 {
+        match advance(&mut runner, &mut events) {
+            Some(WaitingFor::ReplacementChoice { .. }) => {}
+            other => panic!("expected Nicanzil's counter order choice, got {other:?}"),
+        }
+        answer_counter_order(&mut runner, CounterOrder::HardenedScalesFirst, &mut events);
+    }
+    settle(&mut runner, &mut events, "both Nicanzil triggers resolved");
+    assert_eq!(counters(&runner, nicanzil), 8);
+    assert_eq!(explored_events(&events), 2);
+}
+
+/// F3 + F1 (CR 702.26b + CR 702.26d): a phased-out explorer gets no counter,
+/// so no counter order is asked and the DigChoice opens directly; once the
+/// Bears are dealt with, the explore is published once, and Nicanzil's
+/// nonland trigger does not see the phased-out explorer.
+#[test]
+fn phased_out_explorer_gets_no_counter_and_asks_no_counter_order() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES);
+    scenario.add_enchantment_from_oracle(P0, "Branching Evolution", BRANCHING_EVOLUTION);
+    let nicanzil = scenario
+        .add_creature_from_oracle(P0, "Nicanzil, Current Conductor", 2, 3, NICANZIL)
+        .id();
+    let bears = scenario
+        .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+        .id();
+    let branchwalker = scenario
+        .add_creature_to_hand_from_oracle(P0, "Merfolk Branchwalker", 2, 1, MERFOLK_BRANCHWALKER)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let ripple = add_reality_ripple(&mut scenario);
+    let mut runner = scenario.build();
+    let mut events = Vec::new();
+
+    cast(&mut runner, branchwalker, &mut events);
+    phase_out_in_response(&mut runner, &mut events, ripple, branchwalker);
+    expect_dig_choice(&mut runner, &mut events, bears);
+    assert_eq!(counters(&runner, branchwalker), 0);
+    assert_zero_pair(&events, "published only after the disposition");
+    let start = events.len();
+    act(
+        &mut runner,
+        GameAction::SelectCards { cards: vec![] },
+        &mut events,
+    );
+    let pairs = explore_pairs(&events[start..]);
+    assert_eq!(pairs.len(), 1, "events: {events:?}");
+    assert_eq!(pairs[0].1, Some(ExploredCard::Nonland));
+    // DISCRIMINATING (F1 nonland mode): no Nicanzil trigger.
+    assert!(
+        !trigger_pending_from(&runner, nicanzil),
+        "Nicanzil does not see a phased-out explorer"
+    );
+    settle(&mut runner, &mut events, "nothing is left to resolve");
+    assert_eq!(counters(&runner, nicanzil), 0);
+    assert_eq!(counters(&runner, branchwalker), 0);
+    assert_eq!(explored_events(&events), 1);
 }

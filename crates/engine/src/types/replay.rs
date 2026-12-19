@@ -47,8 +47,9 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// with a replaced explore or an explore-kind unless-payment record, a departed
 /// or changed explorer, a nonland reveal, or any explore with a
 /// revealed-card-qualified observer (Nicanzil, Current Conductor); a replacement
-/// answer that settles a batch, pauses again and queues triggers; or a departure
-/// that removes an open explore prompt's chooser while the game continues (see
+/// answer that settles a batch, pauses again and queues triggers; a departure
+/// that removes an open explore prompt's chooser while the game continues; or
+/// an explore whose counter waits on a replacement order choice (CR 616.1) (see
 /// `EXPLORE_COMPLETION_FORMAT_VERSION`).
 pub const REPLAY_FORMAT_VERSION: u32 = 12;
 

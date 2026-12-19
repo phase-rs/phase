@@ -1508,6 +1508,12 @@ fn apply_pending_counter_post_action(
             }
             true
         }
+        // CR 701.44a + CR 701.44b: the explore's counter settled; deal with the
+        // revealed card or publish the explore. `false` = the disposition
+        // prompt is open and owns its own resumption.
+        PendingCounterPostAction::ContinueExploreAfterCounter { tail } => {
+            super::explore::finish_explore_after_counter(state, tail, events)
+        }
     }
 }
 

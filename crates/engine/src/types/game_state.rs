@@ -12600,6 +12600,22 @@ pub struct ExploreCompletion {
     pub revealed: Option<crate::types::triggers::ExploredCard>,
 }
 
+/// CR 701.44a + CR 701.44b: what an explore still owes once its +1/+1 counter
+/// placement settles (after any CR 616.1 replacement choice).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExploreCounterTail {
+    /// Nothing was revealed (empty library): the explore is complete.
+    Publish(ExploreCompletion),
+    /// A nonland card was revealed: its controller puts it back or into the
+    /// graveyard, and the explore completes after that disposition.
+    NonlandDisposition {
+        explored: ExploreCompletion,
+        revealed_card: ObjectId,
+        chooser: PlayerId,
+        source_id: ObjectId,
+    },
+}
+
 /// CR 608.2c + CR 614.6: What a replacement-paused zone-change instruction
 /// publishes once its whole batch has settled. Both variants name the declared
 /// destination because the paused ledger and tracked set describe only members
@@ -14036,6 +14052,27 @@ pub enum PendingCounterPostAction {
         sacrifice_filter: TargetFilter,
         source_id: ObjectId,
         source_controller: PlayerId,
+    },
+    /// CR 701.44a + CR 701.44b + CR 616.1: an explore's +1/+1 counter placement
+    /// has settled (after any replacement order choice); the explore now does
+    /// what it still owes — the revealed nonland card's disposition, or, when
+    /// nothing was revealed, its publication. Runs inline when the placement
+    /// does not pause; `false` = the disposition prompt is open and owns its
+    /// own resumption (the `ContinueEmpowerJaceAfterTokenCreation` contract).
+    ///
+    /// `add-engine-variant` gate, recorded because the verdict is binding:
+    /// * Stage 1 DOES_NOT_EXIST — no post-action resumes an explore.
+    /// * Stage 2 EXTEND_OK — the `Continue*` members carry structurally disjoint
+    ///   payloads for distinct suspended operations, with no `(op, scope, target)`
+    ///   axis to parameterize over; see `ContinueProliferateActions`'s note.
+    /// * Stage 3 WITHIN_SECTION — payload lies wholly inside CR 701.44 + CR 616.1,
+    ///   and this is a resumption layer, not a leaf-reference layer.
+    ///
+    /// Serialized surface: reaches persisted state through
+    /// `PendingEffectResolved::post_actions` on the `RESOLUTION_STATE_WIRE_VERSION`
+    /// frame wire. A new externally-tagged variant is backward compatible.
+    ContinueExploreAfterCounter {
+        tail: ExploreCounterTail,
     },
 }
 
@@ -27079,6 +27116,14 @@ pub enum PersistedRestoreError {
     /// CR 118.3 + CR 608.2d: the saved menu offers an option that cannot be paid.
     #[error("RESTORE_INCOMPATIBLE_OPTIONAL_PAYMENT_CHOICE: This saved game's optional payment menu is no longer valid. Load a save from before the payment choice or start a new game.")]
     LegacyOptionalPaymentChoiceNotRestorable,
+    /// CR 701.44c + CR 400.7: a writer that predates keyed explore pins parked
+    /// a replacement chain's explore (Twists and Turns' "then that creature
+    /// explores" behind its scry) naming its explorer by object id only, and
+    /// that object has left the battlefield. Which incarnation explores, and
+    /// who controlled it, cannot be recovered, so the explore cannot be
+    /// completed and the save is refused rather than losing it.
+    #[error("RESTORE_INCOMPATIBLE_EXPLORE_IDENTITY: This saved game was paused while an explore waited behind another choice, and it was made by an earlier version of the game that did not record which creature explores. That creature has left the battlefield, so the explore cannot be completed as the rules require and the game cannot be continued. Load a save from before the explore or start a new game.")]
+    LegacyExploreIdentityNotRestorable,
     /// CR 120.1 + CR 120.2b + CR 500.1 + CR 603.4 + CR 514.2 + CR 113.6m: a save
     /// written before the prior-turn damage ledger was persisted cannot prove what
     /// damage was dealt last turn. The old writer rotated `damage_dealt_this_turn`
@@ -27740,12 +27785,14 @@ impl PersistedGameState {
         state.refuse_unbound_announced_this_ability()?;
         state.refuse_unreadable_granted_ability_donor()?;
         refuse_incomplete_departed_attachment_copies(&state)?;
+        refuse_unbindable_replacement_explore(&state)?;
         if let Some(checkpoint) = state
             .payment_transaction
             .as_deref()
             .and_then(|transaction| transaction.recovered.as_deref())
         {
             refuse_incomplete_departed_attachment_copies(&checkpoint.state)?;
+            refuse_unbindable_replacement_explore(&checkpoint.state)?;
             checkpoint.state.refuse_unbound_announced_this_ability()?;
             checkpoint.state.refuse_unreadable_granted_ability_donor()?;
         }
@@ -41562,6 +41609,24 @@ fn refuse_incomplete_departed_attachment_copies(
         Ok(())
     })
     .map_err(|_| PersistedRestoreError::UnsupportedStackObject(REASON))
+}
+
+/// CR 701.44c + CR 400.7: refuse a save whose suspended work holds a
+/// replacement chain's explore that names no identity this build can bind
+/// (`explore::chain_has_unbindable_replacement_explore`): only a writer
+/// predating keyed explore pins leaves one, and resolving it would perform no
+/// explore at all. Every persisted resume root is walked; stack entries and
+/// pre-push triggers never carry a replacement chain's explore.
+fn refuse_unbindable_replacement_explore(state: &GameState) -> Result<(), PersistedRestoreError> {
+    use crate::game::effects::explore::chain_has_unbindable_replacement_explore;
+
+    visit_suspended_chains(state, &mut |instruction, _| {
+        if chain_has_unbindable_replacement_explore(state, instruction.ability()) {
+            return Err(String::new());
+        }
+        Ok(())
+    })
+    .map_err(|_| PersistedRestoreError::LegacyExploreIdentityNotRestorable)
 }
 
 /// Visit the existing typed resume roots with each carrier's event authority.
