@@ -9,6 +9,12 @@ import { CardBackFallback } from "../card/CardBackFallback.tsx";
 import { ResolvedAnimationImage } from "./ResolvedAnimationImage.tsx";
 import { drawHandSurface, measureDrawHandCard, type CardPose } from "./cardVfx/cardAnchors.ts";
 
+// SCRATCH PROBE
+function drawProbe(): unknown[] | null {
+  const value: unknown = Object.getOwnPropertyDescriptor(window, "__drawProbe")?.value;
+  return Array.isArray(value) ? value : null;
+}
+
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const clamp = (t: number) => Math.min(1, Math.max(0, t));
 const ease = (t: number) => 1 - (1 - t) ** 3;
@@ -90,6 +96,11 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
     let parked = false;
     let released = false;
     const paint = (pose: CardPose) => {
+      // SCRATCH PROBE
+      const probe = drawProbe();
+      if (probe) {
+        probe.push({ kind: "classic", t: performance.now(), x: pose.x, y: pose.y, w: pose.w, h: pose.h, angleDeg: pose.angleDeg });
+      }
       node.style.width = `${pose.w}px`;
       node.style.height = `${pose.h}px`;
       node.style.transform = `translate(${pose.x - pose.w / 2 - origin.left}px, ${pose.y - pose.h / 2 - origin.top}px) rotate(${pose.angleDeg}deg)`;
@@ -130,7 +141,12 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
           } else {
             released = ++missingFrames >= 3;
           }
-          if (released) draw.release();
+          if (released) {
+            // SCRATCH PROBE
+            const probe = drawProbe();
+            if (probe) probe.push({ kind: "release", t: performance.now() });
+            draw.release();
+          }
         }
       }
       return true;
