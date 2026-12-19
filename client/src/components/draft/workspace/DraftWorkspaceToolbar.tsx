@@ -255,10 +255,12 @@ export function DraftWorkspaceToolbar({
             <div className="flex flex-col gap-2 p-2">
               <h3 className="text-center text-sm font-semibold text-fg">{t("workspace.layout.columns")}</h3>
               {layoutColumnControls}
-              <div className="border-t border-hairline pt-2">
-                <p className="mb-1 text-center text-sm font-semibold text-fg">{t("workspace.layout.maxPerRow")}</p>
-                {layoutCapControls}
-              </div>
+              {layoutCapControls && (
+                <div className="border-t border-hairline pt-2">
+                  <p className="mb-1 text-center text-sm font-semibold text-fg">{t("workspace.layout.maxPerRow")}</p>
+                  {layoutCapControls}
+                </div>
+              )}
               <div data-layout-sort-options className="border-t border-hairline pt-2">
                 {orderingControls("buttons", close)}
               </div>

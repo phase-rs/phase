@@ -2310,7 +2310,7 @@ describe("card pool board primitives", () => {
       cardPreviewMode="none" cardPreviewHoverDelayMs={0} onWorkspaceChange={vi.fn()} onPreferencesChange={vi.fn()} />);
     const remove = screen.getByRole("button", { name: "Remove column 1" });
     expect(remove).toHaveClass("max-[1200px]:min-h-11", "max-[1200px]:min-w-11");
-    expect(remove.closest("header")).toHaveClass("max-[1200px]:min-h-11");
+    expect(remove.closest("header")).toHaveClass("max-[1200px]:min-h-[45px]");
   });
 
   it("announces_the_final_column_removed_from_a_header_control", async () => {

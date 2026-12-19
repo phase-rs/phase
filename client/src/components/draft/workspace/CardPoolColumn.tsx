@@ -182,7 +182,7 @@ export function CardPoolColumnHeader({
     <header
       ref={registerHeader(column.column)}
       tabIndex={-1}
-      className={`relative z-10 row-start-1 flex max-[1200px]:min-h-11 items-center gap-1 overflow-hidden whitespace-nowrap rounded-t-[7px] border-b border-hairline bg-white/[0.045] text-fg-muted ${compact ? "h-7 min-h-7 px-1 text-[10px]" : "h-8 min-h-8 px-2 text-xs"}`}
+      className={`relative z-10 row-start-1 flex max-[1200px]:min-h-[45px] items-center gap-1 overflow-hidden whitespace-nowrap rounded-t-[7px] border-b border-hairline bg-white/[0.045] text-fg-muted ${compact ? "h-7 min-h-7 px-1 text-[10px]" : "h-8 min-h-8 px-2 text-xs"}`}
       aria-label={headerName}
     >
       {column.header.count !== undefined && <span data-card-count aria-hidden="true" className={`shrink-0 font-mono tabular-nums text-fg ${compact ? "text-xs" : "text-sm"}`}>{column.header.count}</span>}

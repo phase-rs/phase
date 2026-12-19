@@ -1062,6 +1062,8 @@ export function DraftWorkspace({
           virtualSpells={virtualSpells}
           virtualGroups={virtualGroups?.groups}
           stackCounts={stacksLayout && deckAnalysis && !deckLandIdsPending ? new Map(deckAnalysis.stack_counts) : undefined}
+          // Reserve space for the count, padding and 44px removal button.
+          minColumnWidthPx={stacksLayout && tabletLayout ? 96 : undefined}
           maxColumnWidthPx={stacksLayout ? STACKS_DECK_COLUMN_MAX_WIDTH_PX : undefined}
           density={stacksLayout ? "dense" : "comfortable"}
           pendingOrdering={pending["board:deck"]}

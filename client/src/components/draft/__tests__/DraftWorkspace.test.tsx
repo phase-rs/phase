@@ -3151,6 +3151,23 @@ describe("explicit workspace ordering and filters", () => {
     expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ sort: "type", order: "name", showHeaders });
   });
 
+  it("keeps a pending grouping when adding a column", async () => {
+    const grouping = heldProjection();
+    const resize = heldProjection();
+    const project = vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
+      .mockImplementationOnce(grouping.answer).mockImplementationOnce(resize.answer);
+    const { deck, preferenceChanges } = setup();
+    fireEvent.click(deck.getByRole("button", { name: "Group by" }));
+    fireEvent.click(screen.getByRole("option", { name: "Type" }));
+    fireEvent.click(deck.getByRole("button", { name: "Add column" }));
+    expect(preferenceChanges).not.toHaveBeenCalled();
+    await act(async () => resize.resolve(["a", "b"]));
+    await act(async () => grouping.resolve(["b", "a"]));
+    expect(preferenceChanges).toHaveBeenCalledOnce();
+    expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ sort: "type", order: "cmc", columnCount: 5 });
+    expect(project).toHaveBeenLastCalledWith(cards.slice(0, 2), expect.objectContaining({ grouping: "type" }));
+  });
+
   it("sizes filter controls for touch", () => {
     const { deck } = setup();
     const trigger = deck.getByRole("button", { name: "Filters" });
@@ -3227,7 +3244,7 @@ describe("explicit workspace ordering and filters", () => {
     expect(preferenceChanges).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["card move", "column edit", "rejection"] as const)("discards a pending re-sort after %s", async (edit) => {
+  it.each(["card move", "column edit", "rejection"] as const)("discards the superseded projection after %s", async (edit) => {
     const request = pendingOrder();
     vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(request.answer);
     const { deck, preferenceChanges, workspaceChanges } = setup();
@@ -3247,10 +3264,10 @@ describe("explicit workspace ordering and filters", () => {
       else request.resolve(["b", "a"]);
     });
     if (edit === "column edit") {
-      // Only the newer arrangement commits: the new column count, without the discarded Name order.
+      // Only the newer arrangement commits, keeping both the column count and Name order.
       expect(workspaceChanges).toHaveBeenCalledTimes(writes + 1);
       expect(preferenceChanges).toHaveBeenCalledTimes(settings + 1);
-      expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ columnCount: 5, order: "cmc" });
+      expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ columnCount: 5, order: "name" });
       return;
     }
     expect(workspaceChanges).toHaveBeenCalledTimes(writes);
@@ -4509,7 +4526,7 @@ describe("builder Stacks layout", () => {
         .toEqual(["0", "0", "2", "0", "0", "0", "0"]);
       // Smaller Deck cards, so two rows of stacks fit above the tray.
       expect(deck.querySelector<HTMLElement>("[data-board-columns]")!.style.gridTemplateColumns)
-        .toBe("repeat(7, minmax(0, 100px))");
+        .toBe(responsiveLayout === "desktop" ? "repeat(7, minmax(0, 100px))" : "repeat(7, minmax(96px, 100px))");
       // The tray: one row of small Pool cards without group headers, its color toggles, and a fold.
       expect(pool.querySelector('[data-board-strip] [data-instance-id="pooled"]')!.parentElement!.style.width).toBe("80px");
       expect(pool.querySelector("[data-board-strip] [data-card-count]")).toBeNull();
@@ -4545,6 +4562,8 @@ describe("builder Stacks layout", () => {
     const deck = within(container.querySelector<HTMLElement>('[data-zone="deck"]')!);
     fireEvent.click(deck.getByRole("button", { name: "Sort" }));
     expect(screen.getByRole("dialog", { name: "Sort" })).toBeInTheDocument();
+    expect(screen.queryByText("Max columns per row")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Max columns per row" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Increase max columns per row" })).toBeNull();
   });
 

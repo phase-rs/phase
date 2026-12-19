@@ -112,6 +112,8 @@ export interface CardPoolBoardProps extends BoardMoveProps {
    * the rest of its width empty. Absent = the columns share the full width.
    */
   maxColumnWidthPx?: number;
+  /** Allow horizontal scrolling before header controls start clipping. */
+  minColumnWidthPx?: number;
   /**
    * The board fills its container's height and scrolls its cards beneath a
    * fixed toolbar. The card list never sizes the board, so a long list cannot
@@ -274,6 +276,7 @@ export function CardPoolBoard({
   touchDragEnabled = false,
   touchScrollEnabled = false,
   desktopCardAreaMinHeight = false,
+  minColumnWidthPx,
   maxColumnWidthPx,
   cardAreaScroll = false,
   stripCardWidthPx,
@@ -349,7 +352,9 @@ export function CardPoolBoard({
     );
   const showHeaders = !hideColumnHeaders && (forceShowHeaders || model.showHeaders);
   const boardPadding = density === "dense" ? "p-3" : "p-6";
-  const columnTrack = maxColumnWidthPx === undefined ? "minmax(0, 1fr)" : `minmax(0, ${maxColumnWidthPx}px)`;
+  const minTrack = minColumnWidthPx === undefined ? "0" : `${minColumnWidthPx}px`;
+  const maxTrack = maxColumnWidthPx === undefined ? "1fr" : `${maxColumnWidthPx}px`;
+  const columnTrack = `minmax(${minTrack}, ${maxTrack})`;
 
   useEffect(() => {
     if (interactionLocked) return;
@@ -546,7 +551,12 @@ export function CardPoolBoard({
     if (next.sort !== resolvedPreferences.sort
       || next.order !== resolvedPreferences.order
       || next.columnCount !== resolvedPreferences.columnCount) {
-      if (await onResort?.(next) && next.columnCount < resolvedPreferences.columnCount) {
+      // Column controls carry committed preferences while the sort controls
+      // already show the pending axes. Keep those axes for the new projection.
+      const request = next.columnCount !== resolvedPreferences.columnCount
+        ? { ...next, ...pendingOrdering }
+        : next;
+      if (await onResort?.(request) && next.columnCount < resolvedPreferences.columnCount) {
         pendingHeaderFocus.current = focusColumn ?? null;
         setAnnouncement(t("workspace.announcement.columnRemoved", {
           column: resolvedPreferences.columnCount,
@@ -830,7 +840,7 @@ export function CardPoolBoard({
         className={`${stripCardWidthPx !== undefined
           ? "thin-scrollbar overflow-x-auto overflow-y-hidden overscroll-x-contain"
           : cardAreaScroll
-          ? "min-h-40 flex-1 overflow-y-auto overscroll-contain [contain:size]"
+          ? "min-h-40 flex-1 overflow-x-auto overflow-y-auto overscroll-contain [contain:size]"
           : desktopCardAreaMinHeight ? "overflow-visible" : "overflow-x-hidden"} bg-black/12`}
         data-drop-state={model.drop.state}
         aria-describedby={model.drop.active ? `${model.key}:drop-description` : undefined}

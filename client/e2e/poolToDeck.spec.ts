@@ -415,6 +415,37 @@ test("Sealed Columns layout moves copies between the Pool row and the Deck by cl
   await expect(deck.getByRole("button", { name: "Submit Deck", exact: true })).toBeInViewport({ ratio: 1 });
 });
 
+test.describe("Sealed tablet Stacks", () => {
+  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
+
+  test("keeps a full removal target at twenty columns", async ({ page }) => {
+    await startBuilder(page, "Sealed", "touch");
+    await chooseBuilderLayout(page, "Stacks");
+    const deck = page.locator('[data-builder-layout="stacks"] [data-zone="deck"]');
+    const columns = deck.locator("[data-board-column]");
+    await expect(deck.locator("[data-row-headers]")).toBeVisible();
+    await expect(columns).toHaveCount(7);
+    await deck.getByRole("button", { name: "Sort", exact: true }).tap();
+    const dialog = page.getByRole("dialog", { name: "Sort" });
+    for (let count = 8; count <= 20; count++) {
+      await dialog.getByRole("button", { name: "Add column" }).tap();
+      await expect(columns).toHaveCount(count);
+    }
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+
+    const remove = deck.getByRole("button", { name: "Remove column 20" });
+    await remove.scrollIntoViewIfNeeded();
+    // Intersection includes clipping by the header and the board scrollport.
+    await expect(remove).toBeInViewport({ ratio: 1 });
+    const box = await remove.boundingBox();
+    expect(box?.width).toBeGreaterThanOrEqual(44);
+    expect(box?.height).toBeGreaterThanOrEqual(44);
+    await remove.tap();
+    await expect(columns).toHaveCount(19);
+  });
+});
+
 test("Sealed Stacks layout keeps lands in its rail and moves spells between the stacks and the tray", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await startBuilder(page, "Sealed", "mouse");
