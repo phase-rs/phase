@@ -1350,6 +1350,16 @@ select.select-dark option {
   }
 }
 
+/* The upright tablet's hand row is taller than the default 18% band: the band holds the whole row, or
+   the hand covers the field. Below 1024px the slim bar is off, so this is the non-slim hand and nothing else
+   publishes a floor there; the slim bar's hand (1024px and up) publishes its own. Phones (under 40rem) keep
+   their own lifted hand and the saved band. */
+@media (40rem <= width < 64rem) and (orientation: portrait) {
+  :root {
+    --hand-band-floor: var(--game-player-row-height);
+  }
+}
+
 /* iOS reserves the landscape bottom edge for the Home/App Switcher gesture.
    A website or installed PWA cannot suppress that system gesture, so keep the
    fanned hand's touch surface above its safe-area inset. The 1.25rem floor also
