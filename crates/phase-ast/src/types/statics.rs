@@ -2459,6 +2459,13 @@ pub enum StaticMode {
     /// Try-My-Deck Elemental, ...). Enforced per-permanent in `sba.rs` via
     /// `check_static_ability` with the candidate as the target object.
     LegendRuleDoesntApply,
+    /// CR 704.5i: A planeswalker with loyalty 0 isn't put into its owner's
+    /// graveyard by the zero-loyalty state-based action. Scope rides on
+    /// `StaticDefinition::affected`: "Planeswalkers you control aren't put into
+    /// their owners' graveyards for having 0 loyalty" (Sanctum Lurker). Enforced
+    /// per-permanent in `sba.rs::check_zero_loyalty` via `check_static_ability`
+    /// with the candidate as the target object.
+    ZeroLoyaltyGraveyardExemption,
     /// Speed may increase beyond 4, and 4+ still counts as max speed for that player.
     SpeedCanIncreaseBeyondFour,
     /// CR 118.8 + CR 118.8b: Defiler cycle — "As an additional cost to cast [color]
@@ -2832,6 +2839,7 @@ pub enum StaticModeKind {
     CantWinTheGame,
     CantLoseTheGame,
     LegendRuleDoesntApply,
+    ZeroLoyaltyGraveyardExemption,
     SpeedCanIncreaseBeyondFour,
     DefilerCostReduction,
     SkipStep,
@@ -3012,6 +3020,9 @@ impl StaticMode {
             StaticMode::CantWinTheGame => StaticModeKind::CantWinTheGame,
             StaticMode::CantLoseTheGame => StaticModeKind::CantLoseTheGame,
             StaticMode::LegendRuleDoesntApply => StaticModeKind::LegendRuleDoesntApply,
+            StaticMode::ZeroLoyaltyGraveyardExemption => {
+                StaticModeKind::ZeroLoyaltyGraveyardExemption
+            }
             StaticMode::SpeedCanIncreaseBeyondFour => StaticModeKind::SpeedCanIncreaseBeyondFour,
             StaticMode::DefilerCostReduction { .. } => StaticModeKind::DefilerCostReduction,
             StaticMode::SkipStep { .. } => StaticModeKind::SkipStep,
@@ -3172,6 +3183,7 @@ impl StaticMode {
             | StaticMode::CantWinTheGame
             | StaticMode::CantLoseTheGame
             | StaticMode::LegendRuleDoesntApply
+            | StaticMode::ZeroLoyaltyGraveyardExemption
             | StaticMode::SpeedCanIncreaseBeyondFour
             | StaticMode::DefilerCostReduction { .. }
             | StaticMode::SkipStep { .. }
@@ -3587,6 +3599,7 @@ impl StaticMode {
             | StaticMode::CantWinTheGame
             | StaticMode::CantLoseTheGame
             | StaticMode::LegendRuleDoesntApply
+            | StaticMode::ZeroLoyaltyGraveyardExemption
             | StaticMode::SpeedCanIncreaseBeyondFour
             | StaticMode::DefilerCostReduction { .. }
             | StaticMode::SkipStep { .. }
@@ -4077,6 +4090,9 @@ impl fmt::Display for StaticMode {
             StaticMode::CantWinTheGame => write!(f, "CantWinTheGame"),
             StaticMode::CantLoseTheGame => write!(f, "CantLoseTheGame"),
             StaticMode::LegendRuleDoesntApply => write!(f, "LegendRuleDoesntApply"),
+            StaticMode::ZeroLoyaltyGraveyardExemption => {
+                write!(f, "ZeroLoyaltyGraveyardExemption")
+            }
             StaticMode::SpeedCanIncreaseBeyondFour => write!(f, "SpeedCanIncreaseBeyondFour"),
             StaticMode::DefilerCostReduction { color, .. } => {
                 write!(f, "DefilerCostReduction({color:?})")
@@ -4654,6 +4670,7 @@ impl FromStr for StaticMode {
             "CantWinTheGame" => StaticMode::CantWinTheGame,
             "CantLoseTheGame" => StaticMode::CantLoseTheGame,
             "LegendRuleDoesntApply" => StaticMode::LegendRuleDoesntApply,
+            "ZeroLoyaltyGraveyardExemption" => StaticMode::ZeroLoyaltyGraveyardExemption,
             "CanAttackWithDefender" => StaticMode::CanAttackWithDefender,
             // CR 509.1b + CR 609.4 + CR 702.14c: bare form = all-landwalk canceller.
             "IgnoreLandwalkForBlocking" => {

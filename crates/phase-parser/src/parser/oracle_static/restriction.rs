@@ -105,6 +105,50 @@ pub(crate) fn parse_legend_rule_exemption(
     )
 }
 
+/// CR 704.5i: Parse "Planeswalkers you control aren't put into their owners'
+/// graveyards for having 0 loyalty." (Sanctum Lurker) into a
+/// `ZeroLoyaltyGraveyardExemption` static whose controller-scoped affected
+/// filter names the planeswalkers the source's controller controls.
+///
+/// Anchored on the full subject + predicate: conditional or compound variants
+/// fall through rather than being broadened past what the card says.
+pub(crate) fn parse_zero_loyalty_exemption(
+    tp: &TextPair<'_>,
+    text: &str,
+) -> Option<StaticDefinition> {
+    let rest = nom_tag_tp(tp, "planeswalkers you control")?;
+    fn apostrophe(input: &str) -> OracleResult<'_, ()> {
+        value((), alt((tag("'"), tag("\u{2019}")))).parse(input)
+    }
+    fn parse_predicate(input: &str) -> OracleResult<'_, ()> {
+        all_consuming(value(
+            (),
+            terminated(
+                pair(
+                    tag(" aren"),
+                    pair(
+                        apostrophe,
+                        pair(
+                            tag("t put into their owners"),
+                            pair(apostrophe, tag(" graveyards for having 0 loyalty")),
+                        ),
+                    ),
+                ),
+                opt(tag(".")),
+            ),
+        ))
+        .parse(input)
+    }
+    parse_predicate(rest.lower.trim_end()).ok()?;
+    Some(
+        StaticDefinition::new(StaticMode::ZeroLoyaltyGraveyardExemption)
+            .affected(TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Planeswalker).controller(ControllerRef::You),
+            ))
+            .description(text.to_string()),
+    )
+}
+
 /// CR 704.5j: Resolve the `<scope>` noun phrase of a legend-rule exemption
 /// ("permanents you control", "creatures you control", "tokens you control",
 /// "commanders you control", "Slivers you control", ...) into a

@@ -276,6 +276,10 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
     // CR 704.5j: LegendRuleDoesntApply — affected permanents are excluded from
     // the legend-rule SBA. Runtime enforcement is in sba.rs::legend_rule_exempt().
     registry.insert(StaticMode::LegendRuleDoesntApply, handle_rule_mod);
+    // CR 704.5i: ZeroLoyaltyGraveyardExemption — affected planeswalkers are
+    // excluded from the zero-loyalty SBA. Runtime enforcement is in
+    // sba.rs::check_zero_loyalty().
+    registry.insert(StaticMode::ZeroLoyaltyGraveyardExemption, handle_rule_mod);
     // CR 702.179e: Card-specific rule modification allowing speed to exceed 4.
     registry.insert(StaticMode::SpeedCanIncreaseBeyondFour, handle_rule_mod);
     // CR 609.4b: "You may spend mana as though it were mana of any color."
