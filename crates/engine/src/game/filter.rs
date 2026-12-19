@@ -7497,6 +7497,8 @@ pub fn matches_target_filter_on_battlefield_entry(
                 // controller-relative entry replacement ("lands you control")
                 // reads the controller it enters under, not its owner.
                 let mut staged = live.clone();
+                // allow-raw-zone: sets the zone of a detached projection clone used only to evaluate a filter; no zone change occurs (CR 614.12). A library-zone copy would read the controller saved in `lki_cache` (a land that was on the battlefield earlier this turn) instead of `controller`.
+                staged.zone = Zone::Battlefield;
                 staged.controller = *controller;
                 entry_filter_matches_staged(
                     state,

@@ -447,3 +447,67 @@ fn a_two_card_split_answer_naming_one_land_twice_is_refused() {
     assert_eq!(runner.state().objects[&lands[1]].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&lands[2]].zone, Zone::Hand);
 }
+
+/// CR 614.12 + CR 110.2a: the given-away land is matched as it would exist on the
+/// battlefield under the Druid's caster, even when it was on the battlefield
+/// under its owner earlier this turn (a saved last-known controller must not
+/// override the controller it enters under). Spelunking therefore applies.
+#[test]
+fn a_land_that_left_the_battlefield_this_turn_enters_under_the_casters_replacements() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Spelunking", SPELUNKING_STATIC);
+    let druid = scenario
+        .add_creature_to_hand_from_oracle(P0, "Rootweaver Druid", 2, 1, ROOTWEAVER_DRUID)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 2,
+            shards: vec![ManaCostShard::Green],
+        })
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        [ManaType::Green, ManaType::Colorless, ManaType::Colorless]
+            .into_iter()
+            .map(|kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let island = {
+        let mut land = scenario.add_land(P1, "Island");
+        land.as_basic().with_subtypes(vec!["Island"]);
+        land.id()
+    };
+    let mut runner = scenario.build();
+
+    // Temporal Spring's effect: P1's Island goes on top of its owner's library,
+    // leaving P1 as its last-known controller.
+    move_to_zone(runner.state_mut(), island, Zone::Library, &mut Vec::new());
+    assert_eq!(runner.state().objects[&island].zone, Zone::Library);
+
+    runner.cast(druid).commit().stop_at_optional().resolve();
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the search must be legal");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![island],
+        })
+        .expect("finding the Island must be legal");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::SearchPartitionChoice { .. }
+    ) {
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![island],
+            })
+            .expect("giving the Island away must be legal");
+    }
+
+    let object = &runner.state().objects[&island];
+    assert_eq!(object.zone, Zone::Battlefield);
+    assert_eq!(object.controller, P0, "the Island enters under the caster");
+    assert!(
+        !object.tapped,
+        "Spelunking (P0's \"lands you control enter untapped\") applies to it"
+    );
+}
