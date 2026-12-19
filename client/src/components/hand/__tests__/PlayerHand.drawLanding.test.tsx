@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as FramerMotion from "framer-motion";
 
 import type { GameAction } from "../../../adapter/types.ts";
 import type { ActiveHandDraw } from "../../../animation/presenters/types.ts";
@@ -34,6 +35,31 @@ vi.mock("../../../hooks/useCardImage.ts", async () => {
   };
 });
 vi.mock("../../../hooks/useEngineCardData.ts", () => ({ useEngineCardData: () => null }));
+
+// Captures each hand card's `transition` prop so the fan's per-card delay is
+// observable; the test DOM never runs framer-motion's animation clock.
+const handTransitions = vi.hoisted(() => new Map<number, { delay?: number }>());
+
+vi.mock("framer-motion", async (importOriginal) => {
+  const actual = await importOriginal<typeof FramerMotion>();
+  // The factory runs hoisted above the file's static imports, so React is
+  // loaded dynamically like the card-image mock above.
+  const React = await import("react");
+  const Div = React.forwardRef<HTMLDivElement, Record<string, unknown>>((props, ref) => {
+    const id = props["data-object-id"];
+    if (props["data-hand-card"] !== undefined && typeof id === "number") {
+      const transition = props.transition;
+      if (transition && typeof transition === "object") {
+        handTransitions.set(id, transition as { delay?: number });
+      }
+    }
+    return React.createElement(actual.motion.div as React.ElementType, { ...props, ref });
+  });
+  const motion = new Proxy(actual.motion, {
+    get: (target, key, receiver) => (key === "div" ? Div : Reflect.get(target, key, receiver)),
+  });
+  return { ...actual, motion };
+});
 
 const HAND_CARD = 302;
 const CAST: GameAction = { type: "CastSpell", data: { object_id: HAND_CARD, card_id: HAND_CARD, targets: [] } };
@@ -70,6 +96,7 @@ function drawFixture(seq: number, release: () => void): ActiveHandDraw {
 beforeEach(() => {
   imageState.src = null;
   imageState.isLoading = true;
+  handTransitions.clear();
   useAnimationStore.getState().clearQueue();
   usePreferencesStore.setState({
     handSort: "none", animationSpeedMultiplier: 1, spellPaymentMode: "auto", confirmActivations: false,
@@ -168,6 +195,48 @@ describe.each([
     } finally {
       unmount();
       releaseVeil();
+    }
+  });
+});
+
+describe.each([
+  { layout: "wide", slimBar: false },
+  { layout: "slim", slimBar: true },
+])("a draw in flight opens the hand fan together ($layout)", ({ slimBar }) => {
+  it("drops the per-card re-fan stagger while a draw veil is held", () => {
+    const hand = [401, 402, 403];
+    const cards = hand.map((id) => gameObjectFactory.withId(id).inHand().named(`Card ${id}`).build());
+    const gameState = gameStateFactory
+      .withPlayers({ id: 0, hand }, 1)
+      .withObjects(...cards)
+      .activePlayer(0)
+      .inPhase("PreCombatMain")
+      .priority(0)
+      .build();
+    useGameStore.setState({
+      gameMode: "local",
+      gameState,
+      waitingFor: gameState.waiting_for,
+      spellCosts: {},
+      legalActions: [],
+      legalActionsByObject: {},
+    });
+    // Veil an object outside the hand: the draw itself is still in flight.
+    const release = useAnimationStore.getState().holdDrawVeil(999);
+    const { container, unmount } = render(<PlayerHand slimBar={slimBar} />);
+    try {
+      expect(container.querySelectorAll("[data-hand-card]")).toHaveLength(hand.length);
+      for (const id of hand) {
+        expect(handTransitions.get(id)?.delay).toBe(0);
+      }
+
+      act(() => release());
+      expect(handTransitions.get(hand[0])?.delay).toBe(0);
+      expect(handTransitions.get(hand[1])?.delay).toBeCloseTo(1 * 0.03);
+      expect(handTransitions.get(hand[2])?.delay).toBeCloseTo(2 * 0.03);
+    } finally {
+      unmount();
+      release();
     }
   });
 });

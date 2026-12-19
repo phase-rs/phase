@@ -15,6 +15,7 @@ import { CARD_CARRY_REFAN_DURATION_S, useCardCarry } from "../../animation/cardC
 import { CardCarrySurface } from "../animation/CardCarrySurface.tsx";
 import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
 import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
+import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -1197,6 +1198,10 @@ const HandCard = memo(function HandCard({
       s.mobileHandGesture?.objectId === objectId && s.mobileHandGesture.phase !== "preview",
   );
   const flightHidden = useFlightVeil(objectId, "hand");
+  // While a draw is being brought into the hand, the neighbours must open room
+  // together: a per-card stagger would keep the last card moving after the
+  // draw commits, and the flight waits on the fan settling.
+  const drawing = useAnimationStore((s) => s.drawVeils.size > 0);
 
   // Slide-apart displacement: derive this card's signed x offset from the shared
   // insertion signal. useTransform updates imperatively when the MotionValues
@@ -1320,7 +1325,7 @@ const HandCard = memo(function HandCard({
   // flicked past the play line. Same engine fact as the playable glow.
   const { rose: refusalRose, nudge, roseShadow } = useUnplayableNudge();
   const nudgeRef = useRef<HTMLDivElement>(null);
-  const refanDelay = slimBar && hover.visited.current ? 0 : index * 0.03;
+  const refanDelay = drawing || (slimBar && hover.visited.current) ? 0 : index * 0.03;
   const restTilt = useHeldTilt(slimHandCardRotation(rotation, slimBar && (lifted || isSelected)), isDragging);
   const tiltDuration = slimBar && hover.visited.current
     ? slimHandCardTransition(restTilt === 0, true, false).duration
@@ -1414,8 +1419,9 @@ const HandCard = memo(function HandCard({
   const cardTransition = slimBar
     ? {
         ...slimHandCardTransition(upright, hover.visited.current, !carry.enabled, carry.speed),
-        // The deal-in stagger must not hold back a card the pointer has visited.
-        delay: hover.visited.current || !carry.enabled ? 0 : index * 0.03 * carry.speed,
+        // The deal-in stagger must not hold back a card the pointer has visited
+        // or a neighbour opening room for a draw in flight.
+        delay: drawing || hover.visited.current || !carry.enabled ? 0 : index * 0.03 * carry.speed,
       }
     : { delay: refanDelay * carry.speed, duration: CARD_CARRY_REFAN_DURATION_S * carry.speed, layout: { duration: 0.15 * carry.speed, delay: 0 } };
 
