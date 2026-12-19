@@ -39,6 +39,9 @@ const NON_VISUAL_EVENTS = new Set([
   "ManaAdded",
   "DamageCleared",
   "CardsDrawn",
+  // CR 733.1: a cancelled cast is reported for a later cancel-return flight; until
+  // that consumer lands it animates nothing and must not queue an empty step.
+  "SpellCastCancelled",
   "PermanentTapped",
   "PermanentUntapped",
   "StackPushed",

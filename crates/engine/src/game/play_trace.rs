@@ -2687,6 +2687,7 @@ mod tests {
                         counters: vec![(CounterType::Plus1Plus1, 2)],
                     }],
                     max_total: None,
+                    min_total: 0,
                     optionality: Mandatory,
                     result_producer: None,
                     pending_effect: effect(source),

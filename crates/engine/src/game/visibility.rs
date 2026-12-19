@@ -5109,6 +5109,10 @@ fn event_visible_to_viewer(
                 _ => true,
             }
         }
+        // CR 400.2 + CR 405.1: the stack is public, the spell was announced to
+        // everyone (CR 601.2a); the event carries only ids and a zone, no card
+        // identity.
+        GameEvent::SpellCastCancelled { .. } => true,
         _ => true,
     }
 }
@@ -9556,6 +9560,7 @@ mod tests {
                     player: owner,
                     available: Vec::new(),
                     max_total: None,
+                    min_total: 0,
                     optionality: Default::default(),
                     result_producer: None,
                     pending_effect: effect(),

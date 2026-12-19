@@ -31205,6 +31205,11 @@ pub enum WaitingFor {
         /// Total cap across all objects and types, or no cap for "any number".
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_total: Option<u32>,
+        /// CR 608.2d: The fewest counters an answer may remove. A printed count
+        /// ("remove a counter") must be removed in full, up to the counters
+        /// available; "up to N", "any number" and an elected removal allow zero.
+        #[serde(default)]
+        min_total: u32,
         /// Publication key captured before the choice suspends the occurrence.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result_producer: Option<(ReturnResultOccurrenceId, ReturnResultId)>,
@@ -52591,6 +52596,8 @@ impl GameState {
                 | GameEvent::ShortcutRepetition { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
+                // CR 733.1: a cancelled cast carries no incarnation pin.
+                | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
                 | GameEvent::SagaChapterAbilityResolved { .. }
                 | GameEvent::ObjectIntensified { .. }
@@ -52979,6 +52986,8 @@ impl GameState {
                 | GameEvent::DamageDealt { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
+                // CR 733.1: a cancelled cast owns no entered-incarnation record.
+                | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
                 | GameEvent::SagaChapterAbilityResolved { .. }
                 | GameEvent::ObjectIntensified { .. }
@@ -53169,6 +53178,8 @@ impl GameState {
                 | GameEvent::DamageDealt { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
+                // CR 733.1: a cancelled cast owns no record incarnation pins.
+                | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
                 | GameEvent::ObjectIntensified { .. }
                 | GameEvent::Evolved { .. }
