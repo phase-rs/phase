@@ -21,9 +21,6 @@ export const APPROACH_CAP = 0.9995;
 /** A committed approach finishes in about this long: the hand fan opens around the card in that time. */
 export const FINISH_MS = 260;
 const FINISH_MIN_REMAINING_MS = 40;
-/** One frame never advances the approach by more than this: after a main-thread stall the card resumes
- *  where it was instead of jumping ahead. */
-const MAX_STEP_MS = 34;
 /** A committed approach this close to the end lands: the curve's own ease makes the last 0.3% sub-pixel. */
 const COMMIT_SNAP = 0.003;
 export const RATE_LAG_MS = 60;
@@ -71,7 +68,7 @@ export function stepDrawApproach(
   const { progress, rate } = state;
   if (!(durationMs > 0)) return { progress: 1, rate: 0 };
   if (progress >= 1) return { progress: 1, rate, finishedMs: state.finishedMs };
-  const dt = Math.min(Math.max(0, dtMs), MAX_STEP_MS);
+  const dt = Math.max(0, dtMs);
   const finishing = committed && progress >= APPROACH_SLOW_FROM;
   const finishedMs = (state.finishedMs ?? 0) + (finishing ? dt : 0);
   let target: number;
