@@ -4,7 +4,7 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
-const LABEL: string = "after";
+const LABEL: string = "after2";
 const OUT = `/tmp/aw-mp/${LABEL}`;
 const CARDS = JSON.parse(readFileSync(new URL("./fixtures/aw-refine-cards.json", import.meta.url), "utf8"));
 const envelope = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
@@ -71,7 +71,7 @@ async function load(page: Page) {
       }
       return anim;
     };
-    for (const type of ["transitionrun", "animationstart"]) {
+    for (const type of ["transitionrun", "transitionstart", "transitioncancel", "transitionend", "animationstart"]) {
       document.addEventListener(type, (event: any) => {
         const el = event.target as Element;
         if (el instanceof Element && el.matches(".corner-action-button")) log({ kind: type, props: [event.propertyName ?? event.animationName], ...who(el) });
