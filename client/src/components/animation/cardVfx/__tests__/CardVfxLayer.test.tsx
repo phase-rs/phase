@@ -9,6 +9,7 @@ import { useGameSleeveImage } from "../../../../services/gameSleeves";
 import { CARD_BACK_URL } from "../../../../services/scryfall.ts";
 import { assetKey, catalogRoot, packId } from "../../../../services/visualPacks/types.ts";
 import { DAMAGE_CAUSE_IMPACT_MS } from "../../../../animation/types.ts";
+import { cancelPresentationTails, presentationCancelEpoch } from "../../../../animation/presentationTail.ts";
 import { useAnimationStore } from "../../../../stores/animationStore.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
@@ -180,6 +181,24 @@ function spec(
 
 const CAST: CardFlightRoute = { from: "Hand", to: "Stack", ownerId: 0 };
 const RESOLVE: CardFlightRoute = { from: "Stack", to: "Battlefield", ownerId: 0 };
+
+/** A library-to-hand draw spec whose face still has to load. */
+function drawSpec(objectId: number, cardName = "Forest"): CardFlightSpec {
+  const pose = { x: 40, y: 700, w: CARD_W, h: CARD_H, angleDeg: 0 };
+  return {
+    ...spec(objectId, { from: "Library", to: "Hand", ownerId: 0 }, {
+      startFace: null, endFace: face(objectId, cardName),
+    }),
+    draw: {
+      anchors: { from: pose, to: pose, layer: "board" },
+      timing: { ownerId: 0, slotIndex: 0, drawCount: 1, delayMs: 0, pace: 1 },
+      snapshot: null,
+      projectionEpoch: 0,
+      startsFaceUp: false,
+      cancelEpoch: presentationCancelEpoch(),
+    },
+  };
+}
 
 /** Adds a laid-out anchor node: happy-dom reports zero size for every node. */
 function anchor(attributes: Record<string, string>, left = 40, top = 600) {
@@ -1021,6 +1040,87 @@ describe("CardVfxLayer present contract", () => {
     await advance(DRAW_FLIGHT_MS + LAND_STATIONARY_WAIT_MAX_MS + 10 * FRAME_MS);
     expect(veiled(X)).toBe(false);
     expect(unveilSpy).toHaveBeenCalledWith(X);
+  });
+
+  it("releases a draw's hand veil when its flight is disposed synchronously while it starts", async () => {
+    const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
+    const { present } = await readyLayer();
+    const scene = warmUp.mock.calls[0]?.[0] as unknown as CardVfxScene;
+    anchor({ "data-library-pile": "0" }, 40, 700);
+    const pose = { x: 40, y: 700, w: CARD_W, h: CARD_H, angleDeg: 0 };
+    const draw = {
+      anchors: { from: pose, to: pose, layer: "board" as const },
+      timing: { ownerId: 0, slotIndex: 0, drawCount: 1, delayMs: 0, pace: 1 },
+      snapshot: null,
+      projectionEpoch: 0,
+      startsFaceUp: false,
+      cancelEpoch: presentationCancelEpoch(),
+    };
+    const start = scene.startCardFlight.bind(scene);
+    vi.spyOn(scene, "startCardFlight").mockImplementation((request) => {
+      const started = start(request);
+      // A flight disposed synchronously before startCardFlight returns.
+      request.draw?.dispose(false);
+      return started;
+    });
+
+    present({ ...spec(X, { from: "Library", to: "Hand", ownerId: 0 }), draw });
+
+    expect(useAnimationStore.getState().drawVeils.has(X)).toBe(false);
+  });
+
+  it("F1: a cancelled draw waiting for its face starts no flight and holds no veil when the face arrives", async () => {
+    const { present } = await readyLayer();
+    anchor({ "data-library-pile": "0" }, 40, 700);
+    const card = handCard(X);
+    const classic = present(drawSpec(X));
+    const loader = faceLoader("Forest");
+    expect(loader).not.toBeNull();
+
+    act(() => cancelPresentationTails());
+    await act(async () => { if (loader) fireEvent.load(loader); });
+    await frames(2);
+
+    expect(classic).not.toHaveBeenCalled();
+    expect(flightRenders()).toHaveLength(0);
+    expect(useAnimationStore.getState().drawVeils.has(X)).toBe(false);
+    expect(veiled(X)).toBe(false);
+    expect(card).toBeVisible();
+  });
+
+  it("F1: a cancelled draw whose face times out runs no Classic fallback", async () => {
+    const { present } = await readyLayer();
+    anchor({ "data-library-pile": "0" }, 40, 700);
+    const card = handCard(X);
+    const classic = present(drawSpec(X));
+    expect(faceLoader("Forest")).not.toBeNull();
+
+    act(() => cancelPresentationTails());
+    await advance(CARD_FLIGHT_FACE_READY_MAX_MS);
+    await frames(2);
+
+    expect(classic).not.toHaveBeenCalled();
+    expect(flightRenders()).toHaveLength(0);
+    expect(useAnimationStore.getState().drawVeils.has(X)).toBe(false);
+    expect(veiled(X)).toBe(false);
+    expect(card).toBeVisible();
+  });
+
+  it("F1: a draw presented after a cancel has the new epoch and still flies", async () => {
+    const { present } = await readyLayer();
+    anchor({ "data-library-pile": "0" }, 40, 700);
+    handCard(X);
+    act(() => cancelPresentationTails());
+    const classic = present(drawSpec(X));
+    const loader = faceLoader("Forest");
+    expect(loader).not.toBeNull();
+
+    await act(async () => { if (loader) fireEvent.load(loader); });
+    await frames(2);
+
+    expect(classic).not.toHaveBeenCalled();
+    expect(useAnimationStore.getState().drawVeils.has(X)).toBe(true);
+    expect(flightRenders().length).toBeGreaterThan(0);
   });
 
   it("V4-2: casts and graveyard landings kick up no dust", async () => {

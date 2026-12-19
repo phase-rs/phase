@@ -30,6 +30,7 @@ import type {
 import { nextSnapshotSeq } from "../../adapter/types";
 import { COMBAT_STRIKE_BANDS } from "../../animation/combatStrike";
 import { normalizeEvents } from "../../animation/eventNormalizer";
+import { trackFlight } from "../../animation/presentationTail";
 import { audioManager } from "../../audio/AudioManager";
 import { useAnimationStore } from "../../stores/animationStore";
 import { useGameStore } from "../../stores/gameStore";
@@ -40,6 +41,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore";
 import {
   buildGameState,
   buildLegalActionsResult,
+  buildPlayers,
   buildPriorityWaitingFor,
 } from "../../test/factories/gameStateFactory";
 import { buildObjectMap, gameObjectFactory } from "../../test/factories/gameObjectFactory";
@@ -228,6 +230,45 @@ describe("processRemoteUpdate queue coalescing", () => {
       useUiStore.getState().resetTurnBanner();
       useMultiplayerStore.setState({ isSpectator: multiplayer.isSpectator });
       usePreferencesStore.setState({ pacingMultipliers: preferences.pacingMultipliers });
+    }
+  });
+
+  function ownDrawSnapshots() {
+    const before = snapshot(2);
+    const after = snapshot(2);
+    const players = buildPlayers([0, 1]);
+    players[0].library = [21, 22, 23];
+    players[0].hand = [24];
+    before.state.players = players;
+    after.state.players = [{ ...players[0], hand: [24, 21, 22], library: [23] }, players[1]];
+    return { before, after };
+  }
+
+  it("commits a queued update while the hand holds the drawn card's veil (art no longer holds anything)", async () => {
+    useGameStore.setState({ gameMode: "online" });
+    usePreferencesStore.setState({ pacingMultipliers: { effects: 1, combat: 1, banners: 1 } });
+    const { before, after } = ownDrawSnapshots();
+    await processRemoteUpdate(before, []);
+    const cancel = vi.fn();
+    const releaseVeil = useAnimationStore.getState().holdDrawVeil(21);
+    const finishTail = trackFlight(after.seq, cancel);
+    const draws: GameEvent[] = [21, 22].flatMap((object_id, index) => [
+      { type: "ZoneChanged", data: { object_id, from: "Library", to: "Hand" } },
+      { type: "CardDrawn", data: { object_id, player_id: 0, nth_in_turn: index + 1, nth_in_step: index + 1 } },
+    ]);
+    const draw = processRemoteUpdate(after, draws);
+    const following = snapshot(3);
+    const next = processRemoteUpdate(following, []);
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(useGameStore.getState().gameState).toBe(following.state);
+      expect(isDispatchIdle()).toBe(true);
+      expect(cancel).not.toHaveBeenCalled();
+      expect(useAnimationStore.getState().drawVeils.has(21)).toBe(true);
+    } finally {
+      releaseVeil();
+      finishTail();
+      await Promise.all([draw, next]);
     }
   });
 
