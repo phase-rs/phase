@@ -47468,8 +47468,7 @@ fn parenthesized_own_cast_zone_rule_lowers_permission_and_restriction() {
 
 /// Dark Tutor's printed parenthetical parses to its cast-zone rule; every
 /// other shape here is reminder text or a near miss that must stay unparsed.
-/// The test must discriminate: a parser that always returns `None` passes the
-/// rejection rows only because Dark Tutor's line is absent.
+/// The printed line also shows that the parser recognizes the rule at all.
 #[test]
 fn parenthesized_own_cast_zone_rule_rejects_other_shapes() {
     let printed = "(Cast only from your graveyard. Then exile it.)";

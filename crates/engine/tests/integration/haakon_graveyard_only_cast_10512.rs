@@ -276,9 +276,7 @@ fn humility_does_not_stop_haakons_graveyard_cast() {
     let bears = s.add_real_card(P0, BEARS, Zone::Battlefield, db());
     let mut r = build(s);
     assert_haakon_parsed(&r, haakon);
-    // Humility is active: Bears (2/2) is stripped to a 1/1. If Humility had
-    // been a creature matching its own filter it would have removed its own
-    // ability and Bears would stay 2/2.
+    // Verify that Humility's power/toughness effect makes Grizzly Bears 1/1.
     r.state_mut().layers_dirty.mark_full();
     engine::game::layers::flush_layers(r.state_mut());
     let bears = &r.state().objects[&bears];

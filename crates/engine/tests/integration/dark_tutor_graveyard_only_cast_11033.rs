@@ -399,9 +399,7 @@ fn humility_does_not_stop_the_graveyard_cast() {
     let mut r = s.build();
     engine::game::rehydrate_game_from_card_db(r.state_mut(), &db);
     assert_dark_tutor_parsed(&r, hela);
-    // Humility is active: Bears (2/2) is stripped to a 1/1. If Humility had
-    // been a creature matching its own filter it would have removed its own
-    // ability and Bears would stay 2/2.
+    // Verify that Humility's power/toughness effect makes Grizzly Bears 1/1.
     r.state_mut().layers_dirty.mark_full();
     engine::game::layers::flush_layers(r.state_mut());
     let bears = &r.state().objects[&bears];
