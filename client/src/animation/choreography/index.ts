@@ -159,7 +159,17 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
       });
       return;
     }
-    presentClassicEffect(effect, { ...context, draw, landings, quietRemoval, onQuietRemovalLanded, elapsedMs });
+    // An exile departure registers no landing up front: its WebGL dissolve may
+    // commit early. When Classic takes it over (maybe 120 ms into the step),
+    // its box must hold the step open until it is done.
+    const classicLanded = removal && !quietLanded ? landings.registerRemoval(effect) : undefined;
+    const onLanded = classicLanded
+      ? () => {
+          classicLanded();
+          onQuietRemovalLanded?.();
+        }
+      : onQuietRemovalLanded;
+    presentClassicEffect(effect, { ...context, draw, landings, quietRemoval, onQuietRemovalLanded: onLanded, elapsedMs });
   };
   const specFor = ({ event }: StepEffect) => context.cardVfx.available
     ? cardVfxSpecFor(event, {

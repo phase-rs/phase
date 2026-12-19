@@ -222,7 +222,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       finish();
       setActiveHandDraws((previous) => previous.filter((flight) => flight.id !== id));
     };
-    const finish = trackFlight(draw.snapshotSeq, complete);
+    const finish = trackFlight(draw.snapshotSeq, complete, true);
     drawsByObject.current.get(draw.objectId)?.();
     drawsByObject.current.set(draw.objectId, complete);
     draw.signal?.addEventListener("abort", complete, { once: true });

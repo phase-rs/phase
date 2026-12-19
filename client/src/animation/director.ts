@@ -9,7 +9,7 @@ import { drawMotionPreference } from "./cardFlightTiming.ts";
 import { compileBeat } from "./compileStepsToBeats";
 import type { AnimationStep } from "./types";
 import { HIT_LANDING_TIMEOUT_MS, stepLandings } from "./stepLandings";
-import { cancelPresentationTails } from "./presentationTail.ts";
+import { cancelDrawTails, cancelPresentationTails } from "./presentationTail.ts";
 
 /** One action's presentation, as the dispatcher hands it to the Director. */
 export interface DirectorInput {
@@ -133,6 +133,14 @@ function flushDrawCues() {
  *  leaving its other effects their own time. */
 export function cancelDrawPresentation(): void {
   cancelPresentationTails();
+  dropActiveDraw?.();
+}
+
+/** Cut only the in-flight draws and the active step's draw wait. A departure
+ *  or other cue on the board keeps playing: looking at the hand is no reason to
+ *  stop it. */
+export function cancelDrawFlights(): void {
+  cancelDrawTails();
   dropActiveDraw?.();
 }
 

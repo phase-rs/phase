@@ -1051,7 +1051,7 @@ class CardVfxController {
       if (!stopped) {
         if (drawCancelled(draw)) finishDraw();
         else {
-          finishTail = trackFlight(snapshotSeq, finishDraw);
+          finishTail = trackFlight(snapshotSeq, finishDraw, true);
           draw.signal?.addEventListener("abort", finishDraw, { once: true });
         }
       }

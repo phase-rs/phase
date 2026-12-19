@@ -83,11 +83,34 @@ it("settles a draw still in flight when the drawer covers or uncovers the fan it
   const cancel = vi.fn();
   render(<MobileHandDrawer />);
   for (const open of [false, true]) {
-    trackFlight(41, cancel);
-    expect(cancel).not.toHaveBeenCalled();
-    act(() => useUiStore.getState().setMobileHandOpen(open));
-    expect(cancel).toHaveBeenCalledTimes(1);
-    cancel.mockClear();
+    const stop = trackFlight(41, cancel, true);
+    try {
+      expect(cancel).not.toHaveBeenCalled();
+      act(() => useUiStore.getState().setMobileHandOpen(open));
+      expect(cancel).toHaveBeenCalledTimes(1);
+      cancel.mockClear();
+    } finally {
+      stop();
+    }
+  }
+});
+
+it("leaves a non-draw cue running when the drawer opens or closes for a draw in flight", () => {
+  const drawCancel = vi.fn();
+  const otherCancel = vi.fn();
+  render(<MobileHandDrawer />);
+  const stopDraw = trackFlight(41, drawCancel, true);
+  const stopOther = trackFlight(42, otherCancel);
+  try {
+    for (const open of [false, true]) {
+      act(() => useUiStore.getState().setMobileHandOpen(open));
+      expect(drawCancel, `draw when drawer opens=${open}`).toHaveBeenCalledTimes(1);
+      expect(otherCancel, `non-draw cue when drawer opens=${open}`).not.toHaveBeenCalled();
+      drawCancel.mockClear();
+    }
+  } finally {
+    stopDraw();
+    stopOther();
   }
 });
 

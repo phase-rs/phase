@@ -13,7 +13,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
-import { cancelDrawPresentation } from "../../animation/director.ts";
+import { cancelDrawFlights } from "../../animation/director.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
 import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
@@ -62,7 +62,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   useLayoutEffect(() => {
     if (drawSurfaceOpen.current === isOpen) return;
     drawSurfaceOpen.current = isOpen;
-    cancelDrawPresentation();
+    cancelDrawFlights();
   }, [isOpen]);
   const setOpen = useUiStore((s) => s.setMobileHandOpen);
   const playerId = usePerspectivePlayerId();

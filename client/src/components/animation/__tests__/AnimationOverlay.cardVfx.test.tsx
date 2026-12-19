@@ -555,6 +555,44 @@ describe("AnimationOverlay quiet removals", () => {
     expect(useAnimationStore.getState().activeStep).toBeNull();
   });
 
+  it("keeps the step open until an exile's late Classic fallback box completes", () => {
+    vi.useFakeTimers();
+    layer.supported = true;
+    let fallback: (() => void) | undefined;
+    layer.present.mockImplementation((_spec, classic) => { fallback = classic; });
+    // Final Judgment exiles Llanowar Elves: Battlefield->Exile is a quiet removal.
+    const before = elves.onBattlefield().build();
+    const after = elves.params({ zone: "Exile" }).build();
+    const steps = normalizeEvents([exile], { quietRemovalPresentation: "webgl" });
+    expect(steps[0].duration).toBe(QUIET_REMOVAL_BOX_MS);
+    currentSnapshot.set(X, new DOMRect(40, 600, 63, 88));
+    act(() => {
+      useGameStore.setState({ gameState: stateWith(before) });
+      useAnimationStore.getState().setAnimationNewState(stateWith(after));
+      useAnimationStore.getState().enqueueSteps(steps, 1);
+    });
+    mountSeat();
+    renderOverlay();
+    expect(layer.present).toHaveBeenCalledTimes(1);
+    expect(fallback).toBeTypeOf("function");
+
+    // The layer waits on the face before falling back; no Classic box has started.
+    act(() => { vi.advanceTimersByTime(120); });
+    expect(vi.mocked(QuietRemovalAnimation).mock.calls).toHaveLength(0);
+    // Keep the box deterministic: only box.complete() below ends it.
+    vi.mocked(QuietRemovalAnimation).mockImplementationOnce(() => null);
+    act(() => fallback!());
+    const box = vi.mocked(QuietRemovalAnimation).mock.lastCall?.[0].box;
+    expect(box).toBeDefined();
+
+    // The step's own 400 ms duration passes while the Classic box is still playing.
+    act(() => { vi.advanceTimersByTime(steps[0].duration - 120); });
+    expect(useAnimationStore.getState().activeStep).not.toBeNull();
+    act(() => box!.complete());
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(useAnimationStore.getState().activeStep).toBeNull();
+  });
+
   it("releases a landed Classic veil when dispatch refuses that snapshot", () => {
     usePreferencesStore.setState({ cardAnimationStyle: "classic" });
     useGameStore.setState({ lastCommittedSeq: 0 });
