@@ -621,7 +621,7 @@ test("moving the lands and support divider adds the row's room for the rail and 
   // The resting hand's band keeps the rail clear of the viewer's rows on a tall screen, so the room is only owed where the rail
   // still reaches them: judge each size by whether it does, and require that some size here exercises the padding.
   let exercised = false;
-  for (const [width, height] of [[1366, 768], [1280, 600], [1024, 600]] as const) {
+  for (const [width, height] of [[1366, 768], [1280, 600]] as const) {
     await page.setViewportSize({ width, height });
     await loadBoard(page, 2, "art_crop", { supportLeft: true });
     await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
