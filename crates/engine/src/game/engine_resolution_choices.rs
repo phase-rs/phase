@@ -73,7 +73,12 @@ fn continuation_forwards_unchosen_complement(chain: &ResolvedAbility) -> bool {
     use crate::types::ability::{Effect, TargetChoiceTiming};
     !matches!(
         chain.effect,
-        Effect::PutCounter { .. } | Effect::ChooseCounterKind { .. } | Effect::Bolster { .. }
+        Effect::PutCounter { .. }
+            | Effect::ChooseCounterKind { .. }
+            | Effect::Bolster { .. }
+            // CR 115.10a + CR 608.2d: a resolution-chosen turn-up picks the whole
+            // object; unchosen candidates are not "the rest".
+            | Effect::TurnFaceUp { .. }
     ) && !(matches!(chain.effect, Effect::TargetOnly { .. })
         && chain.target_choice_timing == TargetChoiceTiming::Resolution)
 }
@@ -19000,6 +19005,14 @@ mod tests {
             Effect::PutCounter {
                 counter_type: crate::types::counter::CounterType::Plus1Plus1,
                 count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Any,
+            },
+            TargetChoiceTiming::Resolution
+        )));
+        // CR 115.10a + CR 608.2d: a resolution-chosen turn-up picks the whole
+        // object; unchosen candidates are not "the rest".
+        assert!(!continuation_forwards_unchosen_complement(&chain(
+            Effect::TurnFaceUp {
                 target: TargetFilter::Any,
             },
             TargetChoiceTiming::Resolution
