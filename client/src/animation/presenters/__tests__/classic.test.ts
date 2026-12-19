@@ -361,7 +361,7 @@ it("judges a hand card by its lifted face, not by its slot", () => {
   });
 });
 
-it("anchors a quietly exiled Chrome Mox on its hand card when 40% hangs below the viewport", () => {
+it("anchors the card exiled by Chrome Mox imprint when 40% hangs below the viewport", () => {
   const viewportHeight = window.innerHeight;
   const board = new DOMRect(0, 0, window.innerWidth, viewportHeight - 120);
   const classic = presenter(false, board);
