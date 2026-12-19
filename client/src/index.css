@@ -2788,7 +2788,7 @@ select.select-dark option {
   }
   /* Fit ladder. 1: whose turn becomes a dot. 2: smaller pips, badges, tiles. 3: compact step row. 4: five groups. */
   html[data-strip="1"] :is([data-density="1"], [data-density="2"], [data-density="3"], [data-density="4"]) .two-mains-who {
-    font-size: 0; width: calc(9px * var(--k)); height: calc(9px * var(--k)); border-radius: 50%; background: var(--turn); flex: none;
+    font-size: 0; width: calc(9px * var(--k)); height: calc(9px * var(--k)); border-radius: 50%; background: var(--strip-who); flex: none;
   }
   html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"]) .two-mains-life span { font-size: calc(24px * var(--k)); }
   html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"]) .two-mains-life { min-width: calc(40px * var(--k)); }
@@ -2869,7 +2869,6 @@ select.select-dark option {
   }
   html[data-strip]:not(:has([data-turn-mine])) { --strip-tint: 0.5; }
   html[data-strip="1"] .two-mains-who { color: var(--strip-who); }
-  html[data-strip="1"]:not(:has([data-turn-mine])) .two-mains-who { background-color: var(--strip-who); }
   html[data-strip="1"] .two-mains-step[data-phase-stop]::after { height: calc(4px * var(--k)); }
   html[data-strip="1"] .two-mains-group-members { gap: 6px; padding: 8px; }
   html[data-strip="1"] .two-mains-group-members .two-mains-step { flex-direction: column; height: auto; min-height: 52px; min-width: 64px; padding: 6px 4px; gap: 3px; }
@@ -2887,5 +2886,11 @@ select.select-dark option {
 }
 @media (orientation: portrait) {
   /* The v2 hand's portrait peek: a bit more than half, so a name, cost and art stay readable (portrait only). */
-  html[data-strip="1"] [data-slim-player-hand] { --hand-card-peek: calc(var(--hand-card-h) * 0.62); }
+  html[data-strip="1"] [data-slim-player-hand] { --hand-card-peek: calc(var(--hand-card-h) * 0.75); }
+}
+
+/* Refine 6 (scratch): the capsule slims down at the dense levels so the step row keeps its room. */
+@media (min-width: 64rem) {
+  html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"]) .two-mains-left [data-hud-target] { padding: calc(2px * var(--k)) calc(6px * var(--k)) calc(2px * var(--k)) calc(2px * var(--k)); gap: calc(5px * var(--k)); }
+  html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-left [data-hud-target] { padding: calc(1px * var(--k)) calc(4px * var(--k)) calc(1px * var(--k)) calc(1px * var(--k)); gap: calc(4px * var(--k)); }
 }
