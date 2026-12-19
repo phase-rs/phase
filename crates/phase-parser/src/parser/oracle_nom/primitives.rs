@@ -1401,6 +1401,43 @@ where
     None
 }
 
+/// Like `scan_preceded` but only tries the FIRST word-boundary occurrence of the
+/// prefix. Used for split-destination detection where only the first "put "
+/// clause after a search should be considered (CR 608.2c: instructions are
+/// followed in the order written).
+pub fn scan_first_preceded<'a, O, F>(
+    text: &'a str,
+    prefix: &str,
+    mut combinator: F,
+) -> Option<(&'a str, O, &'a str)>
+where
+    F: FnMut(&'a str) -> nom::IResult<&'a str, O, OracleError<'a>>,
+{
+    // Find the first occurrence of `prefix` at a word boundary.
+    let mut search_start = 0;
+    while let Some(pos) = text[search_start..].find(prefix) {
+        let abs_pos = search_start + pos;
+        // Word boundary check: start of string or preceded by whitespace/punctuation.
+        let is_word_boundary = abs_pos == 0
+            || matches!(text[abs_pos - 1..abs_pos].chars().next(), Some(c) if c.is_whitespace() || c == '.' || c == ',');
+        // The prefix (e.g. "put ") includes its trailing space, so it cannot be
+        // a substring of a longer word. No additional end-boundary check needed.
+        if is_word_boundary {
+            let remaining = &text[abs_pos..];
+            if let Ok((rest, val)) = combinator(remaining) {
+                return Some((&text[..abs_pos], val, rest));
+            }
+            // First valid prefix position found but combinator failed — do not
+            // scan further, per CR 608.2c ordering.
+            return None;
+        }
+        search_start = abs_pos + 1;
+    }
+    None
+}
+
+
+
 /// Split `input` on the first occurrence of `separator`, returning `(before, after)`.
 ///
 /// Equivalent to `str::split_once(separator)` but as a nom combinator — uses

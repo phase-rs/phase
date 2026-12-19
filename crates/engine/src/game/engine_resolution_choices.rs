@@ -3326,6 +3326,12 @@ pub(crate) fn settle_search_after_zone_owner_elimination(
 /// REPLACEMENT effects can intercept — "lands you control enter untapped
 /// instead"); `rest_ids` are routed to `rest_destination` via the shared rest
 /// mover. The `Shuffle` continuation drain is the caller's responsibility.
+/// `change_zone::resolve` ETB pipeline (carrying `enter_tapped` so ETB-tapped
+/// REPLACEMENT effects can intercept — "lands you control enter untapped
+/// instead"); both `primary_ids` and `rest_ids` are routed in ONE simultaneous
+/// batch so that CR 608.2f's "processed simultaneously" applies — a "one or
+/// more" trigger (e.g., Deep Gnome Terramancer) fires once for the combined
+/// entry. The `Shuffle` continuation drain is the caller's responsibility.
 fn apply_search_partition(
     state: &mut GameState,
     primary_ids: &[ObjectId],
@@ -3335,7 +3341,7 @@ fn apply_search_partition(
     controller: crate::types::player::PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> Result<crate::game::zone_pipeline::BatchMoveResult, EngineError> {
-    let mut requests = Vec::with_capacity(primary_ids.len());
+    let mut requests = Vec::with_capacity(primary_ids.len() + rest_ids.len());
     for object_id in primary_ids {
         let mut request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
             *object_id,
@@ -3347,17 +3353,23 @@ fn apply_search_partition(
         request.mods.controller_override = split.primary_enters_under;
         requests.push(request);
     }
+    for object_id in rest_ids {
+        let mut request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
+            *object_id,
+            split.rest_destination,
+            source_id,
+        );
+        // CR 110.2a + CR 110.5b: the rest pile's own entry riders.
+        request.mods.enter_tapped = split.rest_enter_tapped;
+        request.mods.controller_override = split.rest_enters_under;
+        requests.push(request);
+    }
     Ok(
         crate::game::zone_pipeline::move_objects_simultaneously_then(
             state,
             requests,
             Some(
-                crate::types::game_state::BatchCompletion::SearchPartitionPrimaryDelivered {
-                    rest_ids: rest_ids.to_vec(),
-                    rest_destination: split.rest_destination,
-                    source_id,
-                    rest_enters_under: split.rest_enters_under,
-                    rest_enter_tapped: split.rest_enter_tapped,
+                crate::types::game_state::BatchCompletion::LibrarySearchDeliverySettled {
                     resume: crate::types::game_state::LibrarySearchDeliveryResume::Standard {
                         searcher: controller,
                         hidden_search_audiences: hidden_search_audiences_for_search(

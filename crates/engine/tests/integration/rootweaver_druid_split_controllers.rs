@@ -251,8 +251,13 @@ fn a_departed_druid_still_gives_the_land_to_its_caster() {
     play(DruidFate::Removed);
 }
 
-/// CR 614.12 + CR 110.5b: the given-away land's own as-enters choice pauses
-/// the first pile. The second pile's controller and tapped state ride the pause.
+/// CR 614.12 + CR 110.5b + CR 608.2f: the given-away land's own as-enters
+/// choice pauses the combined batch (both piles move together per CR 608.2f).
+/// The second pile's controller and tapped state survive the pause.
+/// Note: the kept land is owned by the searcher (P1), so its controller
+/// defaults to owner if the override is missing. This test primarily verifies
+/// the first pile's override (P0 != owner) and that the pause doesn't lose
+/// the second pile's tapped state.
 #[test]
 fn the_kept_land_enters_tapped_under_the_searcher_after_a_paused_first_pile() {
     let Table {

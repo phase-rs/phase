@@ -2934,7 +2934,9 @@ fn bind_search_split_destination(
 /// when the cultivate-class grammar matches, else `None` so the caller falls
 /// back to single-zone destination handling.
 fn detect_search_split_destination_raw(lower: &str) -> Option<RawSearchDestinationSplit> {
-    scan_preceded(lower, "put ", parse_search_split_destination_raw).map(|(split, _)| split)
+    nom_primitives::scan_first_preceded(lower, "put ", |i| {
+        preceded(tag::<_, _, OracleError<'_>>("put "), parse_search_split_destination_raw).parse(i)
+    }).map(|(_, split, _)| split)
 }
 
 /// Whether `lower` is a standalone put-destination clause already handled by a
@@ -2944,7 +2946,9 @@ fn detect_search_split_destination_raw(lower: &str) -> Option<RawSearchDestinati
 /// and the battlefield-first form of Peregrination and Nissa's Pilgrimage
 /// ("and put one onto the battlefield tapped and the other into your hand").
 pub(super) fn is_zone_pair_search_split_clause(lower: &str) -> bool {
-    scan_preceded(lower, "put ", parse_search_split_destination_raw).is_some()
+    nom_primitives::scan_first_preceded(lower, "put ", |i| {
+        preceded(tag::<_, _, OracleError<'_>>("put "), parse_search_split_destination_raw).parse(i)
+    }).is_some()
 }
 
 /// CR 701.23a + CR 608.2c: a search puts its card where the first destination phrase in
