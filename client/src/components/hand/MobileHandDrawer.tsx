@@ -1,6 +1,6 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { ABILITY_CHOICE_RING_CLASS, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
+import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -20,6 +20,7 @@ import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
 import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { useCastableZoneObjects } from "../../hooks/useCastableZoneObjects.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
 import type { CardPrinting, GameObject, ManaCost, ObjectId } from "../../adapter/types.ts";
@@ -168,6 +169,11 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
     [setOpen, openDebugContextMenu],
   );
 
+  // The fan's castable wings are listed too: a crowded fan leaves them only a
+  // thin strip, and this drawer is where every one has a full-size target.
+  const exileCards = useCastableZoneObjects("exile", playerId);
+  const graveyardCards = useCastableZoneObjects("graveyard", playerId);
+
   const playCard = useCallback(
     (objectId: number) => {
       if (!hasPriority || !objects) return;
@@ -195,6 +201,30 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   );
 
   if (interactionDisabled || !player || !objects) return null;
+
+  const drawerCard = (obj: GameObject) => (
+    <DrawerCard
+      objectId={obj.id}
+      cardName={obj.name}
+      oracleId={obj.printed_ref?.oracle_id}
+      faceName={obj.printed_ref?.face_name}
+      ownerPrinting={obj.printing}
+      isToken={obj.display_source === "Token"}
+      tokenImageRef={obj.token_image_ref}
+      manaCost={obj.mana_cost}
+      backFaceManaCost={obj.back_face?.mana_cost}
+      isPlayable={hasPriority && playableObjectIds.has(Number(obj.id))}
+      hasPriority={hasPriority}
+      showPlayableGlow={priorityPauseLit}
+      stormCopyCount={prospectiveStormCounts[String(obj.id)]}
+      onPlay={playCard}
+      onDebugOpen={handleDebugOpen}
+    />
+  );
+  const wings = [
+    { zone: "exile", label: t("zone.exile"), cards: exileCards },
+    { zone: "graveyard", label: t("zone.graveyard"), cards: graveyardCards },
+  ];
 
   return (
     <FocusScope
@@ -249,7 +279,11 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                 <div className="flex shrink-0 flex-col gap-2 px-4 pt-3 pb-2">
                   <div className="flex items-center justify-between">
                     <span id={titleId} className="text-sm font-semibold text-white/80">
-                      {t("hand.handTitle", { count: handCardIds.length })}
+                      {[
+                        t("hand.handTitle", { count: handCardIds.length }),
+                        // The wings sit below the hand, so the title says they are there.
+                        ...wings.filter((wing) => wing.cards.length > 0).map((wing) => `${wing.label} (${wing.cards.length})`),
+                      ].join(" · ")}
                     </span>
                     <button
                       ref={closeRef}
@@ -281,26 +315,9 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                   {organizer.ordered.map((id) => {
                     const obj = objects[id];
                     if (!obj) return null;
-                    const isPlayable = hasPriority && playableObjectIds.has(Number(obj.id));
                     return (
                       <div key={obj.id} data-drawer-slot={obj.id} className="min-w-0">
-                        <DrawerCard
-                          objectId={obj.id}
-                          cardName={obj.name}
-                          oracleId={obj.printed_ref?.oracle_id}
-                          faceName={obj.printed_ref?.face_name}
-                          ownerPrinting={obj.printing}
-                          isToken={obj.display_source === "Token"}
-                          tokenImageRef={obj.token_image_ref}
-                          manaCost={obj.mana_cost}
-                          backFaceManaCost={obj.back_face?.mana_cost}
-                          isPlayable={isPlayable}
-                          hasPriority={hasPriority}
-                          showPlayableGlow={priorityPauseLit}
-                          stormCopyCount={prospectiveStormCounts[String(obj.id)]}
-                          onPlay={playCard}
-                          onDebugOpen={handleDebugOpen}
-                        />
+                        {drawerCard(obj)}
                         {reorderEnabled && (
                           <DrawerReorderControls
                             objectId={obj.id}
@@ -311,6 +328,20 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                           />
                         )}
                       </div>
+                    );
+                  })}
+                  {wings.map(({ zone, label, cards }) => {
+                    const listed = cards.filter((obj) => obj.id !== pendingObjectId);
+                    if (listed.length === 0) return null;
+                    return (
+                      <Fragment key={zone}>
+                        <h3 className="col-span-full text-sm font-semibold text-white/80">{label}</h3>
+                        {listed.map((obj) => (
+                          <div key={obj.id} data-drawer-wing={zone} className="min-w-0">
+                            {drawerCard(obj)}
+                          </div>
+                        ))}
+                      </Fragment>
                     );
                   })}
                 </div>
@@ -488,7 +519,9 @@ const DrawerCard = memo(function DrawerCard({
           onError={() => advanceFailedSource?.(src)}
         />
       ) : (
-        <div className="h-full w-full bg-gray-700" />
+        <div className="flex h-full w-full items-center justify-center bg-gray-700 p-2 text-center text-xs text-white/80">
+          {cardName}
+        </div>
       )}
       {/* @container overlay sized to the card so the pips scale in cqi with the
           drawer card's width instead of a fixed px size. */}

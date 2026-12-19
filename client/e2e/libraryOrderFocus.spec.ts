@@ -2,6 +2,7 @@
 /// <reference lib="es2024.promise" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { dblclickVisibleHandCard } from "./handCardClick.ts";
 
 import type { GameObject, LocalGamePosition, LocalSnapshotPair } from "../src/adapter/types.ts";
 import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
@@ -622,7 +623,7 @@ test("two printed enter triggers: a grip drag reorders their stack placement and
     .toHaveAccessibleName("Priority control: Full control");
   // A desktop double click casts the hand card. {1}{G} has one payment from
   // two Forests, so the engine taps both.
-  await hand.dblclick();
+  await dblclickVisibleHandCard(page, hand);
   await expect(page.locator("[data-stack-entry]")).toHaveCount(1);
   await expect.poll(async () => {
     const { objects: saved, stack } = await readSavedState(page);

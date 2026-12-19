@@ -86,6 +86,22 @@ describe("useRestingHover", () => {
     for (const args of listeners) expect(removed).toHaveBeenCalledWith(...args);
   });
 
+  it("does not hold the stationary layer's corner when carry is disabled", () => {
+    vi.useFakeTimers();
+    const Card = () => {
+      const { resting, handlers } = useRestingHover(vi.fn(), { release: vi.fn(), back: vi.fn() });
+      return <div data-testid="layer" data-hand-peek="active" data-resting={resting} {...handlers} />;
+    };
+    const layer = render(<Card />).getByTestId("layer");
+    layer.getBoundingClientRect = () => new DOMRect(0, 0, 100, 140);
+    const mouse = { pointerType: "mouse", pointerId: 7, buttons: 0 };
+    fireEvent.pointerEnter(layer, mouse);
+    act(() => vi.advanceTimersByTime(200));
+    expect(layer.dataset.resting).toBe("true");
+    fireEvent.pointerLeave(layer, { ...mouse, relatedTarget: document.body, clientX: 4, clientY: 136 });
+    expect(layer.dataset.resting).toBe("false");
+  });
+
   it.each(["beside", "under"])("lets a pen lift a card %s a mouse-held corner", (position) => {
     vi.useFakeTimers();
     const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
@@ -115,7 +131,7 @@ describe("useRestingHover", () => {
     dwell();
     expect(a.dataset.resting).toBe("true");
     expect(b.dataset.resting).toBe("true");
-    expect(lift).toHaveBeenCalledWith(b);
+    expect(lift).toHaveBeenCalledWith(b, { x: 120, y: 80 });
     expect(release).not.toHaveBeenCalled();
 
     fireEvent.pointerMove(document.body, { ...mouse, clientX: 400, clientY: 400 });

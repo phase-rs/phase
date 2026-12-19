@@ -37,9 +37,25 @@ function stateWithHand(cards: number) {
   };
 }
 
-for (const cards of [24, 40]) {
-  test(`a ${cards}-card hand stays inside its slot with the game log docked`, async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 800 });
+/** `cards` in hand, with a card or two in the library and graveyard so both piles draw. */
+function stateWithPiles(cards: number) {
+  const state = stateWithHand(cards + 3);
+  const [library, ...graveyard] = [cards + 1, cards + 2, cards + 3];
+  const objects = state.objects as unknown as Record<number, { zone: string }>;
+  objects[library].zone = "Library";
+  for (const id of graveyard) objects[id].zone = "Graveyard";
+  return {
+    ...state,
+    players: state.players.map((player, seat) => seat === 0
+      ? { ...player, hand: (player.hand as number[]).slice(0, cards), library: [library], graveyard }
+      : player),
+  };
+}
+
+// The 60- and 90-card hands at 1024px are past what overlap alone can fit.
+for (const [width, height, cards] of [[1280, 800, 24], [1280, 800, 40], [1024, 768, 60], [1024, 768, 90]] as const) {
+  test(`${width}x${height}: a ${cards}-card hand stays inside its slot with the game log docked`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
     await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -56,7 +72,7 @@ for (const cards of [24, 40]) {
     });
     await page.goto("/");
     await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-    await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(cards)));
+    await page.getByRole("textbox").fill(JSON.stringify(stateWithPiles(cards)));
     await page.getByRole("button", { name: "Load", exact: true }).click();
     await expect(page.locator("[data-hand-card]")).toHaveCount(cards);
 
@@ -71,16 +87,28 @@ for (const cards of [24, 40]) {
           logWidth: getComputedStyle(row).getPropertyValue("--game-log-width").trim(),
           slotLeft: box.left + parseFloat(style.paddingLeft),
           slotRight: box.right - parseFloat(style.paddingRight),
-          // A tilted card's corners reach a little past its layout box.
-          tilt: faces[0].offsetWidth * 0.25,
           left: Math.min(...rects.map((rect) => rect.left)),
           right: Math.max(...rects.map((rect) => rect.right)),
         };
       });
       expect(read.logWidth).toBe("20rem");
-      expect(read.left).toBeGreaterThanOrEqual(read.slotLeft - read.tilt);
-      expect(read.right).toBeLessThanOrEqual(read.slotRight + read.tilt);
+      // The painted boxes already include each card's tilt; 1px is rounding.
+      expect(read.left).toBeGreaterThanOrEqual(read.slotLeft - 1);
+      expect(read.right).toBeLessThanOrEqual(read.slotRight + 1);
     }).toPass({ timeout: 10_000 });
+
+    // The pile cluster and the action rail on either side still take the pointer.
+    for (const area of ['[data-flex-zone="playerPiles"]', "[data-mobile-action-right]"]) {
+      await expect.poll(() => page.evaluate((selector) => {
+        const buttons = Array.from(document.querySelectorAll<HTMLElement>(`${selector} button`))
+          .filter((button) => button.getBoundingClientRect().width > 0);
+        const covered = buttons.filter((button) => {
+          const box = button.getBoundingClientRect();
+          return !button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+        });
+        return { some: buttons.length > 0, covered: covered.map((button) => button.getAttribute("aria-label") ?? button.textContent) };
+      }, area), { message: area }).toEqual({ some: true, covered: [] });
+    }
   });
 }
 
@@ -109,15 +137,15 @@ const kaheera = {
   keywords: ["Vigilance"], abilities: [], triggers: [], static_abilities: [], replacements: [],
 };
 
-function stateWithWings(cards: number, flashbacks = 1) {
+function stateWithWings(cards: number, flashbacks = 1, islands = 3) {
   const state = stateWithHand(cards);
   const hand = state.objects as unknown as Record<number, Record<string, unknown>>;
   const object = (id: number, zone: string, face: { name: string; mana_cost: unknown; card_type: unknown; keywords: unknown; abilities: unknown }) => ({
     ...hand[1], id, card_id: id, timestamp: id, zone, name: face.name, mana_cost: face.mana_cost,
     card_types: face.card_type, keywords: face.keywords, base_keywords: face.keywords, abilities: face.abilities,
   });
-  const lands = [cards + 1, cards + 2, cards + 3];
-  const graveyard = Array.from({ length: flashbacks }, (_, index) => cards + 4 + index);
+  const lands = Array.from({ length: islands }, (_, index) => cards + 1 + index);
+  const graveyard = Array.from({ length: flashbacks }, (_, index) => cards + islands + 1 + index);
   return {
     ...state,
     objects: {
@@ -126,11 +154,86 @@ function stateWithWings(cards: number, flashbacks = 1) {
       ...Object.fromEntries(graveyard.map((id) => [id, object(id, "Graveyard", thinkTwice)])),
     },
     battlefield: lands,
-    next_object_id: cards + 4 + flashbacks,
+    next_object_id: cards + islands + flashbacks + 1,
     players: state.players.map((player, seat) => seat === 0
       ? { ...player, graveyard, companion: { card: { card: kaheera, count: 1 }, used: false } }
       : player),
   };
+}
+
+// A crowded fan leaves thin strips, too thin for a finger. The hand drawer is the
+// touch surface then, so it has to reach every hand card and every castable wing.
+test.describe("touch tablet", () => {
+  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true });
+
+  test("every hand and wing card of a dense hand has its own 44px target in the drawer", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest, island, "think twice": thinkTwice } }));
+    await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+    await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+    await page.addInitScript(() => {
+      localStorage.setItem("phase-preferences", JSON.stringify({
+        version: 41,
+        state: {
+          language: "en", animationSpeedMultiplier: 0, boardBackground: "none", nativeEngineEnabled: false,
+          logPanelLastChoice: "closed", priorityPassingMode: "FullControl",
+        },
+      }));
+    });
+    await page.goto("/");
+    await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+    await page.getByRole("textbox").fill(JSON.stringify(stateWithBothWings(14, 6, 8)));
+    await page.getByRole("button", { name: "Load", exact: true }).click();
+    await expect(page.locator('[data-zone-fan-card="Graveyard"]')).toHaveCount(6);
+    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+
+    await page.getByRole("button", { name: /View full hand/ }).tap();
+    const targets = page.getByRole("dialog").locator("button[data-object-id]");
+    await expect(targets).toHaveCount(21);
+    for (const target of await targets.all()) {
+      await target.scrollIntoViewIfNeeded();
+      // The whole 44px square in the card's middle belongs to that card.
+      await expect.poll(() => target.evaluate((card) => {
+        const box = card.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        return [[0, 0], [-22, -22], [21, -22], [-22, 21], [21, 21]]
+          .every(([dx, dy]) => card.contains(document.elementFromPoint(x + dx, y + dy)));
+      })).toBe(true);
+    }
+
+    // A tap selects exactly the card under the finger: a hand land is played,
+    // then a card from each wing is cast and lands on the stack under its own id.
+    const handCard = targets.nth(9);
+    const handId = await handCard.getAttribute("data-object-id");
+    await handCard.tap();
+    await expect(page.locator(`[data-player-hand] [data-object-id="${handId}"]`)).toHaveCount(0);
+    await expect(page.locator("[data-hand-card]")).toHaveCount(13);
+
+    for (const zone of ["graveyard", "exile"]) {
+      await page.getByRole("button", { name: /View full hand/ }).tap();
+      const wingCard = page.getByRole("dialog").locator(`[data-drawer-wing="${zone}"] button`).last();
+      const wingId = await wingCard.getAttribute("data-object-id");
+      await wingCard.tap();
+      await expect(page.locator(`[data-stack-entry="${wingId}"]`)).toHaveCount(1);
+      // The cast is paid, not stalled at its announcement: priority is back.
+      await expect(page.getByRole("button", { name: "Resolve", exact: true })).toBeEnabled();
+    }
+  });
+});
+
+/** `stateWithWings` with one exiled adventurer the engine lets its owner cast. */
+function stateWithBothWings(cards: number, flashbacks: number, islands: number) {
+  const state = stateWithWings(cards, flashbacks, islands);
+  const id = state.next_object_id;
+  const hand = state.objects as unknown as Record<number, Record<string, unknown>>;
+  const cardTypes = { supertypes: [], core_types: ["Creature"], subtypes: ["Faerie", "Rogue"] };
+  const exiled = {
+    ...hand[1], id, card_id: id, timestamp: id, zone: "Exile", name: "Brazen Borrower", card_types: cardTypes,
+    mana_cost: { type: "Cost", generic: 1, shards: ["Blue", "Blue"] },
+    keywords: ["Flash", "Flying"], base_keywords: ["Flash", "Flying"], casting_permissions: [{ type: "AdventureCreature" }],
+  };
+  return { ...state, objects: { ...state.objects, [id]: exiled }, exile: [id], next_object_id: id + 1 };
 }
 
 // Many bordered cards at the width cap: any width a card adds of its own adds up.
@@ -176,4 +279,100 @@ for (const [width, height, hand, flashbacks] of [[1024, 768, 7, 1], [1280, 800, 
     expect(read.left).toBeGreaterThanOrEqual(read.slotLeft - 1);
     expect(read.right).toBeLessThanOrEqual(read.slotRight + 1);
   }).toPass({ timeout: 10_000 });
+});
+
+// With motion on, the fan tilt is drawn inside the carried face, so the straighten
+// has to reach it there. Every other case here runs with motion off.
+test("motion on: a hovered or dragged slim card stands upright, then tilts back", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.addInitScript(() => {
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 41,
+      state: {
+        language: "en", animationSpeedMultiplier: 1, cardPreviewMode: "side",
+        boardBackground: "none", nativeEngineEnabled: false, priorityPassingMode: "FullControl",
+      },
+    }));
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(7)));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+
+  /** The painted face's angle in degrees and its scale, through every transform above it. */
+  const pose = () => page.evaluate(() => {
+    const cards = document.querySelectorAll<HTMLElement>("[data-hand-card]");
+    let matrix = new DOMMatrix();
+    for (let el: HTMLElement | null = cards[cards.length - 1].querySelector<HTMLElement>("[data-hand-card-face]"); el; el = el.parentElement) {
+      const transform = getComputedStyle(el).transform;
+      if (transform !== "none") matrix = new DOMMatrix(transform).multiply(matrix);
+    }
+    return { angle: (Math.atan2(matrix.m12, matrix.m11) * 180) / Math.PI, scale: Math.hypot(matrix.m11, matrix.m12) };
+  });
+  const tilt = async () => Math.abs((await pose()).angle);
+
+  await expect.poll(tilt).toBeGreaterThan(2);
+  // Let the deal-in finish: a point measured while the card moves is stale.
+  await page.waitForTimeout(2_000);
+  // The last card lies on top. Aim where it really takes the pointer: the slim bar
+  // hides its lower part and a tilted box has empty corners.
+  const { x, y } = await page.evaluate(() => {
+    const cards = document.querySelectorAll<HTMLElement>("[data-hand-card]");
+    const card = cards[cards.length - 1];
+    const box = card.getBoundingClientRect();
+    for (let y = Math.ceil(box.top) + 30; y < box.bottom; y += 4) {
+      const hits: number[] = [];
+      for (let x = Math.ceil(box.left); x < box.right; x++) {
+        if (document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card) hits.push(x);
+      }
+      if (hits.length > 40) return { x: hits[Math.floor(hits.length / 2)], y };
+    }
+    throw new Error("the last hand card takes the pointer nowhere");
+  });
+  await page.mouse.move(x, y, { steps: 4 });
+  await expect.poll(tilt, { timeout: 5_000 }).toBeLessThan(0.5);
+
+  await page.mouse.down();
+  await page.mouse.move(x, y - 40, { steps: 8 });
+  // Held still, the carry's roll settles and the face stays upright, scaled once.
+  await expect.poll(tilt, { timeout: 5_000 }).toBeLessThan(1.5);
+  await page.waitForTimeout(600);
+  const held = await pose();
+  expect(Math.abs(held.angle)).toBeLessThan(1.5);
+  expect(held.scale).toBeLessThan(1.33);
+  await page.mouse.up();
+
+  await page.mouse.move(720, 200, { steps: 4 });
+  await expect.poll(tilt, { timeout: 5_000 }).toBeGreaterThan(2);
+});
+
+// Portrait raises the fan clear of the docked bar; the organizer must rise with it.
+test("portrait: no hand card covers the organizer button", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 1366 });
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.addInitScript(() => {
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 41,
+      state: { language: "en", boardBackground: "none", nativeEngineEnabled: false, priorityPassingMode: "FullControl" },
+    }));
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(7)));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+  // Past the deal-in: until the cards land, nothing covers anything.
+  await page.waitForTimeout(2_000);
+  const button = page.getByRole("button", { name: "Organize hand" });
+  await expect.poll(() => button.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  }), { timeout: 10_000 }).toBe(true);
 });

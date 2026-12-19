@@ -1,3 +1,4 @@
+import { boardGridHeightPx } from "../../utils/gridHeight.ts";
 import { useRef } from "react";
 
 import { defaultFlexLayout, usePreferencesStore, type CappedTrack } from "../../stores/preferencesStore.ts";
@@ -17,6 +18,32 @@ interface ZoneSplitterProps {
   top: number;
 }
 
+/** The hand's own minimum for the bottom band, in screen pixels (0 where no hand sets one). It comes from the page's
+ *  inline style while a slim hand is mounted and from the stylesheet on an upright tablet, so it is read the way the grid
+ *  reads it: as a length the browser resolves. */
+function handBandFloorPx(): number {
+  const probe = document.createElement("div");
+  probe.setAttribute("aria-hidden", "true");
+  probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;width:0;height:var(--hand-band-floor, 0px)";
+  document.body.appendChild(probe);
+  const px = probe.getBoundingClientRect().height;
+  probe.remove();
+  // A page without layout (a test DOM) draws the probe nowhere: fall back to the inline pixel value.
+  const inline = Number.parseFloat(document.documentElement.style.getPropertyValue("--hand-band-floor")) || 0;
+  return Math.max(Number.isFinite(px) ? px : 0, inline);
+}
+
+/** The track a bottom drag starts from: the saved one, unless the hand's minimum holds the band higher on screen, in
+ *  which case the drag starts from that edge (the grip is drawn there) and the saved height would be a dead zone. */
+function bottomStartTrack(saved: CappedTrack): { track: CappedTrack; livePx: number } {
+  const scale = screenScale();
+  const gridH = boardGridHeightPx();
+  const savedPx = Math.min((saved.pct / 100) * gridH, saved.pxCap * scale);
+  const floor = handBandFloorPx();
+  if (!(floor > savedPx)) return { track: saved, livePx: savedPx };
+  return { track: { pct: (floor / gridH) * 100, pxCap: floor / scale }, livePx: floor };
+}
+
 /**
  * A thin horizontal grabber on a board row boundary. Dragging it resizes the
  * adjacent {@link CappedTrack} via {@link resizeBand}; the `1fr` middle row
@@ -25,17 +52,15 @@ interface ZoneSplitterProps {
  */
 export function ZoneSplitter({ side, top }: ZoneSplitterProps) {
   const setFlexBand = usePreferencesStore((s) => s.setFlexBand);
-  const startRef = useRef<{ y: number; track: CappedTrack; pointerId: number } | null>(null);
+  const startRef = useRef<{ y: number; track: CappedTrack; pointerId: number; livePx: number } | null>(null);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     // Only the primary button (a finger or pen contact reports it too) starts or takes over a drag.
     if (e.button > 0) return;
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    startRef.current = {
-      y: e.clientY,
-      pointerId: e.pointerId,
-      track: usePreferencesStore.getState().flexLayout.gridBands[side],
-    };
+    const saved = usePreferencesStore.getState().flexLayout.gridBands[side];
+    const from = side === "bottom" ? bottomStartTrack(saved) : { track: saved, livePx: 0 };
+    startRef.current = { y: e.clientY, pointerId: e.pointerId, livePx: from.livePx, track: from.track };
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -48,8 +73,9 @@ export function ZoneSplitter({ side, top }: ZoneSplitterProps) {
     }
     const dragY = e.clientY - start.y;
     // Top boundary grows downward; bottom boundary grows upward.
-    const deltaPx = side === "top" ? dragY : -dragY;
-    setFlexBand(side, resizeBand(start.track, deltaPx, window.innerHeight, DEFAULT_BANDS[side], screenScale()));
+    // The bottom band never goes below the hand's own minimum: the drag stops there instead of saving a height nothing shows.
+    const deltaPx = side === "top" ? dragY : Math.max(-dragY, handBandFloorPx() - start.livePx);
+    setFlexBand(side, resizeBand(start.track, deltaPx, boardGridHeightPx(), DEFAULT_BANDS[side], screenScale()));
   };
 
   // Only the pointer that owns the drag (the latest press) moves or ends it; another's release or cancel leaves it running.

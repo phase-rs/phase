@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
 /** A pointer moving faster than this is on its way somewhere else. */
 const PASSING_PX_PER_MS = 0.5;
 /** No movement for this long means the pointer has stopped. */
-const STOPPED_MS = 50;
+const STOPPED_MS = 30;
+
+export interface RestingPointer { x: number; y: number }
 
 interface Sample {
   x: number;
@@ -16,7 +18,11 @@ interface Sample {
 const FOOT_CORNER = 0.12;
 
 function inFootCorner(card: Element, x: number, y: number) {
-  const box = card.getBoundingClientRect();
+  // The slim hover layer also contains the portal patch. Measure the
+  // moving slot, not the untransformed layer or its overlap width.
+  const slot = card.querySelector("[data-carry-slot]");
+  if (!slot && card.hasAttribute("data-hand-peek")) return false;
+  const box = (slot ?? card).getBoundingClientRect();
   return x >= box.left && x <= box.right && y <= box.bottom && y >= box.bottom - box.width * FOOT_CORNER;
 }
 
@@ -35,13 +41,15 @@ const cornerHolders = new Map<number, Element>();
  *  reaches whatever shows; `holding` says the leave is deferred, `release` runs
  *  when the pointer goes and `back` when it returns to the element. */
 export function useRestingHover(
-  onRest: (element: Element) => void,
+  onRest: (element: Element, point: RestingPointer) => void,
   corner?: { readonly release: (target: EventTarget | null) => void; readonly back: () => void },
 ) {
   const [resting, setResting] = useState(false);
   const restingRef = useRef(false);
   // A touch or a second pen can cross the same card while its owner stays still.
   const owner = useRef<number | null>(null);
+  const touched = useRef(false);
+  const lastPoint = useRef<RestingPointer>({ x: 0, y: 0 });
   const pointing = useRef(false);
   const visited = useRef(false);
   const last = useRef<Sample | null>(null);
@@ -59,11 +67,12 @@ export function useRestingHover(
     if (restingRef.current) return;
     restingRef.current = true;
     setResting(true);
-    if (element.current) onRest(element.current);
+    if (element.current) onRest(element.current, lastPoint.current);
   };
 
   const track = (event: ReactPointerEvent) => {
-    if (event.pointerType === "touch" || (owner.current !== null && event.pointerId !== owner.current)) return;
+    touched.current = event.pointerType === "touch";
+    if (touched.current || (owner.current !== null && event.pointerId !== owner.current)) return;
     pointing.current = true;
     visited.current = true;
     // The underlying card gets pointerenter before the next move. Suppress its
@@ -72,6 +81,7 @@ export function useRestingHover(
     if (holder && holder !== event.currentTarget) return;
     owner.current = event.pointerId;
     element.current = event.currentTarget;
+    lastPoint.current = { x: event.clientX, y: event.clientY };
     const returned = unhold.current !== null;
     unhold.current?.();
     // Anything that closed while the pointer was off the face opens again. Not
@@ -92,16 +102,17 @@ export function useRestingHover(
 
   // A press is a grab or a click, not a rest: drop the pending one.
   const press = (event: ReactPointerEvent) => {
+    touched.current = event.pointerType === "touch";
     if (event.pointerId === owner.current) window.clearTimeout(timer.current);
   };
 
-  const reset = () => {
+  const reset = useCallback(() => {
     owner.current = null;
     pointing.current = false;
     last.current = null;
     restingRef.current = false;
     setResting(false);
-  };
+  }, []);
 
   const hold = (card: Element, pointerId: number) => {
     unhold.current?.();
@@ -152,10 +163,20 @@ export function useRestingHover(
     reset();
   };
 
+  // A grabbed card moves under the pointer, so its old resting hover
+  // may never get a leave until the card is already returning.
+  const cancelRest = useCallback(() => {
+    window.clearTimeout(timer.current);
+    unhold.current?.();
+    reset();
+  }, [reset]);
+
   return {
+    cancelRest,
     resting,
     pointing,
     visited,
+    touched,
     holding,
     handlers: { onPointerEnter: track, onPointerMove: track, onPointerDown: press, onPointerLeave: leave },
   };

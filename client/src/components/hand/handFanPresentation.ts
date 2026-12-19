@@ -1,8 +1,9 @@
-import { useState, type CSSProperties } from "react";
+import { useRef, useState, type CSSProperties } from "react";
 
+import { HAND_PLAY_THRESHOLD_PX } from "../../game/cardGesture/release.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import type { CardGestureBindings } from "../../hooks/useCardGesture.ts";
-import { fanGeometry, spreadFactor } from "../card/fanGeometry.ts";
+import { fanGeometry, rotatedCardSize, spreadFactor } from "../card/fanGeometry.ts";
 import type { FilterKey, SortKey } from "../modal/cardChoice/gridSelection.ts";
 
 export function useFanCardLayer(
@@ -38,16 +39,28 @@ export function useFanCardLayer(
   };
 }
 
-/** Width one fan may occupy. CSS owns the value: `92vw` everywhere except on
- *  desktop, where `--hand-fan-width-budget` is the viewport minus the corner
- *  column's reserve and the pile cluster's reserve (floored so the cards stay
- *  usable). Sharing one variable keeps the fan's card-size cap in step with the
- *  hand row's insets without duplicating the arithmetic here. */
+/** Width one fan may occupy. The column publishes the free width between
+ *  piles and controls into `--hand-fan-width-budget` (`gameLayout.ts`'s
+ *  `fanWidth`, index.css's consumer) - CSS falls back to `92vw` where there
+ *  is no column (standalone hands: gallery, previews). Sharing one variable
+ *  keeps the fan's card-size cap in step with the hand row's insets without
+ *  duplicating the arithmetic here. */
 const HAND_FAN_WIDTH_BUDGET = "var(--hand-fan-width-budget, 92vw)";
 /** The most of one card the next may be tightened to cover. A hand large
  *  enough that the fan's own profile covers more keeps the profile's figure:
  *  the card-width cap below is computed from it. */
 const HAND_MAX_OVERLAP = 0.8;
+/** The slim player hand absorbs its width budget through overlap, past the
+ *  profile's own 0.8, and shrinks a card once each card after the first would
+ *  get less than this strip. The strips go narrower only past the smallest
+ *  face, rather than let the fan leave its lane. */
+export const HAND_SLIM_MIN_SPACING_PX = 2;
+/** Lift/straighten a card quickly; ease it back into the fan more slowly. */
+const SLIM_HAND_LIFT_S = 0.12;
+const SLIM_HAND_SETTLE_S = 0.33;
+
+export const HAND_TWEEN_SECONDS = 0.25;
+export const HAND_STAGGER_SECONDS = 0.03;
 
 /** Resting cards sit mostly below the viewport edge, matching Arena's shallow
  *  bottom ribbon while leaving the battlefield vertically unobstructed. */
@@ -91,6 +104,296 @@ export function handFanVerticalMetrics(
   };
 }
 
+/** A tilted card's upper corner rises above its unrotated top. In landscape
+ *  compensate for that rise so the tallest corner respects the peek depth. */
+export function slimHandRestingY(drop: number, width: number, rotation: number): number {
+  if (drop <= 0) return drop; // Portrait already clears the full rotated fan.
+  const radians = Math.abs(rotation) * Math.PI / 180;
+  return drop + width / 2 * (Math.sin(radians) - HAND_CARD_HEIGHT_SCALE * (1 - Math.cos(radians)));
+}
+
+/** How much of the fan's arc the slim hand keeps: the arc may rise at most a fifth of a card. */
+export function slimHandArcRatio(maxArc: number, cardWidth: number): number {
+  return maxArc > 0 ? Math.min(1, cardWidth * HAND_CARD_HEIGHT_SCALE * 0.2 / maxArc) : 1;
+}
+
+/** Where one resting card of the slim fan stands: the single source for the hand
+ *  itself and for anything that has to land on a card before the hand paints it
+ *  (a draw's flight). `peek` is the measured probe: its width is the card width
+ *  and `drop` the rest of the card below the strip. */
+export function slimHandRestingPose(
+  fan: { arc: (index: number) => number; rotation: (index: number) => number },
+  position: number,
+  peek: { drop: number; width: number },
+): { restingY: number; arcOffset: number; rotation: number; y: number } {
+  const rotation = fan.rotation(position);
+  const restingY = slimHandRestingY(peek.drop, peek.width, rotation);
+  const arcOffset = fan.arc(position) * slimHandArcRatio(fan.arc(0), peek.width);
+  return {
+    restingY,
+    arcOffset,
+    rotation: slimHandCardRotation(rotation, false),
+    y: slimHandCardY(0, restingY, arcOffset, "resting"),
+  };
+}
+
+/** Upright while the pointer, the selection or a drag holds it; otherwise the
+ *  fan's resting tilt. */
+/** The carried face draws the fan tilt, so a slim card's straighten goes through
+ *  the carry. The tilt is held while the card is dragged: the carry straightens
+ *  it from the tilt it lifted with, and a new one would undo that. */
+export function useHeldTilt(tilt: number, dragging: boolean): number {
+  const held = useRef(tilt);
+  if (!dragging) held.current = tilt;
+  return held.current;
+}
+
+/** Hold Motion's declarative Y target while drag and return own the
+ * transform. Dropping a hover on lift changes the eventual home, but
+ * animating that change immediately would pull against the pointer. */
+export function useFanAnimationY(y: number, gesture: Pick<CardGestureBindings, "phase">): number {
+  const target = useRef(y);
+  if (gesture.phase === "Idle") target.current = y;
+  return target.current;
+}
+
+export function slimHandCardRotation(rotation: number, active: boolean): number {
+  return active ? 0 : rotation;
+}
+
+/** How far a selected card rises clear of the fan, and how much further a
+ *  hovered one goes. */
+const SLIM_HAND_SELECTED_LIFT_PX = 28;
+const SLIM_HAND_HOVER_EXTRA_PX = 8;
+
+export type SlimHandCardPose = "resting" | "selected" | "lifted";
+
+/** One card's Y for its resting, selected or hover-lifted pose: the expanded
+ *  hand's raise, the fan arc, and — for the raised poses — the card's own
+ *  resting Y. That last term is what portrait cards need: their resting Y is
+ *  the negative clearance, so a raised pose computed from the offsets alone
+ *  lands the card `-restingY` px off. The resting animation and the gesture's
+ *  spring home both read this one value so they cannot disagree. */
+export function slimHandCardY(
+  fanRaise: number,
+  restingY: number,
+  arcOffset: number,
+  pose: SlimHandCardPose,
+): number {
+  if (pose === "resting") return fanRaise + restingY + arcOffset;
+  const selected = fanRaise + Math.min(0, restingY) - arcOffset - SLIM_HAND_SELECTED_LIFT_PX;
+  return pose === "lifted" ? selected - SLIM_HAND_HOVER_EXTRA_PX : selected;
+}
+
+/** Motion for one slim fan card. Once the pointer has visited it (or it is
+ *  active), lifting and straightening take 0.12s and settling back 0.33s, both
+ *  ease-out. A card still dealing in keeps its 0.25s so the stagger reads
+ *  unchanged; reduced motion stays instant. */
+export function slimHandCardTransition(
+  active: boolean,
+  visited: boolean,
+  reduceMotion: boolean | null,
+  speed = 1,
+): { duration: number; ease?: "easeOut"; layout: { duration: number; delay: number } } {
+  if (reduceMotion) return { duration: 0, layout: { duration: 0, delay: 0 } };
+  if (!visited && !active) return { duration: 0.25 * speed, layout: { duration: 0.15 * speed, delay: 0 } };
+  return {
+    duration: (active ? SLIM_HAND_LIFT_S : SLIM_HAND_SETTLE_S) * speed,
+    ease: "easeOut",
+    layout: { duration: 0.15 * speed, delay: 0 },
+  };
+}
+
+/** Extra half-extent, as a fraction of the card WIDTH, that a rotated card's
+ *  painted box reaches past its upright layout box on each side. The slim fan's
+ *  end cards are tilted, so `handFanGeometry` holds this much of the width
+ *  budget back or their corners paint under the action rail. */
+export function slimHandTiltOverhang(rotation: number): { x: number; y: number } {
+  const radians = Math.abs(rotation) * Math.PI / 180;
+  const sin = Math.sin(radians);
+  const cos = Math.cos(radians);
+  return {
+    x: 0.5 * (cos - 1) + (HAND_CARD_HEIGHT_SCALE / 2) * sin,
+    y: 0.5 * sin + (HAND_CARD_HEIGHT_SCALE / 2) * (cos - 1),
+  };
+}
+
+/** How far above the pointer the hold patch starts, so a 1px jitter upward
+ *  stays on it. */
+const HOLD_PATCH_ABOVE_PX = 4;
+
+/** The run of `card` that the page shows on one row, around `start`, in layer
+ *  coordinates; null when another element is on top there. */
+function paintedRun(
+  card: HTMLElement,
+  originX: number,
+  start: number,
+  y: number,
+  reach: number,
+): [number, number] | null {
+  const paints = (at: number) => card.contains(document.elementFromPoint(originX + at, y));
+  if (!paints(start)) return null;
+  let first = start;
+  while (start - first < reach && paints(first - 1)) first -= 1;
+  let last = start;
+  while (last - start < reach && paints(last + 1)) last += 1;
+  return [first, last + 1];
+}
+
+/** The card's painted run at the pointer's height and just above the bar. */
+function paintedShape(
+  card: HTMLElement,
+  originX: number,
+  x: number,
+  upperY: number,
+  lowerY: number,
+  reach: number,
+  stripCenter: number,
+) {
+  const upper = paintedRun(card, originX, x, upperY, reach);
+  if (!upper) return null;
+  // Near a tilted edge the pointer's column can leave the card lower down.
+  const lower = paintedRun(card, originX, x, lowerY, reach)
+    ?? paintedRun(card, originX, stripCenter, lowerY, reach)
+    ?? paintedRun(card, originX, (upper[0] + upper[1]) / 2, lowerY, reach)
+    ?? upper;
+  // Above the next card's top edge the full face can be visible. That
+  // upper run cannot define the shared edge below it. Project the edge
+  // seen halfway down and at the bar back up to the pointer row.
+  if (lowerY > upperY && upper[1] > lower[1]) {
+    const middle = paintedRun(card, originX, (lower[0] + lower[1]) / 2, (upperY + lowerY) / 2, reach);
+    if (middle) upper[1] = Math.min(upper[1], 2 * middle[1] - lower[1]);
+  }
+  return { upper, lower, upperY, lowerY };
+}
+
+/** The one transparent strip that keeps a lifted card under the pointer.
+ *
+ *  It is positioned in the CARD LAYER's coordinates (the layer is untransformed
+ *  in the slim hand), so it does not move when the card lifts and straightens:
+ *  the pointer stays on it throughout the lift. It covers exactly the card's
+ *  own RESTING exposed strip in those coordinates — from `offsetLeft` (the
+ *  card's negative fan margin when the card before it covers it) to the left
+ *  edge of the NEXT card, which is the strip's width minus that neighbour's own
+ *  negative margin. A last card has no card after it and stays fully exposed.
+ *  Anchoring it to the strip, not the pointer, is what hands a press just past
+ *  the strip to the neighbour instead of swallowing its click and drag; it is
+ *  widened only enough to contain the pointer that started the rest, and ends
+ *  at the player bar's top so it never takes a click meant for the bar. */
+export function handHoldPatchGeometry(
+  layer: Element,
+  point: { x: number; y: number },
+  card: HTMLElement | null,
+): CSSProperties | undefined {
+  const bar = document.querySelector("[data-player-bar-layout]")?.getBoundingClientRect();
+  if (!bar) return undefined;
+  const layerRect = layer.getBoundingClientRect();
+  const cardWidth = card?.offsetWidth ?? layerRect.width;
+  if (!(cardWidth > 0)) return undefined;
+  const covering = card?.parentElement?.nextElementSibling?.querySelector<HTMLElement>(
+    "[data-hand-card], [data-zone-fan-card], [data-fan-edge]",
+  ) ?? null;
+  const nextMargin = covering ? Number.parseFloat(getComputedStyle(covering).marginLeft) || 0 : 0;
+  const strip = cardWidth + Math.min(0, nextMargin);
+  const cardLeft = card?.offsetLeft ?? 0;
+  const x = point.x - layerRect.left;
+  const top = point.y - HOLD_PATCH_ABOVE_PX;
+  // A selected card stands clear of the bar, and under it the neighbours show
+  // their own strips: the patch ends where the card does.
+  const cardBottom = card?.getBoundingClientRect().bottom ?? 0;
+  const floor = cardBottom > point.y ? Math.min(bar.top, cardBottom) : bar.top;
+  const height = floor - top;
+  if (!(height > 0)) return undefined;
+  // A tilted card's painted edges are not its upright box. The hovered card has
+  // not lifted yet, so ask the page what it paints at the pointer and at the bar;
+  // clip against the next card even when it begins below the pointer.
+  const painted = card && typeof document.elementFromPoint === "function"
+    ? paintedShape(card, layerRect.left, x, point.y, floor - 2, cardWidth, cardLeft + strip / 2)
+    : null;
+  if (painted) {
+    const edgeAt = (y: number, side: 0 | 1) => {
+      const { upper, lower, upperY, lowerY } = painted;
+      const share = lowerY > upperY ? (y - upperY) / (lowerY - upperY) : 0;
+      return upper[side] + (lower[side] - upper[side]) * share;
+    };
+    // The projected seam can cross the tilted tip that started the
+    // hover. Retain that point only in the top few pixels, then follow
+    // the shared edge. Keep each row ordered even at a sharp corner.
+    const join = Math.min(height, HOLD_PATCH_ABOVE_PX + 1);
+    const row = (dy: number, keepPoint: boolean) => {
+      const end = edgeAt(top + dy, 1);
+      const start = Math.min(end, edgeAt(top + dy, 0));
+      return keepPoint ? [Math.min(start, x - 1), Math.max(end, x + 1)] : [start, end];
+    };
+    const [a, b] = row(0, true);
+    const [c, d] = row(join, true);
+    const [e, f] = row(join, false);
+    const [g, h] = row(height, false);
+    const left = Math.min(a, c, e, g);
+    const vertices = [[a, 0], [b, 0], [d, join], [f, join], [h, height], [g, height], [e, join], [c, join]];
+    return {
+      left,
+      top: top - layerRect.top,
+      width: Math.max(b, d, f, h) - left,
+      height,
+      clipPath: `polygon(${vertices.map(([px, py]) => `${px - left}px ${py}px`).join(", ")})`,
+    };
+  }
+  // Nothing to hit-test against: the upright strip, widened to the pointer.
+  const left = Math.min(cardLeft, x - 2);
+  const right = Math.max(cardLeft + strip, x + 2);
+  return {
+    left,
+    top: top - layerRect.top,
+    width: right - left,
+    height,
+  };
+}
+
+/** The part of the hand container a pointer can see, in viewport coordinates.
+ *  The slim container is a whole card tall but the bar clips all but the peek
+ *  above it, so a release in the hidden remainder is not "inside the hand" for
+ *  the cast/reorder split. Keep the drag's arrow and its drop decision on this
+ *  one band. */
+export function handDropZone(
+  bounds: { left: number; right: number; top: number; bottom: number },
+  slimBar: boolean,
+  peek: number,
+  /** How far an expanded slim hand lifts its cards above their resting spot. */
+  raise = 0,
+  /** The highest a drag may wander and still be a sideways one
+   *  (`handDragCeiling`). A hover or selection lifts the face above the band, so
+   *  a grab up there has to stay inside the hand. */
+  ceiling = Infinity,
+): { left: number; right: number; top: number; bottom: number } {
+  return {
+    left: bounds.left,
+    right: bounds.right,
+    // Portrait's peek is the whole card plus its tilted corners: clamp to the
+    // box instead of letting the band start above it. The raise is applied
+    // after that clamp, so the band reaches the lifted cards even when the
+    // resting peek already covers the whole box.
+    top: slimBar ? Math.min(ceiling, Math.max(bounds.top, bounds.bottom - peek) - raise) : bounds.top,
+    bottom: bounds.bottom,
+  };
+}
+
+/** The highest a drag may wander and still be a sideways one: the play line, so
+ *  every rise too short to play can still reorder. */
+export function handDragCeiling(pointY: number, offsetY: number): number {
+  // The threshold is an upward offset, so it is negative.
+  return pointY - offsetY + HAND_PLAY_THRESHOLD_PX;
+}
+
+/** Whether a drag point is over the hand's visible band. */
+export function insideHandDropZone(
+  zone: { left: number; right: number; top: number; bottom: number },
+  x: number,
+  y: number,
+): boolean {
+  return x >= zone.left && x <= zone.right && y >= zone.top && y <= zone.bottom;
+}
+
 /** How much of one card the wide profile has the next one cover. */
 function profileOverlap(totalCards: number): number {
   return totalCards > 1 ? 1 - (spreadFactor(totalCards, "wide") - 1) / (totalCards - 1) : 0;
@@ -104,15 +407,34 @@ export function handFanGeometry(
   cardWidthVar = "--hand-card-w",
   verticalScale = 1,
   /** Separately seated runs in the row (exile wing, hand, graveyard wing,
-   *  companion). The first card of each starts clear of the run before it. */
+   *  companion). The first card of each starts clear of the run before it — the
+   *  slim hand excepted (see `slimBar`). */
   sections = 1,
+  /** The slim player hand keeps every card at its base size, so the fan fits
+   *  its budget entirely by tightening the overlap — past the 0.8 clamp. Its
+   *  runs are one continuous hand: every seam tightens like any other pair, or
+   *  a wing + hand + companion could not fit at all once cards stop shrinking. */
+  slimBar = false,
 ) {
-  const geometry = fanGeometry(totalCards, cardWidthVar, "wide");
-  const maxOverlap = Number(Math.max(HAND_MAX_OVERLAP, profileOverlap(totalCards)).toFixed(4));
+  const geometry = fanGeometry(totalCards, cardWidthVar, slimBar ? "slim" : "wide");
+  const maxOverlap = maximumOverlap(totalCards);
+  const edge = edgeReserve(totalCards);
   // Tighten spacing within the same budget that caps the card widths: each run
-  // takes one whole card, and the rest share what is left.
-  const overlap = cardWidthVar === "--hand-card-w" && totalCards > sections
-    ? `calc(max(calc(var(${cardWidthVar}) * -${maxOverlap}), min(${geometry.overlap}, calc((${HAND_FAN_WIDTH_BUDGET} - var(${cardWidthVar})${sections > 1 ? ` * ${sections}` : ""}) / ${totalCards - sections} - var(${cardWidthVar})))))`
+  // takes one whole card, and the rest share what is left. The slim hand has no
+  // profile clamp: it tightens as far as the budget needs, its card-width cap
+  // keeping a strip per card (`playerHandFanSizingStyle`).
+  const runs = slimBar ? 1 : sections;
+  const overlapFloor = slimBar
+    ? `calc(var(${cardWidthVar}) * -1)`
+    : `calc(var(${cardWidthVar}) * -${maxOverlap})`;
+  // The slim fan's end cards are tilted, so their painted corners reach past
+  // their layout boxes. Full-size cards fill the whole budget, so hold that
+  // much back or the last card ends up under the action rail.
+  const reserved = slimBar
+    ? `var(${cardWidthVar}) * ${slimHandEndsWidth(geometry.rotation(0))}`
+    : `var(${cardWidthVar}) * ${runs + edge}`;
+  const overlap = cardWidthVar === "--hand-card-w" && totalCards > runs
+    ? `calc(max(${overlapFloor}, min(${geometry.overlap}, calc((${HAND_FAN_WIDTH_BUDGET} - ${reserved}) / ${totalCards - runs} - var(${cardWidthVar})))))`
     : geometry.overlap;
   return {
     ...geometry,
@@ -121,14 +443,59 @@ export function handFanGeometry(
   };
 }
 
-/** Preserve the normal responsive hand-card size until the complete wide fan
- *  would exceed the width budget, then shrink cards just enough to fit. */
-export function playerHandFanSizingStyle(totalCards: number, sections = 1): CSSProperties {
-  // Each seam between runs gives back the overlap the profile would have taken.
+function maximumOverlap(count: number): number {
+  return Number(Math.max(HAND_MAX_OVERLAP, profileOverlap(count)).toFixed(4));
+}
+
+function edgeReserve(count: number): number {
+  const edge = fanGeometry(count, "--hand-card-w", "wide").rotation(0);
+  return rotatedCardSize(1, HAND_CARD_HEIGHT_SCALE, edge, 1.08).width - 1;
+}
+
+/** Include both outside corners, not just the distance between layout boxes.
+ * The edge cards have the largest tilt. A lifted edge grows about its centre. */
+export function paintedSpread(totalCards: number, sections: number): number {
   const spread = spreadFactor(totalCards, "wide") + Math.max(0, sections - 1) * profileOverlap(totalCards);
-  const widthCap = `calc(${HAND_FAN_WIDTH_BUDGET} / ${spread.toFixed(2)})`;
+  return spread + edgeReserve(totalCards);
+}
+
+/** A slim fan's painted width in card widths, apart from the spacing between
+ *  its cards: one whole card plus the tilt of both end cards. */
+function slimHandEndsWidth(rotation: number): string {
+  return (1 + 2 * slimHandTiltOverhang(rotation).x).toFixed(4);
+}
+
+/** Preserve the normal responsive hand-card size until the complete wide fan
+ *  would exceed the width budget, then shrink cards just enough to fit. The
+ *  slim hand tightens its overlap first (`handFanGeometry`), so its card shrinks
+ *  only when one card plus a minimum strip for every other card still cannot
+ *  fit the budget. */
+export function playerHandFanSizingStyle(
+  totalCards: number,
+  sections = 1,
+  slimBar = false,
+): CSSProperties {
+  const cardWidth = "calc(var(--card-w) * var(--hand-card-scale))";
+  if (slimBar) {
+    const rotation = fanGeometry(totalCards, "--hand-card-w", "slim").rotation(0);
+    const spacing = (totalCards - 1) * HAND_SLIM_MIN_SPACING_PX;
+    const fitCap = totalCards > 1
+      ? `, max(1.5rem, calc((${HAND_FAN_WIDTH_BUDGET} - ${spacing}px) / ${slimHandEndsWidth(rotation)}))`
+      : "";
+    return {
+      "--hand-card-w": `min(${cardWidth}, var(--hand-card-viewport-cap, ${cardWidth})${fitCap})`,
+      "--hand-card-h": `calc(var(--hand-card-w) * ${HAND_CARD_HEIGHT_SCALE})`,
+    } as CSSProperties;
+  }
+  const spread = paintedSpread(totalCards, sections);
+  // Keep the wide profile's face size as the rail grows. The actual slot
+  // still caps the tightest fan, including seams and both lifted corners.
+  const tight = spread - Math.max(0, totalCards - sections) * (maximumOverlap(totalCards) - profileOverlap(totalCards));
+  const preferred = `calc((${HAND_FAN_WIDTH_BUDGET} + var(--hand-fan-tightening, 0px)) / ${Math.ceil(spread * 1000) / 1000})`;
+  const profile = spread - edgeReserve(totalCards);
+  const widthCap = `min(${preferred}, calc(${HAND_FAN_WIDTH_BUDGET} / ${Math.ceil(tight * 1000) / 1000}), calc(var(--hand-profile-width, 100vw) / ${profile.toFixed(2)}))`;
   return {
-    "--hand-card-w": `min(calc(var(--card-w) * var(--hand-card-scale)), ${widthCap})`,
+    "--hand-card-w": `min(calc(var(--card-w) * var(--hand-card-scale)), ${widthCap}, var(--hand-card-viewport-cap, ${widthCap}))`,
     "--hand-card-h": `calc(var(--hand-card-w) * ${HAND_CARD_HEIGHT_SCALE})`,
   } as CSSProperties;
 }

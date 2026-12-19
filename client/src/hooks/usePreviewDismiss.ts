@@ -80,6 +80,9 @@ export function usePreviewDismiss() {
 
     function onPointerDown(event: PointerEvent) {
       const el = document.elementFromPoint(event.clientX, event.clientY);
+      // A mouse or pen working the companion leaves a finger's held card up.
+      if (event.pointerType !== "touch" && useUiStore.getState().touchHoldObjectId != null
+        && el?.closest("[data-companion-fan-card], [data-companion-hold-patch]")) return;
       const isOverCard = elementInCardHover(el);
       if (!isOverCard && !isOverPreview(event.clientX, event.clientY)) {
         dismissPreview();

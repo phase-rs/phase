@@ -81,11 +81,11 @@ function handState(seats: number, localHand: readonly string[], opponentGraveyar
   };
 }
 
-async function loadHand(page: Page, seats: number, localHand = HAND, opponentGraveyard = false) {
+async function loadHand(page: Page, seats: number, localHand = HAND, opponentGraveyard = false, smallFan = false) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(() => {
+  await page.addInitScript((smallFan) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
@@ -93,9 +93,10 @@ async function loadHand(page: Page, seats: number, localHand = HAND, opponentGra
         language: "en", multiplayerSplitLayoutNudgeDismissed: true, priorityPassingMode: "FullControl",
         masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none", nativeEngineEnabled: false,
         animationSpeedMultiplier: 1,
+        ...(smallFan && { cardSize: "small", logPanelLastChoice: "closed" }),
       },
     }));
-  });
+  }, smallFan);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(handState(seats, localHand, opponentGraveyard)));
@@ -323,6 +324,8 @@ test("short desktop: the carried hand card paints above a selected higher-index 
 });
 
 test("4-player 4K: the moving return paints above the fan but below the overlapping slim bar", async ({ page }) => {
+  // Step the glide frame by frame so even a busy 4K runner samples the bar.
+  await page.clock.install();
   await page.setViewportSize({ width: 3840, height: 2160 });
   await loadHand(page, 4);
   const [, , spell] = await shownHand(page);
@@ -331,6 +334,11 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
   const before = await restingBox(page, spell);
   const from = await pointOn(page, spell);
   await page.mouse.move(from.x, from.y);
+  // Let hover lift the card before pickup. Returning to that raised pose
+  // and then dropping to the resting layer would put it under a neighbour
+  // while it was still moving home.
+  const layer = card.locator("..");
+  await expect(layer).toHaveAttribute("data-hand-peek", "active");
   await page.mouse.down();
   // Held back over the bar, the carried card paints above it.
   await page.mouse.move(from.x, from.y - 40, { steps: 4 });
@@ -359,7 +367,7 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
   const frames = await card.evaluateHandle((el, homeY) => {
     const bar = document.querySelector("[data-player-bar-slot] [data-player-bar-layout]")!;
     const face = el.querySelector("[data-hand-card-face]")!;
-    const seen = { overlappingBar: false, overlappingFan: false, wrongOrder: false };
+    const seen = { overlappingBar: false, overlappingFan: false, aboveBar: false, belowFan: false };
     document.addEventListener("pointerup", () => {
       let lastY = el.getBoundingClientRect().y;
       const deadline = performance.now() + 3000;
@@ -370,7 +378,8 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
         // slow machine can step straight past the overlap, and a resting card proves nothing. The fan
         // is judged only on the way, since later neighbours cover a card that has arrived.
         const home = y >= homeY - 1;
-        if (home ? getComputedStyle(el).zIndex === "39" : y > lastY + 0.25) {
+        // In the slim bar the layer lives on the card's wrapper, which clips and stacks it.
+        if (home ? [el, el.parentElement!].some((node) => getComputedStyle(node).zIndex === "39") : y > lastY + 0.25) {
           const rect = face.getBoundingClientRect();
           const right = Math.min(rect.right, innerWidth);
           const bottom = Math.min(rect.bottom, innerHeight);
@@ -384,7 +393,7 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
               const barIndex = layers.findIndex((node) => bar.contains(node));
               if (barIndex >= 0) {
                 seen.overlappingBar = true;
-                if (barIndex > moving) seen.wrongOrder = true;
+                if (barIndex > moving) seen.aboveBar = true;
               }
               const neighbor = layers.findIndex((node) => {
                 const handFace = node.closest("[data-hand-card-face]");
@@ -392,7 +401,7 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
               });
               if (neighbor >= 0 && !home) {
                 seen.overlappingFan = true;
-                if (neighbor < moving) seen.wrongOrder = true;
+                if (neighbor < moving) seen.belowFan = true;
               }
             }
           }
@@ -406,8 +415,20 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
   }, before.y);
 
   await page.mouse.up();
-  await expect.poll(async () => Math.abs((await card.boundingBox())!.y - before.y)).toBeLessThan(1);
-  expect(await frames.jsonValue()).toEqual({ overlappingBar: true, overlappingFan: true, wrongOrder: false });
+  // Motion defers drag end to the next frame. The shake uses the native
+  // timeline, so finish it before stepping through the return.
+  await expect.poll(async () => {
+    await page.clock.runFor(16);
+    return layer.evaluate(el => getComputedStyle(el).zIndex);
+  }).not.toBe("45");
+  await card.evaluate(async el => {
+    const shake = el.getAnimations().find(({ effect }) =>
+      effect instanceof KeyframeEffect && effect.getKeyframes().some(frame => "translate" in frame));
+    await shake?.finished;
+  });
+  await page.clock.runFor(1200);
+  expect(Math.abs((await card.boundingBox())!.y - before.y)).toBeLessThan(1);
+  expect(await frames.jsonValue()).toEqual({ overlappingBar: true, overlappingFan: true, aboveBar: false, belowFan: false });
 });
 
 test("short desktop: a stationary hand hover stays visible without taking the source's press", async ({ page }) => {
@@ -791,33 +812,126 @@ test.describe("desktop fan hit areas", () => {
     expect(face).toBe(String(shown[6]));
   });
 
-  test("a lifted card keeps its hover over its bare corner and leaves the press to what shows there", async ({ page }) => {
+  for (const [width, height] of [[1366, 1024], [1920, 1080]]) {
+    test(`the middle hold patch leaves the tilted neighbour's exposed strip reachable at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await loadHand(page, 2, Array<string>(9).fill("counterspell"));
+      const shown = await shownHand(page);
+      const middle = page.locator(`[data-hand-card][data-object-id="${shown[4]}"]`);
+      const box = await restingBox(page, shown[4]);
+      const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
+      const x = box.x + box.width * 0.2;
+      const y = Math.ceil(box.y);
+      const points = await page.evaluate(({ x, y, bottom, neighbour }) => {
+        const owner = (px: number, py: number) => document.elementFromPoint(px, py)?.closest("[data-hand-card]")?.getAttribute("data-object-id");
+        const samples = [];
+        for (let py = Math.floor(bottom) - 4; py > bottom - 24; py -= 4) {
+          let px = Math.ceil(x);
+          while (px < innerWidth && owner(px, py) !== neighbour) px++;
+          if (px < innerWidth && owner(px + 2, py) === neighbour) samples.push({ x: px + 2, y: py });
+        }
+        return { start: owner(x, y), samples };
+      }, { x, y, bottom: bar.y, neighbour: String(shown[5]) });
+      expect(points.start).toBe(String(shown[4]));
+      expect(points.samples.length).toBeGreaterThan(0);
+      await page.mouse.move(x, y);
+      await expect(middle.locator("..").locator("[data-hand-hold-patch]")).toHaveCount(1);
+      const lifted = await restingBox(page, shown[4]);
+      const exposed = points.samples.filter((p) => p.y > lifted.y + lifted.height + 1);
+      expect(exposed.length).toBeGreaterThan(0);
+      const hits = await page.evaluate((samples) => samples.map(({ x, y }) =>
+        document.elementFromPoint(x, y)?.closest("[data-hand-card]")?.getAttribute("data-object-id")
+      ), exposed);
+      expect(hits).toEqual(exposed.map(() => String(shown[5])));
+    });
+  }
+
+  test("the eighth card retains its exposed tip without taking the ninth strip", async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await loadHand(page, 2, Array<string>(9).fill("counterspell"), false, true);
+    const shown = await shownHand(page);
+    const card = page.locator(`[data-hand-card][data-object-id="${shown[7]}"]`);
+    const layer = card.locator("..");
+    await restingBox(page, shown[7]);
+    // A hovered card straightens and grows to 1.08x about its centre. Measure that grown face
+    // from a real hover (it also lifts, so the face sits higher than the resting box); a point
+    // inside it would hit the lifted card itself and make the post-hover containment check vacuous.
+    const seed = await pointOn(page, shown[7]);
+    await page.mouse.move(seed.x, seed.y);
+    await expect(layer).toHaveAttribute("data-hand-peek", "active");
+    const grown = await restingBox(page, shown[7]);
+    await page.mouse.move(720, 200);
+    await expect(layer).toHaveAttribute("data-hand-peek", "resting");
+    await restingBox(page, shown[7]);
+    const points = await card.evaluate((slot, { next, face }) => {
+      const box = slot.getBoundingClientRect();
+      const bar = document.querySelector("[data-player-bar-layout]")!.getBoundingClientRect();
+      const owner = (x: number, y: number) => document.elementFromPoint(x, y)?.closest("[data-hand-card]");
+      const below = bar.top - 8;
+      // The point and the ninth strip column it must not take differ by at most this many px.
+      const STRIP_OFFSET_MAX = 4;
+      // Columns where the ninth card owns the strip just above the bar, and for each column
+      // within STRIP_OFFSET_MAX of one the strip it ties to (the tie is to the point's own
+      // column: the same column or a small offset, never an unrelated column far to the right).
+      const stripByColumn = new Map<number, number>();
+      for (let x = Math.floor(box.left) - STRIP_OFFSET_MAX; x <= Math.ceil(box.right) + STRIP_OFFSET_MAX; x++) {
+        if (owner(x, below)?.getAttribute("data-object-id") !== next) continue;
+        for (let dx = -STRIP_OFFSET_MAX; dx <= STRIP_OFFSET_MAX; dx++) {
+          const column = x + dx;
+          const known = stripByColumn.get(column);
+          if (known === undefined || Math.abs(x - column) < Math.abs(known - column)) stripByColumn.set(column, x);
+        }
+      }
+      let fallback: { x: number; y: number; strip: number; below: number; outsideGrownFace: boolean } | null = null;
+      for (let y = Math.floor(box.top); y < bar.top - 30; y++) {
+        for (let x = Math.ceil(box.right + box.width * 0.1); x > box.left; x--) {
+          const strip = stripByColumn.get(x);
+          if (strip === undefined) continue;
+          if (owner(x, y) !== slot || owner(x, y + 4) !== slot) continue;
+          const point = { x, y: y + 2, strip, below };
+          // Prefer an exposed point outside the straightened grown face (1px clear of its
+          // edge), so the lifted card cannot be what holds the pointer; keep the first inside
+          // point only as a fallback.
+          if (point.x < face.x - 1 || point.x > face.x + face.width + 1
+            || point.y < face.y - 1 || point.y > face.y + face.height + 1) return { ...point, outsideGrownFace: true };
+          fallback ??= { ...point, outsideGrownFace: false };
+        }
+      }
+      return fallback;
+    }, { next: String(shown[8]), face: grown });
+    expect(points).not.toBeNull();
+    await page.mouse.move(points!.x, points!.y);
+    await expect(layer).toHaveAttribute("data-hand-peek", "active");
+    await restingBox(page, shown[7]);
+    // Only a point outside the grown face proves the layer's hold kept it: inside the face the
+    // lifted card itself holds it, so the geometry must offer such an exposed point.
+    expect(points!.outsideGrownFace, "the resting hand offers no exposed point outside the grown face").toBe(true);
+    expect(await layer.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), points!)).toBe(true);
+    expect(await page.evaluate((p) => document.elementFromPoint(p.strip, p.below)?.closest("[data-hand-card]")?.getAttribute("data-object-id"), points!)).toBe(String(shown[8]));
+  });
+
+  test("a straightened card holds its original strip and leaves the adjacent strip clickable", async ({ page }) => {
     await loadHand(page, 2, Array<string>(7).fill("counterspell"));
     const shown = await shownHand(page);
     const slot = page.locator(`[data-hand-card][data-object-id="${shown[6]}"]`);
-    const skirt = slot.locator("[data-hover-skirt]");
+    const layer = slot.locator("..");
+    const patch = layer.locator("[data-hand-hold-patch]");
     await restingBox(page, shown[6]);
     const face = await pointOn(page, shown[6]);
     await page.mouse.move(face.x, face.y);
     await page.mouse.move(face.x + 1, face.y);
-    await expect(skirt).toHaveCount(1);
+    await expect(patch).toHaveCount(1);
     const lifted = await restingBox(page, shown[6]);
-    // The raised lower corner of a clockwise-tilted card: inside its slot, below its face.
-    const corner = { x: lifted.x + lifted.width * 0.04, y: lifted.y + lifted.height - lifted.width * 0.04 };
-    // Whatever shows at the corner is outside the lifted card and takes the press.
-    const under = () => page.evaluate(({ x, y }) => {
-      const hit = document.elementFromPoint(x, y)!;
-      return { card: hit.closest("[data-hand-card]")?.getAttribute("data-object-id") ?? "none", tag: hit.tagName };
-    }, corner);
-    await page.mouse.move(corner.x, corner.y);
-    const shows = await under();
-    expect(shows.card).not.toBe(String(shown[6]));
+    // The lifted card is now upright. The original hover point belongs
+    // to its layer throughout the lift, including where the face moved away.
+    await page.mouse.move(face.x, face.y);
+    expect(await layer.evaluate((el, point) => el.contains(document.elementFromPoint(point.x, point.y)), face)).toBe(true);
     // Every frame of a dwell longer than the preview's dismissal poll keeps the lift.
-    expect(await slot.evaluate((el) => new Promise<number>((done) => {
+    expect(await layer.evaluate((el) => new Promise<number>((done) => {
       let dropped = 0;
       const until = performance.now() + 800;
       const sample = () => {
-        if (!el.querySelector("[data-hover-skirt]")) dropped++;
+        if (!el.querySelector("[data-hand-hold-patch]")) dropped++;
         if (performance.now() < until) requestAnimationFrame(sample);
         else done(dropped);
       };
@@ -828,34 +942,38 @@ test.describe("desktop fan hit areas", () => {
     await expect(page.locator("[data-card-preview]")).toBeVisible();
     // Coming back does not stretch the strip over the player bar.
     const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
-    const strip = (await skirt.boundingBox())!;
+    const strip = (await patch.boundingBox())!;
     expect(strip.y + strip.height).toBeLessThanOrEqual(bar.y + 1);
-    await page.mouse.move(corner.x, corner.y);
+    // The neighbouring strip must remain reachable. A press
+    // there must go to that card, even after the pointer pauses to lift it.
+    const neighbour = page.locator(`[data-hand-card][data-object-id="${shown[5]}"]`);
+    const neighbourPatch = neighbour.locator("..").locator("[data-hand-hold-patch]");
+    // Move horizontally along the exposed strips. A diagonal from the
+    // lifted face can cross a third card above the arched neighbour.
+    const near = (await neighbour.boundingBox())!;
+    const y = bar.y - 10;
+    await page.mouse.move(face.x, y);
+    await page.mouse.move(near.x + near.width * 0.3, y, { steps: 40 });
+    await expect(neighbourPatch).toHaveCount(1);
+    await expect(patch).toHaveCount(0);
     await page.evaluate(() => window.addEventListener("pointerdown", (event) => {
-      document.body.dataset.pressed = (event.target as Element).closest("[data-hand-card]")?.getAttribute("data-object-id") ?? "none";
+      const layer = (event.target as Element).closest("[data-hand-peek]");
+      document.body.dataset.pressed = layer?.querySelector("[data-hand-card]")?.getAttribute("data-object-id") ?? "none";
     }, { capture: true, once: true }));
     await page.mouse.down();
     await page.mouse.up();
-    expect(await page.evaluate(() => document.body.dataset.pressed)).toBe(shows.card);
-
-    // Slowly on to the neighbour's face: it takes the hover and this card gives it up.
-    const neighbour = page.locator(`[data-hand-card][data-object-id="${shown[5]}"]`);
-    const near = (await neighbour.boundingBox())!;
-    await page.mouse.move(corner.x, corner.y);
-    await page.mouse.move(near.x + near.width * 0.3, near.y + near.height * 0.5, { steps: 40 });
-    await expect(neighbour.locator("[data-hover-skirt]")).toHaveCount(1);
-    await expect(skirt).toHaveCount(0);
+    expect(await page.evaluate(() => document.body.dataset.pressed)).toBe(String(shown[5]));
 
     // Away from the card altogether, it lets go.
     await page.mouse.move(720, 200);
-    await expect(skirt).toHaveCount(0);
+    await expect(neighbourPatch).toHaveCount(0);
 
     // A press on the face still grabs the lifted card.
     await restingBox(page, shown[6]);
     const again = await pointOn(page, shown[6]);
     await page.mouse.move(again.x, again.y);
     await page.mouse.move(again.x + 1, again.y);
-    await expect(skirt).toHaveCount(1);
+    await expect(patch).toHaveCount(1);
     const from = await restingBox(page, shown[6]);
     const grab = await pointOn(page, shown[6]);
     await page.mouse.move(grab.x, grab.y);

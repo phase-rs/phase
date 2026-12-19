@@ -392,6 +392,130 @@ describe("useCardGesture", () => {
     expect(useUiStore.getState().isDragging).toBe(false);
   });
 
+  it.each(["pointermove", "pointerup", "pointercancel"])("cancels before another primary pointer's %s can drive the pan", async (type) => {
+    const { result, commitPlay, onCancel } = setup();
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(1));
+      result.current.surface.onDragStart(pointerEvent("pointerdown", 1), pan({ x: 0, y: -90 }));
+      window.dispatchEvent(new PointerEvent(type, { pointerId: 2, pointerType: "mouse", isPrimary: true }));
+      result.current.surface.onDragEnd(pointerEvent("pointerup", 2), pan({ x: 0, y: -90 }));
+    });
+    expect(commitPlay).not.toHaveBeenCalled();
+    expect(onCancel).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(result.current.phase).toBe("Idle"));
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+  });
+
+  it("invalidates a deferred play and the next press when the tab hides", () => {
+    const { result, commitPlay } = setup();
+    const offset = pan({ x: 0, y: -90 });
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(1));
+      result.current.surface.onDragStart(pointerEvent("pointerdown", 1), offset);
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
+      result.current.surface.onPointerDownCapture(press(2));
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+      result.current.surface.onDragEnd(pointerEvent("pointerup", 1), offset);
+    });
+    expect(commitPlay).not.toHaveBeenCalled();
+  });
+
+  it("retains the cancelled mouse guard across two separate touches", () => {
+    const { result } = setup();
+    act(() => {
+      result.current.surface.onPointerDownCapture(Object.assign(press(1), { pointerType: "mouse" }));
+      window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, pointerType: "touch", isPrimary: true, button: 0 }));
+      result.current.surface.onPointerDownCapture(press(2));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2, pointerType: "touch", isPrimary: true }));
+      window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 3, pointerType: "touch", isPrimary: true, button: 0 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, pointerType: "mouse", isPrimary: true }));
+    });
+    expect(clickWasBlocked(result.current.surface.onClickCapture, 1, 1)).toBe(true);
+  });
+
+  it("consumes a delayed touch click after the mouse click without pointer ids", () => {
+    const { result } = setup();
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(1));
+      window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, pointerType: "mouse", isPrimary: true, button: 0 }));
+      result.current.surface.onPointerDownCapture(Object.assign(press(2), { pointerType: "mouse" }));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, pointerType: "touch", isPrimary: true }));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2, pointerType: "mouse", isPrimary: true }));
+    });
+    expect(clickWasBlocked(result.current.surface.onClickCapture)).toBe(true);
+    expect(clickWasBlocked(result.current.surface.onClickCapture)).toBe(true);
+    expect(clickWasBlocked(result.current.surface.onClickCapture)).toBe(false);
+  });
+
+  it("retires a cancelled pen guard even when the mouse owns the new press", () => {
+    const { result } = setup();
+    const pen = { pointerId: 1, pointerType: "pen", isPrimary: true, button: 0 };
+    act(() => {
+      result.current.surface.onPointerDownCapture(Object.assign(press(1), { pointerType: "pen" }));
+      window.dispatchEvent(new PointerEvent("pointerdown", { ...pen, pointerId: 2, pointerType: "mouse" }));
+      result.current.surface.onPointerDownCapture(Object.assign(press(2), { pointerType: "mouse" }));
+      window.dispatchEvent(new PointerEvent("pointercancel", pen));
+      window.dispatchEvent(new PointerEvent("pointerdown", pen));
+      result.current.surface.onPointerDownCapture(Object.assign(press(1), { pointerType: "pen" }));
+      window.dispatchEvent(new PointerEvent("pointerup", pen));
+    });
+    expect(clickWasBlocked(result.current.surface.onClickCapture, 1, 1)).toBe(false);
+  });
+
+  it("guards both cancelled presses when the finger lifts during a mouse pan", () => {
+    const { result } = setup();
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(1));
+      window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, pointerType: "mouse", isPrimary: true, button: 0 }));
+      result.current.surface.onPointerDownCapture(Object.assign(press(2), { pointerType: "mouse" }));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, isPrimary: true }));
+    });
+    expect(clickWasBlocked(result.current.surface.onClickCapture, 1, 1)).toBe(true);
+    act(() => { window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2, isPrimary: true })); });
+    expect(clickWasBlocked(result.current.surface.onClickCapture, 1, 2)).toBe(true);
+  });
+
+  it("keeps a released play when a foreign pointer cancels the next press", () => {
+    const { result, commitPlay } = setup();
+    const offset = pan({ x: 0, y: -90 });
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(1));
+      result.current.surface.onDragStart(pointerEvent("pointerdown", 1), offset);
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
+      result.current.surface.onPointerDownCapture(press(2));
+      window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 3, isPrimary: true }));
+      result.current.surface.onDragEnd(pointerEvent("pointerup", 1), offset);
+    });
+    expect(commitPlay).toHaveBeenCalledOnce();
+  });
+
+  it("lets a compatibility mouse click through beside a held finger", () => {
+    const { result } = setup();
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(1));
+      window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, pointerType: "mouse", isPrimary: true, button: 0 }));
+      result.current.surface.onPointerDownCapture(Object.assign(press(2), { pointerType: "mouse" }));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2 }));
+    });
+    expect(clickWasBlocked(result.current.surface.onClickCapture)).toBe(false);
+    expect(clickWasBlocked(result.current.surface.onClickCapture, 1, 1)).toBe(true);
+  });
+
+  it("owns a mouse pan after cancelling a finger press on the same card", () => {
+    const { result, commitPlay } = setup();
+    const offset = pan({ x: 0, y: -90 });
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(1));
+      window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, pointerType: "mouse", isPrimary: true, button: 0 }));
+      result.current.surface.onPointerDownCapture(Object.assign(press(2), { pointerType: "mouse" }));
+      result.current.surface.onDragStart(pointerEvent("pointerdown", 2), offset);
+      result.current.surface.onDragEnd(pointerEvent("pointerup", 2), offset);
+    });
+    expect(commitPlay).toHaveBeenCalledOnce();
+  });
+
   it("cancels a live drag on the second pointerdown itself, which Framer never forwards", async () => {
     const { result, commitPlay } = setup();
     act(() => result.current.surface.onDragStart(pointerEvent("pointerdown", 1), pan({ x: 0, y: 0 })));

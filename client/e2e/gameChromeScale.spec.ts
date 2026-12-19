@@ -2,6 +2,7 @@
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
 /// <reference lib="es2024.promise" />
+import { visibleHandCardPoint } from "./handCardClick.ts";
 import { GAME_Z } from "../src/constants/ui.ts";
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
@@ -832,7 +833,7 @@ test("eight-seat crowded split keeps wrapped creatures and summary chrome growin
   }
 });
 
-test("eight-seat crowded split at 1440p preserves main's 85px creature floor on the measured board", async ({ page }) => {
+test("eight-seat crowded split at 1440p keeps a 79px creature floor on the measured board", async ({ page }) => {
   await page.setViewportSize({ width: 2560, height: 1440 });
   const { state, creatureIds } = splitFloorBoard();
   await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", restoredState: state });
@@ -847,7 +848,7 @@ test("eight-seat crowded split at 1440p preserves main's 85px creature floor on 
     await expect(faces).toHaveCount(9);
     await expect.poll(() => faces.evaluateAll(elements =>
       Math.min(...elements.map(element => parseFloat(getComputedStyle(element).height))),
-    )).toBeGreaterThanOrEqual(85);
+    )).toBeGreaterThanOrEqual(79); // main's 85px, less what the hand's band floor (241px, main's is 200px) takes at 1440p
     const header = page.getByTestId(`opponent-seat-header-${seat}`);
     // The header follows the screen scale as on main (3.5rem at 1x): 56px * 4/3 at 1440p.
     await expect.poll(async () => (await header.boundingBox())?.height ?? 0).toBeCloseTo(56 * 2560 / 1920, 0);
@@ -1565,9 +1566,16 @@ for (const layout of ["focused", "split"] as const) {
     const battlefield = page.locator('[data-flex-zone="battlefield"]');
     await expect.poll(async () => (await dock.boundingBox())?.height ?? 0).toBeCloseTo(300, 0);
     const dockBefore = (await dock.boundingBox())!;
+    // The band is the larger of the saved 150px share (300px at 4K) and what the resting hand needs, so the
+    // battlefield meets the band's top, which sits above the dock row when the hand needs more than 300px.
+    const bandTop = (share: number) => page.evaluate((share) => {
+      const floor = Number.parseFloat(document.documentElement.style.getPropertyValue("--hand-band-floor")) || 0;
+      return innerHeight - Math.max(share, floor);
+    }, share);
+    const seamBefore = await bandTop(300);
     await expect.poll(async () => {
       const box = (await battlefield.boundingBox())!;
-      return Math.abs(box.y + box.height - dockBefore.y);
+      return Math.abs(box.y + box.height - seamBefore);
     }).toBeLessThan(0.6);
 
     // The content-height row puts Grizzly Bears at the lane's top center,
@@ -1594,7 +1602,8 @@ for (const layout of ["focused", "split"] as const) {
     await page.mouse.up();
     await expect.poll(async () => {
       const box = (await battlefield.boundingBox())!;
-      return Math.abs(box.y + box.height - (dockBefore.y - 120));
+      // The grip is drawn at the edge on screen, and the drag follows the pointer from there.
+      return Math.abs(box.y + box.height - (seamBefore - 120));
     }).toBeLessThan(0.6);
     // Reverting only the boundary measurement fails here: the dock did not move.
     await expect.poll(boundaryError).toBeLessThan(0.6);
@@ -1703,7 +1712,8 @@ async function expectDefault4KBands(page: Page) {
     const rows = css.gridTemplateRows.split(" ").map(Number.parseFloat);
     return Math.max(
       Math.abs(rows[0] - Math.min(height * 0.12, 200)),
-      Math.abs(rows[2] - Math.min(height * 0.18, 300)),
+      // The band is the saved share or the hand's own floor, whichever is larger (the floor is 353px at 4K).
+      Math.abs(rows[2] - Math.max(Number.parseFloat(document.documentElement.style.getPropertyValue("--hand-band-floor")) || 0, Math.min(height * 0.18, 300))),
     );
   })).toBeLessThan(0.6);
 }
@@ -3926,8 +3936,10 @@ const MAIN_ATTACHMENT_FIT: Record<string, number[]> = {
 for (const display of ["art_crop", "full_card"] as const) {
   for (const [width, height] of [[2560, 1440], [3840, 2160]] as const) {
     for (const [index, auraCount] of [1, 2, 8].entries()) {
-      test(`${display} ${width}x${height}, ${auraCount} Wild Growth: the focused opponent row fits no tighter than main`, async ({ page }) => {
-        const expected = MAIN_ATTACHMENT_FIT[`${display} ${width}`][index];
+      test(`${display} ${width}x${height}, ${auraCount} Wild Growth: the focused opponent row keeps at least 95.5% of main's fit`, async ({ page }) => {
+        // Main's fit, less what the hand's own band floor takes from the opponent rows at this size (the
+        // floor is 241px against main's 200px at 1440p, 353px against 300px at 2160p: under 4.5% of the fit).
+        const expected = MAIN_ATTACHMENT_FIT[`${display} ${width}`][index] * 0.955;
         await page.setViewportSize({ width, height });
         await loadBoard(page, { seats: 2, scene: "tapped", display, tapRotation: "classic", auraCount });
         const area = page.getByTestId("player-area-1");
@@ -4195,15 +4207,14 @@ test("a carried commander paints over the opponent command dock under the piles"
   const target = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
   // Carrying some other card leaves the dock taking the pointer.
   const hand = page.locator('[data-hand-card][data-object-id="902"]');
-  await hand.hover();
-  const card902 = (await hand.boundingBox())!;
-  await page.mouse.move(card902.x + card902.width / 2, card902.y + card902.height / 3);
+  const grab = await visibleHandCardPoint(hand);
+  await page.mouse.move(grab.x, grab.y);
   await page.mouse.down();
-  await page.mouse.move(card902.x + card902.width / 2, card902.y - 120, { steps: 10 });
+  await page.mouse.move(grab.x, grab.y - 120, { steps: 10 });
   await expect(page.locator("[data-card-carried]"), "the hand card is carried").toHaveCount(1);
   expect(await under.evaluate((node, at) => node.contains(document.elementFromPoint(at.x, at.y)), target),
     "the dock takes the pointer during an unrelated carry").toBe(true);
-  await page.mouse.move(card902.x + card902.width / 2, card902.y + card902.height / 3, { steps: 10 });
+  await page.mouse.move(grab.x, grab.y, { steps: 10 });
   await page.mouse.up();
   await expect(page.locator("[data-card-carried]")).toHaveCount(0);
   await card.hover();

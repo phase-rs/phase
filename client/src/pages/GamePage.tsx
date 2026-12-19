@@ -50,7 +50,8 @@ import { useDraftStore } from "../stores/draftStore";
 import { loadActiveQuickDraft } from "../services/quickDraftPersistence";
 import type { DraftMatchResult } from "../services/quickDraftPersistence";
 import { useNudgeYieldsToOpponentRows } from "../hooks/useNudgeYieldsToOpponentRows.ts";
-import { useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResolvedGridRows.ts";
+import { HAND_BAND_FLOOR, useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResolvedGridRows.ts";
+import { useHandBandFloor } from "../hooks/useHandBandFloor.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
@@ -1178,8 +1179,9 @@ function GamePageContent({
   const slimBar = !isMobile && !isCompactHeight;
   const cardCarried = useUiStore((s) => s.isDragging || s.cardCarrySettleOwners.size > 0);
   useGameViewportLock();
-  const focusedGridTemplateRows = useResolvedGridRows();
-  const splitGridTemplateRows = useResolvedSplitGridRows();
+  const focusedGridTemplateRows = useResolvedGridRows(HAND_BAND_FLOOR);
+  const splitGridTemplateRows = useResolvedSplitGridRows(HAND_BAND_FLOOR);
+  useHandBandFloor(slimBar);
   const gameState = useGameStore((s) => s.gameState);
   const isBestOfThree = gameState?.match_config?.match_type === "Bo3";
   const draftMatchPairing = useMultiplayerDraftStore((s) => s.matchPairing);
@@ -2273,12 +2275,13 @@ function GamePageContent({
           <div
             // The row lifts both the hand and HUD above the board. Don't give
             // the band its own layer: card z-indices must interleave with the HUD.
-            className={slimBar ? "absolute inset-x-0" : undefined}
+            data-slim-hand-band={slimBar || undefined}
+            className={slimBar ? "absolute inset-x-0 flex flex-col justify-end" : undefined}
             style={slimBar
               ? {
-                  // A quarter of a card more than the bar's own height, so
-                  // most of each resting card shows above it.
-                  bottom: "calc(var(--player-bar-clearance, 0px) + var(--hand-card-h, 0px) * 0.25)",
+                  // The band's bottom edge is the plate's top. The hand sets its own resting
+                  // peek (`--hand-card-peek`) above it; the rest of each card runs on behind.
+                  bottom: "var(--hand-plate-rise, var(--player-bar-clearance, 0px))",
                   height: "var(--game-player-row-height)",
                 }
               : undefined}

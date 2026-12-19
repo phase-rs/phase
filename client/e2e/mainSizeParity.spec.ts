@@ -106,16 +106,12 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
 }
 
 
-// What main paints for this board (same fixture on upstream main 0a9f324d56):
-// the first hand card's width with a ten-card hand, Large cards, a saved 2x rail.
-const MAIN_HAND_WIDTH: Record<string, number> = {
-  "1920 closed": 219.2, "1920 log": 145.4,
-  "2560 closed": 343.4, "2560 log": 276.9,
-  "3840 closed": 515.1, "3840 log": 515.1,
-};
-
-// Cards a rail control covers on upstream main with this same board: the 2560 log-open hand already runs under main's rail. The head covers no more.
-const MAIN_COVERED: Record<string, number[]> = { "2560 log": [9] };
+// The slim hand keeps one card width whatever the hand holds; the fan absorbs
+// the width budget through overlap instead. Comparing against a one-card hand
+// at the same viewport and preferences is the point: a hand-count divisor that
+// crept back into `--hand-card-w` would shrink both sides of a self-comparison
+// and pass, but not this one. The face is read untransformed (a card's fan tilt
+// would otherwise feed the hand count into the measurement).
 
 async function openLog(page: Page) {
   await page.getByRole("button", { name: "Game menu", exact: true }).click();
@@ -131,9 +127,11 @@ const measure = (page: Page) => page.evaluate(() => {
     Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
   const land = document.querySelector("[data-testid='player-area-0'] [data-flex-zone='lands-col'] [data-permanent-card]");
   const header = land?.querySelector("div.shrink-0.z-10");
+  const face = document.querySelector<HTMLElement>("[data-flex-zone='playerHandRow'] [data-hand-card] [data-hand-card-face]");
   return {
     handCount: hand.length,
-    handWidth: hand.length ? hand[0].width : 0,
+    // The face's used width: layout only, with no fan rotation or lift applied.
+    faceWidth: face ? Number.parseFloat(getComputedStyle(face).width) : 0,
     covered: hand.flatMap((card, index) => controls.some((control) => overlap(card, control) > 0.5) ? [index] : []),
     railWidth: document.querySelector("[data-flex-zone='actionRail']")?.getBoundingClientRect().width ?? 0,
     header: header && land ? {
@@ -147,19 +145,25 @@ const measure = (page: Page) => page.evaluate(() => {
 
 for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160]] as const) {
   for (const log of [false, true]) {
-    test(`${width}x${height} log ${log ? "open" : "closed"}: a ten-card hand keeps main's card size and no rail control covers a card`, async ({ page }) => {
+    test(`${width}x${height} log ${log ? "open" : "closed"}: one, ten and thirty cards share one face width, and no rail control covers the hand`, async ({ page }) => {
       await page.setViewportSize({ width, height });
-      await loadBoard(page, 2, "full_card");
-      await expect(page.getByTestId("player-area-0").locator("[data-permanent-card]").first()).toBeVisible({ timeout: 30_000 });
-      if (log) await openLog(page);
-      const expected = MAIN_HAND_WIDTH[`${width} ${log ? "log" : "closed"}`];
-      await page.waitForTimeout(1500);
-      await expect.poll(async () => {
-        const m = await measure(page);
-        const baseline = MAIN_COVERED[`${width} ${log ? "log" : "closed"}`] ?? [];
-        // Covering fewer cards than main is fine; covering one main leaves clear is not.
-        return { handCount: m.handCount, atLeastMain: m.handWidth >= expected - 0.6, newlyCovered: m.covered.filter((index) => !baseline.includes(index)) };
-      }).toEqual({ handCount: 10, atLeastMain: true, newlyCovered: [] });
+      // Same viewport, preferences and log state for the baseline and both
+      // hand sizes, so the only variable left is the number of cards.
+      const faceWidthAt = async (handSize: number) => {
+        await loadBoard(page, 2, "full_card", handSize);
+        await expect(page.getByTestId("player-area-0").locator("[data-permanent-card]").first()).toBeVisible({ timeout: 30_000 });
+        if (log) await openLog(page);
+        await page.waitForTimeout(1500);
+        await expect.poll(async () => (await measure(page)).handCount).toBe(handSize);
+        await expect.poll(async () => (await measure(page)).faceWidth).toBeGreaterThan(0);
+        return (await measure(page)).faceWidth;
+      };
+      const one = await faceWidthAt(1);
+      const ten = await faceWidthAt(10);
+      expect(Math.abs(ten - one), "ten cards keep the one-card face width").toBeLessThanOrEqual(1);
+      await expect.poll(async () => (await measure(page)).covered, { message: "no rail control covers a card" }).toEqual([]);
+      const thirty = await faceWidthAt(30);
+      expect(Math.abs(thirty - one), "thirty cards keep the one-card face width").toBeLessThanOrEqual(1);
     });
   }
 }

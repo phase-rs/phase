@@ -115,6 +115,20 @@ describe("uiStore", () => {
     act(() => useUiStore.getState().releaseCardReturnPreview("b"));
   });
 
+  it("ends a touch hold without closing a published card name shown since", () => {
+    const store = useUiStore.getState();
+    act(() => {
+      store.inspectObjectSticky(5);
+      store.beginTouchHold(5);
+      store.inspectObject("Bala Ged Recovery", undefined, "immediate");
+      store.endTouchHold(5);
+    });
+    expect(useUiStore.getState()).toMatchObject({
+      touchHoldObjectId: null, inspectedObjectId: null, inspectedCardName: "Bala Ged Recovery", deliberateInspection: null,
+    });
+    act(() => useUiStore.getState().dismissPreview());
+  });
+
   it("addSelectedCard appends to selectedCardIds", () => {
     act(() => {
       useUiStore.getState().addSelectedCard(5);

@@ -62,11 +62,12 @@ describe("PlayerHand strip in Customize Layout", () => {
     // The strip's own press utility goes only with the tap-through box: a utility would beat the components-layer rule.
     expect(ownsPresses(strip)).toBe(slimBar && !tapThrough && !disabled);
     expect(strip.classList.contains("pointer-events-none")).toBe(disabled);
-    // Cards sit directly under the tap-through lift wrapper and carry no pointer-events of their own.
+    // Cards sit under the tap-through lift wrapper (the slim hand interposes its
+    // own clipping layer) and carry no pointer-events of their own.
     const cards = container.querySelectorAll<HTMLElement>("[data-hand-card]");
     expect(cards).toHaveLength(HAND.length);
     for (const card of cards) {
-      expect(card.parentElement).toBe(lift);
+      expect(lift.contains(card)).toBe(true);
       expect(card.className).not.toMatch(/pointer-events/);
     }
   });

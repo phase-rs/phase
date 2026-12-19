@@ -381,6 +381,10 @@
 
 /* Background tokens. Tabular numerals use Tailwind's built-in `tabular-nums`. */
 :root {
+  /* Readable from script, which cannot read env() itself. */
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
   --surface-card: linear-gradient(180deg, rgba(13, 18, 29, 0.88), rgba(9, 13, 24, 0.92));
   --bg-app: radial-gradient(circle at top, rgba(251, 146, 60, 0.12), transparent 30%),
     linear-gradient(180deg, #040816 0%, #050b1d 36%, #02050f 100%);
@@ -1277,6 +1281,15 @@ select.select-dark option {
   }
 }
 
+/* The upright tablet's hand row is taller than the default 18% band: the band holds the whole row, or
+   the hand covers the field. A slim bar's hand publishes its own, larger, floor over this. Phones (under
+   40rem) keep their own lifted hand and the saved band. */
+@media (40rem <= width < 64rem) and (orientation: portrait) {
+  :root {
+    --hand-band-floor: var(--game-player-row-height);
+  }
+}
+
 /* iOS reserves the landscape bottom edge for the Home/App Switcher gesture.
    A website or installed PWA cannot suppress that system gesture, so keep the
    fanned hand's touch surface above its safe-area inset. The 1.25rem floor also
@@ -1285,6 +1298,33 @@ select.select-dark option {
   [data-flex-zone="playerHandRow"] {
     transform: translateY(calc(-1 * max(env(safe-area-inset-bottom), 1.25rem)));
   }
+}
+
+[data-slim-player-hand] {
+  --hand-card-viewport-cap: calc(22dvh / 1.4 * var(--card-size-scale));
+  /* How much of a resting card stands above the bar; the rest runs behind it.
+     Half, as MTG Arena's desktop hand does. */
+  --hand-card-peek: calc(var(--hand-card-h) * 0.5);
+}
+
+@media (orientation: portrait) {
+  [data-slim-player-hand] {
+    /* An upright screen shows whole cards: clear the fan's deepest arc and the
+       bottom corners of its tilted cards. */
+    --hand-card-peek: calc(var(--hand-card-h) + var(--hand-card-w) * 0.13 + var(--hand-fan-max-arc));
+  }
+}
+
+[data-hand-peek] > :not([data-carry-slot]) {
+  pointer-events: var(--hand-fan-events);
+}
+
+.hand-fan-radius {
+  border-radius: 4.75% / 3.4%;
+}
+
+.hand-fan-glow {
+  box-shadow: 0 0 0 1.5px #22d3ee, 0 0 7px 1px rgb(34 211 238 / 45%);
 }
 
 @media (width < 64rem) and (max-aspect-ratio: 10/11) {

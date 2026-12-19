@@ -287,21 +287,96 @@ for (const seats of [2, 4]) {
 test.describe("iPad landscape, touch hold", () => {
   test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true });
 
-  // From 1024 px up a held card gets the ordinary zoom beside it, not one grown
-  // out of the card, so the card must stay as it is and stay uncovered.
-  test("a held card gets a visible zoom that does not cover it", async ({ page }) => {
+  // From 1024 px up a held card opens through the generic long press; a finger
+  // gets the same bottom-anchored, viewport-sized hold as the sub-1024 scrub.
+  test("a held card opens at the bottom over its card and closes when the finger lifts", async ({ page }) => {
     await loadHand(page, 2, "normal");
     await expect.poll(() => handPoint(page)).not.toBeNull();
     const at = await handPoint(page);
+    // Where the held card stands before the finger touches it.
+    // The card under the finger: a tilted neighbour can cover handPoint's card.
+    const under = await page.evaluateHandle(([x, y]) => document.elementFromPoint(x, y)!.closest("[data-hand-card]")!, [at!.x, at!.y]);
+    const origin = await under.evaluate((card) => {
+      const rect = card.getBoundingClientRect();
+      const log = getComputedStyle(card).getPropertyValue("--game-log-width").trim();
+      const logPx = (Number.parseFloat(log) || 0)
+        * (log.endsWith("rem") ? Number.parseFloat(getComputedStyle(document.documentElement).fontSize) : 1);
+      return { centerX: rect.left + rect.width / 2, boardRight: innerWidth - logPx };
+    });
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at!.x, y: at!.y }] });
 
-    await expect.poll(async () => (await measure(page)).zoom).toBe(1);
-    expect(allVisible((await measure(page)).faces)).toBe(true);
-    const zoom = await page.locator("[data-card-preview]").boundingBox();
-    const covered = zoom != null
-      && at!.x >= zoom.x && at!.x <= zoom.x + zoom.width && at!.y >= zoom.y && at!.y <= zoom.y + zoom.height;
-    expect(covered).toBe(false);
+    // Wait for the HOLD, not a docked hover preview that a hybrid touch surface
+    // may open before the 500 ms long press.
+    await expect.poll(async () => {
+      const held = await page.evaluate(() =>
+        document.querySelector<HTMLElement>("[data-card-preview]")?.style.bottom === "0px");
+      return held && (await measure(page)).zoom === 1;
+    }).toBe(true);
+    // It grows out of the hand card: measure once it has reached its size.
+    await expect.poll(async () => Math.abs(await page.evaluate(() =>
+      document.querySelector("[data-card-preview] [data-preview-face]")?.getBoundingClientRect().height ?? 0) - 537.6 * 0.85))
+      .toBeLessThanOrEqual(2);
+    const box = await page.evaluate(() => {
+      const face = document.querySelector("[data-card-preview] [data-preview-face]");
+      if (!face) return null;
+      const r = face.getBoundingClientRect();
+      // The bottom edge is the whole preview's: a hint line sits under the face.
+      const bottom = face.closest("[data-card-preview]")!.getBoundingClientRect().bottom;
+      return { left: r.left, right: r.right, bottom, width: r.width, height: r.height };
+    });
+    expect(box).not.toBeNull();
+    // On the screen's bottom edge, over the held card; 85% of 70% of the 768px
+    // height with the 5:7 card ratio.
+    const left = Math.max(16, Math.min(origin.centerX - box!.width / 2, origin.boardRight - box!.width - 16));
+    expect(Math.abs(box!.left - left)).toBeLessThanOrEqual(2);
+    expect(Math.abs(box!.bottom - 768)).toBeLessThanOrEqual(2);
+    expect(Math.abs(box!.height - 537.6 * 0.85)).toBeLessThanOrEqual(2);
+    expect(Math.abs(box!.width - (537.6 * 0.85 * 5) / 7)).toBeLessThanOrEqual(2);
+
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    // The lift alone closes it, and the mouse events the browser synthesizes do not reopen it.
+    await expect.poll(async () => (await measure(page)).zoom).toBeNull();
+    await page.waitForTimeout(300);
+    expect((await measure(page)).zoom).toBeNull();
+  });
+});
+
+test.describe("phone, release while the held card fades into the drag", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("the zoom keeps fading and does not brighten again", async ({ page }) => {
+    // Slowed eight times, so the lift lands well inside the handoff.
+    await loadHand(page, 2, "normal", 8);
+    await expect.poll(() => handPoint(page)).not.toBeNull();
+    const at = (await handPoint(page))!;
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] });
+    await expect.poll(async () => (await measure(page)).zoom, { timeout: 15_000 }).toBe(1);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: at.x, y: at.y - 60 }] });
+    await expect.poll(async () => (await measure(page)).zoom ?? 1, { intervals: [30] }).toBeLessThan(0.8);
+
+    await page.evaluate(() => {
+      const seen: number[] = [];
+      (window as unknown as { __zoom: number[] }).__zoom = seen;
+      const tick = () => {
+        const zoom = document.querySelector("[data-card-preview]");
+        if (!zoom) return;
+        seen.push(Number(getComputedStyle(zoom).opacity));
+        requestAnimationFrame(tick);
+      };
+      tick();
+    });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect.poll(async () => (await measure(page)).zoom, { timeout: 15_000 }).toBeNull();
+
+    const seen = await page.evaluate(() => (window as unknown as { __zoom: number[] }).__zoom);
+    expect(seen.length).toBeGreaterThan(1);
+    // Against the lowest seen so far: a slow climb is small from one frame to the next.
+    let lowest = 1;
+    for (const opacity of seen) {
+      expect(opacity).toBeLessThanOrEqual(lowest + 0.05);
+      lowest = Math.min(lowest, opacity);
+    }
   });
 });

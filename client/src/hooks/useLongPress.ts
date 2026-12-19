@@ -14,6 +14,10 @@ export const OWNS_TAP_ATTRIBUTE = "data-owns-tap";
 
 interface UseLongPressOptions {
   delay?: number;
+  /** Called on lift/cancel of a press that already fired, with the pointer
+   *  type that started it. Lets a touch-only surface close what the long press
+   *  opened without touching mouse behaviour. */
+  onRelease?: (pointerType: string) => void;
 }
 
 /**
@@ -28,11 +32,18 @@ export function useLongPress(
   callback: (pointerType: string) => void,
   options?: UseLongPressOptions,
 ) {
-  const { delay = LONG_PRESS_DELAY_MS } = options ?? {};
+  const { delay = LONG_PRESS_DELAY_MS, onRelease } = options ?? {};
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const firedRef = useRef(false);
+  const firedPointer = useRef<number | null>(null);
+  // The live hold, for the release. `firedRef` is the caller's to consume when
+  // it swallows a click, which must not cost a held finger its lift.
+  const holdRef = useRef(false);
   const startPos = useRef<{ x: number; y: number } | null>(null);
   const pointerIdRef = useRef<number | null>(null);
+  // Kept past `clear()` so the release knows whether a mouse or a finger
+  // started the press whose timer fired.
+  const pointerTypeRef = useRef("mouse");
 
   const clear = useCallback(() => {
     if (timerRef.current) {
@@ -47,10 +58,16 @@ export function useLongPress(
   const onPointerDown = useCallback(
     (e: React.PointerEvent) => {
       if (!e.isPrimary || e.button !== 0) return;
+      // A fired finger or pen hold owns the element until it lifts: another press
+      // taking over (a mouse beside the finger) would swallow that lift.
+      const held = holdRef.current && pointerIdRef.current !== null && pointerTypeRef.current !== "mouse";
+      if (held && pointerIdRef.current !== e.pointerId) return;
       firedRef.current = false;
+      holdRef.current = false;
       // A second contact before the first ended takes over: the first press's timer must not fire.
       if (timerRef.current) clearTimeout(timerRef.current);
       pointerIdRef.current = e.pointerId;
+      pointerTypeRef.current = e.pointerType;
       startPos.current = { x: e.clientX, y: e.clientY };
       // Capture keeps the rest of the press on this element, but it also sends
       // the press's `pointerup` and `click` here rather than to the element
@@ -69,10 +86,11 @@ export function useLongPress(
           // Pointer capture is best-effort; long-press still works without it.
         }
       }
-      const { pointerType = "" } = e;
       timerRef.current = setTimeout(() => {
         firedRef.current = true;
-        callback(pointerType);
+        firedPointer.current = e.pointerId;
+        holdRef.current = true;
+        callback(pointerTypeRef.current);
       }, delay);
     },
     [callback, delay],
@@ -81,7 +99,10 @@ export function useLongPress(
   const onPointerMove = useCallback(
     (e: React.PointerEvent) => {
       if (pointerIdRef.current !== e.pointerId) return;
-      if (!startPos.current || !timerRef.current) return;
+      // A press that already fired keeps its pointer id until the lift: the
+      // move must not clear it, or the release never reaches `onRelease` and a
+      // centred touch hold stays up.
+      if (holdRef.current || !startPos.current || !timerRef.current) return;
       const dx = e.clientX - startPos.current.x;
       const dy = e.clientY - startPos.current.y;
       if (dx * dx + dy * dy > MOVE_THRESHOLD * MOVE_THRESHOLD) {
@@ -98,8 +119,11 @@ export function useLongPress(
     } catch {
       // Ignore capture-release mismatches from browsers/test harnesses.
     }
+    const fired = holdRef.current;
+    holdRef.current = false;
     clear();
-  }, [clear]);
+    if (fired) onRelease?.(pointerTypeRef.current);
+  }, [clear, onRelease]);
 
   const onPointerCancel = useCallback((e: React.PointerEvent) => {
     if (pointerIdRef.current !== e.pointerId) return;
@@ -108,9 +132,12 @@ export function useLongPress(
     } catch {
       // Ignore capture-release mismatches from browsers/test harnesses.
     }
+    const fired = holdRef.current;
+    holdRef.current = false;
     clear();
     firedRef.current = false;
-  }, [clear]);
+    if (fired) onRelease?.(pointerTypeRef.current);
+  }, [clear, onRelease]);
 
   const onPointerLeave = useCallback((e: React.PointerEvent) => {
     if (pointerIdRef.current !== e.pointerId) return;
@@ -134,5 +161,22 @@ export function useLongPress(
       onContextMenu,
     },
     firedRef,
+    firedPointer,
+    // A mouse click beside a held finger belongs to the mouse. Keep the
+    // guard for the finger even after its pointer capture has ended.
+    consumeClick(event: React.MouseEvent, released: number | null = null) {
+      if (!firedRef.current || event.detail === 0) return false;
+      const native = event.nativeEvent;
+      if (!("pointerId" in native) && released != null && released !== firedPointer.current) return false;
+      if (!("pointerId" in native) && holdRef.current && pointerIdRef.current !== null
+        && pointerTypeRef.current !== "mouse") return false;
+      if ("pointerId" in native && typeof native.pointerId === "number"
+        && native.pointerId > 0 && native.pointerId !== firedPointer.current) return false;
+      firedRef.current = false;
+      return true;
+    },
+    /** Drops a press still waiting on its delay, for a surface that stops
+     *  delivering its events without unmounting. */
+    cancel: clear,
   };
 }
