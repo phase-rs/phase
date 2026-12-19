@@ -2799,7 +2799,7 @@ pub(crate) fn continuous_modification_dynamic_quantity(
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -17942,16 +17942,19 @@ mod tests {
             Zone::Graveyard,
         );
         let zubera = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Zubera".to_string(), "Spirit".to_string()],
             ..ZoneChangeRecord::test_minimal(ObjectId(10), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let non_zubera = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Human".to_string()],
             ..ZoneChangeRecord::test_minimal(ObjectId(11), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let zubera_bounced = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Zubera".to_string()],
             ..ZoneChangeRecord::test_minimal(ObjectId(12), Some(Zone::Battlefield), Zone::Hand)
@@ -17981,6 +17984,7 @@ mod tests {
             Zone::Battlefield,
         );
         let p0_owned = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             owner: PlayerId(0),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -17991,6 +17995,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(10), Some(Zone::Hand), Zone::Graveyard)
         };
         let p0_owned_stolen = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Artifact],
             owner: PlayerId(0),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -18001,6 +18006,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(11), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let p1_owned_stolen_by_p0 = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             owner: PlayerId(1),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -18011,6 +18017,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(12), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let token = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             owner: PlayerId(0),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -18022,6 +18029,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(13), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let nonpermanent = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Instant],
             owner: PlayerId(0),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -18070,18 +18078,21 @@ mod tests {
             Zone::Battlefield,
         );
         let dalek_a = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Dalek".to_string()],
             power: (Some(3)).into(),
             ..ZoneChangeRecord::test_minimal(ObjectId(10), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let dalek_b = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Dalek".to_string()],
             power: (Some(3)).into(),
             ..ZoneChangeRecord::test_minimal(ObjectId(11), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let non_dalek = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Human".to_string()],
             power: (Some(7)).into(),
@@ -19207,6 +19218,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let dying_id = ObjectId(200);
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             attachments: vec![
                 AttachmentSnapshot {
                     object_id: ObjectId(301),
@@ -26760,6 +26772,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 linked_exile_snapshot: vec![
                     crate::types::game_state::LinkedExileSnapshot {
                         exiled_id: exiled_a,
@@ -27994,6 +28007,7 @@ mod tests {
         let object = state.objects.get_mut(&source).unwrap();
         object.mana_cost = ManaCost::generic(3);
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             entered_incarnation: Some(object.incarnation),
             ..ZoneChangeRecord::test_minimal(source, None, Zone::Exile)
         };
@@ -31769,6 +31783,7 @@ mod dandan_scoped_zone_tests {
     fn graveyard_power_leaving_this_turn(state: &GameState, owner: PlayerId) -> i32 {
         let mut state = state.clone();
         state.zone_changes_this_turn.push_back(ZoneChangeRecord {
+            departed_face_down: None,
             owner,
             arrival: crate::types::game_state::ArrivalIdentity {
                 owner,

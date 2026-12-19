@@ -5313,68 +5313,12 @@ fn parse_same_quality_reference<'a>(
 
 /// CR 608.2k: whether this ability's cost has exactly one slot-binding payment
 /// component and that component is of kind `kind`, so a cost participle naming
-/// that kind has exactly one referent. Each paid component that references an
-/// object overwrites the single cost-paid slot, so the count is over payment
-/// components (`ParseContext::current_ability_cost_components`), not over the
-/// deduplicated category set: "Sacrifice a creature, Sacrifice an enchantment"
-/// is two sacrifice payments and "the sacrificed creature" is ambiguous. A
-/// component is slot-binding when any of its categories is, as classified by
-/// [`cost_category_binds_cost_paid_object`]; the sole slot-binding component
-/// must have no slot-binding category other than `kind` (a behold-and-exile
-/// cost is one component that both reveals and exiles). A `OneOf` contributes
-/// every branch's components, so a "discard or sacrifice" choice is two
-/// slot-binding components. Any other shape is ambiguous and is declined (fail
-/// closed).
+/// that kind has exactly one referent. The shared classification authority is
+/// [`ParseContext::sole_slot_binding_cost_kind`], so every cost-paid-object
+/// reader agrees on ambiguous costs; this wrapper keeps the existing
+/// same-quality call site.
 fn is_sole_slot_binding_cost_kind(kind: CostCategory, ctx: &ParseContext) -> bool {
-    let binds = |category: &CostCategory| cost_category_binds_cost_paid_object(*category);
-    let mut slot_binding_components = ctx
-        .current_ability_cost_components
-        .iter()
-        .filter(|component| component.iter().any(binds));
-    match (
-        slot_binding_components.next(),
-        slot_binding_components.next(),
-    ) {
-        (Some(component), None) => component
-            .iter()
-            .filter(|category| binds(category))
-            .all(|category| *category == kind),
-        _ => false,
-    }
-}
-
-/// CR 608.2k: whether paying a cost of this category can bind (write) the
-/// ability's cost-paid object. `TargetFilter::CostPaidObject` resolves from a
-/// single cost-paid slot that each object-referencing cost payment overwrites,
-/// so a cost participle has one referent only when no other such payment can
-/// write that slot. Only the categories that move or reference no object are
-/// not slot-binding; every other category, including self-referential costs
-/// (exile-self within `ExilesCards`) and costs whose payment shape is unknown
-/// here (`KeywordCost`), is treated as binding on purpose, so an ambiguous
-/// reference stays an honest unsupported clause rather than resolving wrong.
-/// Exhaustive match with no wildcard arm, so a new category must be classified.
-fn cost_category_binds_cost_paid_object(category: CostCategory) -> bool {
-    match category {
-        CostCategory::ManaOnly
-        | CostCategory::TapsSelf
-        | CostCategory::UntapsSelf
-        | CostCategory::PaysLife
-        | CostCategory::PaysLoyalty
-        | CostCategory::PaysEnergy
-        | CostCategory::PaysSpeed => false,
-        CostCategory::SacrificesPermanent
-        | CostCategory::Discards
-        | CostCategory::ExilesCards
-        | CostCategory::TapsOtherCreatures
-        | CostCategory::RemovesCounters
-        | CostCategory::ReturnsToHand
-        | CostCategory::Unattaches
-        | CostCategory::Mills
-        | CostCategory::PutsCounters
-        | CostCategory::Reveals
-        | CostCategory::Exerts
-        | CostCategory::KeywordCost => true,
-    }
+    ctx.sole_slot_binding_cost_kind() == Some(kind)
 }
 
 /// CR 608.2c: "it" in a trailing rider names the object the gated instruction
@@ -22140,5 +22084,90 @@ mod spell_copula_tests {
             ))
         );
         assert_no_unimplemented(&parsed, "Jenson");
+    }
+
+    /// CR 608.2k: the shared sole-slot-binding classifier. Tap+Mana+Untap is
+    /// the Benthic Explorers shape (only the untap cost binds the cost-paid
+    /// object); non-binding costs and ambiguous multi/payment shapes fail
+    /// closed, while existing discard/sacrifice/exile rows stay claimed.
+    #[test]
+    fn sole_slot_binding_kind_classifies_untap_and_declines_ambiguous() {
+        let cost_ctx = |components: Vec<Vec<CostCategory>>| ParseContext {
+            current_ability_cost_components: components,
+            ..Default::default()
+        };
+
+        let benthic = cost_ctx(vec![
+            vec![CostCategory::TapsSelf, CostCategory::ManaOnly],
+            vec![CostCategory::UntapsOtherPermanents],
+        ]);
+        assert_eq!(
+            benthic.sole_slot_binding_cost_kind(),
+            Some(CostCategory::UntapsOtherPermanents)
+        );
+        assert!(is_sole_slot_binding_cost_kind(
+            CostCategory::UntapsOtherPermanents,
+            &benthic
+        ));
+        assert!(!is_sole_slot_binding_cost_kind(
+            CostCategory::TapsOtherCreatures,
+            &benthic
+        ));
+
+        let tap_only = cost_ctx(vec![vec![CostCategory::TapsSelf, CostCategory::ManaOnly]]);
+        assert_eq!(tap_only.sole_slot_binding_cost_kind(), None);
+        let self_untap = cost_ctx(vec![vec![CostCategory::UntapsSelf]]);
+        assert_eq!(self_untap.sole_slot_binding_cost_kind(), None);
+        assert_eq!(
+            cost_ctx(vec![]).sole_slot_binding_cost_kind(),
+            None,
+            "an empty cost binds nothing"
+        );
+
+        let untap_and_sacrifice = cost_ctx(vec![
+            vec![CostCategory::UntapsOtherPermanents],
+            vec![CostCategory::SacrificesPermanent],
+        ]);
+        assert_eq!(
+            untap_and_sacrifice.sole_slot_binding_cost_kind(),
+            None,
+            "two slot-binding components are ambiguous"
+        );
+        let one_of = cost_ctx(vec![
+            vec![CostCategory::Discards],
+            vec![CostCategory::SacrificesPermanent],
+        ]);
+        assert_eq!(
+            one_of.sole_slot_binding_cost_kind(),
+            None,
+            "a OneOf contributes every branch's components"
+        );
+        let mixed_kind = cost_ctx(vec![vec![CostCategory::Reveals, CostCategory::ExilesCards]]);
+        assert_eq!(
+            mixed_kind.sole_slot_binding_cost_kind(),
+            None,
+            "a component with two slot-binding categories is ambiguous"
+        );
+
+        for (kind, components) in [
+            (
+                CostCategory::Discards,
+                vec![vec![CostCategory::ManaOnly, CostCategory::Discards]],
+            ),
+            (
+                CostCategory::SacrificesPermanent,
+                vec![vec![CostCategory::SacrificesPermanent]],
+            ),
+            (
+                CostCategory::ExilesCards,
+                vec![vec![CostCategory::ExilesCards]],
+            ),
+        ] {
+            assert_eq!(
+                cost_ctx(components).sole_slot_binding_cost_kind(),
+                Some(kind),
+                "existing cost-paid rows stay claimed"
+            );
+        }
     }
 }

@@ -23,6 +23,7 @@
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
+use engine::types::ability::DamageAssignmentBasis;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::ObjectId;
@@ -87,16 +88,19 @@ fn plagon_activated_ability_makes_target_assign_toughness_in_combat() {
         .resolve();
 
     // Reach-guard (positive, non-vacuous): the resolved continuous effect set
-    // the flag on the targeted creature only — the untargeted 2/2 is unaffected.
-    // If the ability had lowered to Unimplemented this would be false and the
+    // the basis on the targeted creature only — the untargeted 2/2 is unaffected.
+    // If the ability had lowered to Unimplemented this would be None and the
     // test would fail here rather than reaching the (identical-signed) combat
     // assertion below.
-    assert!(
-        runner.state().objects[&beater].assigns_damage_from_toughness,
+    assert_eq!(
+        runner.state().objects[&beater].damage_assignment_basis,
+        Some(DamageAssignmentBasis::Toughness),
         "the targeted 1/3 must assign combat damage from toughness after activation"
     );
     assert!(
-        !runner.state().objects[&bystander].assigns_damage_from_toughness,
+        runner.state().objects[&bystander]
+            .damage_assignment_basis
+            .is_none(),
         "the untargeted 2/2 must NOT be affected (single-target authority)"
     );
 

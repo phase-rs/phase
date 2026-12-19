@@ -253,15 +253,13 @@
     "endContinuousEffect": "Zakończ efekt {{source}} —",
     "resolve": "Rozpatrz",
     "resolveTooltip": "Przekaż priorytet, aby górny element na stosie mógł zostać rozpatrzony, jeśli każdy gracz również przekaże priorytet. Skrót: Spacja.",
-    "resolveAll": "Rozpatrz wszystko",
+    "resolveAll": "Rozpatrz stos",
     "resolveAllTooltip": "Przekazuj priorytet, dopóki stos się rozpatruje. Wymagany wybór lub zatrzymanie może to przerwać.",
     "priorityTooltip": "Przekaż priorytet. Jeśli stos jest pusty, spowoduje to przejście przez bieżące okno priorytetu. Skrót: Spacja.",
-    "pass": "Przekaż turę",
-    "stopPassing": "Zatrzymaj przekazywanie",
-    "passHint": "Oddaj priorytet",
-    "spaceKey": "Spacja",
-    "passToEndTooltip": "Automatycznie przekazuj priorytet aż do kroku końcowego, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Skrót: Enter.",
-    "autoPassing": "Automatyczne przekazywanie do kroku końcowego...",
+    "endTurn": "Zakończ turę",
+    "stopPassing": "Nie pasuj",
+    "passToEndTooltip": "Przekazuj priorytet aż do końca tej tury, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Gdy inny gracz rzuci czar lub aktywuje zdolność inną niż zdolność many, otrzymasz priorytet; w trybie „Mniej zatrzymań” tylko wtedy, gdy możesz odpowiedzieć. Skrót: Enter.",
+    "passing": "Pasowanie…",
     "resolvingStack": "Rozpatrywanie stosu..."
   },
   "cardReport": {
@@ -2212,6 +2210,7 @@
     "additionalCollectEvidence": "+ Zbierz dowody {{amount}}",
     "additionalDiscard": "+ Odrzuć kartę",
     "additionalTapCreatures": "+ Obróć stwory",
+    "additionalUntapCreatures": "+ Odkręć stwory",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2255,7 +2254,9 @@
       "again": "Ponownie zapłacić koszt replikacji? (Zapłacono {{times}} razy)",
       "decline": "Gotowe",
       "tapSubtype": "Przekręć nieprzekręconą istotę typu {{subtype}}, którą kontrolujesz",
+      "untapSubtype": "Odkręć przekręconą istotę typu {{subtype}}, którą kontrolujesz",
       "tapCreature": "Przekręć nieprzekręconą istotę",
+      "untapCreature": "Odkręć przekręconą istotę",
       "payEnergy": "Zapłać {{amount}} energii"
     },
     "gift": {
@@ -2869,7 +2870,21 @@
   "advance": {
     "resolve": "Rozpatrz",
     "passPriority": "Przekaż priorytet",
-    "toNextTurn": "Następna tura"
+    "toNextTurn": "Do następnej tury",
+    "goTo": {
+      "Untap": "Do odwracania",
+      "Upkeep": "Do utrzymania",
+      "Draw": "Do dobierania",
+      "PreCombatMain": "Do głównej fazy 1",
+      "BeginCombat": "Do walki",
+      "DeclareAttackers": "Do atakujących",
+      "DeclareBlockers": "Do blokujących",
+      "CombatDamage": "Do obrażeń",
+      "EndCombat": "Do końca walki",
+      "PostCombatMain": "Do głównej fazy 2",
+      "End": "Do kroku końca",
+      "Cleanup": "Do sprzątania"
+    }
   },
   "outsideGame": {
     "fromExile": "Z wygnania",

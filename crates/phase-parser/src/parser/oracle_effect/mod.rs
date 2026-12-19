@@ -1760,7 +1760,8 @@ enum PopulationWalkStep {
 /// `target_reads` and a non-`Sibling` `placement` each stop the walk.
 /// Deliberately not guards: `where_x_expression` (binds the clause's own
 /// quantity, and later chunks may inherit it — Dack Fayden's producer carries
-/// one), `declared_target_choice_timing` (target timing only), and the identity
+/// one), `declared_target_choice_timing` (target timing only),
+/// `exile_concealment` (how the moved cards lie in exile, not which move), and the identity
 /// fields `id`, `source`, `boundary`, `disposition` and `parsed` (classified
 /// above and in [`classify_population_walk_step`]).
 fn admitted_population_producer(clauses: &[ClauseIr]) -> Option<AdmittedPopulationProducer> {
@@ -32680,14 +32681,14 @@ fn replace_target_with_parent(effect: &mut Effect) {
         {
             *target = TargetFilter::ParentTarget;
         }
-        // Damage is the only one of these whose subject can be a player
-        // (CR 120.1 — damage is dealt to a player, planeswalker, or
-        // creature). Spells and abilities can deal damage to players;
-        // a player-scope target must never be rebound to ParentTarget, so
-        // the object-effect guard does not apply here.
+        // CR 120.1: objects can deal damage to battles, creatures,
+        // planeswalkers, and players. A direct player reference is kept.
+        // Composite filters still collapse to ParentTarget. That is right for
+        // Urza's Rage's "that permanent or player", and a known parser gap for
+        // the "target player or planeswalker" that Cragganwick Cremator, Goblin
+        // Barrage, and Unstable Footing declare on their own.
         Effect::DealDamage { target, .. }
-            if !matches!(target, TargetFilter::ParentTargetController)
-                && !target.is_player_scope()
+            if !target_filter_is_single_player_reference(target)
                 // CR 608.2c: a numbered chain slot names a specific earlier
                 // declared target; it is not a generic parent-target anaphor,
                 // so collapse would lose the slot.
@@ -39758,6 +39759,30 @@ fn target_filter_can_target_player(filter: &TargetFilter) -> bool {
     }
 }
 
+/// CR 608.2c + CR 120.1: whether `filter` is a single direct player reference
+/// (an anaphor or player-population leaf), as opposed to a composite target
+/// filter that merely contains a player leg. Damage riders that keep a direct
+/// player anaphor ("them" → `ParentTargetOwner`, "that player" →
+/// `DeclaredPlayer`) need that reference. Composite filters stay on the
+/// rewrite's existing `ParentTarget` path, preserving pre-PR shapes for
+/// anaphoric composites ("that permanent or player") while leaving fresh
+/// per-kick "target player or planeswalker" declarations as a pre-existing gap.
+fn target_filter_is_single_player_reference(filter: &TargetFilter) -> bool {
+    filter.is_player_scope()
+        || matches!(
+            filter,
+            TargetFilter::Opponent
+                | TargetFilter::ScopedPlayer
+                | TargetFilter::TriggeringSpellController
+                | TargetFilter::TriggeringSpellOwner
+                | TargetFilter::TriggeringPlayer
+                | TargetFilter::DefendingPlayer { .. }
+                | TargetFilter::ParentTargetController
+                | TargetFilter::ParentTargetOwner
+                | TargetFilter::DeclaredPlayer { .. }
+        )
+}
+
 /// CR 608.2c: Match an announced player population whose predicate is
 /// distributed by the printed subject.
 fn distributive_target_player<'a>(
@@ -40514,6 +40539,17 @@ fn subject_player_reference(subject: &SubjectPhraseAst) -> Option<TargetFilter> 
     (target_filter_can_target_player(&filter)
         || (subject.inherits_parent && filter == TargetFilter::ParentTarget))
         .then_some(filter)
+}
+
+/// CR 608.2d: the named announcer of an optional subject-backed clause, used
+/// when the effect has no player slot of its own to carry the anaphor (e.g.
+/// "Its owner may put it on top of their library" — Clash of Elements). Only
+/// the anaphor family already admitted by `subject_anchored_optional_actor`
+/// is stamped; object, population, and controller-default shapes stay `None`.
+fn optional_player_actor_from_subject(app: &SubjectApplication) -> Option<TargetFilter> {
+    app.is_optional
+        .then(|| assembly::resolution_optional_actor(&app.affected))
+        .flatten()
 }
 
 /// CR 608.2c: the player named as the grammatical subject of a conjugated
@@ -55601,6 +55637,12 @@ fn parse_effect_chain_ir_body(
     // consumes or clears this single-shot scope before generic player-scope
     // peeling, so an owner-relative "other" reading cannot leak further.
     let mut chain_parent_target_owner_scope: Option<PlayerFilter> = None;
+    // CR 608.2c + CR 108.3: Chain-spanning owner recipient scope — the owner
+    // counterpart of `chain_parent_target_controller_scope`. An "its owner may
+    // …" clause arms it so the following "If they do, ~ deals N damage to
+    // them" / "they put it …" rider binds "they"/"them" to the parent target's
+    // owner rather than to the ability's controller or the parent object.
+    let mut chain_parent_target_owner_recipient_scope: Option<ControllerRef> = None;
     // CR 603.7a + CR 608.2c: chunk indices swallowed into a preceding delayed
     // payload. When a temporal-prefix clause's inner instruction is itself
     // conditional ("you draw a card if they didn't attack you that turn",
@@ -58906,6 +58948,7 @@ fn parse_effect_chain_ir_body(
         // chunk (both higher-precedence rungs are None). Independent of the
         // lazy `.or_else` chain — pure Option inspection.
         let seeded_parent_target_controller_this_chunk = chain_chosen_player_scope.is_none()
+            && chain_parent_target_owner_recipient_scope.is_none()
             && matches!(
                 chain_chosen_player_scope
                     .clone()
@@ -58915,6 +58958,8 @@ fn parse_effect_chain_ir_body(
                 Some(ControllerRef::ParentTargetController)
             )
             && chain_parent_target_controller_scope.is_some();
+        let seeded_parent_target_owner_recipient_this_chunk = chain_chosen_player_scope.is_none()
+            && chain_parent_target_owner_recipient_scope.is_some();
         let token_pt_followup = chunks
             .get(chunk_idx + 1)
             .filter(|_| token_source_pt_followup_can_apply_to_chunk(normalized_text))
@@ -59089,6 +59134,10 @@ fn parse_effect_chain_ir_body(
                 // choose-a-player+unless pairings per corpus census, and the
                 // declared rung converges where it also fires).
                 .or_else(|| chain_chosen_player_scope.clone())
+                // CR 608.2c + CR 108.3: body "its owner may" antecedent — the
+                // owner-framed sibling of the controller rung below; binds a
+                // following "they"/"them" to the parent target's owner.
+                .or_else(|| chain_parent_target_owner_recipient_scope.clone())
                 // CR 608.2c (issue #1670): body "its controller may" antecedent
                 // (Star Athlete; issue #3659 Gix — "its controller may pay … if
                 // they do, they draw" must bind "they" to the creature's
@@ -59156,6 +59205,10 @@ fn parse_effect_chain_ir_body(
             // components, so "the discarded card" in any effect chunk names the
             // card discarded for the cost (Hisoka, Minamo Sensei).
             current_ability_cost_components: ctx.current_ability_cost_components.clone(),
+            // CR 608.2k + CR 701.26b: the singular-object untap binding travels
+            // with the components so "that land" in a chunk still sees it.
+            current_ability_single_object_cost_binding: ctx
+                .current_ability_single_object_cost_binding,
             parent_target_available,
             // CR 406.6 + CR 607.2a: what the EARLIER clauses of this same
             // chain publish. Over an exile producer a later singular "the
@@ -59399,7 +59452,13 @@ fn parse_effect_chain_ir_body(
         if seeded_parent_target_controller_this_chunk {
             chain_parent_target_controller_scope = None;
         }
+        if seeded_parent_target_owner_recipient_this_chunk {
+            chain_parent_target_owner_recipient_scope = None;
+        }
         let leading_subject_application = subject::parse_leading_subject_application(&text, ctx);
+        let leading_optional_player_actor = leading_subject_application
+            .as_ref()
+            .and_then(optional_player_actor_from_subject);
         let inherited_compound_owner_seed = pending_compound_owner_seed.filter(|_| {
             leading_subject_application.is_none()
                 && player_scope.is_none()
@@ -59901,6 +59960,7 @@ fn parse_effect_chain_ir_body(
                 .where_x_player_antecedents(chunk_ctx.player_antecedents())
                 .target_selection_mode(chunk_ctx.target_selection_mode)
                 .target_chooser(chunk_ctx.target_chooser.clone())
+                .optional_player_actor(leading_optional_player_actor.clone())
                 .declared_target_choice_timing(chunk_ctx.declared_target_choice_timing.take())
                 .printed_color_choice(chunk_ctx.pending_printed_color_choice.take())
                 .push();
@@ -62333,6 +62393,7 @@ fn parse_effect_chain_ir_body(
                         .where_x_player_antecedents(chunk_ctx.player_antecedents())
                         .target_selection_mode(chunk_ctx.target_selection_mode)
                         .target_chooser(chunk_ctx.target_chooser.clone())
+                        .optional_player_actor(leading_optional_player_actor.clone())
                         .declared_target_choice_timing(
                             chunk_ctx.declared_target_choice_timing.take(),
                         )
@@ -62566,6 +62627,7 @@ fn parse_effect_chain_ir_body(
                 .unless_pay(unless_pay)
                 .target_selection_mode(chunk_ctx.target_selection_mode)
                 .target_chooser(chunk_ctx.target_chooser.clone())
+                .optional_player_actor(leading_optional_player_actor.clone())
                 .declared_target_choice_timing(
                     chunk_ctx
                         .declared_target_choice_timing
@@ -62756,6 +62818,7 @@ fn parse_effect_chain_ir_body(
                 exclude: Box::new(PlayerFilter::ParentObjectTargetOwner),
                 relation: PlayerRelation::All,
             });
+            chain_parent_target_owner_recipient_scope = Some(ControllerRef::ParentTargetOwner);
         }
 
         if chunk.boundary_after != Some(ClauseBoundary::Sentence)
