@@ -108,7 +108,7 @@ async function load(
 /** Pass priority until the active seat has drawn for the turn, and return its flight and settled card. */
 async function drawForTurn(page: Page, handCard: string, count: number) {
   // An empty hand already matches on the menu: wait for the player's priority.
-  await expect(page.getByRole("button", { name: /^Pass turn/ })).toBeEnabled();
+  await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await expect(page.locator(handCard)).toHaveCount(count);
   await recordFlights(page, handCard, count);
   await page.keyboard.press("Space");
@@ -143,7 +143,7 @@ function expectSameSlot(parked: Box, slot: Box) {
 
 /** Pass priority until the active opponent has drawn for the turn; no flight may appear. */
 async function passForOpponentDraw(page: Page, handCard: string, count: number) {
-  await expect(page.getByRole("button", { name: /^Pass turn/ })).toBeEnabled();
+  await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await expect(page.locator(handCard)).toHaveCount(count);
   await page.evaluate(() => {
     const seen = { flight: false };
