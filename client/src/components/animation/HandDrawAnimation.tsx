@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { drawFaceWithdrawn } from "../../animation/cardDrawFlights.ts";
 import { CLASSIC_DRAW_FLIGHT_MS, DRAW_LANDING_MS, FAN_SETTLE_MAX_MS } from "../../animation/cardFlightTiming.ts";
 import {
+  APPROACH_CAP,
   DRAW_RETARGET_MS,
   type DrawApproachState,
   INITIAL_DRAW_APPROACH,
@@ -198,7 +199,8 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
         }
         paint(pose);
         paintPlateClip();
-        paintStripClip(ease(clamp((t - 0.6) / 0.4)));
+        // A late commit holds the approach at its cap; the strip is fully cut there, as the parked card was.
+        paintStripClip(ease(clamp((t - 0.6) / (APPROACH_CAP - 0.6))));
         if (committed && t >= 1) {
           if (target) {
             landingAt ??= now;
