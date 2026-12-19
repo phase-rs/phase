@@ -767,7 +767,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     });
   }
 
-  function blockerObject(id: number, name: string): GameObject {
+  function blockerObject(id: number, name: string, overrides: Partial<GameObject> = {}): GameObject {
     return buildGameObject({
       id,
       card_id: 901 + id,
@@ -782,11 +782,12 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
       base_toughness: 2,
       base_color: ["Green"],
       timestamp: id,
+      ...overrides,
     });
   }
 
   // The engine's block-draft rooms for the default prompt: Grizzly Bears (100)
-  // may block one attacker, Runeclaw Bear (101) two, indexed by held direct edges.
+  // may block one attacker, Foriysian Brigade (101) two, indexed by held direct edges.
   const DEFAULT_ROOMS = { 100: [1], 101: [2, 1] };
 
   function pileGroup(): GroupedPermanentType {
@@ -826,7 +827,14 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     const objects = buildObjectMap(
       ...PILE_IDS.map(attackerObject),
       blockerObject(100, "Grizzly Bears"),
-      blockerObject(101, "Runeclaw Bear"),
+      // "This creature can block an additional creature each combat."
+      blockerObject(101, "Foriysian Brigade", {
+        toughness: 4,
+        base_toughness: 4,
+        card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Soldier"] },
+        color: ["White"],
+        base_color: ["White"],
+      }),
     );
     const gameState = buildGameState({
       objects,
@@ -1031,7 +1039,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
         (label) => label.startsWith("You") && !label.includes("Blocked by") && !label.includes("Must be blocked"),
       );
     expect(within(blockedByGroup()).getByText("0 / 1")).toBeInTheDocument();
-    // 101 "Runeclaw Bear" may block two (block_capacities), so its own
+    // 101 "Foriysian Brigade" may block two (block_capacities), so its own
     // unblocked stack of 4 candidates reads a ceiling of 2, not its size.
     expect(plainGroup().getAttribute("aria-label")).toContain("Unblocked");
     expect(within(plainGroup()).getByText("0 / 2")).toBeInTheDocument();
@@ -1161,7 +1169,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     clickPermanent(container, 100);
     expect(screen.getAllByRole("group")).toHaveLength(2);
     const blockedGroup = groupWhere(
-      (label) => label.includes("Band 1") && label.includes("Blocked by Runeclaw Bear"),
+      (label) => label.includes("Band 1") && label.includes("Blocked by Foriysian Brigade"),
     );
     const neutralGroup = groupWhere(
       (label) => label.includes("Band 1") && !label.includes("Blocked by"),
@@ -1177,7 +1185,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
       data: { assignments: [[101, 14], [100, 14]] },
     });
 
-    expect(within(groupWhere((label) => label.includes("Blocked by Runeclaw Bear"))).getByText(
+    expect(within(groupWhere((label) => label.includes("Blocked by Foriysian Brigade"))).getByText(
       "1 / 1",
     )).toBeInTheDocument();
     const stillNeutral = groupWhere((label) => label.includes("Band 1") && !label.includes("Blocked by"));
