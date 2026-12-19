@@ -21,7 +21,7 @@ import {
 
 import type { ObjectId } from "../../../adapter/types.ts";
 import type { VfxQuality } from "../../../animation/types.ts";
-import { DRAW_FLIGHT_MS, DRAW_LANDING_MS } from "../../../animation/cardFlightTiming.ts";
+import { DRAW_FLIGHT_MS, DRAW_LANDING_MS, FAN_SETTLE_MAX_MS } from "../../../animation/cardFlightTiming.ts";
 import { CARD_ASPECT } from "../../../constants/ui.ts";
 import type { Aim, CardPose } from "./cardAnchors.ts";
 import type { CardFlightRoute, FlightDestination, RippleLook } from "./cardFlightSpecs.ts";
@@ -652,13 +652,20 @@ class CardFlightEffect implements CardFlight {
     }
     this.arrivedMs ??= nowMs;
     // A provisional previous aim carries no opacity, so it gives no baseline.
+    // A draw also waits for the hand fan around its slot to settle; its cap is
+    // lengthened by the fan-settle bound so that wait is not cut short by the
+    // stationary-node cap, which stays the upper bound for every other flight.
+    const waitCapMs = (draw
+      ? LAND_STATIONARY_WAIT_MAX_MS + FAN_SETTLE_MAX_MS
+      : LAND_STATIONARY_WAIT_MAX_MS) * pace;
     const stationary =
       (previous?.key === key &&
         previous.opacity !== null &&
         poseMoved(previous.pose, aim.pose) < LAND_STATIONARY_PX &&
         (!draw || Math.abs(previous.pose.angleDeg - aim.pose.angleDeg) < LAND_STATIONARY_PX) &&
-        Math.abs(previous.opacity - aim.opacity) < LAND_STATIONARY_OPACITY) ||
-      nowMs - this.arrivedMs >= LAND_STATIONARY_WAIT_MAX_MS * pace;
+        Math.abs(previous.opacity - aim.opacity) < LAND_STATIONARY_OPACITY &&
+        (!draw || aim.settled !== false)) ||
+      nowMs - this.arrivedMs >= waitCapMs;
     if (stationary) this.land(nowMs, aim.pose, frame);
     return true;
   }

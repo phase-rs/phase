@@ -1,6 +1,7 @@
 import { type Mesh, PerspectiveCamera, Scene, type ShaderMaterial, Texture, Vector3 } from "three";
 import { describe, expect, it, vi } from "vitest";
 
+import { FAN_SETTLE_MAX_MS } from "../../../../animation/cardFlightTiming.ts";
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
 import type { Aim, CardPose } from "../cardAnchors.ts";
 import {
@@ -346,6 +347,54 @@ describe("card flight effect", () => {
     expect(harness.releases).toEqual(["land"]);
     harness.flight.dispose(false);
     expect(dispose).toHaveBeenCalledWith(false);
+  });
+
+  it("a draw flight holds its release while the hand fan is unsettled, then lands when it settles", () => {
+    const element = document.createElement("div");
+    const real = { ...TO, w: 48, h: 73, x: TO.x - 20, angleDeg: -8 };
+    let committed = false;
+    let settled = false;
+    const harness = fly({ from: "Library", to: "Hand", ownerId: 0 }, {
+      committed: () => committed,
+      aim: () => committed
+        ? { kind: "own", el: element, pose: real, opacity: 1, faceImagesSettled: true, settled }
+        : { kind: "provisional", el: null, pose: TO },
+      draw: { cancelled: () => false, dispose: vi.fn() },
+    });
+    harness.frame(0);
+    harness.frame(4100);
+    committed = true;
+    harness.frame(4116);
+    harness.frame(4256);
+    harness.frame(4316);
+    expect(harness.releases).toEqual([]);
+    expectPose(harness.flight.currentState(), real);
+    settled = true;
+    harness.frame(4332);
+    expect(harness.releases).toEqual(["land"]);
+  });
+
+  it("a draw flight releases at the fan-settle cap when the hand fan never settles", () => {
+    const element = document.createElement("div");
+    const real = { ...TO, w: 48, h: 73, x: TO.x - 20, angleDeg: -8 };
+    let committed = false;
+    const harness = fly({ from: "Library", to: "Hand", ownerId: 0 }, {
+      committed: () => committed,
+      aim: () => committed
+        ? { kind: "own", el: element, pose: real, opacity: 1, faceImagesSettled: true, settled: false }
+        : { kind: "provisional", el: null, pose: TO },
+      draw: { cancelled: () => false, dispose: vi.fn() },
+    });
+    harness.frame(0);
+    harness.frame(4100);
+    committed = true;
+    harness.frame(4116);
+    harness.frame(4256);
+    const cap = 4256 + LAND_STATIONARY_WAIT_MAX_MS + FAN_SETTLE_MAX_MS;
+    harness.frame(cap - 1);
+    expect(harness.releases).toEqual([]);
+    harness.frame(cap);
+    expect(harness.releases).toEqual(["land"]);
   });
 
   it("drops the GPU face and binds the sleeve without ending the draw", () => {

@@ -41,11 +41,12 @@ const TINY_PNG = Buffer.from(
 
 // Minimal admitted scryfall-data catalog: the Forest face resolves to a real
 // five-segment Scryfall URL whose image the route below serves offline.
+const FOREST_IMAGE_URL = "https://cards.scryfall.io/normal/front/f/o/forest.png";
 const forestEntry = {
   oracle_id: "forest-oracle",
   face_names: ["forest"],
   faces: [{
-    normal: "https://cards.scryfall.io/normal/front/f/o/forest.png",
+    normal: FOREST_IMAGE_URL,
     art_crop: "https://cards.scryfall.io/art_crop/front/f/o/forest.png",
     orientation: "portrait",
   }],
@@ -196,19 +197,41 @@ async function installProbe(page: Page) {
   });
 }
 
-/** Waits for the card VFX layer to reach a terminal state: ready, or failed. */
-async function waitForCardVfxLayer(page: Page): Promise<string> {
-  if (!await page.evaluate(() => document.querySelector("canvas[data-card-vfx]") !== null)) return "absent";
-  try {
-    await expect.poll(() => page.evaluate(() => {
-      const state = document.querySelector<HTMLCanvasElement>("canvas[data-card-vfx]")?.getAttribute("data-card-vfx-state");
-      return state === "ready" || state === "failed" || state === "lost" || state === "idle";
-    }), { timeout: 25_000, intervals: [100] }).toBe(true);
-  } catch {
-    // Timeout leaves the probe's env event to say the layer never settled.
-  }
-  return page.evaluate(() =>
+/** Waits (bounded, never throwing) for the card VFX layer to report one of `wanted`. */
+async function waitForCardVfxState(page: Page, wanted: readonly string[], timeout: number): Promise<string> {
+  const readState = () => page.evaluate(() =>
     document.querySelector<HTMLCanvasElement>("canvas[data-card-vfx]")?.getAttribute("data-card-vfx-state") ?? "absent");
+  try {
+    await expect.poll(async () => wanted.includes(await readState()), {
+      timeout,
+      intervals: [100],
+    }).toBe(true);
+  } catch {
+    // Timeout is recorded in the final layer state; the caller still measures.
+  }
+  return readState();
+}
+
+/** Waits (bounded, never throwing) for the hand to hold `count` cards. */
+async function waitForHandCount(page: Page, count: number): Promise<number> {
+  const countCards = () => page.evaluate(() => document.querySelectorAll("[data-hand-card]").length);
+  try {
+    await expect.poll(countCards, { timeout: 10_000, intervals: [100] }).toBe(count);
+  } catch {
+    // The final hand count is recorded in the env event.
+  }
+  return countCards();
+}
+
+/** Waits (bounded, never throwing) for Space to be able to pass priority. */
+async function waitForPriorityReady(page: Page): Promise<boolean> {
+  const button = page.getByRole("button", { name: /^(Pass Priority|Go to )/ });
+  try {
+    await expect(button).toBeEnabled({ timeout: 10_000 });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Restores the target state in place through DebugPanel's production import path. */
@@ -223,29 +246,122 @@ async function restoreState(page: Page, state: unknown) {
   await expect(textarea).toBeHidden();
 }
 
-/** Waits until the hand's card faces are decoded, warming the image cache. */
-async function waitForHandFaces(page: Page, count: number) {
-  await expect.poll(() => page.evaluate((expected) => {
-    const cards = Array.from(document.querySelectorAll("[data-hand-card]"));
-    if (cards.length !== expected) return false;
-    const images = cards.flatMap((card) => Array.from(card.querySelectorAll<HTMLImageElement>("[data-hand-card-face] img")));
-    return images.length >= expected && images.every((image) => image.complete && image.naturalWidth > 0);
-  }, count), { timeout: 20_000 }).toBe(true);
+interface NetworkDiagnostics {
+  failedRequests: { method: string; url: string; failure: string | null }[];
+  responseErrors: { method: string; url: string; status: number }[];
+  imageResponses: { url: string; status: number }[];
 }
 
-/** Warms the CORS-mode cache entry the GL face loader requests. */
+/** Records failed requests and image/data response statuses for the env event. */
+function watchNetwork(page: Page): NetworkDiagnostics {
+  const diagnostics: NetworkDiagnostics = {
+    failedRequests: [],
+    responseErrors: [],
+    imageResponses: [],
+  };
+  const MAX_RECORDS = 200;
+  page.on("requestfailed", (request) => {
+    if (diagnostics.failedRequests.length >= MAX_RECORDS) return;
+    diagnostics.failedRequests.push({
+      method: request.method(),
+      url: request.url(),
+      failure: request.failure()?.errorText ?? null,
+    });
+  });
+  page.on("response", (response) => {
+    const url = response.url();
+    const status = response.status();
+    if (status >= 400 && diagnostics.responseErrors.length < MAX_RECORDS) {
+      diagnostics.responseErrors.push({ method: response.request().method(), url, status });
+    }
+    if (/scryfall|\.(?:png|jpe?g|webp)(?:[?#]|$)/i.test(url)
+        && diagnostics.imageResponses.length < MAX_RECORDS) {
+      diagnostics.imageResponses.push({ url, status });
+    }
+  });
+  return diagnostics;
+}
+
+/**
+ * Stamps the env event with the whole run's network diagnostics, the final
+ * layer state, and the hand's face-image snapshot. Never waits on hand faces.
+ */
+async function finalizeProbe(
+  page: Page,
+  probe: unknown[],
+  diagnostics: NetworkDiagnostics,
+  extra: Record<string, unknown>,
+) {
+  const final = await page.evaluate(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>("canvas[data-card-vfx]");
+    const cards = Array.from(document.querySelectorAll("[data-hand-card]"));
+    const images = cards.flatMap((card) =>
+      Array.from(card.querySelectorAll<HTMLImageElement>("[data-hand-card-face] img")));
+    let webgl2 = false;
+    try {
+      webgl2 = document.createElement("canvas").getContext("webgl2") !== null;
+    } catch {
+      webgl2 = false;
+    }
+    return {
+      webgl2,
+      canvasCount: document.querySelectorAll("canvas[data-card-vfx]").length,
+      canvasWidth: canvas?.width ?? 0,
+      canvasHeight: canvas?.height ?? 0,
+      finalLayerState: canvas?.getAttribute("data-card-vfx-state") ?? "absent",
+      finalCanvasVisible: canvas !== null && getComputedStyle(canvas).visibility === "visible",
+      handCards: cards.length,
+      handFaceImgCount: images.length,
+      handFaceImages: images.slice(0, 32).map((image) => ({
+        src: image.currentSrc || image.src,
+        complete: image.complete,
+        naturalWidth: image.naturalWidth,
+        loading: image.loading,
+      })),
+    };
+  });
+  const existing = probe.find((entry): entry is Record<string, unknown> =>
+    entry !== null && typeof entry === "object" && "kind" in entry && entry.kind === "env");
+  const env = existing ?? {
+    kind: "env",
+    t: await page.evaluate(() => performance.now()),
+    webgl2: final.webgl2,
+    canvasCount: final.canvasCount,
+    canvasVisible: final.finalCanvasVisible,
+    canvasWidth: final.canvasWidth,
+    canvasHeight: final.canvasHeight,
+    layerState: final.finalLayerState,
+  };
+  if (!existing) probe.unshift(env);
+  Object.assign(env, {
+    ...extra,
+    ...final,
+    glRecorded: probe.some((entry) => hasKind(entry, ["gl"])),
+    classicRecorded: probe.some((entry) => hasKind(entry, ["classic"])),
+    failedRequests: diagnostics.failedRequests,
+    responseErrors: diagnostics.responseErrors,
+    imageResponses: diagnostics.imageResponses,
+  });
+}
+
+/** Warms only the drawn card's face in the CORS mode the GL face loader requests. */
 async function preloadFlightFace(page: Page) {
-  await page.evaluate(async () => {
+  await page.evaluate(async (src) => {
     const image = new Image();
     image.crossOrigin = "anonymous";
-    image.src = "https://cards.scryfall.io/normal/front/f/o/forest.png";
+    const { promise, resolve } = Promise.withResolvers<void>();
+    image.onload = () => resolve();
+    image.onerror = () => resolve();
+    setTimeout(resolve, 5_000);
+    image.src = src;
     Object.assign(window, { __preloadFace: image });
+    await promise;
     try {
       await image.decode();
     } catch {
       // A failed decode still surfaces as a Classic fallback in the probe.
     }
-  });
+  }, FOREST_IMAGE_URL);
 }
 
 async function readProbe(page: Page): Promise<unknown[]> {
@@ -307,10 +423,15 @@ for (const [width, height, hand, style] of [
 ] as const) {
   const variant = `${style}-hand${hand}-${width}x${height}`;
   test(`draw handoff ${variant}`, async ({ page }, testInfo) => {
+    const diagnostics = watchNetwork(page);
     await page.setViewportSize({ width, height });
     await load(page, hand, 0, { cardAnimationStyle: style, animationSpeedMultiplier: 1 });
     await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
     await expect(page.locator("[data-hand-card]")).toHaveCount(hand);
+    let layerStateBeforeDraw: string | null = null;
+    let handCountBeforeDraw: number | null = null;
+    let spaceReady: boolean | null = null;
+    let warmupError: string | null = null;
     if (style === "webgl") {
       // The layer presents its first effect as Classic while initializing
       // (CardVfxLayer.tsx present "idle"), so warm it with one throwaway draw,
@@ -318,19 +439,29 @@ for (const [width, height, hand, style] of [
       // place and measure the next draw with the WebGL layer.
       await page.locator("canvas[data-card-vfx]").waitFor({ state: "attached", timeout: 5_000 }).catch(() => undefined);
       await page.keyboard.press("Space");
-      await waitForSettledDraw(page, hand + 1);
-      await waitForCardVfxLayer(page);
-      await restoreState(page, drawState(hand, 0, 2));
-      await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
-      await expect(page.locator("[data-hand-card]")).toHaveCount(hand);
-      await waitForHandFaces(page, hand);
-      await preloadFlightFace(page);
+      await waitForSettledDraw(page, hand + 1).catch(() => undefined);
+      await waitForCardVfxState(page, ["ready", "failed", "lost", "idle"], 25_000);
+      await restoreState(page, drawState(hand, 0, 2)).catch((error: unknown) => {
+        warmupError = error instanceof Error ? error.message : String(error);
+      });
+      handCountBeforeDraw = await waitForHandCount(page, hand);
+      layerStateBeforeDraw = await waitForCardVfxState(page, ["ready"], 10_000);
+      spaceReady = await waitForPriorityReady(page);
+      // Only the drawn card's face matters to the GL flight; the hand's own
+      // face images are lazy-loaded and are not a draw prerequisite.
+      await preloadFlightFace(page).catch(() => undefined);
       await page.waitForTimeout(500);
     }
     await installProbe(page);
     await page.keyboard.press("Space");
-    await waitForSettledDraw(page, hand + 1);
+    await waitForSettledDraw(page, hand + 1).catch(() => undefined);
     const probe = await readProbe(page);
+    await finalizeProbe(page, probe, diagnostics, {
+      layerStateBeforeDraw,
+      handCountBeforeDraw,
+      spaceReady,
+      warmupError,
+    });
     const out = testInfo.outputPath(`handoff-${variant}.json`);
     mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, JSON.stringify(probe));
