@@ -1284,13 +1284,12 @@ select.select-dark option {
   --hand-card-viewport-cap: calc(22dvh / 1.4 * var(--card-size-scale));
   /* How much of a resting card stands above the bar; the rest runs behind it.
      Two thirds of its height on desktop, the amount the approved v2 frames show; half on an upright screen. */
-  --hand-card-peek: calc(var(--hand-card-h) * 0.67);
+  --hand-card-peek: calc(var(--hand-card-h) * 0.55);
 }
 
 @media (orientation: portrait) {
   [data-slim-player-hand] {
-    /* An upright screen shows whole cards: clear the fan's deepest arc and the
-       bottom corners of its tilted cards. */
+    /* An upright screen shows half of each card, as the other sizes' resting hand shows its peek. */
     --hand-card-peek: calc(var(--hand-card-h) * 0.5);
   }
 }
