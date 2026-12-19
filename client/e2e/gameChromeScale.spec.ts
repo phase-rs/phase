@@ -2,6 +2,7 @@
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
 /// <reference lib="es2024.promise" />
+import { visibleHandCardPoint } from "./handCardClick.ts";
 import { GAME_Z } from "../src/constants/ui.ts";
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
@@ -4208,15 +4209,14 @@ test("a carried commander paints over the opponent command dock under the piles"
   const target = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
   // Carrying some other card leaves the dock taking the pointer.
   const hand = page.locator('[data-hand-card][data-object-id="902"]');
-  await hand.hover();
-  const card902 = (await hand.boundingBox())!;
-  await page.mouse.move(card902.x + card902.width / 2, card902.y + card902.height / 3);
+  const grab = await visibleHandCardPoint(hand);
+  await page.mouse.move(grab.x, grab.y);
   await page.mouse.down();
-  await page.mouse.move(card902.x + card902.width / 2, card902.y - 120, { steps: 10 });
+  await page.mouse.move(grab.x, grab.y - 120, { steps: 10 });
   await expect(page.locator("[data-card-carried]"), "the hand card is carried").toHaveCount(1);
   expect(await under.evaluate((node, at) => node.contains(document.elementFromPoint(at.x, at.y)), target),
     "the dock takes the pointer during an unrelated carry").toBe(true);
-  await page.mouse.move(card902.x + card902.width / 2, card902.y + card902.height / 3, { steps: 10 });
+  await page.mouse.move(grab.x, grab.y, { steps: 10 });
   await page.mouse.up();
   await expect(page.locator("[data-card-carried]")).toHaveCount(0);
   await card.hover();
