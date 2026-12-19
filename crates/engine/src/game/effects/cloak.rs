@@ -110,10 +110,14 @@ pub fn resolve(
                         .unwrap_or_default(),
                 })
                 .collect::<Vec<_>>();
+            // CR 406.3 + CR 701.24a + CR 701.58a: exile the chosen creatures in a
+            // face-down pile so their departure from exile when cloaked stays
+            // concealed in the public log and opponent event channel.
             let requests = members
                 .iter()
                 .map(|member| {
                     ZoneMoveRequest::effect(member.object_id, Zone::Exile, ability.source_id)
+                        .face_down_in_exile()
                 })
                 .collect();
 

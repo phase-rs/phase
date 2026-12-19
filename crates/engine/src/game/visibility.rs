@@ -3199,6 +3199,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         ref second_keep,
         ref prior_kept,
         ref constraint,
+        explore_completion,
     } = state.waiting_for
     {
         if !can_view_private_for_player(player) {
@@ -3251,6 +3252,10 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     prior_kept: prior_kept.iter().map(|_| ObjectId(0)).collect(),
                     // The budget is printed on the card (public); it names no card.
                     constraint: constraint.clone(),
+                    // CR 701.44a: an incarnation ref and the publicly revealed
+                    // branch, no characteristics; `source_id` above is copied
+                    // the same way.
+                    explore_completion,
                 };
             } else {
                 // CR 701.20e + CR 608.2h: private pile — every other viewer
@@ -3290,6 +3295,10 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     prior_kept: prior_kept.iter().map(|_| ObjectId(0)).collect(),
                     // The budget is printed on the card (public); it names no card.
                     constraint: constraint.clone(),
+                    // CR 701.44a: an incarnation ref and the publicly revealed
+                    // branch, no characteristics; `source_id` above is copied
+                    // the same way.
+                    explore_completion,
                 };
             }
         }
@@ -4861,6 +4870,10 @@ pub fn filter_events_for_viewer(
                     subject: Some(_),
                     ..
                 }
+                | GameEvent::Explored {
+                    explorer: Some(_),
+                    ..
+                }
         )
     });
     let hidden_library = if carries_identity {
@@ -4895,7 +4908,7 @@ pub fn filter_events_for_viewer(
                 card_names: card_names.clone(),
                 occurrences: Vec::new(),
             },
-            GameEvent::EffectResolved { .. } => {
+            GameEvent::EffectResolved { .. } | GameEvent::Explored { .. } => {
                 let mut event = event.clone();
                 redact_hidden_library_event(&mut event, &hidden_library);
                 event
@@ -5022,9 +5035,13 @@ fn event_visible_to_viewer(
                 )
         }),
         // A hidden search can move its selected card out of Exile again while
-        // the same resolution is still producing events.  The record's
-        // event-time source context is the only durable marker; the live object
-        // has already cleared its exile face-down designation on zone exit.
+        // the same resolution is still producing events.  The record is the only
+        // durable marker; the live object has already cleared its exile
+        // face-down designation on zone exit. CR 406.3 + CR 708.3: an Exile
+        // departure reads the record's departure face, not the source context a
+        // face-down battlefield entry pre-flags, so a card that left a face-up
+        // exile (Shorecrasher Elemental) stays public while one leaving a
+        // face-down pile (Ghastly Conscription) stays gated.
         // CR 708.5 + CR 406.3: a face-down move out of the hand reaches only
         // the viewers who may look at the card, unless the hidden-search
         // audience already decides it.
@@ -5034,11 +5051,13 @@ fn event_visible_to_viewer(
             to,
             record,
             ..
-        } if record
-            .trigger_source_context
-            .as_ref()
-            .is_some_and(|context| context.face_down)
-            && (*from == Zone::Exile || search_audience(record).is_none()) =>
+        } if (*from == Zone::Exile && record.departed_face_down())
+            || (*from == Zone::Hand
+                && record
+                    .trigger_source_context
+                    .as_ref()
+                    .is_some_and(|context| context.face_down)
+                && search_audience(record).is_none()) =>
         {
             // Once a hidden-search card arrives face-up in a public zone, the
             // departure is public even when its source incarnation was learned
@@ -6879,17 +6898,21 @@ fn redact_pending_trigger_context_for_observer(
     ctx.causes.clear();
 }
 
-/// CR 400.2 + CR 401.2: an `EffectResolved` subject snapshot pairs a hidden
-/// library occurrence's object id with its identity. The authoritative event
-/// keeps it (trigger matching reads it); a viewer copy drops it.
+/// CR 400.2 + CR 401.2: an `EffectResolved` subject snapshot, or an
+/// `Explored` explorer snapshot, pairs a hidden library occurrence's object id
+/// with its identity. The authoritative event keeps it (trigger matching reads
+/// it); a viewer copy drops it.
 fn redact_hidden_library_event(event: &mut GameEvent, hidden_library: &HashSet<ObjectId>) {
-    if let GameEvent::EffectResolved { subject, .. } = event {
-        if subject
-            .as_ref()
-            .is_some_and(|snapshot| hidden_library.contains(&snapshot.identity.object_id))
-        {
-            *subject = None;
-        }
+    let snapshot = match event {
+        GameEvent::EffectResolved { subject, .. } => subject,
+        GameEvent::Explored { explorer, .. } => explorer,
+        _ => return,
+    };
+    if snapshot
+        .as_ref()
+        .is_some_and(|snapshot| hidden_library.contains(&snapshot.identity.object_id))
+    {
+        *snapshot = None;
     }
 }
 
@@ -7462,6 +7485,7 @@ mod tests {
         state
             .sacrificed_permanents_this_turn
             .push_back(ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Ledger Sentinel".to_string(),
                 ..ZoneChangeRecord::test_minimal(secret, Some(Zone::Battlefield), Zone::Graveyard)
             });
@@ -12375,6 +12399,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
         for revealed in [false, true] {
             if revealed {
@@ -18534,6 +18559,77 @@ mod tests {
         assert_eq!(state.tracked_object_sets[&set], vec![hidden, public]);
         assert_eq!(state.tracked_set_member_causes[&set].len(), 2);
         assert_eq!(state.tracked_set_member_origins[&set], origins);
+    }
+
+    /// CR 400.2 + CR 401.2: an `Explored` explorer snapshot naming a hidden
+    /// library occurrence is dropped from the viewer's copy; a snapshot naming a
+    /// public object is kept; the `EffectResolved` subject redaction is
+    /// unchanged beside it.
+    #[test]
+    fn redact_hidden_library_event_drops_hidden_explorer_snapshot() {
+        use crate::types::triggers::ExploredCard;
+        let mut state = GameState::new_two_player(42);
+        let library_card = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Tomb Robber".to_string(),
+            Zone::Library,
+        );
+        let permanent = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Merfolk Branchwalker".to_string(),
+            Zone::Battlefield,
+        );
+        let hidden_library = hidden_library_ids(&state, Some(PlayerId(1)));
+        assert!(
+            hidden_library.contains(&library_card) && !hidden_library.contains(&permanent),
+            "reach guard: only the library card is hidden from the opponent"
+        );
+        let explored = |object: ObjectId| GameEvent::Explored {
+            explorer: state.capture_event_object_snapshot(object).map(Box::new),
+            revealed: Some(ExploredCard::Land),
+        };
+
+        let mut hidden_event = explored(library_card);
+        assert!(
+            matches!(
+                &hidden_event,
+                GameEvent::Explored {
+                    explorer: Some(_),
+                    ..
+                }
+            ),
+            "reach guard: the library snapshot was captured"
+        );
+        redact_hidden_library_event(&mut hidden_event, &hidden_library);
+        assert_eq!(
+            hidden_event,
+            GameEvent::Explored {
+                explorer: None,
+                revealed: Some(ExploredCard::Land),
+            }
+        );
+
+        let public_event = explored(permanent);
+        let mut public_copy = public_event.clone();
+        redact_hidden_library_event(&mut public_copy, &hidden_library);
+        assert_eq!(public_copy, public_event);
+
+        let mut resolved = GameEvent::EffectResolved {
+            kind: EffectKind::RevealUntil,
+            source_id: ObjectId(900),
+            subject: state
+                .capture_event_object_snapshot(library_card)
+                .map(Box::new),
+        };
+        redact_hidden_library_event(&mut resolved, &hidden_library);
+        assert!(matches!(
+            resolved,
+            GameEvent::EffectResolved { subject: None, .. }
+        ));
     }
 
     /// CR 400.2 + CR 401.2: an `EffectResolved` subject naming a hidden library

@@ -481,7 +481,7 @@ describe("GamePage — ability chooser keyboard handoff", () => {
     render(gamePageElement());
 
     await focusedChooserOption();
-    expect(screen.getByRole("button", { name: "Pass turn" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "End turn" })).toBeEnabled();
     await user.keyboard("{Enter}");
 
     expect(dispatchMock).toHaveBeenCalledTimes(1);
@@ -500,7 +500,7 @@ describe("GamePage — ability chooser keyboard handoff", () => {
     render(gamePageElement());
 
     await focusedChooserOption();
-    expect(screen.getByRole("button", { name: "Pass turn" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "End turn" })).toBeEnabled();
     await user.keyboard(" ");
 
     expect(dispatchMock).toHaveBeenCalledTimes(1);
@@ -802,7 +802,7 @@ describe("GamePage — ability chooser keyboard handoff", () => {
     render(gamePageElement());
     const option = await focusedChooserOption();
 
-    const passPriority = screen.getByRole("button", { name: "Pass turn" });
+    const passPriority = screen.getByRole("button", { name: "End turn" });
     expect(passPriority).toBeEnabled();
     const dialog = screen.getByRole("dialog");
     const close = within(dialog).getByRole("button", { name: "Close" });
@@ -834,7 +834,7 @@ describe("GamePage — ability chooser keyboard handoff", () => {
       act(() => useUiStore.getState().setPendingAbilityChoice(null));
       const user = userEvent.setup();
       render(gamePageElement());
-      const passPriority = screen.getByRole("button", { name: "Pass turn" });
+      const passPriority = screen.getByRole("button", { name: "End turn" });
       expect(passPriority).toBeEnabled();
       passPriority.focus();
       act(() => useUiStore.getState().setPendingAbilityChoice({

@@ -58,7 +58,7 @@ use crate::types::game_state::{
     TriggerSourceContext, YieldTarget, ZoneChangeCombatStatus, ZoneChangeRecord,
 };
 use crate::types::game_state::{
-    CostResume, DamageOption, DamageRow, DistributionScope, GameRng, GameState,
+    CostResume, DamageOption, DamageRow, DistributionScope, ExploreCompletion, GameRng, GameState,
     InsertedPhaseResume, ManaAbilityResume, ManaChoiceContext, MayTriggerAutoChoiceKey,
     PendingCast, PendingCounterPostAction, PendingManaAbility, PendingTriggerSummary,
     ReplacementCandidateSummary, ResolvingTriggerContext, TargetSelectionProgress,
@@ -877,6 +877,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         private_look_ids,
         private_look_player,
         last_zone_changed_ids,
+        last_put_at_library_position_arrived,
         exile_rider_countered_ids,
         last_vote_ballots,
         player_actions_this_way,
@@ -1067,7 +1068,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         all_creature_types, all_card_names, booster_shelf, booster_pack_pool, log_player_names,
         last_created_token_ids, last_revealed_ids, revealed_publications,
         last_parent_target_missing_reason, private_look_ids, private_look_player,
-        last_zone_changed_ids, exile_rider_countered_ids, last_vote_ballots, last_effect_amount,
+        last_zone_changed_ids, last_put_at_library_position_arrived,
+        exile_rider_countered_ids, last_vote_ballots, last_effect_amount,
         last_effect_excess_amount, die_result_this_resolution, die_result_publication,
         last_effect_count, control_change_captures, next_control_change_capture_id,
         control_change_observations, next_control_change_observation_id,
@@ -4205,6 +4207,7 @@ impl AdvanceOperands for ZoneChangeRecord {
             recorded_turn_number: _,
             is_suspected: _,
             was_prepared: _,
+            departed_face_down: _,
             departure: _,
             instruction_lead: _,
             departure_copy: _,
@@ -5406,6 +5409,40 @@ impl AdvanceOperands for WaitingFor {
                 selection.operands(f);
                 source_id.operands(f);
             }
+            // The explore carrier names an exact incarnation, which differs
+            // every repetition. Its Incarnation + Object operands let the period
+            // batch align it, as for `GameEvent::Explored`.
+            WaitingFor::DigChoice {
+                mode: _,
+                player: _,
+                library_owner: _,
+                cards: _,
+                keep_count: _,
+                public_keep_count: _,
+                up_to: _,
+                selectable_cards: _,
+                kept_destination: _,
+                rest_destination: _,
+                rest_remainder: _,
+                rest_split_top_count: _,
+                rest_order: _,
+                source_id: _,
+                enter_tapped: _,
+                enters_attacking: _,
+                enter_with_counters: _,
+                second_keep: _,
+                prior_kept: _,
+                constraint: _,
+                explore_completion,
+            } => {
+                if let Some(ExploreCompletion {
+                    explorer,
+                    revealed: _,
+                }) = explore_completion
+                {
+                    explorer.operands(f);
+                }
+            }
             WaitingFor::TargetSelection {
                 player: _,
                 pending_cast,
@@ -5629,7 +5666,6 @@ impl AdvanceOperands for WaitingFor {
             | WaitingFor::RedistributeLifeTotals { .. }
             | WaitingFor::CoinFlipKeepChoice { .. }
             | WaitingFor::DieKeepChoice { .. }
-            | WaitingFor::DigChoice { .. }
             | WaitingFor::DigRestSplitChoice { .. }
             | WaitingFor::SurveilChoice { .. }
             | WaitingFor::RevealChoice { .. }
@@ -6875,6 +6911,17 @@ impl AdvanceOperands for GameEvent {
                 tapped.operands(f);
                 tapped_snapshot.operands(f);
             }
+            // The snapshot names an exact incarnation, which differs on every
+            // repetition; its Incarnation + Object operands let the period
+            // batch align it.
+            Self::Explored {
+                explorer,
+                revealed: _,
+            } => {
+                if let Some(explorer) = explorer {
+                    explorer.identity.operands(f);
+                }
+            }
             Self::ArmyAmassed {
                 object_id,
                 source_id,
@@ -7995,6 +8042,7 @@ fn carried_into(
 fn recapture(record: &mut ZoneChangeRecord, card: &GameObject) {
     let fresh = card.snapshot_for_zone_change(record.object_id, record.from_zone, record.to_zone);
     let ZoneChangeRecord {
+        departed_face_down,
         object_id: _,
         name: _,
         core_types: _,
@@ -8045,6 +8093,7 @@ fn recapture(record: &mut ZoneChangeRecord, card: &GameObject) {
     record.entered_incarnation = entered_incarnation;
     record.turn_zone_change_index = turn_zone_change_index;
     record.recorded_turn_number = recorded_turn_number;
+    record.departed_face_down = departed_face_down;
     record.departure = departure;
     record.instruction_lead = instruction_lead;
     record.departure_copy = departure_copy;
@@ -15959,6 +16008,7 @@ mod tests {
             attacker: pin(ObjectId(40)),
         };
         let mut record = ZoneChangeRecord {
+            departed_face_down: None,
             block_pairs: vec![pair(low), pair(high)],
             ..ZoneChangeRecord::test_minimal(ObjectId(40), Some(Zone::Battlefield), Zone::Graveyard)
         };
