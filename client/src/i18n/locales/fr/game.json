@@ -256,12 +256,10 @@
     "resolveAll": "Tout résoudre",
     "resolveAllTooltip": "Continuez de passer la priorité pendant que la pile se résout. Un choix requis ou un arrêt peut l'interrompre.",
     "priorityTooltip": "Passez la priorité. Si la pile est vide, cela avance dans la fenêtre de priorité actuelle. Raccourci : Espace.",
-    "pass": "Passer le tour",
-    "stopPassing": "Arrêter de passer",
-    "passHint": "Passer la priorité",
-    "spaceKey": "Espace",
-    "passToEndTooltip": "Passage automatique jusqu'à l'étape de fin sauf si un choix, un arrêt ou le Contrôle total interrompt. Raccourci : Entrée.",
-    "autoPassing": "Passage automatique jusqu'à l'étape de fin...",
+    "endTurn": "Finir le tour",
+    "stopPassing": "Ne plus passer",
+    "passToEndTooltip": "Continue de passer la priorité jusqu'à la fin de ce tour, sauf si un choix, un arrêt ou le Contrôle total interrompt. Quand un autre joueur lance un sort ou active une capacité autre qu'une capacité de mana, vous recevez la priorité ; avec Moins d’arrêts, seulement si vous pouvez y répondre. Raccourci : Entrée.",
+    "passing": "Passage…",
     "resolvingStack": "Résolution de la pile..."
   },
   "cardReport": {
@@ -2212,6 +2210,7 @@
     "additionalCollectEvidence": "+ Rassembler des preuves {{amount}}",
     "additionalDiscard": "+ Se défausser d'une carte",
     "additionalTapCreatures": "+ Engager des créatures",
+    "additionalUntapCreatures": "+ Dégager des créatures",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2274,7 +2273,9 @@
       "again": "Payer à nouveau le coût de duplication ? (Payé {{times}} fois)",
       "decline": "Terminer",
       "tapSubtype": "Engagez un {{subtype}} dégagé que vous contrôlez",
+      "untapSubtype": "Dégagez un {{subtype}} engagé que vous contrôlez",
       "tapCreature": "Engagez une créature dégagée",
+      "untapCreature": "Dégagez une créature engagée",
       "payEnergy": "Payez {{amount}} énergies"
     },
     "gift": {
@@ -2888,7 +2889,21 @@
   "advance": {
     "resolve": "Résoudre",
     "passPriority": "Passer la priorité",
-    "toNextTurn": "Tour suivant"
+    "toNextTurn": "Vers le tour suivant",
+    "goTo": {
+      "Untap": "Vers le dégagement",
+      "Upkeep": "Vers l'entretien",
+      "Draw": "Vers la pioche",
+      "PreCombatMain": "Vers principale 1",
+      "BeginCombat": "Vers le combat",
+      "DeclareAttackers": "Vers les attaquants",
+      "DeclareBlockers": "Vers les bloqueurs",
+      "CombatDamage": "Vers les blessures",
+      "EndCombat": "Vers fin de combat",
+      "PostCombatMain": "Vers principale 2",
+      "End": "Vers l'étape de fin",
+      "Cleanup": "Vers le nettoyage"
+    }
   },
   "outsideGame": {
     "fromExile": "Depuis l'exil",

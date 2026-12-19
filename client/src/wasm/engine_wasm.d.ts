@@ -49,8 +49,9 @@ export function admitDeckPrintings(printings: any): any;
 
 /**
  * Project controls from a counter removal prompt's public bounds and draft amounts.
+ * An omitted `min_total` is zero.
  */
-export function amountAssignmentControls(rows: any, max_total?: number | null): any;
+export function amountAssignmentControls(rows: any, max_total?: number | null, min_total?: number | null): any;
 
 /**
  * Apply a seat mutation to a seat state, using the TLS card database for deck
@@ -1002,7 +1003,7 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_statecodechandle_free: (a: number, b: number) => void;
     readonly admitDeckPrintings: (a: any) => [number, number, number];
-    readonly amountAssignmentControls: (a: any, b: number) => [number, number, number];
+    readonly amountAssignmentControls: (a: any, b: number, c: number) => [number, number, number];
     readonly apply_seat_mutation: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly bestOfThreeCeilingForFormat: (a: any) => any;
     readonly buildLlmDecisionRequest: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];

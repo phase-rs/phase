@@ -20393,6 +20393,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
 
         let config = create_config(AiDifficulty::VeryHard, Platform::Native);
@@ -20671,6 +20672,7 @@ mod tests {
                 second_keep: None,
                 prior_kept: vec![],
                 constraint: None,
+                explore_completion: None,
             }
         });
         push("SurveilChoice", &|state| WaitingFor::SurveilChoice {
@@ -28439,6 +28441,108 @@ one on the bottom of your library.";
                 "the hint does not time {name}: {gap} over the instant's 0.3, got {got}"
             );
         }
+    }
+
+    /// CR 608.2d: "Remove a counter" (printed Thrull Parasite) publishes a
+    /// minimum of one, so the fallback cannot submit an empty removal the
+    /// reducer rejects: it removes one counter. "Remove up to X counters"
+    /// (printed Hex Parasite, X = 1) still offers removing none.
+    #[test]
+    fn counter_removal_fallback_honours_the_published_minimum() {
+        use engine::types::game_state::{CounterRemovalResponse, ShardChoice};
+
+        let fixture = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let parasite = scenario.add_real_card(P0, "Thrull Parasite", Zone::Battlefield, &fixture);
+        let hex = scenario.add_real_card(P0, "Hex Parasite", Zone::Battlefield, &fixture);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(
+                ManaType::Colorless,
+                ObjectId(0),
+                false,
+                vec![],
+            )],
+        );
+        let victim = scenario.add_creature(P1, "Their Bear", 3, 3).id();
+        scenario.with_counter(victim, CounterType::Plus1Plus1, 2);
+        scenario.with_counter(victim, CounterType::Generic("shield".into()), 1);
+        let mut runner = scenario.build();
+        let counters_left = |runner: &GameRunner| -> u32 {
+            runner.state().objects[&victim]
+                .counters(Reader::Outside)
+                .values()
+                .sum()
+        };
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+
+        runner.activate(parasite, 0).target_object(victim).resolve();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::RemoveCountersChoice {
+                player: P0,
+                min_total: 1,
+                max_total: Some(1),
+                ..
+            }
+        ));
+        let contract = AiDecisionContract::issue(runner.state(), P0);
+        let action = fallback_action(runner.state(), &config, &contract)
+            .expect("the fallback answers the removal prompt");
+        let GameAction::ChooseCountersToRemove {
+            response: CounterRemovalResponse::Remove(rows),
+        } = &action
+        else {
+            panic!("expected a removal, got {action:?}");
+        };
+        assert_eq!(rows.iter().map(|row| row.count).sum::<u32>(), 1);
+        runner
+            .act(action)
+            .expect("the reducer accepts the fallback");
+        assert_eq!(counters_left(&runner), 2, "exactly one counter is removed");
+
+        // {X}{B/P}: the colorless mana pays X = 1 and 2 life pays {B/P}.
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: hex,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("activate Hex Parasite");
+        for _ in 0..16 {
+            let action = match &runner.state().waiting_for {
+                WaitingFor::RemoveCountersChoice { .. } => break,
+                WaitingFor::ChooseXValue { .. } => GameAction::ChooseX { value: 1 },
+                WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(victim)),
+                },
+                WaitingFor::PhyrexianPayment { shards, .. } => GameAction::SubmitPhyrexianChoices {
+                    choices: vec![ShardChoice::PayLife; shards.len()],
+                },
+                WaitingFor::ManaPayment { .. } | WaitingFor::Priority { .. } => {
+                    GameAction::PassPriority
+                }
+                other => panic!("unexpected prompt activating Hex Parasite: {other:?}"),
+            };
+            runner.act(action).expect("drive Hex Parasite's activation");
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::RemoveCountersChoice {
+                player: P0,
+                min_total: 0,
+                max_total: Some(1),
+                ..
+            }
+        ));
+        let contract = AiDecisionContract::issue(runner.state(), P0);
+        assert!(contract.candidates.iter().any(|candidate| matches!(
+            &candidate.action,
+            GameAction::ChooseCountersToRemove {
+                response: CounterRemovalResponse::Remove(rows),
+            } if rows.is_empty()
+        )));
     }
 
     /// The AI's answer at a CR 732.2b responder window, decided by its own priority choice at the

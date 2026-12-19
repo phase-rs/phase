@@ -29,7 +29,9 @@ export function describeAdditionalCost(
     case "Discard":
       return t("alternativeCost.additionalDiscard");
     case "TapCreatures":
-      return t("alternativeCost.additionalTapCreatures");
+      return cost.direction?.type === "Untap"
+        ? t("alternativeCost.additionalUntapCreatures")
+        : t("alternativeCost.additionalTapCreatures");
     case "CollectEvidence":
       return typeof cost.amount === "number"
         ? t("alternativeCost.additionalCollectEvidence", { amount: cost.amount })

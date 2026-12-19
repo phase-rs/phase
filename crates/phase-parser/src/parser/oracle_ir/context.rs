@@ -6,9 +6,10 @@
 use super::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_nom::target::{ControllerPhrase, ControllerSubject, PlayerAnaphor};
 use crate::types::ability::{
-    ChosenGroupId, ControllerRef, CostCategory, Duration, MultiTargetSpec, ObjectScope,
-    OpponentMayScope, PlayerFilter, PlayerScope, PtValue, QuantityExpr, QuantityRef,
-    TargetChoiceTiming, TargetFilter, TargetSelectionMode, TypeFilter, ZoneChoiceCandidateSource,
+    AbilityCost, ChosenGroupId, ControllerRef, CostCategory, Duration, MultiTargetSpec,
+    ObjectScope, OpponentMayScope, PlayerFilter, PlayerScope, PtValue, QuantityExpr, QuantityRef,
+    TapCreaturesRequirement, TapStateChange, TargetChoiceTiming, TargetFilter, TargetSelectionMode,
+    TypeFilter, ZoneChoiceCandidateSource,
 };
 use crate::types::card_type::CoreType;
 use crate::types::identifiers::TrackedSetId;
@@ -611,6 +612,96 @@ pub enum TrackedSetProducer {
     Revealed,
 }
 
+/// CR 608.2k: whether paying a cost of this category can bind (write) the
+/// ability's cost-paid object. `TargetFilter::CostPaidObject` resolves from a
+/// single cost-paid slot that each object-referencing cost payment overwrites,
+/// so a cost participle has one referent only when no other such payment can
+/// write that slot. Only the categories that move or reference no object are
+/// not slot-binding; every other category, including self-referential costs
+/// (exile-self within `ExilesCards`) and costs whose payment shape is unknown
+/// here (`KeywordCost`), is treated as binding on purpose, so an ambiguous
+/// reference stays an honest unsupported clause rather than resolving wrong.
+/// Exhaustive match with no wildcard arm, so a new category must be classified.
+pub(crate) fn cost_category_binds_cost_paid_object(category: CostCategory) -> bool {
+    match category {
+        CostCategory::ManaOnly
+        | CostCategory::TapsSelf
+        | CostCategory::UntapsSelf
+        | CostCategory::PaysLife
+        | CostCategory::PaysLoyalty
+        | CostCategory::PaysEnergy
+        | CostCategory::PaysSpeed => false,
+        CostCategory::SacrificesPermanent
+        | CostCategory::Discards
+        | CostCategory::ExilesCards
+        | CostCategory::TapsOtherCreatures
+        | CostCategory::UntapsOtherPermanents
+        | CostCategory::RemovesCounters
+        | CostCategory::ReturnsToHand
+        | CostCategory::Unattaches
+        | CostCategory::Mills
+        | CostCategory::PutsCounters
+        | CostCategory::Reveals
+        | CostCategory::Exerts
+        | CostCategory::KeywordCost => true,
+    }
+}
+
+/// CR 608.2k: The index and category of the sole slot-binding payment
+/// component in `components`, or `None` when no component binds an object or
+/// the cost is ambiguous. Each component that can write the cost-paid object
+/// counts: "Sacrifice a creature, Sacrifice an enchantment" is two sacrifice
+/// payments and "the sacrificed creature" is ambiguous. A `OneOf` contributes
+/// every branch's components, so a "discard or sacrifice" choice is two
+/// slot-binding components. A component that combines two slot-binding
+/// categories (behold-and-exile) is mixed-kind and also ambiguous. Any shape
+/// other than one slot-binding component whose binding categories agree fails
+/// closed (`None`).
+fn sole_slot_binding_component<'a>(
+    components: impl IntoIterator<Item = &'a [CostCategory]>,
+) -> Option<(usize, CostCategory)> {
+    let mut slot_binding_components =
+        components
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, component)| {
+                let mut binding = component
+                    .iter()
+                    .copied()
+                    .filter(|category| cost_category_binds_cost_paid_object(*category));
+                let kind = binding.next()?;
+                Some((index, kind, binding.all(|category| category == kind)))
+            });
+    let (index, kind, component_agrees) = slot_binding_components.next()?;
+    if !component_agrees || slot_binding_components.next().is_some() {
+        return None;
+    }
+    Some((index, kind))
+}
+
+/// CR 608.2k + CR 701.26b: The sole slot-binding cost category when that
+/// payment selects exactly one untargeted object. Only an Untap-direction
+/// `TapCreatures` with a fixed `Count { count: 1 }` requirement (Benthic
+/// Explorers: "Untap a tapped land an opponent controls") qualifies;
+/// multi-object (`Count 2`, announced/resolution X, aggregate), Tap-direction,
+/// and ambiguous costs return `None`. Runtime capture
+/// (`capture_single_untap_cost_paid_object`) binds a singular snapshot only, so
+/// a demonstrative "that <noun>" must stay unbound otherwise.
+pub(crate) fn sole_single_object_cost_binding(cost: &AbilityCost) -> Option<CostCategory> {
+    let components = cost.component_categories();
+    let (index, kind) = sole_slot_binding_component(components.iter().map(Vec::as_slice))?;
+    let component = cost.payment_components().into_iter().nth(index)?;
+    let single_object_untap = matches!(
+        component,
+        AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::Count { count: 1 },
+            direction: TapStateChange::Untap,
+            ..
+        }
+    );
+    (single_object_untap && kind == CostCategory::UntapsOtherPermanents).then_some(kind)
+}
+
 impl ParseContext {
     /// CR 608.2c: whether the preceding instruction chose cards that a bare
     /// "it" / "they" can refer back to.
@@ -622,6 +713,29 @@ impl ParseContext {
                 ..
             })
         )
+    }
+
+    /// CR 608.2k: the single cost category that binds a cost-paid object for
+    /// this ability's cost, or `None` when the cost is ambiguous. Delegates the
+    /// payment-component ambiguity check to [`sole_slot_binding_component`].
+    pub(crate) fn sole_slot_binding_cost_kind(&self) -> Option<CostCategory> {
+        sole_slot_binding_component(
+            self.current_ability_cost_components
+                .iter()
+                .map(Vec::as_slice),
+        )
+        .map(|(_, kind)| kind)
+    }
+
+    /// CR 608.2k + CR 701.26b: Whether this ability's sole slot-binding cost
+    /// component is an Untap-direction `TapCreatures` selecting exactly one
+    /// object. The category classifier and the cardinality signal must agree so
+    /// a multi-object untap cost never lowers a demonstrative "that <noun>" to
+    /// a singular runtime snapshot it cannot bind.
+    pub(crate) fn sole_single_object_untap_cost_binding(&self) -> bool {
+        self.sole_slot_binding_cost_kind() == Some(CostCategory::UntapsOtherPermanents)
+            && self.current_ability_single_object_cost_binding
+                == Some(CostCategory::UntapsOtherPermanents)
     }
 }
 
@@ -1191,6 +1305,15 @@ pub struct ParseContext {
     /// cost-paid object and that component has the participle's category;
     /// otherwise the participle describes an effect's action or is ambiguous.
     pub current_ability_cost_components: Vec<Vec<CostCategory>>,
+    /// CR 608.2k + CR 701.26b: Set by `parse_activated_ability_ir` beside
+    /// `current_ability_cost_components` and restored after the ability;
+    /// `Some(CostCategory::UntapsOtherPermanents)` only when the ability's sole
+    /// slot-binding cost component is an Untap-direction `TapCreatures` with a
+    /// fixed single-object requirement (`Count { count: 1 }`). Multi-object,
+    /// variable, Tap-direction, and ambiguous costs leave it `None`. Read by
+    /// [`Self::sole_single_object_untap_cost_binding`] so a demonstrative
+    /// "that <noun>" only lowers when runtime capture binds a singular snapshot.
+    pub current_ability_single_object_cost_binding: Option<CostCategory>,
     /// CR 608.2c: The current effect-chain chunk has an earlier typed object
     /// referent that `ParentTarget` can legally bind to. Standalone clause
     /// parsing leaves this false so bare "it" defaults to SelfRef instead of
