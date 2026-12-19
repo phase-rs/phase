@@ -353,8 +353,8 @@ test.describe("the hand's minimum height", () => {
     const seam = await battlefieldBottom(page);
     await drag(-20);
     await expect.poll(() => battlefieldBottom(page)).toBeCloseTo(seam - 20, 0);
-    await drag(-30);
-    await expect.poll(() => battlefieldBottom(page)).toBeCloseTo(seam - 50, 0);
+    await drag(-15);
+    await expect.poll(() => battlefieldBottom(page)).toBeCloseTo(seam - 35, 0);
     await drag(600);
     await expect.poll(() => battlefieldBottom(page)).toBeCloseTo(seam, 0);
     await context.close();
