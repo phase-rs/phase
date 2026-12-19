@@ -57,6 +57,13 @@
   }
 }
 
+/* On the narrow rail an enlargement stops below the player's battlefield (GamePage reads this). */
+[data-corner-controls] {
+  @variant tight-rail {
+    --rail-clears-board: 1;
+  }
+}
+
 /* The corner action panel is a column of rows in reading order (DOM order is
    visual order): engine offers (one full-width row each), the secondary row
    (Pass turn, Resolve All and the like), then the primary action docked at the
@@ -426,8 +433,25 @@
   --game-edge-right: 0.75rem;
   --game-mobile-hand-lift: 0rem;
   --game-player-row-height: min(calc(0.18 * (100dvh - var(--game-top-overlay-offset, 0px))), calc(150px * var(--screen-scale)));
+  /* Desktop corner column. The page measures the action rail's width and sets
+     `--corner-hand-reserve` (the rail plus a 1rem gap) on its own element: the
+     hand row pads its right by it, and the fan's width budget subtracts the
+     same reserve so the fan can never reach under the rail. Zero below `lg`. */
+  --corner-column-width: 0px;
+  --corner-hand-reserve: 0px;
+  /* Desktop: the bottom-left pile cluster (exile, graveyard, library), a
+     three-pile widget whose stored box scale follows `--player-piles-widget-
+     scale`. The hand row pads its left by this and the fan budget subtracts it,
+     so a full fan never starts under the piles. */
+  --hand-piles-reserve: 0px;
   --hand-fan-width-budget: 92vw;
+  /* Desktop slim bar: 54px docked 6px above the viewport edge. Resting hand
+     cards run on behind it; the hand band is lifted by exactly the bar's height
+     plus its bottom gap (`--player-bar-clearance`). Zero below `lg` (the
+     stacked HUD keeps today's layout). */
+  --player-bar-height: 0px;
   --player-bar-bottom: 0px;
+  --player-bar-clearance: 0px;
   --game-board-choice-bottom: calc(
     env(safe-area-inset-bottom) + var(--game-player-row-height) + var(--game-mobile-hand-lift) + 0.75rem
   );
@@ -856,13 +880,44 @@ select.select-dark option {
   }
 }
 
+/* Desktop (Tailwind `lg`): the hand's fan budget is the remaining viewport after
+   the corner column's reserve, the docked log and the pile cluster. */
 @media (min-width: 64rem) {
-  :root { --player-bar-bottom: 6px; }
+  :root {
+    --player-bar-height: calc(54px * var(--screen-scale));
+    --player-bar-bottom: 6px;
+    /* Bar height + the gap to the bottom edge: the band's bottom edge lands on
+       the bar's top edge, so the hand is lifted exactly as far as the bar covers
+       and no card is clipped. */
+    --player-bar-clearance: calc(var(--player-bar-height) + var(--player-bar-bottom));
+  }
+
+  [data-corner-column] {
+    /* Three piles (`clamp(45px, 4.5vw, 70px)` each, with the same large-screen
+       floor as the pile size), two 0.5rem gaps, and the 0.75rem padding on both
+       sides of the cluster, at the widget's box scale. A constant three piles
+       keeps the fan still when one pile is empty. */
+    --hand-piles-reserve: calc(
+      (3 * max(clamp(45px, 4.5vw, 70px), min(6.48vh, 3.65vw)) + 2.5rem) * var(--player-piles-widget-scale, 1)
+    );
+    /* The 12rem floor keeps the fan usable at 1024px with the 20rem log docked. */
+    --hand-fan-width-budget: max(
+      12rem,
+      calc(
+        100vw - var(--game-log-width, 0px) - var(--corner-hand-reserve)
+          - var(--hand-piles-reserve) - 1rem
+      )
+    );
+  }
 }
 
-/* The game column also hosts the attack-target overlay. */
+/* The board column owns the one computed corner-control scale. It is also the
+   portal host for the attack-target overlay, and GamePage writes its layout cap
+   (`--corner-grow-cap`) here, so the corner controls, the overlay, its restore
+   tab and the dialog's height cap all read the same number. Declaring it on
+   :root would miss the per-layout cap. */
 [data-corner-column] {
-  --corner-zoom: var(--corner-scale, 1);
+  --corner-zoom: min(var(--corner-scale, 1), var(--corner-grow-cap, 99));
 }
 
 /* Layout zoom only on chrome with fixed metrics. Never zoom a card, a
@@ -879,6 +934,8 @@ select.select-dark option {
   zoom: var(--deco-scale, var(--screen-scale));
 }
 
+/* The corner column grows only into the room the hand's fan leaves beside it
+   (--corner-grow-cap, set by GamePage), so the hand keeps its size. */
 .game-scaled-chrome[data-corner-controls] {
   zoom: var(--corner-zoom);
 }
@@ -1120,26 +1177,39 @@ select.select-dark option {
   }
 }
 
-/* WebKit can report a zero safe inset in landscape. The board already
-   excludes the reported inset. Measure only the remaining gesture strip. */
-@media (width < 64rem) and (orientation: landscape) {
-  [data-hand-reference] {
-    width: max(0px, 1.25rem - env(safe-area-inset-bottom));
-  }
-}
-
-/* Portrait uses two clusters in the dedicated row below the hand. */
+/* Mobile PORTRAIT only: lift the fanned hand above the fixed bottom action
+   rail and split the dock into left/right clusters. Landscape (<lg) keeps the
+   desktop-style right-anchored rail; short landscape viewports are handled by
+   the existing max-height:500px compact styles. `width < 64rem` matches
+   Tailwind v4's `max-lg:` boundary exactly (strict <, rem-based). */
 @media (width < 64rem) and (orientation: portrait) {
   :root {
     --game-mobile-hand-lift: 1rem;
     --game-player-row-height: min(calc(0.24 * (100dvh - var(--game-top-overlay-offset, 0px))), 190px);
+    --game-mobile-pile-lift: 16rem;
     --game-mobile-command-lift: 0.5rem;
+    --game-mobile-player-hud-lift: 0.5rem;
+    --game-mobile-player-hud-shift-x: 1.125rem;
+  }
+
+  [data-flex-zone="playerHandRow"] {
+    transform: translateY(calc(-1 * var(--game-mobile-hand-lift)));
+  }
+
+  [data-flex-zone="playerPiles"] {
+    bottom: var(--game-mobile-pile-lift) !important;
   }
 
   [data-command-dock="player"] {
-    /* A transform would capture the carried commander's fixed frame. */
-    position: relative;
-    bottom: var(--game-mobile-command-lift);
+    transform: translateY(calc(-1 * var(--game-mobile-command-lift)));
+  }
+
+  [data-player-hud-anchor] {
+    transform: translate(
+        calc(-50% + var(--game-mobile-player-hud-shift-x, 0px)),
+        calc(-100% - var(--game-mobile-player-hud-lift))
+      )
+      !important;
   }
 
   [data-mobile-action-left] [data-combat-phase-indicator] {
@@ -1165,16 +1235,41 @@ select.select-dark option {
     transform: scale(0.85);
   }
 
+  [data-flex-zone="actionRail"] {
+    right: 0 !important;
+    left: 0 !important;
+    width: 100% !important;
+    flex-direction: row !important;
+    align-items: flex-end !important;
+    justify-content: space-between !important;
+    padding-left: calc(env(safe-area-inset-left) + var(--game-edge-right, 0.75rem));
+    padding-right: calc(env(safe-area-inset-right) + var(--game-edge-right, 0.75rem));
+    transform-origin: bottom center !important;
+  }
+
   [data-mobile-action-left],
   [data-mobile-action-right] {
-    width: min(calc((100% - 0.5rem) / 2), 9.5rem);
+    width: min(calc((100vw - 3rem) / 2), 9.5rem);
+  }
+}
+
+/* iOS reserves the landscape bottom edge for the Home/App Switcher gesture.
+   A website or installed PWA cannot suppress that system gesture, so keep the
+   fanned hand's touch surface above its safe-area inset. The 1.25rem floor also
+   protects browser-mode layouts where WebKit reports a transient zero inset. */
+@media (width < 64rem) and (orientation: landscape) {
+  [data-flex-zone="playerHandRow"] {
+    transform: translateY(calc(-1 * max(env(safe-area-inset-bottom), 1.25rem)));
   }
 }
 
 @media (width < 64rem) and (max-aspect-ratio: 10/11) {
   :root {
     --game-mobile-hand-lift: 3.25rem;
+    --game-mobile-pile-lift: 18.5rem;
     --game-mobile-command-lift: 0.75rem;
+    --game-mobile-player-hud-lift: 1.25rem;
+    --game-mobile-player-hud-shift-x: 1.5rem;
   }
 }
 
@@ -1184,7 +1279,10 @@ select.select-dark option {
 @media (width < 64rem) and (orientation: portrait) and (max-height: 500px) {
   :root {
     --game-mobile-hand-lift: 0.75rem;
+    --game-mobile-pile-lift: 12.5rem;
     --game-mobile-command-lift: 0.25rem;
+    --game-mobile-player-hud-lift: 0.25rem;
+    --game-mobile-player-hud-shift-x: 0.75rem;
   }
 }
 
@@ -2355,7 +2453,7 @@ select.select-dark option {
 }
 
 @media (pointer: coarse) {
-  [data-commander-slot], [data-commander-cast-frame] {
+  [data-commander-cast-frame] {
     min-width: 44px;
     min-height: 61.6px;
   }
@@ -2369,18 +2467,8 @@ select.select-dark option {
 /* In a battlefield row narrowed for the action rail (useRailFootprintReserve), the support column
    keeps the width its cards need and the lands column gives way, instead of the cards wrapping.
    The split's ratio still applies wherever both fit. */
-/* Leave at least one land face beside the support cell. If both cells
-   cannot fit, the middle-row fit pass needs to see the full overflow. */
-[data-rail-padded] [data-flex-zone="lands-col"] {
-  min-width: min-content;
-}
-
 [data-rail-padded]:not([data-rail-crowded]) [data-flex-zone="support-col"] {
   min-width: fit-content;
-}
-
-[data-rail-left]:not([data-rail-crowded]) [data-flex-zone="support-col"] [data-battlefield-row="support"] {
-  min-width: var(--support-line-width, auto);
 }
 
 /* Creatures shrunk under a finger's width beside the action rail still take taps across 44px each

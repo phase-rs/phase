@@ -556,6 +556,11 @@ const STATIC_CONTAINS_PATTERNS: &[&str] = &[
     "life total can't change",
     "assigns combat damage equal to its toughness",
     "as though it weren't blocked",
+    // CR 510.1a + CR 101.1: "If ~'s power is negative, <pronoun> assigns combat
+    // damage as though <poss> power were positive" / "~ assigns combat damage as
+    // though <poss> power were positive" (Loot, the Anomaly; Zimone the
+    // Calculating). Routes to the static parser's combat-assignment rule.
+    "power were positive",
     "attacking doesn't cause",
     "as though they had flash",
     "as though those creatures had haste",

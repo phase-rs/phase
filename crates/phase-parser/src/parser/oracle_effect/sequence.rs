@@ -225,7 +225,7 @@ fn parse_exile_search_result_clause(lower: &str) -> Option<bool> {
                 tag("them"),
                 tag("it"),
             )),
-            opt(tag(" face down")),
+            opt(alt((tag(" face down"), tag(" in a face-down pile")))),
             opt(tag(".")),
         ),
         |(_, _, _, _, face_down, _)| face_down.is_some(),
@@ -14435,6 +14435,78 @@ mod tests {
             parse_followup_continuation_ast("exile it", &previous, &mut ParseContext::default()),
             Some(ContinuationAst::SearchResultClauseHandled)
         );
+    }
+
+    /// Each exile slot of a parsed chain, in chain order: `true` when the slot
+    /// exiles face down (`ExileTop::face_down`, or the definition's
+    /// `face_down_in_exile` for a `ChangeZone`/`ChangeZoneAll` into exile).
+    fn exile_slot_faces(def: &AbilityDefinition) -> Vec<bool> {
+        std::iter::successors(Some(def), |node| node.sub_ability.as_deref())
+            .filter_map(|node| match &*node.effect {
+                Effect::ExileTop { face_down, .. } => Some(*face_down),
+                Effect::ChangeZone {
+                    destination: Zone::Exile,
+                    ..
+                }
+                | Effect::ChangeZoneAll {
+                    destination: Zone::Exile,
+                    ..
+                } => Some(node.face_down_in_exile.is_face_down()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// CR 406.3 + CR 608.2c + CR 701.24a: an exile instruction printed "in a
+    /// face-down pile" exiles every card it names face down — its head and each
+    /// further list slot of the same verb — while a face-up pile or a plain exile
+    /// stays public. Each row first proves the exile slots parsed (the expected
+    /// vector is never empty), so a public verdict cannot pass on a failed parse.
+    #[test]
+    fn exile_in_face_down_pile_conceals_every_slot_of_the_instruction() {
+        let cases: [(&str, &[bool]); 8] = [
+            // Ghastly Conscription.
+            (
+                "Exile all creature cards from target player's graveyard in a face-down pile, shuffle that pile, then manifest those cards.",
+                &[true],
+            ),
+            // Jeskai Infiltrator's trigger body.
+            (
+                "exile it and the top card of your library in a face-down pile, shuffle that pile, then manifest those cards.",
+                &[true, true],
+            ),
+            // The Good Time Sleuth: a top-of-library head with a mass list slot.
+            (
+                "exile the top card of your library and each nontoken creature you control in a face-down pile, shuffle that pile, then manifest those cards.",
+                &[true, true],
+            ),
+            // Hostile Negotiations' two piles ("another face-down pile").
+            (
+                "Exile the top three cards of your library in a face-down pile, then exile the top three cards of your library in another face-down pile.",
+                &[true, true],
+            ),
+            // Abstract Performance: the face-up pile stays public.
+            (
+                "Exile the top four cards of your library in a face-down pile, then exile the top four cards of your library in a face-up pile.",
+                &[true, false],
+            ),
+            // Mangara's Tome / Parallel Thoughts: the search-result exile is one
+            // face-down move, not a second restated exile.
+            (
+                "search your library for five cards, exile them in a face-down pile, and shuffle that pile. Then shuffle your library.",
+                &[true],
+            ),
+            ("Exile all creature cards from target player's graveyard.", &[false]),
+            ("Exile target creature.", &[false]),
+        ];
+        for (text, expected) in cases {
+            let def = parse_effect_chain(text, AbilityKind::Spell);
+            assert_eq!(
+                exile_slot_faces(&def),
+                expected,
+                "{text}: exile slots (true = face down) in {def:#?}"
+            );
+        }
     }
 
     #[test]

@@ -2940,6 +2940,18 @@ pub struct ZoneChangeRecord {
     /// `#[serde(default)]` ⇒ pre-existing saved states deserialize to `false`.
     #[serde(default)]
     pub was_prepared: bool,
+    /// CR 400.2 + CR 406.3 + CR 708.9: whether the card was face down as it left
+    /// `from_zone`, captured before any arrival face-down pre-flag (CR 708.3,
+    /// `zone_pipeline::turn_face_down_before_battlefield_entry`) rewrote the live
+    /// object. The pre-flag exists so the entry guard admits a face-down
+    /// instant/sorcery, but the departure state is what decides whether the face
+    /// was public as it left: a Yedora return leaves the graveyard face up and
+    /// arrives face down, while a Ghastly Conscription manifest leaves a
+    /// face-down exile pile face down. `None` on records restored from saves
+    /// predating the stamp; readers fall back to
+    /// `trigger_source_context.face_down`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub departed_face_down: Option<FaceState>,
     /// CR 800.4a + CR 603.6c: whether the object moved to `to_zone` or left the
     /// game with its owner. `Moved` unless the player-leaves-game procedure
     /// stamps it. Omitted on the wire when `Moved`.
@@ -3062,6 +3074,8 @@ struct ZoneChangeRecordWire {
     #[serde(default)]
     was_prepared: bool,
     #[serde(default)]
+    departed_face_down: Option<FaceState>,
+    #[serde(default)]
     departure: ZoneDeparture,
 }
 
@@ -3105,6 +3119,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             recorded_turn_number,
             is_suspected,
             was_prepared,
+            departed_face_down,
             departure,
         } = wire;
         Self {
@@ -3145,6 +3160,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             recorded_turn_number,
             is_suspected,
             was_prepared,
+            departed_face_down,
             departure,
         }
     }
@@ -3222,6 +3238,21 @@ impl ZoneChangeRecord {
     /// must fail closed.
     pub fn trigger_source_context(&self) -> Option<&TriggerSourceContext> {
         self.trigger_source_context.as_ref()
+    }
+
+    /// CR 400.2 + CR 406.3 + CR 708.9: whether the card was face down as it left
+    /// its origin zone. The departure stamp captured before any arrival face-down
+    /// pre-flag (CR 708.3) wins over `trigger_source_context.face_down`, which
+    /// the pre-flag rewrote to the arrival face. Legacy records predating the
+    /// stamp fall back to the source context.
+    pub(crate) fn departed_face_down(&self) -> bool {
+        match self.departed_face_down {
+            Some(FaceState::FaceDown) => true,
+            Some(FaceState::FaceUp) => false,
+            None => self
+                .trigger_source_context()
+                .is_some_and(|context| context.face_down),
+        }
     }
 
     /// CR 400.7j + CR 730.3c: The prior identity supplies the successor pin
@@ -4018,6 +4049,7 @@ impl ZoneChangeRecord {
             recorded_turn_number: 0,
             is_suspected: false,
             was_prepared: false,
+            departed_face_down: None,
             departure: ZoneDeparture::Moved,
         }
     }
@@ -4073,12 +4105,24 @@ pub enum EntryTokenStatus {
 
 /// CR 110.5 + CR 708.2: Face state of a permanent at battlefield entry time.
 /// CR 110.5 places "face up/face down" in the status category; status is not a
-/// characteristic (CR 110.5a).
+/// characteristic (CR 110.5a). Also used for the departure face state captured
+/// on a zone-change record (CR 400.2 + CR 406.3 + CR 708.9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FaceState {
     #[default]
     FaceUp,
     FaceDown,
+}
+
+impl FaceState {
+    /// The face state an object's live `face_down` flag describes.
+    pub fn from_face_down(face_down: bool) -> Self {
+        if face_down {
+            FaceState::FaceDown
+        } else {
+            FaceState::FaceUp
+        }
+    }
 }
 
 impl Serialize for FaceState {
@@ -12219,6 +12263,21 @@ pub(crate) fn settle_batch_delivery_outcome(
             );
             *settled_records = Some(settled_logical_zone_change_records(group));
         }
+        BatchCompletion::PutOnTopComplete {
+            settled_zone_changed_ids,
+            ..
+        } => {
+            assert!(
+                settled_zone_changed_ids.is_none(),
+                "PutAtLibraryPosition completion settled twice"
+            );
+            *settled_zone_changed_ids = Some(
+                settled_logical_zone_change_records_with_merge_components(state, group)
+                    .into_iter()
+                    .map(|record| record.object_id)
+                    .collect(),
+            );
+        }
         BatchCompletion::PublishPausedZoneResult {
             settled_records, ..
         } => {
@@ -12706,6 +12765,11 @@ pub enum BatchCompletion {
         /// The looked-at pile and the cards this bottom step took from it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         looked_at_bottom_selection: Option<(TrackedSetId, Vec<ObjectId>)>,
+        /// CR 608.2c + CR 614.6: exact objects this batch moved, settled from
+        /// the logical zone-change group before the continuation resumes so a
+        /// paused library placement still publishes its "this way" ledger.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settled_zone_changed_ids: Option<Vec<ObjectId>>,
     },
     /// CR 614.1 + CR 616.1: A PutOnTopOrBottom object's Library delivery has settled, so
     /// its chained resolution tail may run exactly once.
@@ -38390,6 +38454,17 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub last_zone_changed_ids: Vec<ObjectId>,
 
+    /// CR 608.2c + CR 614.6: Whether the most recent `PutAtLibraryPosition`
+    /// instruction actually put its object(s) in a library once its own
+    /// delivery settled (including a paused replacement-choice delivery).
+    /// Read by `EffectOutcomeSignal::PutAtLibraryPositionArrived` so a later
+    /// clause naming that placement ("If they didn't put the card on top of
+    /// their library") keeps reading the move's saved result even when
+    /// intervening instructions move other cards. Cleared at depth 0 in
+    /// `resolve_ability_chain`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_put_at_library_position_arrived: bool,
+
     /// CR 701.6a + CR 614.1a (issue #8762): the spells the most recent
     /// `Effect::Counter` exiled through its "exile it instead of putting it
     /// into its owner's graveyard" rider — recorded by `counter::resolve` at
@@ -49672,6 +49747,7 @@ impl GameState {
             private_look_ids: Vec::new(),
             private_look_player: None,
             last_zone_changed_ids: Vec::new(),
+            last_put_at_library_position_arrived: false,
             exile_rider_countered_ids: Vec::new(),
             last_vote_ballots: im::Vector::new(),
             player_actions_this_way: HashSet::new(),
@@ -52513,6 +52589,7 @@ impl GameState {
             G: FnMut(ObjectId, &mut u64),
         {
             let ZoneChangeRecord {
+                departed_face_down: _,
                 object_id,
                 name: _,
                 core_types: _,
@@ -54352,6 +54429,7 @@ impl GameState {
             private_look_ids: _,
             private_look_player: _,
             last_zone_changed_ids: _,
+            last_put_at_library_position_arrived: _,
             exile_rider_countered_ids: _,
             last_vote_ballots: _,
             player_actions_this_way: _,
@@ -55800,6 +55878,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         private_look_ids: _,
         private_look_player: _,
         last_zone_changed_ids: _,
+        last_put_at_library_position_arrived: _,
         exile_rider_countered_ids: _,
         last_vote_ballots: _,
         player_actions_this_way: _,
@@ -62254,6 +62333,7 @@ mod tests {
             from: Some(Zone::Library),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 recorded_turn_number: 19,
                 turn_zone_change_index: 3,
                 ..ZoneChangeRecord::test_minimal(
@@ -62311,6 +62391,7 @@ mod tests {
         assert!(decoded.co_entered.is_empty());
 
         let stamped = ZoneChangeRecord {
+            departed_face_down: None,
             co_entered: vec![ObjectId(7)],
             ..lone
         };
@@ -62327,6 +62408,7 @@ mod tests {
         index: usize,
     ) -> ZoneChangeRecord {
         ZoneChangeRecord {
+            departed_face_down: None,
             recorded_turn_number: turn,
             turn_zone_change_index: index,
             ..ZoneChangeRecord::test_minimal(object_id, Some(Zone::Battlefield), Zone::Graveyard)
@@ -63520,6 +63602,7 @@ mod tests {
 
     fn persisted_entry_record(object_id: ObjectId, index: usize, turn: u32) -> ZoneChangeRecord {
         ZoneChangeRecord {
+            departed_face_down: None,
             recorded_turn_number: turn,
             turn_zone_change_index: index,
             ..ZoneChangeRecord::test_minimal(object_id, None, Zone::Battlefield)
@@ -84570,6 +84653,7 @@ mod shared_zone_storage_tests {
     #[test]
     fn library_stamp_names_the_storage_seat() {
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             owner: P1,
             arrival: crate::types::game_state::ArrivalIdentity {
                 owner: P1,

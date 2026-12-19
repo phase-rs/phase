@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Combat-damage assignment now serializes AssignDamageFrom { basis: Toughness | PositivePower } in place of AssignDamageFromToughness, and damage_assignment_basis in place of the old toughness flag. Older readers reject the new tag and ignore the new field."
+}
