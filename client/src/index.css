@@ -2448,10 +2448,13 @@ select.select-dark option {
    animates its attack step with a transition; the fit probe must see it at rest. */
 [data-seat-fit-probe] [data-group-visual] {
   transform: none !important;
+  transition: none !important;
+}
+/* A rule of their own, as for [data-object-id] above: beside `transform` the build's CSS minifier drops them. */
+[data-seat-fit-probe] [data-group-visual] {
   translate: none !important;
   scale: none !important;
   rotate: none !important;
-  transition: none !important;
 }
 
 /* Repeating decorations of the command-zone guide. */

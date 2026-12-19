@@ -2607,8 +2607,9 @@ export interface AttackerInfo {
   object_id: ObjectId;
   defending_player: PlayerId;
   attack_target: AttackTarget;
-  /** CR 509.1h: set when a blocker is declared and never cleared, even after
-   *  every blocker leaves. Absent only in a snapshot older than the flag. */
+  /** CR 509.1h: the engine's current blocked status. It stays set when every
+   *  blocker leaves; only an effect that says so makes the creature unblocked.
+   *  Absent only in a snapshot older than the flag. */
   blocked?: boolean;
   /** CR 702.22c: the band this attacker was declared in, or `null` outside one. */
   band_id?: number | null;
