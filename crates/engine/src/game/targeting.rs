@@ -12389,6 +12389,7 @@ mod counter_event_amount_tests {
             GameEvent::CardsDrawn {
                 player_id: PlayerId(0),
                 count: W,
+                hand_slot: None,
             },
             GameEvent::CombatDamageDealtToPlayer {
                 player_id: PlayerId(1),

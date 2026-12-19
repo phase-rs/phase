@@ -1518,6 +1518,7 @@ mod tests {
             &GameEvent::CardsDrawn {
                 player_id: PlayerId(0),
                 count: 1,
+                hand_slot: None,
             },
             &state,
         );

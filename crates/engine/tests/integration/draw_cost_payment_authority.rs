@@ -665,7 +665,9 @@ fn a_concession_after_one_declined_replacement_keeps_the_performed_draw() {
         .iter()
         .map(|event| match event {
             GameEvent::CardDrawn { player_id, .. } if *player_id == P0 => 1,
-            GameEvent::CardsDrawn { player_id, count } if *player_id == P0 => *count,
+            GameEvent::CardsDrawn {
+                player_id, count, ..
+            } if *player_id == P0 => *count,
             _ => 0,
         })
         .sum();

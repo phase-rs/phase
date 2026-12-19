@@ -1097,7 +1097,11 @@ export function normalizeEvents(
           drawCueMoves.add(move);
           remaining--;
         }
-        if (remaining > covered) uncounted.push({ index, owner: event.data.player_id, remaining: remaining - covered });
+        if (remaining > covered) {
+          uncounted.push({
+            index, owner: event.data.player_id, remaining: remaining - covered, handSlot: event.data.hand_slot,
+          });
+        }
       }
     }
   };

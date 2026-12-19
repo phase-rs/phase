@@ -24,10 +24,13 @@ import { processRemoteUpdate } from "../dispatch";
 interface Seen {
   active_player: number;
   players: { id: number; hand: number[] }[];
-  objects: Record<string, { id: number; owner: number; controller: number; zone: "Hand"; name?: string | null }>;
+  objects: Record<string, {
+    id: number; owner: number; controller: number; zone: "Hand"; name?: string | null;
+    face_down: boolean; display_visible_to_viewer: boolean;
+  }>;
 }
 type Update = { before: Seen; after: Seen; events: unknown };
-type Wire = Record<"divination" | "tutor", Record<"opponent" | "spectator", Update>>;
+type Wire = Record<"divination" | "tutor" | "timetwister", Record<"opponent" | "spectator", Update>>;
 const golden = wire as unknown as Wire;
 
 const snapshotOf = (seen: Seen): EngineSnapshot => ({
@@ -82,6 +85,27 @@ describe("an online opponent's draw, from the engine's own projection", () => {
     const flights = await flightsFor(golden.divination.spectator, "spectator");
     expect(flights.map(({ drawFlight }) => [drawFlight!.ownerId, drawFlight!.slotIndex, drawFlight!.drawCount]))
       .toEqual([[0, 0, 2], [0, 1, 2]]);
+  });
+
+  it("tells the viewer which hand slot each of Timetwister's seven draws filled, and names no card", () => {
+    for (const viewer of ["opponent", "spectator"] as const) {
+      const { events } = golden.timetwister[viewer];
+      const slots = (events as GameEvent[])
+        .flatMap((event) => (event.type === "CardsDrawn" && event.data.player_id === 0 ? [event.data.hand_slot] : []));
+      expect(slots.slice().sort(), viewer).toEqual([0, 1, 2, 3, 4, 5, 6]);
+      expect((events as GameEvent[]).some((event) => event.type === "CardDrawn" && event.data.player_id === 0)).toBe(false);
+    }
+  });
+
+  it("flies all seven of the seat's Timetwister draws, the two cards drawn again included", async () => {
+    // Two of the seven were already in that hand before the update, so the hands alone show five new ids.
+    const { before, after } = golden.timetwister.opponent;
+    const kept = before.players[0].hand.filter((id) => after.players[0].hand.includes(id));
+    expect(kept).toHaveLength(2);
+    for (const viewer of ["opponent", "spectator"] as const) {
+      const flights = await flightsFor(golden.timetwister[viewer], viewer);
+      expect(flights.filter(({ drawFlight }) => drawFlight!.ownerId === 0), viewer).toHaveLength(7);
+    }
   });
 
   it("flies nothing for a search (Demonic Tutor)", async () => {

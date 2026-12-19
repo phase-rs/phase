@@ -225,12 +225,19 @@ test("with the WebGL card renderer ready, an opponent's draw crosses their life 
     const page = await context.newPage();
     await page.setViewportSize({ width: 1920, height: 1080 });
     await load(page, 5, 1, { cardAnimationStyle: "webgl" });
-    // A runner whose Chromium cannot bring the canvas to "ready" runs Classic for every flight, so
-    // nothing here would test the WebGL routing: skip, never pass on the fallback.
-    const ready = await expect(page.locator("canvas[data-card-vfx]"))
-      .toHaveAttribute("data-card-vfx-state", "ready", { timeout: 10_000 }).then(() => true, () => false);
-    test.skip(!ready, "the WebGL card renderer never became ready on this runner");
     await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
+    // The renderer starts on the first effect it is offered, so the first draw (shown by Classic)
+    // starts it; the flight under test is the opponent's next one, after it is ready.
+    await page.keyboard.press("Space");
+    await expect(page.locator("[data-opponent-hand-card]")).toHaveCount(6);
+    // A runner whose Chromium cannot bring the canvas to "ready" with its card back runs Classic for
+    // every flight, so nothing here would test the WebGL routing: skip, never pass on the fallback.
+    const canvas = page.locator("canvas[data-card-vfx]");
+    const ready = await Promise.all([
+      expect(canvas).toHaveAttribute("data-card-vfx-state", "ready", { timeout: 30_000 }),
+      expect(canvas).toHaveAttribute("data-card-vfx-back", "true", { timeout: 30_000 }),
+    ]).then(() => true, () => false);
+    test.skip(!ready, "the WebGL card renderer never became ready with its card back on this runner");
     await page.evaluate(() => {
       const seen = { crossed: false, uncovered: 0 };
       Object.assign(window, { plateCross: seen });
@@ -252,8 +259,30 @@ test("with the WebGL card renderer ready, an opponent's draw crosses their life 
       };
       requestAnimationFrame(sample);
     });
-    const { flight, slot } = await opponentDrawForTurn(page, "[data-opponent-hand-card]", 5);
-    expectSameSlot(flight.parked, slot);
+    // Pass on to the opponent's next draw: the last flight recorded is theirs.
+    await recordFlights(page, "[data-opponent-hand-card]", 6);
+    for (let pass = 0; pass < 80 && (await page.locator("[data-opponent-hand-card]").count()) < 7; pass++) {
+      await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
+      await page.keyboard.press("Space");
+      await page.waitForTimeout(150);
+    }
+    // The loaded state may not let a run reach the opponent's second draw (the game waits on a seat
+    // nobody plays): then there is no flight to look at, and the case skips instead of passing.
+    test.skip(
+      (await page.locator("[data-opponent-hand-card]").count()) < 7,
+      "the loaded game never reached the opponent's second draw",
+    );
+    await expect(page.locator("[data-hand-draw-flight]")).toHaveCount(0);
+    const card = page.locator("[data-opponent-hand-card] >> nth=6");
+    await expect(card).toBeVisible();
+    const slot = await card.evaluate((node): Box => {
+      const { left, top, width, height } = node.getBoundingClientRect();
+      return { left, top, width, height };
+    });
+    const flight = await page.evaluate(() =>
+      (window as unknown as { drawFlight: { parked?: Flight } }).drawFlight.parked);
+    expect(flight, "the opponent's draw flew").toBeDefined();
+    expectSameSlot(flight!.parked, slot);
     const seen = await page.evaluate(
       () => (window as Window & { plateCross?: { crossed: boolean; uncovered: number } }).plateCross,
     );

@@ -25,14 +25,18 @@ export interface UncountedDraw {
   index: number;
   owner: PlayerId;
   remaining: number;
+  /** The hand position the engine says this one draw filled (CR 402.3), when it said. */
+  handSlot?: number;
 }
 
 /** CR 400.2 + CR 121.2: a viewer who may not see a hand is sent no library-to-hand move for a draw,
- *  only the count (`CardsDrawn`), and no id of the card. The cards that count adds to that hand are
- *  the ids the hand gained across the batch that no visible move to a hand explains; each draw gets
- *  one, placed just before its count so the batch pairs and flies it like a reported move.
- *  A batch without both snapshots, or whose hand gained fewer ids than the counts say, keeps what
- *  it can place: no id is ever guessed. */
+ *  only the count (`CardsDrawn`), and no id of the card. A count that carries the hand slot the
+ *  engine says it filled (CR 402.3) is placed at that slot of the new hand, which holds for a card
+ *  drawn again after it was shuffled away, whose id was already in the hand before (Timetwister).
+ *  A count without a slot (an older server) falls back on the ids the hand gained across the batch
+ *  that no visible move to a hand explains. Each draw gets one id, placed just before its count so
+ *  the batch pairs and flies it like a reported move. A batch without both snapshots, or whose hand
+ *  gained fewer ids than the counts say, keeps what it can place: no id is ever guessed. */
 export function withCountedDrawMoves(
   events: GameEvent[],
   uncounted: readonly UncountedDraw[],
@@ -44,20 +48,31 @@ export function withCountedDrawMoves(
   for (const event of events) {
     if (event.type === "ZoneChanged" && event.data.to === "Hand") movedToHand.add(event.data.object_id);
   }
+  const slotted = new Set<ObjectId>();
+  const slotIds = new Map<number, ObjectId>();
+  for (const { index, owner, handSlot } of uncounted) {
+    const id = handSlot === undefined ? undefined : post.players[owner]?.hand[handSlot];
+    if (id === undefined || post.objects[id] === undefined || slotted.has(id) || movedToHand.has(id)) continue;
+    slotted.add(id);
+    slotIds.set(index, id);
+  }
   const wanted = new Map<PlayerId, number>();
-  for (const { owner, remaining } of uncounted) wanted.set(owner, (wanted.get(owner) ?? 0) + remaining);
+  for (const { index, owner, remaining } of uncounted) {
+    if (!slotIds.has(index)) wanted.set(owner, (wanted.get(owner) ?? 0) + remaining);
+  }
   const queues = new Map<PlayerId, ObjectId[]>();
   for (const [owner, count] of wanted) {
     const before = new Set(pre.players[owner]?.hand);
     const gained = (post.players[owner]?.hand ?? []).filter(
-      (id) => !before.has(id) && !movedToHand.has(id) && post.objects[id] !== undefined,
+      (id) => !before.has(id) && !movedToHand.has(id) && !slotted.has(id) && post.objects[id] !== undefined,
     );
     // Draws append to the hand: when something else also gained an id unseen, the latest are the draws.
     queues.set(owner, gained.slice(-count));
   }
   const inserts = new Map<number, GameEvent[]>();
   for (const { index, owner, remaining } of uncounted) {
-    const ids = queues.get(owner)?.splice(0, remaining) ?? [];
+    const placed = slotIds.get(index);
+    const ids = placed === undefined ? queues.get(owner)?.splice(0, remaining) ?? [] : [placed];
     if (ids.length === 0) continue;
     inserts.set(index, ids.map((object_id): GameEvent => ({
       type: "ZoneChanged",

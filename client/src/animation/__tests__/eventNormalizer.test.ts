@@ -222,6 +222,23 @@ describe("normalizeEvents", () => {
       expect(drawn.every(({ drawSound }) => drawSound)).toBe(true);
     });
 
+    it("flies a card drawn again after it was shuffled away, from the slot the engine names (Timetwister)", () => {
+      // CR 402.3: an opponent with two cards in hand (301, 302) shuffles them into the library and
+      // draws seven. Two of the seven are those same cards, so comparing hands finds only five new
+      // ids; the count's `hand_slot` says which of the seven positions each draw filled.
+      const post = [305, 301, 306, 302, 307, 303, 304];
+      const wheel: GameEvent[] = post.map((_, hand_slot): GameEvent => ({
+        type: "CardsDrawn",
+        data: { player_id: 0, count: 1, hand_slot },
+      }));
+      const drawn = flights(wheel, snapshots([301, 302], post));
+      expect(drawn.map(({ event }) => event.type === "ZoneChanged" && event.data.object_id)).toEqual(post);
+      expect(drawn.map(({ drawFlight }) => drawFlight!.slotIndex)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+      // Without the slots (an older server) only the five cards the hand gained can be placed.
+      const unslotted = post.map((): GameEvent => counted);
+      expect(flights(unslotted, snapshots([301, 302], post))).toHaveLength(5);
+    });
+
     it("flies none for a search: the hidden move and no count leave nothing to fly (Demonic Tutor)", () => {
       const tutor: GameEvent[] = [{ type: "ZoneChanged", data: { object_id: 91, from: "Stack", to: "Graveyard" } }];
       expect(flights(tutor, snapshots([], [303]))).toHaveLength(0);

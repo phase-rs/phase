@@ -1,13 +1,17 @@
 /**
  * A controlled turn (Mindslaver, CR 723.1): the controller sits at seat 0 and plays seat 1's turn, so
- * the board puts seat 1's hand at the bottom and seat 0's across the table. The draw's row follows
- * what the board really mounts for that state, not a row the test supplies.
+ * the board puts seat 1's hand at the bottom and seat 0's across the table. The controlled player's
+ * draw is presented by the real presenter on the board's own hands and life plates, and followed
+ * frame by frame to its landing.
  */
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
+import type { RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { presentationCancelEpoch } from "../../../animation/presentationTail.ts";
-import type { ActiveHandDraw } from "../../../animation/presenters/types.ts";
+import type { GameEvent, GameState } from "../../../adapter/types.ts";
+import { director } from "../../../animation/director.ts";
+import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
+import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { nextGameSessionGeneration, useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -15,11 +19,16 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
-import { HandDrawAnimation } from "../../animation/HandDrawAnimation.tsx";
-import { drawAnchors } from "../../animation/cardVfx/cardAnchors.ts";
+import { AnimationOverlay } from "../../animation/AnimationOverlay.tsx";
 import { OpponentHand } from "../OpponentHand.tsx";
 import { PlayerHand } from "../PlayerHand.tsx";
 
+vi.mock("../../animation/MillRevealAnimation.tsx", () => ({ MillRevealAnimation: () => null }));
+vi.mock("../../animation/RippleRevealAnimation.tsx", () => ({ RippleRevealAnimation: () => null }));
+vi.mock("../../animation/ParticleCanvas.tsx", async () => {
+  const { forwardRef } = await import("react");
+  return { ParticleCanvas: forwardRef(() => null) };
+});
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: () => ({ src: null, isLoading: false, isRotated: false, isFlip: false, advanceFailedSource: () => {} }),
   useCardBackImage: () => ({ src: "back.png", isLoading: false }),
@@ -28,26 +37,57 @@ vi.mock("../../../hooks/useEngineCardData.ts", () => ({ useEngineCardData: () =>
 
 const CONTROLLED_CARD = 11;
 const CONTROLLER_CARD = 12;
+const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
 
-function controlledTurn() {
-  const drawn = gameObjectFactory.instant().withId(CONTROLLED_CARD).inHand().ownedBy(1).named("Opt").build();
+/** CR 723.1: seat 0 controls seat 1 for the whole turn; seat 1 starts with `hand` and draws the rest. */
+function controlledTurn(drawn: boolean): GameState {
+  const card = (zone: "inHand" | "inLibrary") => {
+    const built = gameObjectFactory.instant().withId(CONTROLLED_CARD).ownedBy(1).named("Opt");
+    return (zone === "inHand" ? built.inHand() : built.inLibrary()).build();
+  };
   const own = gameObjectFactory.instant().withId(CONTROLLER_CARD).inHand().ownedBy(0).named("Shock").build();
   const state = gameStateFactory
-    .withPlayers({ id: 0, hand: [CONTROLLER_CARD] }, { id: 1, hand: [CONTROLLED_CARD] })
-    .withObjects(own, drawn)
+    .withPlayers(
+      { id: 0, hand: [CONTROLLER_CARD] },
+      { id: 1, hand: drawn ? [CONTROLLED_CARD] : [], library: drawn ? [] : [CONTROLLED_CARD] },
+    )
+    .withObjects(own, card(drawn ? "inHand" : "inLibrary"))
     .activePlayer(1)
     .inPhase("PreCombatMain")
     .priority(1)
     .build();
-  // CR 723.1: seat 0 controls seat 1 for the whole turn.
   return { ...state, turn_decision_controller: 0 };
 }
 
+/** jsdom lays nothing out: every element gets a box, the top hand under its life plate, the bottom hand low. */
+function layOutBoard() {
+  const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, get: () => 80 });
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get: () => 112 });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.matches("[data-player-hud]")) return new DOMRect(300, 20, 200, 60);
+    if (this.closest("[data-opponent-hand]")) return new DOMRect(300, 90, 80, 112);
+    if (this.closest("[data-draw-hand], [data-player-hand]")) return new DOMRect(300, 600, 80, 112);
+    return new DOMRect(10, 10, 40, 56);
+  });
+  return () => {
+    if (width) Object.defineProperty(HTMLElement.prototype, "offsetWidth", width);
+    if (height) Object.defineProperty(HTMLElement.prototype, "offsetHeight", height);
+  };
+}
+
+let restoreLayout = () => {};
+
 beforeEach(() => {
+  vi.useFakeTimers();
   useAnimationStore.getState().clearQueue();
-  usePreferencesStore.setState({ handSort: "none", animationSpeedMultiplier: 1 });
+  usePreferencesStore.setState({
+    cardAnimationStyle: "classic", vfxQuality: "full", animationSpeedMultiplier: 1, handSort: "none",
+  });
   useUiStore.setState({ handFilter: "none", mobileHandOpen: false, boardChoiceLayerActive: false });
-  const gameState = controlledTurn();
+  restoreLayout = layOutBoard();
+  const gameState = controlledTurn(false);
   useGameStore.setState({
     gameMode: "local",
     adapter: buildEngineAdapterMock(gameState),
@@ -61,40 +101,66 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cancelPresentationTails();
   cleanup();
+  document.body.replaceChildren();
+  restoreLayout();
+  useAnimationStore.getState().clearQueue();
   useGameStore.getState().reset();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("a controlled turn's draw", () => {
-  it("lands in the bottom hand with no opponent clip or half-turn", () => {
-    const { container } = render(<><PlayerHand /><OpponentHand /></>);
+  it("is presented into the bottom hand, with no opponent clip or half-turn on any frame", async () => {
+    const { container } = render(
+      <>
+        <PlayerHand />
+        <OpponentHand />
+        <div data-player-hud="0" />
+        <div data-player-hud="1" />
+        <AnimationOverlay containerRef={containerRef} />
+      </>,
+    );
     // What the board mounts: the controlled player's hand at the bottom, the controller's across the table.
     expect(container.querySelector('[data-draw-hand="1"]')).not.toBeNull();
     expect(container.querySelector('[data-opponent-hand="0"]')).not.toBeNull();
     expect(container.querySelector('[data-opponent-hand="1"]')).toBeNull();
-    // jsdom lays nothing out: mark the mounted rows as rendered, as a browser would.
-    for (const row of container.querySelectorAll<HTMLElement>("[data-draw-hand], [data-opponent-hand]")) {
-      Object.defineProperty(row, "offsetWidth", { configurable: true, value: 1000 });
-    }
 
-    const pose = { x: 300, y: 200, w: 120, h: 168, angleDeg: 0 };
-    const intoControlled = drawAnchors({ from: "Library", to: "Hand", ownerId: 1 }, CONTROLLED_CARD, pose);
-    const intoController = drawAnchors({ from: "Library", to: "Hand", ownerId: 0 }, CONTROLLER_CARD, pose);
-    expect(intoControlled.opponentRow).toBeUndefined();
-    expect(intoController.opponentRow).toBe(true);
+    // The controller sees the draw in full (CR 723.1): the move and the draw, with the card face up to them.
+    const pre = controlledTurn(false);
+    const post = controlledTurn(true);
+    const events: GameEvent[] = [
+      { type: "ZoneChanged", data: { object_id: CONTROLLED_CARD, from: "Library", to: "Hand" } },
+      { type: "CardDrawn", data: { object_id: CONTROLLED_CARD, player_id: 1, nth_in_turn: 1, nth_in_step: 1 } },
+    ];
+    const steps = normalizeEvents(events, { preEventState: pre, postEventState: post });
+    expect(steps.flatMap(({ effects }) => effects).filter(({ drawFlight }) => drawFlight)).toHaveLength(1);
 
-    const flight = (anchors: typeof intoControlled, ownerId: number, objectId: number): ActiveHandDraw => ({
-      id: ownerId + 1, objectId, ownerId, snapshotSeq: 1, projectionEpoch: useGameStore.getState().engineCommitEpoch,
-      from: { x: 600, y: 100, w: 40, h: 56, angleDeg: 0 }, layer: "board",
-      to: { x: 400, y: 100, w: 60, h: 84, angleDeg: 0 },
-      snapshot: null, startsFaceUp: false, pace: 1, delayMs: 0, cancelEpoch: presentationCancelEpoch(),
-      release: vi.fn(), complete: vi.fn(),
-      ...(anchors.opponentRow && { opponentRow: true }),
+    let run!: Promise<void>;
+    await act(async () => {
+      useAnimationStore.setState({ animationNewState: post });
+      run = director.play({ steps, snapshotSeq: 1, state: post });
     });
-    render(<HandDrawAnimation draw={flight(intoControlled, 1, CONTROLLED_CARD)} />);
-    const shell = document.querySelector<HTMLElement>("[data-hand-draw-flight]")!;
-    expect(shell.parentElement!.style.clipPath).toBe("");
-    expect((shell.firstElementChild as HTMLElement).style.transform).toBe("");
+    let flights = 0;
+    let clipped = false;
+    let turned = false;
+    for (let elapsed = 0; elapsed < 3000; elapsed += 25) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(25); });
+      // The engine's commit arrives while the card is in the air; the flight then settles on its slot.
+      if (elapsed === 500) {
+        act(() => { useGameStore.setState({ gameState: post, lastCommittedSeq: 1 }); });
+      }
+      for (const shell of document.querySelectorAll<HTMLElement>("[data-hand-draw-flight]")) {
+        flights = Math.max(flights, document.querySelectorAll("[data-hand-draw-flight]").length);
+        clipped ||= (shell.parentElement?.style.clipPath ?? "") !== "";
+        turned ||= (shell.firstElementChild as HTMLElement).style.transform !== "";
+      }
+    }
+    await act(async () => { await run; });
+    expect(flights, "the presenter flew the controlled player's draw").toBe(1);
+    expect(document.querySelectorAll("[data-hand-draw-flight]"), "the flight landed and left").toHaveLength(0);
+    expect(clipped).toBe(false);
+    expect(turned).toBe(false);
   });
 });

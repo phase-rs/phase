@@ -3286,6 +3286,7 @@ mod tests {
         let non_departure_event = crate::types::events::GameEvent::CardsDrawn {
             player_id: PlayerId(0),
             count: 1,
+            hand_slot: None,
         };
 
         let trigger = || Box::new(TriggerDefinition::new(TriggerMode::ChangesZone));

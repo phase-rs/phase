@@ -386,6 +386,8 @@ class CardVfxController {
         }
         this.scene = scene;
         scene.setPixelRatio(pixelRatioFor(this.tier));
+        // A browser test also needs the card back: without it a face-down flight runs Classic.
+        this.canvas?.setAttribute("data-card-vfx-back", String(scene.hasBack()));
         this.setState("ready");
       },
       onFailed: () => {

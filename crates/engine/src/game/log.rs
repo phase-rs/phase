@@ -1507,7 +1507,9 @@ fn format_segments_inner(
             vec![player_seg(state, *player_id), text(" draws a card")]
         }
 
-        GameEvent::CardsDrawn { player_id, count } => vec![
+        GameEvent::CardsDrawn {
+            player_id, count, ..
+        } => vec![
             player_seg(state, *player_id),
             text(" draws "),
             num(*count as i32),

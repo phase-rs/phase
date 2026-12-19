@@ -2178,6 +2178,7 @@ mod tests {
             Some(GameEvent::CardsDrawn {
                 player_id,
                 count: 1,
+                hand_slot: None,
             })
         };
         let targeted = ExtraPhaseRecipient::TargetedPlayer(TargetFilter::Player);
@@ -2286,6 +2287,7 @@ mod tests {
                 Some(GameEvent::CardsDrawn {
                     player_id: PlayerId(0),
                     count: 1,
+                    hand_slot: None,
                 }),
                 vec![]
             ),
