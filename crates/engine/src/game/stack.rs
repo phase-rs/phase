@@ -2404,7 +2404,9 @@ fn resolved_spell_destination(
         // queued by `arm_rebound`.
         Zone::Exile
     } else if casting_variant == CastingVariant::Adventure {
-        // CR 715.3d: Adventure spell resolves → exile with casting permission.
+        // CR 715.3d: an Adventure spell is exiled as it resolves. A Vengeance spell
+        // (Dark Tutor) shares this destination for its printed "Then exile it." The
+        // follow-on casting permission is handled at stack exit.
         Zone::Exile
     } else if casting_variant == CastingVariant::Omen {
         // CR 720.3d: Omen spell resolves → shuffle into owner's library.

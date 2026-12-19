@@ -3060,7 +3060,7 @@ pub(crate) fn try_parse_exclusive_own_cast_permission(
     ))
 }
 
-/// CR 601.3 + CR 113.6f + CR 715.3d: "(Cast only from <zones>. Then exile it.)" — a
+/// CR 601.3 + CR 113.6f: "(Cast only from <zones>. Then exile it.)" — a
 /// whole-line parenthetical that is a face's only statement of its own cast-zone
 /// rule (Dark Tutor, the Adventure face of Hela, Mistress of Darkness). Its
 /// Vengeance spell type has no Comprehensive Rules entry, so unlike a keyword's
@@ -3072,9 +3072,9 @@ pub(crate) fn try_parse_exclusive_own_cast_permission(
 /// same lowering: the face's own unlimited cast permission for those zones
 /// ([`own_unlimited_cast_permission`]) plus a [`CastingRestriction::OnlyFromZones`]
 /// that confines every cast of the face to them (CR 113.6f: it functions in every
-/// zone). "Then exile it." is the exile CR 715.3d applies as a spell cast as an
-/// Adventure resolves, which the stack already performs for every Adventure, so
-/// it adds no rule of its own. Every printed member is an Adventure face, whose
+/// zone). Dark Tutor's printed "Then exile it." supplies the exile instruction.
+/// The stack reuses the Adventure exile destination for this Vengeance spell.
+/// Every printed member is an Adventure face, whose
 /// own permission the engine reads when the card is cast as an Adventure
 /// (CR 715.3a).
 ///
