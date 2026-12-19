@@ -185,7 +185,7 @@ impl AiDecisionContract {
                 WaitingFor::DeclareBlockers { player, .. },
                 GameAction::DeclareBlockers { assignments },
             ) if turn_control::decision_owners(state).contains(&self.semantic_owner) => {
-                crate::game::combat::validate_blockers_for_player(
+                crate::game::combat::validate_block_declaration_for_apply(
                     &ai_decision_state(state),
                     *player,
                     assignments,
