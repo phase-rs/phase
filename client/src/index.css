@@ -3144,3 +3144,9 @@ html[data-strip="1"] {
   --strip-pad: calc(28px * var(--k));
 }
 html[data-strip="1"] [data-player-bar-slot] { --strip-w: min(var(--strip-cap), calc(var(--strip-hug, 9999px) + var(--strip-pad))); }
+/* Degrade order at the tightest fits (never truncate a word): level 4 the turn label becomes colour only (a dot; the edge line and tint
+   carry whose turn it is, and the words stay in the accessibility tree), level 5 the step name drops to the highlight alone. */
+html[data-strip="1"] :is([data-density="4"], [data-density="5"]) .two-mains-who {
+  font-size: 0; width: calc(9px * var(--k)); height: calc(9px * var(--k)); max-width: none; border-radius: 50%; background: var(--strip-who); flex: none; overflow: hidden;
+}
+html[data-strip="1"] [data-density="5"] .two-mains-step-slot { display: none; }
