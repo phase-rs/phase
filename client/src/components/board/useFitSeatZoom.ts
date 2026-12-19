@@ -1,5 +1,6 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
 
+import { COPIED_SURFACES, PRESS_TARGET, pressIdentity, type PressIdentity, seatAuthority, trackSeatActivations, uniqueRelease } from "./seatActivation.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 
 /** A control that undoes the zoom of its seat and of a fitted row: shrinking cards to fit must not shrink what a player taps. */
@@ -79,8 +80,6 @@ const SETTLE_MS = 900;
 
 /** The data attributes styles select a seat's insides by; the still copy of a seat keeps these and no other. */
 const PAINTED_DATA = /^data-(tap-through|battlefield-row|tap-angle|card-foil|foil-motion|state-|pose|opponent-cards|board-surface|zone-summary|split-summary|swing-original)/;
-/** What the first-run hint counts as something painted (useNudgeYieldsToOpponentRows); in the copy each is marked as a surface. */
-const COPIED_SURFACES = "[data-permanent-card], [data-grouped-ids], [data-object-id], [data-command-dock]";
 
 /**
  * Shrink a seat that does not fit its pane (many seats on a small screen), and only then: a seat that fits keeps its size.
@@ -98,7 +97,9 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
 
   useLayoutEffect(() => {
     const content = contentRef.current;
-    if (!content || !enabled) return;
+    if (!content) return;
+    const activations = trackSeatActivations(content);
+    if (!enabled) return activations.dispose;
     // The zoom is also published as --seat-zoom, so a control that must keep its size (the compact command launcher) can undo it.
     const setZoom = (zoom: string) => {
       content.style.zoom = zoom;
@@ -147,7 +148,12 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     };
     // Each press of a finger or the mouse is a gesture of its own: what it landed on, and whether it has been let go. The copy
     // stays up until every gesture has ended, so a second touch can neither end the first nor lose its own tap.
-    type Gesture = { id: number; pressed: Element | null; released: boolean };
+    type Gesture = {
+      id: number;
+      origin: PressIdentity | undefined;
+      pressed: Element | null;
+      released: boolean;
+    };
     const gestures = new Set<Gesture>();
     // The gesture each pointer is in, as its events arrive; they are replayed later.
     const current = new Map<number, Gesture>();
@@ -155,14 +161,24 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     const queue: { event: MouseEvent; gesture?: Gesture }[] = [];
     // Whether the rows have settled back and the queued gestures have been replayed.
     let settled = false;
-    // Whether an event of ours is on its way to a live control.
-    let replaying = false;
+    // Ignore only the event we forward. A handler can synchronously
+    // start a distinct press with the same pointer ID in another seat.
+    let replaying: MouseEvent | null = null;
+    let cancelling = false;
+    const origins = new WeakMap<Element, PressIdentity>();
+    const pictureOrigin = (event: Event) => {
+      for (let node = event.target as Element | null; node && node !== cover; node = node.parentElement) {
+        const origin = origins.get(node);
+        if (origin) return origin;
+      }
+    };
     const gestureOf = (event: Event) => {
-      const own = current.get((event as PointerEvent).pointerId);
-      if (own || event.type.startsWith("pointer")) return own;
-      // A click that names no gesture (a mouse event has no pointer id) belongs to one already released, else to the latest press.
-      const all = [...current.values()];
-      return all.find((gesture) => gesture.released) ?? all.at(-1);
+      if (event.type === "click" && !("pointerId" in event)) {
+        const origin = pictureOrigin(event);
+        return uniqueRelease([...current.values()].filter((gesture) => gesture.origin === origin)) ?? undefined;
+      }
+      if (event.type === "contextmenu" && !("pointerId" in event) && current.size === 1) return current.values().next().value;
+      return current.get((event as PointerEvent).pointerId ?? 0);
     };
     const end = (gesture: Gesture) => {
       gestures.delete(gesture);
@@ -180,34 +196,15 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       const released = [...gestures].every((gesture) => gesture.released);
       endTimer = window.setTimeout(abandon, released ? 100 : SETTLE_MS * 4);
     };
-    // Whether what happens at `at` reaches the control that was pressed.
-    const reaches = (at: EventTarget | null, pressed: Element) =>
-      at instanceof Node && (pressed.closest("[data-permanent-card], a, button, input, select, textarea, [tabindex]") ?? pressed).contains(at);
+    const reaches = (at: EventTarget | null, pressed: Element) => at instanceof Node && pressed.contains(at);
     // A control whose press ended somewhere else is told so, or its long press would go on counting.
     const cancelOf = ({ id }: Gesture) => new PointerEvent("pointercancel", { bubbles: true, pointerId: id });
     const cancelPress = (gesture: Gesture) => {
-      replaying = true;
-      gesture.pressed?.dispatchEvent(cancelOf(gesture));
-      replaying = false;
+      cancelling = true;
+      if (!activations.cancel(gesture.id)) gesture.pressed?.dispatchEvent(cancelOf(gesture));
+      cancelling = false;
     };
-    // A press that lands on the live control (it takes pointer capture) ends past the copy: the window sees its release.
-    const onWindowEnd = (event: PointerEvent) => {
-      const gesture = replaying ? undefined : gestureOf(event);
-      if (!gesture) return;
-      // Nothing is pressed yet: the press is still queued, and so is calling it off, ahead of any press that follows.
-      if (!settled) {
-        current.delete(gesture.id);
-        queue.push({ event: cancelOf(gesture), gesture });
-        return;
-      }
-      const own = gesture.pressed !== null && reaches(event.target, gesture.pressed);
-      if (own && event.type === "pointerup") gesture.released = true;
-      else {
-        end(gesture);
-        if (!own) cancelPress(gesture);
-      }
-      rearm();
-    };
+    let liveEvents: AbortController | undefined;
     // Tab moves focus to a control that must be the one on screen; an activation key goes to the focused control, likewise.
     const onKey = (event: KeyboardEvent) => {
       if (!cover || !["Enter", " ", "Tab"].includes(event.key)) return;
@@ -217,8 +214,10 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     };
     const release = () => {
       window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("pointerup", onWindowEnd);
-      window.removeEventListener("pointercancel", onWindowEnd);
+      liveEvents?.abort();
+      liveEvents = undefined;
+      // The picture owns the queue, not the lifetime of a native capture.
+      if (cover) activations.cancelStale();
       gestures.clear();
       current.clear();
       queue.length = 0;
@@ -233,6 +232,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       const seat = content.parentElement;
       if (cover || !seat) return;
       const copy = content.cloneNode(true) as HTMLElement;
+      const stillCurrent = seatAuthority(content, seat);
       // The copy is a picture, not a second board: no lookup of a card may find it.
       for (const node of copy.querySelectorAll(COPIED_SURFACES)) node.setAttribute("data-board-surface", "");
       for (const node of [copy, ...copy.querySelectorAll("*")]) {
@@ -258,6 +258,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       // A clone starts at the top of every scroller.
       const copies = copy.querySelectorAll("*");
       content.querySelectorAll("*").forEach((node, i) => {
+        if (node.matches(PRESS_TARGET)) origins.set(copies[i], pressIdentity(node));
         if (node.scrollLeft || node.scrollTop) copies[i].scrollTo(node.scrollLeft, node.scrollTop);
       });
       content.setAttribute("data-seat-held", "");
@@ -268,32 +269,37 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       // on the real control. The copy stays up until the gesture ends, as the browser aims the click at the press's own target.
       let arming = false;
       const replay = (event: MouseEvent, gesture?: Gesture) => {
+        // A rejected down invalidates its entire queue, not the other fingers.
+        if (!gesture || !gestures.has(gesture)) return;
         // The whole picture is out of the hit test, whatever its descendants say about pointer events.
         held.style.display = "none";
         const hit = document.elementFromPoint(event.clientX, event.clientY);
         held.style.display = "flex";
         const under = hit && !held.contains(hit) ? hit : null;
-        const pressed = gesture?.pressed ?? null;
-        // A press that landed on nothing has nothing to call off.
-        if (event.type === "pointercancel" && gesture && !pressed) {
+        const pressed = gesture.pressed;
+        // A drag continues on its owner across other controls. Activation
+        // still requires the hit at click time to match the initial press.
+        const follows = event.type === "pointercancel" || event.type === "pointermove" || event.type === "pointerup";
+        const target = follows ? pressed ?? under : under;
+        if (!stillCurrent(gesture.origin, target)) {
+          if (pressed && event.type !== "click") cancelPress(gesture);
           end(gesture);
           rearm();
           return;
         }
-        // A finger stays with what it pressed, and so does the end of any gesture that has nothing else under it.
-        const follows = event.type === "pointercancel" || ((event.type === "pointermove" || event.type === "pointerup") && (event as PointerEvent).pointerType === "touch");
-        const target = follows ? pressed ?? under : under ?? (event.type === "pointerup" ? pressed : null);
-        if (event.type === "pointerdown" && gesture) gesture.pressed = under;
+        if (event.type === "pointerdown") gesture.pressed = gesture.origin?.control ?? under;
         if (target) {
-          if (event.type === "pointerdown") target.closest<HTMLElement>("a, button, input, select, textarea, [tabindex]")?.focus({ preventScroll: true });
-          replaying = true;
-          target.dispatchEvent(new ("pointerId" in event ? PointerEvent : MouseEvent)(event.type, event));
-          replaying = false;
+          if (event.type === "pointerdown") {
+            target.closest<HTMLElement>("a, button, input, select, textarea, [tabindex]")?.focus({ preventScroll: true });
+            if (!gestures.has(gesture)) return;
+          }
+          replaying = new ("pointerId" in event ? PointerEvent : MouseEvent)(event.type, event);
+          target.dispatchEvent(replaying);
+          replaying = null;
         }
         // What was pressed may have ended the trial itself.
         if (cover !== held) return;
-        if (event.type === "pointerup" && gesture && pressed && target && !reaches(target, pressed)) cancelPress(gesture);
-        if (gesture && (event.type === "click" || event.type === "contextmenu" || event.type === "pointercancel")) end(gesture);
+        if (event.type === "click" || event.type === "contextmenu" || event.type === "pointercancel") end(gesture);
         if (event.type !== "pointermove") rearm();
       };
       const route = (event: Event) => {
@@ -301,7 +307,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         event.stopPropagation();
         if (event.type !== "pointermove" && event.type !== "pointerup" && event.type !== "pointercancel") event.preventDefault();
         if (event.type === "pointerdown") {
-          const id = (event as PointerEvent).pointerId;
+          const id = (event as PointerEvent).pointerId ?? 0;
           const before = current.get(id);
           // A press whose end was never seen is called off before the next of the same pointer.
           if (before && !before.released && !settled) queue.push({ event: cancelOf(before), gesture: before });
@@ -309,7 +315,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
             end(before);
             if (!before.released) cancelPress(before);
           }
-          const gesture = { id, pressed: null, released: false };
+          const gesture: Gesture = { id, origin: pictureOrigin(event), pressed: null, released: false };
           current.set(id, gesture);
           gestures.add(gesture);
           if (!settled && !arming) {
@@ -330,8 +336,39 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         if (settled) replay(mouse, gesture);
         else queue.push({ event: mouse, gesture });
       };
-      window.addEventListener("pointerup", onWindowEnd);
-      window.addEventListener("pointercancel", onWindowEnd);
+      // Only account for the picture's remaining fingers here. The live
+      // activation guard owns authority even after this listener is gone.
+      const onWindowEnd = (event: MouseEvent) => {
+        if (cancelling || event === replaying || (event.target instanceof Node && held.contains(event.target))) return;
+        const gesture = gestureOf(event);
+        if (!gesture) return;
+        const own = gesture.pressed !== null && reaches(event.target, gesture.pressed);
+        if (!settled) {
+          current.delete(gesture.id);
+          queue.push({ event: cancelOf(gesture), gesture });
+          return;
+        }
+        if (own && event.type === "pointerup") gesture.released = true;
+        else {
+          end(gesture);
+          if (!own) cancelPress(gesture);
+        }
+        rearm();
+      };
+      liveEvents = new AbortController();
+      const options = { signal: liveEvents.signal };
+      // Pointer IDs are reused across seats. A new down outside this
+      // picture supersedes even a completed click waiting in its queue:
+      // replaying the old down would steal the newer live capture.
+      window.addEventListener("pointerdown", (event) => {
+        if (event === replaying || (event.target instanceof Node && held.contains(event.target))) return;
+        const id = event.pointerId ?? 0;
+        const before = gestures.size;
+        for (const gesture of gestures) if (gesture.id === id) end(gesture);
+        if (gestures.size !== before) rearm();
+      }, { ...options, capture: true });
+      window.addEventListener("pointerup", onWindowEnd, options);
+      window.addEventListener("pointercancel", onWindowEnd, options);
       for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "click", "contextmenu", "mousedown"]) {
         // The compatibility mouse events are dropped; the pointer events carry the gesture.
         held.addEventListener(type, type === "mousedown" ? (event) => event.preventDefault() : route);
@@ -483,6 +520,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       cancelAnimationFrame(frame);
       cancelAnimationFrame(resizeFrame);
       release();
+      activations.dispose();
       setZoom("");
     };
   }, [contentRef, enabled]);
