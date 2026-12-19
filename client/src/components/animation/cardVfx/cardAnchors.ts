@@ -633,6 +633,9 @@ export interface DrawAnchors {
   from: CardPose | null;
   to: CardPose;
   layer: "board" | "review" | "drawer";
+  /** The card lands in an opponent's row on the board: it passes under their life plate and turns as
+   *  their resting cards do, which only the Classic flight does. */
+  opponentRow?: boolean;
 }
 
 /** Use the actual library pile (including the engine's shared pile seat).
@@ -641,10 +644,15 @@ export function drawAnchors(route: CardFlightRoute, id: ObjectId, to: CardPose):
   const source = sourceElement(route, id);
   const review = firstRendered(reviewHandSelector(route.ownerId));
   const reviewBound = awaitsMulliganReview(useAnimationStore.getState().animationNewState, route.ownerId);
+  const layer = (review && onScreen(review)) || reviewBound ? "review" : drawerHand(route.ownerId) ? "drawer" : "board";
+  // Whose row the card lands in comes from the board, not from the viewer's seat: a spectator or a
+  // controlled turn puts another seat's hand at the bottom.
+  const opponentRow = layer === "board" && firstRendered(`[data-opponent-hand="${route.ownerId}"]`) !== null;
   return {
     from: source && onScreen(source) ? measureCardPose(source, viewportOrigin) : null,
     to,
-    layer: (review && onScreen(review)) || reviewBound ? "review" : drawerHand(route.ownerId) ? "drawer" : "board",
+    layer,
+    ...(opponentRow && { opponentRow }),
   };
 }
 

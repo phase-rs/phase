@@ -139,4 +139,36 @@ describe("useFixedVisualImage", () => {
     });
     expect(rendered[0]).toEqual({ src: "remote-back", isLoading: false });
   });
+
+  it("keeps the fallback when a cached source fails while the lookup is pending", async () => {
+    const ladder = [
+      { kind: "remote" as const, src: "first-back" },
+      { kind: "remote" as const, src: "second-back" },
+      { kind: "fallback" as const, src: null },
+    ];
+    let completeLater: ((result: { revision: string; sources: typeof ladder }) => void) | undefined;
+    let calls = 0;
+    const resolve = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) return Promise.resolve({ revision: "0", sources: ladder });
+      return new Promise<{ revision: string; sources: typeof ladder }>((complete) => {
+        completeLater = complete;
+      });
+    });
+    vi.doMock("../../services/visualPacks/repository.ts", () => ({
+      visualPackRepository: { currentRevision: () => "0", subscribe: () => () => {}, resolve },
+    }));
+    const { cardBackCandidate } = await import("../../services/visualPacks/candidateKeys.ts");
+    const { useFixedVisualImage } = await import("../useFixedVisualImage.ts");
+    const first = renderHook(() => useFixedVisualImage(cardBackCandidate(), "first-back"));
+    await waitFor(() => expect(first.result.current.src).toBe("first-back"));
+
+    // A later mount shows the cached ladder at once; its first source fails before the lookup ends.
+    const later = renderHook(() => useFixedVisualImage(cardBackCandidate(), "first-back"));
+    expect(later.result.current.src).toBe("first-back");
+    act(() => later.result.current.advanceFailedSource("first-back"));
+    expect(later.result.current.src).toBe("second-back");
+    await act(async () => completeLater?.({ revision: "0", sources: ladder }));
+    expect(later.result.current.src).toBe("second-back");
+  });
 });

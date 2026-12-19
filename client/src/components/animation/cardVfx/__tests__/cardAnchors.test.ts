@@ -379,6 +379,25 @@ describe("zone-scoped anchors", () => {
     expect(drawHandSurface(201, 0)).toBeNull();
   });
 
+  it("marks a draw into an opponent's row by what the board shows, not by which seat the viewer is", () => {
+    const row = (attribute: string, seat: number) => {
+      const el = document.createElement("div");
+      el.setAttribute(attribute, String(seat));
+      Object.defineProperty(el, "offsetWidth", { configurable: true, value: 1000 });
+      el.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 120);
+      document.body.append(el);
+    };
+    row("data-opponent-hand", 1);
+    // Seat 2's hand is the one at the bottom: a spectator's seat 0, or a controlled turn's player.
+    row("data-draw-hand", 2);
+    const pose = { x: 300, y: 200, w: 120, h: 168, angleDeg: 0 };
+    const anchors = (ownerId: number) => drawAnchors({ from: "Library", to: "Hand", ownerId }, 101, pose);
+
+    expect(anchors(1).opponentRow).toBe(true);
+    expect(anchors(2).opponentRow).toBeUndefined();
+    expect(anchors(3).opponentRow).toBeUndefined();
+  });
+
   it("predicts no poses or board layer for a simultaneous-mulligan redraw whose review row is not on screen yet", () => {
     const ids = [101, 102, 103, 104, 105, 106, 107];
     const cards = ids.map((id) => buildGameObject({

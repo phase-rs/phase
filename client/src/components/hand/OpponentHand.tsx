@@ -20,6 +20,7 @@ import {
   handFanGeometry,
   handFanVerticalMetrics,
   opponentHandFanSizingStyle,
+  OPPONENT_CARD_TURN,
   opponentHandShowsCount,
 } from "./handFanPresentation.ts";
 
@@ -139,7 +140,7 @@ function OpponentHandCard({ id, index, rotation, arcOffset, y, marginLeft, card 
 const cardStyle = {
   width: "var(--opponent-hand-card-w)",
   height: "var(--opponent-hand-card-h)",
-  transform: "rotate(180deg)",
+  transform: OPPONENT_CARD_TURN,
 } as const;
 
 /** Renders a single opponent hand card — face or back, same sizing either way. */

@@ -189,6 +189,69 @@ describe("normalizeEvents", () => {
     expect(tutor.some(({ drawFlight, drawSound }) => drawFlight || drawSound)).toBe(false);
   });
 
+  describe("a draw reported to a viewer who may not see the hand: the count, with no move and no id", () => {
+    // CR 400.2 + CR 121.2: the engine drops the library-to-hand move for such a viewer and sends one
+    // `CardsDrawn { count: 1 }` per card (crates/engine/tests/integration/cr121_opponent_draw_projection.rs).
+    const handOf = (hand: number[]) => {
+      const players = buildPlayers([0, 1]);
+      players[0] = { ...players[0], hand };
+      return players;
+    };
+    const snapshots = (before: number[], after: number[]) => ({
+      preEventState: buildGameState({ players: handOf(before) }),
+      postEventState: buildGameState({
+        objects: buildObjectMap(...after.map((id) => buildGameObject({ id, owner: 0, zone: "Hand" }))),
+        players: handOf(after),
+      }),
+    });
+    const counted: GameEvent = { type: "CardsDrawn", data: { player_id: 0, count: 1 } };
+    const flights = (events: GameEvent[], options: ReturnType<typeof snapshots> | undefined) =>
+      normalizeEvents(events, options).flatMap(({ effects }) => effects).filter(({ drawFlight }) => drawFlight);
+
+    it("flies one card per count into the drawer's hand, the cards the hand gained (Divination)", () => {
+      const divination: GameEvent[] = [
+        { type: "ZoneChanged", data: { object_id: 90, from: "Stack", to: "Graveyard" } },
+        counted,
+        counted,
+      ];
+      const drawn = flights(divination, snapshots([], [301, 302]));
+      expect(drawn.map(({ event }) => event.type === "ZoneChanged" && event.data.object_id)).toEqual([301, 302]);
+      expect(drawn.map(({ drawFlight }) => [drawFlight!.ownerId, drawFlight!.slotIndex, drawFlight!.drawCount]))
+        .toEqual([[0, 0, 2], [0, 1, 2]]);
+      expect(drawn.every(({ drawSound }) => drawSound)).toBe(true);
+    });
+
+    it("flies none for a search: the hidden move and no count leave nothing to fly (Demonic Tutor)", () => {
+      const tutor: GameEvent[] = [{ type: "ZoneChanged", data: { object_id: 91, from: "Stack", to: "Graveyard" } }];
+      expect(flights(tutor, snapshots([], [303]))).toHaveLength(0);
+    });
+
+    it("skips a card another move put in the hand and flies the one the count adds", () => {
+      const bounceAndDraw: GameEvent[] = [
+        { type: "ZoneChanged", data: { object_id: 501, from: "Battlefield", to: "Hand" } },
+        counted,
+      ];
+      const drawn = flights(bounceAndDraw, snapshots([], [501, 502]));
+      expect(drawn.map(({ event }) => event.type === "ZoneChanged" && event.data.object_id)).toEqual([502]);
+    });
+
+    it("places no card for a count that moves already reported (a local game)", () => {
+      const reported: GameEvent[] = [
+        { type: "ZoneChanged", data: { object_id: 601, from: "Library", to: "Hand" } },
+        { type: "CardDrawn", data: { object_id: 601, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } },
+        counted,
+      ];
+      // 602 is in the hand with no reported move: it is not a draw the count adds.
+      const drawn = flights(reported, snapshots([], [601, 602]));
+      expect(drawn.map(({ event }) => event.type === "ZoneChanged" && event.data.object_id)).toEqual([601]);
+    });
+
+    it("flies nothing it cannot place: no snapshots, or a hand that gained no card", () => {
+      expect(flights([counted], undefined)).toHaveLength(0);
+      expect(flights([counted], snapshots([301], [301]))).toHaveLength(0);
+    });
+  });
+
   it("AttackersDeclared is non-visual and produces no steps", () => {
     const events: GameEvent[] = [
       { type: "AttackersDeclared", data: { attacker_ids: [1, 2], defending_player: 1 } },

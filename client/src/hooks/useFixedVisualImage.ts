@@ -72,7 +72,12 @@ export function useFixedVisualImage(
       if (result.sources.length > 0) resolvedSources.set(requestKey, result.sources);
       if (cancelled) return;
       setSources(result.sources);
-      setSourceIndex(0);
+      // A cached source can fail while the lookup is pending: start at the first one that has not.
+      const failed = failedSources.current;
+      const firstUnfailed = failed.generation === requestKey
+        ? result.sources.findIndex((source) => !(source.src && failed.values.has(source.src)))
+        : 0;
+      setSourceIndex(firstUnfailed === -1 ? result.sources.length : Math.max(0, firstUnfailed));
       setIsLoading(false);
     });
 

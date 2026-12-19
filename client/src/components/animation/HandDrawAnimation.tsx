@@ -4,9 +4,9 @@ import { drawFaceWithdrawn } from "../../animation/cardDrawFlights.ts";
 import { CLASSIC_DRAW_FLIGHT_MS, DRAW_LANDING_MS } from "../../animation/cardFlightTiming.ts";
 import type { ActiveHandDraw } from "../../animation/presenters/types.ts";
 import { GAME_Z } from "../../constants/ui.ts";
-import { getPlayerId } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { CardBackFallback } from "../card/CardBackFallback.tsx";
+import { OPPONENT_CARD_TURN } from "../hand/handFanPresentation.ts";
 import { ResolvedAnimationImage } from "./ResolvedAnimationImage.tsx";
 import { drawHandSurface, measureDrawHandCard, type CardPose } from "./cardVfx/cardAnchors.ts";
 
@@ -74,6 +74,8 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
     return host;
   });
   const withdrawn = useGameStore((state) => draw.snapshot !== null && drawFaceWithdrawn(state, draw));
+  // The board decides whose row the card lands in (see `drawAnchors`), not the viewer's seat.
+  const opponentRow = draw.opponentRow === true;
   const [redacted, setRedacted] = useState(false);
   if (withdrawn && !redacted) setRedacted(true);
   const snapshot = withdrawn || redacted ? null : draw.snapshot;
@@ -99,7 +101,7 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
     // An opponent's life plate stays readable: the card passes under it, as their resting hand does.
     const clipLayerNode = clipLayer.current;
     const paintPlateClip = () => {
-      if (!clipLayerNode || ownerId === getPlayerId()) return;
+      if (!clipLayerNode || !opponentRow) return;
       const plate = document.querySelector<HTMLElement>(`[data-player-hud="${ownerId}"]`);
       const box = plate?.getBoundingClientRect();
       clipLayerNode.style.clipPath = box && box.width > 0 && box.height > 0
@@ -154,7 +156,7 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
       stop();
       portal.remove();
     };
-  }, [draw, portal]);
+  }, [draw, portal, opponentRow]);
 
   const back = <CardBackFallback sleeve={draw.endBack ?? draw.startBack} style={fill} />;
   // A face-down card in flight looks like the resting one it becomes: the same back, border and corners.
@@ -178,6 +180,7 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
         position: "fixed", left: 0, top: 0, pointerEvents: "none", visibility: "hidden", zIndex: layerZ,
       }}
     >
+      <div style={{ ...fill, transform: opponentRow ? OPPONENT_CARD_TURN : undefined }}>
       {snapshot ? (
         <div ref={faces} style={{ ...fill, transformStyle: "preserve-3d" }}>
           <div className="overflow-hidden rounded-lg" style={side}>
@@ -204,6 +207,7 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
           )}
         </div>
       )}
+      </div>
     </div>
     </div>
   );

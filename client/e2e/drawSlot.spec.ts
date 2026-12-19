@@ -210,6 +210,28 @@ for (const [width, height] of [[1920, 1080], [1366, 1024]] as const) {
   });
 }
 
+// The WebGL canvas paints above the board and cannot pass a card under the life plate, so an
+// opponent's draw is Classic's even when the card animation style is WebGL (the default).
+test("an opponent's draw under the WebGL style still passes under their life plate", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, 5, 1, { cardAnimationStyle: "webgl" });
+  await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
+  await page.evaluate(() => {
+    const seen = { clipped: false };
+    Object.assign(window, { plateClip: seen });
+    const sample = () => {
+      const layer = document.querySelector<HTMLElement>("[data-hand-draw-flight]")?.parentElement;
+      if (layer?.style.clipPath.includes("polygon")) seen.clipped = true;
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  const { flight, slot } = await opponentDrawForTurn(page, "[data-opponent-hand-card]", 5);
+  expectSameSlot(flight.parked, slot);
+  const clipped = await page.evaluate(() => (window as Window & { plateClip?: { clipped: boolean } }).plateClip?.clipped);
+  expect(clipped, "the flight was clipped around the plate").toBe(true);
+});
+
 test("an opponent's draw flies nothing under reduced motion", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1920, height: 1080 });
