@@ -4420,6 +4420,39 @@ describe("P2PDraftHost persistence disposal", () => {
       });
     }
 
+    for (const clock of ["sideboard", "playdraw"] as const) {
+      it(`schedules a retry when a ${clock} clock tick finds a retained failure with no live retry`, async () => {
+        vi.useFakeTimers();
+        const host = makePersistentPodHost({ podSize: 2, podPolicy: "Competitive" });
+        const priv = host as unknown as RetryHost & { durabilityRetryTimer: unknown } & Record<string, (...args: unknown[]) => unknown>;
+        priv.draftStarted = true;
+        priv.adapter = {
+          getViewForSeat: vi.fn(async () => simpleDraftingView()),
+          exportSession: vi.fn(async () => "{}"),
+        };
+        (priv[clock === "sideboard" ? "startSideboardTimer" : "startPlayDrawTimer"] as (m: string, d: number) => void)
+          .call(host, "m1", 600_000);
+        saveDraftHostSession.mockRejectedValueOnce(new Error("busy"));
+        await expect(host.updateHostWorkspace(WORKSPACE)).rejects.toThrow("busy");
+        // Hand-built state: production reaches it only through a missed re-arm.
+        priv.cancelDurabilityRetry?.();
+        expect(priv.resultState.kind).not.toBe("clean");
+        // Reach guard: no retry is live before the tick.
+        expect(priv.durabilityRetryTimer).toBeNull();
+        saveDraftHostSession.mockClear();
+        const timersBefore = vi.getTimerCount();
+        await vi.advanceTimersByTimeAsync(1_000);
+        // The tick scheduled exactly one retry and the clock itself keeps running.
+        expect(priv.durabilityRetryTimer).not.toBeNull();
+        expect(vi.getTimerCount()).toBe(timersBefore + 1);
+        expect(saveDraftHostSession).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(saveDraftHostSession).toHaveBeenCalled();
+        expect(priv.resultState.kind).toBe("clean");
+        await host.dispose();
+      });
+    }
+
     describe("reconnect grace", () => {
       type GraceHost = RetryHost & {
         seatTokens: Map<number, string>;
@@ -4469,6 +4502,32 @@ describe("P2PDraftHost persistence disposal", () => {
           seatIndex: 1,
           reason: DraftPauseReason.DisconnectGraceExpired,
         });
+        await host.dispose();
+      });
+
+      it("schedules a retry when a reconnect deadline fires on a retained failure with no live retry", async () => {
+        vi.useFakeTimers();
+        const { host, priv } = await disconnectedGuest();
+        const retained = priv as unknown as { durabilityRetryTimer: unknown };
+        await vi.advanceTimersByTimeAsync(50_000);
+        saveDraftHostSession.mockRejectedValueOnce(new Error("IDB busy"));
+        await expect(host.updateHostWorkspace(WORKSPACE)).rejects.toThrow("IDB busy");
+        // Hand-built state: production reaches it only through a missed re-arm.
+        priv.cancelDurabilityRetry?.();
+        expect(priv.resultState.kind).not.toBe("clean");
+        // Reach guard: no retry is live before the deadline fires.
+        expect(retained.durabilityRetryTimer).toBeNull();
+        saveDraftHostSession.mockClear();
+        const timersBefore = vi.getTimerCount();
+        await vi.advanceTimersByTimeAsync(10_000);
+        // The expiring timer is spent and exactly one retry took its place.
+        expect(retained.durabilityRetryTimer).not.toBeNull();
+        expect(vi.getTimerCount()).toBe(timersBefore);
+        expect(saveDraftHostSession).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(3_000);
+        await priv.mutationQueue;
+        expect(saveDraftHostSession).toHaveBeenCalled();
+        expect(priv.resultState.kind).toBe("clean");
         await host.dispose();
       });
 
