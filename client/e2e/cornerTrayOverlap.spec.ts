@@ -630,10 +630,39 @@ test("moving the lands and support divider adds the row's room for the rail and 
     await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
     await page.mouse.up();
   };
-  const room = () => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield]:has([data-debug-label='Middle Row'])")!.style.paddingRight);
-  for (const [x, padded] of [[1360, true], [200, false], [1360, true]] as const) {
+  // The row's room for the rail, on whichever side it was made.
+  const room = () => page.evaluate(() => {
+    const row = document.querySelector<HTMLElement>("[data-rail-yield]:has([data-debug-label='Middle Row'])")!;
+    return row.style.paddingLeft || row.style.paddingRight;
+  });
+  // The support column's share of the row, read apart from the room.
+  const supportShare = () => page.evaluate(() => {
+    const lands = document.querySelector("[data-testid='player-area-0'] [data-flex-zone='lands-col']")!.getBoundingClientRect().width;
+    const support = document.querySelector("[data-testid='player-area-0'] [data-flex-zone='support-col']")!.getBoundingClientRect().width;
+    return support / (lands + support);
+  });
+  // With the rail in its corner the row's cards end above it, so nothing needs room. Bring the rail up level with the row,
+  // over the support cards as they sit with the divider far left. The room then goes on the row's left, away from the
+  // command dock at its right end. With the divider far right those support cards are at the row's far end and the lands
+  // at its start, both clear of the rail: the room must be given back.
+  await drag(200);
+  await expect.poll(supportShare, "divider at 200: split").toBeGreaterThan(0.5);
+  const firstSupport = (await page.locator("[data-testid='player-area-0'] [data-flex-zone='support-col'] [data-permanent-card]").first().boundingBox())!;
+  const row = (await page.locator("[data-rail-yield]:has([data-debug-label='Middle Row'])").boundingBox())!;
+  const rail = (await page.locator("[data-mobile-action-right]").boundingBox())!;
+  const panel = page.locator("[data-mobile-action-right] .corner-action-panel");
+  const from = (await panel.boundingBox())!;
+  // Where the panel must go for the rail's left edge to sit just inside the first support card.
+  const panelX = firstSupport.x + 20 + (from.x - rail.x) + from.width / 2;
+  await page.mouse.move(from.x + from.width / 2, from.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(panelX, row.y + row.height / 2 - from.height / 2 + 12, { steps: 12 });
+  await page.mouse.up();
+  for (const [x, padded] of [[200, true], [1360, false], [200, true]] as const) {
     await drag(x);
-    await expect.poll(async () => (await room()) !== "", `divider at ${x}`).toBe(padded);
+    // The split moves first: dragging right narrows the support column, dragging left widens it.
+    await expect.poll(supportShare, `divider at ${x}: split`)[x > 683 ? "toBeLessThan" : "toBeGreaterThan"](0.5);
+    await expect.poll(async () => (await room()) !== "", `divider at ${x}: room for the rail`).toBe(padded);
     await expect.poll(async () => (await geometry(page)).railOverlaps, `divider at ${x}`).toEqual([]);
   }
 });
