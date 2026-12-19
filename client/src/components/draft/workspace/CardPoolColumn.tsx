@@ -191,7 +191,7 @@ export function CardPoolColumnHeader({
           data-sort-designation
           className={strip
             ? "inline-flex shrink-0 items-center"
-            : "pointer-events-none absolute left-1/2 inline-flex max-w-[calc(100%-4rem)] -translate-x-1/2 items-center justify-center overflow-hidden"}
+            : "max-[1200px]:pointer-events-none absolute left-1/2 inline-flex max-w-[calc(100%-4rem)] -translate-x-1/2 items-center justify-center overflow-hidden"}
           title={descriptorLabel(visualDescriptor, t)}
         >
           <HeaderPresentation

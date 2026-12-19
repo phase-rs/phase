@@ -415,6 +415,20 @@ test("Sealed Columns layout moves copies between the Pool row and the Deck by cl
   await expect(deck.getByRole("button", { name: "Submit Deck", exact: true })).toBeInViewport({ ratio: 1 });
 });
 
+test("desktop column designations keep their hover label", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startBuilder(page, "Sealed", "mouse");
+  const designation = page.locator('[data-zone="sideboard"] [data-sort-designation]').first();
+  await expect(designation).toBeVisible();
+  await expect(designation).toHaveAttribute("title", /.+/);
+  // The hover target at the badge's centre is the badge that owns the title.
+  const hovered = await designation.evaluate((badge) => {
+    const rect = badge.getBoundingClientRect();
+    return badge.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+  });
+  expect(hovered).toBe(true);
+});
+
 test.describe("Sealed tablet Stacks", () => {
   test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
 
