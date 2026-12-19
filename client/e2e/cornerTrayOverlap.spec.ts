@@ -618,24 +618,38 @@ test.describe("action rail tooltips", () => {
 });
 
 test("moving the lands and support divider adds the row's room for the rail and gives it back", async ({ page }) => {
-  await page.setViewportSize({ width: 1366, height: 768 });
-  await loadBoard(page, 2, "art_crop", { supportLeft: true });
-  await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
-  await page.keyboard.press("Control+Shift+L");
-  const splitter = page.locator("[data-flex-splitter='lands-support']");
-  const drag = async (x: number) => {
-    const box = (await splitter.boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
-    await page.mouse.up();
-  };
-  const room = () => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield]:has([data-debug-label='Middle Row'])")!.style.paddingRight);
-  for (const [x, padded] of [[1360, true], [200, false], [1360, true]] as const) {
-    await drag(x);
-    await expect.poll(async () => (await room()) !== "", `divider at ${x}`).toBe(padded);
-    await expect.poll(async () => (await geometry(page)).railOverlaps, `divider at ${x}`).toEqual([]);
+  // The resting hand's band keeps the rail clear of the viewer's rows on a tall screen, so the room is only owed where the rail
+  // still reaches them: judge each size by whether it does, and require that some size here exercises the padding.
+  let exercised = false;
+  for (const [width, height] of [[1366, 768], [1280, 600], [1024, 600]] as const) {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, 2, "art_crop", { supportLeft: true });
+    await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
+    await page.keyboard.press("Control+Shift+L");
+    const splitter = page.locator("[data-flex-splitter='lands-support']");
+    const drag = async (x: number) => {
+      const box = (await splitter.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
+      await page.mouse.up();
+    };
+    const room = () => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield]:has([data-debug-label='Middle Row'])")!.style.paddingRight);
+    const reaches = () => page.evaluate(() => {
+      const row = document.querySelector<HTMLElement>("[data-rail-yield]:has([data-debug-label='Middle Row'])")!.getBoundingClientRect();
+      const rail = document.querySelector<HTMLElement>("[data-mobile-action-right] .corner-action-panel")!.getBoundingClientRect();
+      return rail.top < row.bottom && rail.bottom > row.top;
+    });
+    for (const [x, padded] of [[1360, true], [200, false], [1360, true]] as const) {
+      await drag(x);
+      await page.waitForTimeout(600);
+      const owed = padded && await reaches();
+      if (owed) exercised = true;
+      await expect.poll(async () => (await room()) !== "", `divider at ${x} at ${width}x${height}`).toBe(owed);
+      await expect.poll(async () => (await geometry(page)).railOverlaps, `divider at ${x} at ${width}x${height}`).toEqual([]);
+    }
   }
+  expect(exercised, "some size has the rail reach the row, so the padding is exercised").toBe(true);
 });
 
 test("a rail dragged to the left half is cleared there, and a card to its right keeps its place", async ({ page }) => {
