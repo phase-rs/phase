@@ -2938,3 +2938,10 @@ html[data-strip="1"] [data-density="5"] .two-mains-right:has(button) { gap: calc
 @media (orientation: landscape) {
   html[data-strip="1"] [data-slim-player-hand] { --hand-card-peek: calc(var(--hand-card-h) * var(--peek, 0.67)); }
 }
+/* Tightest fit: the mana pips and the badges each stack in two rows, so six colours still sit unfolded. */
+html[data-strip="1"] [data-density="5"] [data-mana-pool-summary],
+html[data-strip="1"] [data-density="5"] [data-plate-badges] {
+  display: grid; grid-template-rows: repeat(2, auto); grid-auto-flow: column; gap: calc(2px * var(--k)); align-items: center; justify-items: center;
+}
+html[data-strip="1"] [data-density="5"] [data-glide="mana"],
+html[data-strip="1"] [data-density="5"] [data-plate-badges] { zoom: calc(var(--k) * 0.6); }
