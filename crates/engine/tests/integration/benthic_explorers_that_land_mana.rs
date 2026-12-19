@@ -14,7 +14,7 @@ use engine::game::casting::can_cast_object_now;
 use engine::game::layers::flush_layers;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::TapStateChange;
+use engine::types::ability::{AbilityCost, AbilityKind, Effect, ManaProduction, TapStateChange};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -116,6 +116,23 @@ fn stun_counters(runner: &GameRunner, object_id: ObjectId) -> u32 {
         .get(&CounterType::Stun)
         .copied()
         .unwrap_or(0)
+}
+
+fn factory_has_rishkar_grant(runner: &GameRunner, factory: ObjectId) -> bool {
+    runner.state().objects[&factory]
+        .abilities
+        .iter()
+        .any(|ability| {
+            ability.kind == AbilityKind::Activated
+                && matches!(ability.cost.as_ref(), Some(AbilityCost::Tap))
+                && matches!(
+                    ability.effect.as_ref(),
+                    Effect::Mana {
+                        produced: ManaProduction::Fixed { colors, .. },
+                        ..
+                    } if colors.as_slice() == [ManaColor::Green]
+                )
+        })
 }
 
 fn offers(runner: &GameRunner, source: ObjectId, ability_index: usize) -> bool {
@@ -863,6 +880,12 @@ fn benthic_explorers_cast_estimate_removes_stun_counter_for_rishkar_grant() {
         growth,
     } = benthic_rishkar_stun_board(0);
     assert_eq!(stun_counters(&runner, factory), 1);
+    runner.state_mut().layers_dirty.mark_full();
+    flush_layers(runner.state_mut());
+    assert!(
+        factory_has_rishkar_grant(&runner, factory),
+        "reach-guard: the stunned animated Factory has Rishkar's granted {{T}}: Add {{G}} before the estimate"
+    );
     assert!(
         !can_cast_object_now(runner.state(), P0, growth),
         "CR 106.7 + CR 122.1d: removing the sole stun counter leaves Factory without a counter, so Rishkar grants no {{G}} and Giant Growth is not castable"
@@ -901,6 +924,12 @@ fn benthic_explorers_cast_estimate_keeps_rishkar_grant_with_second_stun_counter(
         growth,
     } = benthic_rishkar_stun_board(1);
     assert_eq!(stun_counters(&runner, factory), 2);
+    runner.state_mut().layers_dirty.mark_full();
+    flush_layers(runner.state_mut());
+    assert!(
+        factory_has_rishkar_grant(&runner, factory),
+        "reach-guard: the stunned animated Factory has Rishkar's granted {{T}}: Add {{G}} before the estimate"
+    );
     assert!(
         can_cast_object_now(runner.state(), P0, growth),
         "CR 106.7 + CR 608.2h: after one stun counter is removed another remains, so Rishkar still grants {{G}} and Giant Growth is castable"

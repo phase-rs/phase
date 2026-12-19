@@ -621,6 +621,230 @@ fn halo_fountain_manual_draw_preserves_untap_creatures_after_mana_payment() {
     assert_eq!(runner.state().players[0].library.len(), library_before - 1);
 }
 
+/// CR 601.2g + CR 601.2h + CR 118.3 + CR 701.26b: Halo Fountain's `{W}{W}, {T},
+/// Untap two tapped creatures` draw ability cannot be offered for automatic
+/// payment when its only mana route sacrifices the already-tapped Wild Cantor.
+/// Automatic payment consumes the sole creature besides the other tapped
+/// creature, leaving fewer than two tapped creatures for the Untap leg.
+#[test]
+fn halo_fountain_auto_draw_not_offered_when_auto_payment_sacrifices_untap_creature() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let halo = add_halo(&mut scenario);
+    let cantor = scenario
+        .add_creature_from_oracle(P0, "Wild Cantor", 1, 1, WILD_CANTOR_ORACLE)
+        .id();
+    let pilgrim = scenario
+        .add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, AVACYN_PILGRIM_ORACLE)
+        .id();
+    scenario.with_mana_pool(P0, white_mana(1));
+    let mut runner = scenario.build();
+    tap(&mut runner, cantor);
+    tap(&mut runner, pilgrim);
+
+    let flat = legal_actions(runner.state());
+    assert!(
+        !flat.iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index: 1,
+                ..
+            } if *source_id == halo
+        )),
+        "no payment mode may offer Halo's draw activation: automatic payment would sacrifice Wild Cantor, leaving one tapped creature for the Untap two cost; legal actions: {flat:?}"
+    );
+    let (_flat, _costs, grouped) = legal_actions_full(runner.state());
+    assert!(
+        grouped
+            .get(&halo)
+            .is_none_or(|actions| actions.iter().all(|action| !matches!(
+                action,
+                GameAction::ActivateAbility {
+                    source_id,
+                    ability_index: 1,
+                    ..
+                } if *source_id == halo
+            ))),
+        "the grouped legal-action view must also withhold Halo's draw activation"
+    );
+    assert!(
+        !offers(&runner, halo, 1),
+        "offers must withhold Halo's draw activation"
+    );
+    assert!(
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: halo,
+                ability_index: 1,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .is_err(),
+        "direct Auto activation of Halo's draw ability is rejected"
+    );
+    assert!(!matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    assert!(
+        runner.state().stack.is_empty(),
+        "a rejected activation leaves the stack empty"
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        1,
+        "one white mana remains floating after the rejected activation"
+    );
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::White),
+        1
+    );
+    assert!(tapped(runner.state(), cantor), "Wild Cantor stays tapped");
+    assert!(
+        tapped(runner.state(), pilgrim),
+        "Avacyn's Pilgrim stays tapped"
+    );
+    assert_eq!(
+        runner.state().objects[&cantor].zone,
+        Zone::Battlefield,
+        "Wild Cantor is not sacrificed"
+    );
+
+    // Paired positive reach guard: adding an untapped Plains and a library card
+    // lets automatic payment use the floating white mana plus Plains without
+    // sacrificing Wild Cantor, so the Auto draw activation is offered.
+    let mut positive = GameScenario::new();
+    positive.at_phase(Phase::PreCombatMain);
+    let halo_positive = add_halo(&mut positive);
+    let cantor_positive = positive
+        .add_creature_from_oracle(P0, "Wild Cantor", 1, 1, WILD_CANTOR_ORACLE)
+        .id();
+    let pilgrim_positive = positive
+        .add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, AVACYN_PILGRIM_ORACLE)
+        .id();
+    positive.add_basic_land(P0, ManaColor::White);
+    positive.with_library_top(P0, &["Drawn Card"]);
+    positive.with_mana_pool(P0, white_mana(1));
+    let mut positive_runner = positive.build();
+    tap(&mut positive_runner, cantor_positive);
+    tap(&mut positive_runner, pilgrim_positive);
+    assert!(
+        legal_actions(positive_runner.state())
+            .iter()
+            .any(|action| matches!(
+                action,
+                GameAction::ActivateAbility {
+                    source_id,
+                    ability_index: 1,
+                    payment_mode: CastPaymentMode::Auto,
+                } if *source_id == halo_positive
+            )),
+        "with an untapped Plains the automatic payer can preserve Wild Cantor, so Halo's Auto draw activation is offered"
+    );
+}
+
+/// CR 601.2g + CR 601.2h + CR 118.3 + CR 701.26b: the paired positive board's
+/// Auto draw activation pays `{W}{W}` from the floating white mana plus the
+/// untapped Plains without sacrificing Wild Cantor, surfaces both tapped
+/// creatures as Untap choices, and resolves the draw.
+#[test]
+fn halo_fountain_auto_draw_with_plains_offered_and_completes() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let halo = add_halo(&mut scenario);
+    let cantor = scenario
+        .add_creature_from_oracle(P0, "Wild Cantor", 1, 1, WILD_CANTOR_ORACLE)
+        .id();
+    let pilgrim = scenario
+        .add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, AVACYN_PILGRIM_ORACLE)
+        .id();
+    scenario.add_basic_land(P0, ManaColor::White);
+    scenario.with_library_top(P0, &["Drawn Card"]);
+    scenario.with_mana_pool(P0, white_mana(1));
+    let mut runner = scenario.build();
+    tap(&mut runner, cantor);
+    tap(&mut runner, pilgrim);
+    let hand_before = runner.state().players[0].hand.len();
+    assert!(
+        legal_actions(runner.state()).iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index: 1,
+                payment_mode: CastPaymentMode::Auto,
+            } if *source_id == halo
+        )),
+        "reach-guard: the paired positive board offers Halo's Auto draw activation"
+    );
+
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: halo,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Auto Halo draw activation is accepted on the positive board");
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::TapCreatures {
+                direction: TapStateChange::Untap,
+                ..
+            },
+        choices,
+        count,
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "expected the Untap PayCost prompt after automatic mana payment, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert_eq!(*count, 2);
+    assert!(
+        choices.contains(&cantor) && choices.contains(&pilgrim),
+        "both tapped creatures are offered to the Untap cost, got {choices:?}"
+    );
+    assert_eq!(
+        runner.state().objects[&cantor].zone,
+        Zone::Battlefield,
+        "Wild Cantor survives the automatic mana payment"
+    );
+
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: vec![cantor, pilgrim],
+        })
+        .expect("untap both creatures to pay Halo's cost");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::Priority { .. }),
+        "paying the Untap cost puts Halo's ability on the stack at priority, got {:?}",
+        result.waiting_for
+    );
+    resolve_priority(&mut runner);
+    assert_eq!(
+        runner.state().objects[&cantor].zone,
+        Zone::Battlefield,
+        "Wild Cantor survives the mana payment"
+    );
+    assert!(!tapped(runner.state(), cantor));
+    assert!(!tapped(runner.state(), pilgrim));
+    assert!(tapped(runner.state(), halo), "Halo's {{T}} cost tapped it");
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before + 1,
+        "Halo's second ability drew a card"
+    );
+    assert!(runner.state().stack.is_empty(), "the stack is empty");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "resolution returned to priority, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
 #[test]
 fn halo_fountain_manual_without_mana_route_is_rejected_and_not_offered() {
     let mut scenario = GameScenario::new();

@@ -33121,11 +33121,10 @@ fn activation_cost_passes_early_affordability_gate(
 ) -> bool {
     let life = ActivationLifeWindow::for_payment_mode(player, source_id, payment_mode);
     let index = Some(ability_index);
-    if activation_payment_context(state, source_id, index).is_suspend() {
-        return payment_mode_pays_mana_manually(payment_mode)
-            || can_pay_ability_cost_now(state, player, source_id, cost, index, &life);
-    }
-    if let Some(locked) =
+    let affordable = if activation_payment_context(state, source_id, index).is_suspend() {
+        payment_mode_pays_mana_manually(payment_mode)
+            || can_pay_ability_cost_now(state, player, source_id, cost, index, &life)
+    } else if let Some(locked) =
         super::costs::lock_half_life_activation_cost(state, player, source_id, cost)
     {
         // CR 601.2f + CR 602.2b: Refuse an unaffordable locked cost before
@@ -33165,7 +33164,16 @@ fn activation_cost_passes_early_affordability_gate(
                 Some(ability_index),
                 cost,
             ))
-    }
+    };
+    affordable
+        && (payment_mode_pays_mana_manually(payment_mode)
+            || automatic_untap_cost_preserved_after_mana_payment(
+                state,
+                player,
+                source_id,
+                Some(ability_index),
+                cost,
+            ))
 }
 
 /// CR 118.12a: Normalize legacy card-data equip disjunctions before affordability
@@ -35504,19 +35512,14 @@ fn manual_activation_untap_window_witness_inner(
             cost,
             &mana_cost,
         )?;
-        let untap_ready = untap_leg.is_none_or(|(count, filter)| {
-            untap_leg_eligible_count(
-                &payment_board,
-                player,
-                source_id,
-                ability_index,
-                cost,
-                filter,
-            ) >= count
-        });
-        (untap_ready
-            && activation_cost_source_rotation_payable(&payment_board, player, source_id, cost)
-            && cost.is_payable_for_activation(&payment_board, player, source_id, ability_index))
+        payment_board_preserves_untap_cost(
+            &payment_board,
+            player,
+            source_id,
+            ability_index,
+            cost,
+            untap_leg,
+        )
         .then_some(payment_board)
     };
     if let Some(board) = reached(state) {
@@ -35638,6 +35641,76 @@ fn witness_mana_payment_board(
         mana_cost,
         &excluded_sources,
     )
+}
+
+/// CR 601.2g + CR 601.2h + CR 701.26b: recheck the Untap leg's eligible
+/// population, the source's rotation state, and full structural cost
+/// payability on the board that actually pays for the activation.
+fn payment_board_preserves_untap_cost(
+    payment_board: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+    cost: &AbilityCost,
+    untap_leg: Option<(usize, &TargetFilter)>,
+) -> bool {
+    let untap_ready = untap_leg.is_none_or(|(count, filter)| {
+        untap_leg_eligible_count(
+            payment_board,
+            player,
+            source_id,
+            ability_index,
+            cost,
+            filter,
+        ) >= count
+    });
+    untap_ready
+        && activation_cost_source_rotation_payable(payment_board, player, source_id, cost)
+        && cost.is_payable_for_activation(payment_board, player, source_id, ability_index)
+}
+
+/// CR 601.2g + CR 601.2h + CR 118.3 + CR 701.26b: an automatic activation must
+/// still be able to pay its full cost on the board its mana payment produces.
+/// The automatic payer can consume a creature the Untap leg needs (for example,
+/// sacrificing a tapped Wild Cantor for mana), so recheck untap readiness,
+/// source rotation payability, and structural payability on that post-payment
+/// board before accepting the automatic verdict.
+fn automatic_untap_cost_preserved_after_mana_payment(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+    cost: &AbilityCost,
+) -> bool {
+    let untap_leg: Option<(usize, &TargetFilter)> = match find_tap_creatures_cost(cost) {
+        Some((requirement, filter, direction)) if direction.is_untap() => {
+            let Some(count) = requirement.fixed_count() else {
+                return true;
+            };
+            if count == 0 {
+                return true;
+            }
+            Some((count as usize, filter))
+        }
+        Some(_) => return true,
+        None if requires_untap_symbol(cost) => None,
+        None => return true,
+    };
+    let mana_cost = activation_mana_component(cost);
+    if mana_cost.is_without_paying_mana() {
+        return true;
+    }
+    match witness_mana_payment_board(state, player, source_id, ability_index, cost, &mana_cost) {
+        None => false,
+        Some(payment_board) => payment_board_preserves_untap_cost(
+            &payment_board,
+            player,
+            source_id,
+            ability_index,
+            cost,
+            untap_leg,
+        ),
+    }
 }
 
 /// CR 601.2g + CR 701.26b: one legal-continuation step of the witness search:
@@ -36751,6 +36824,14 @@ fn activation_verdict_inner(
     let cost_not_payable = proved_unpayable
         || affordability_cost.as_ref().is_some_and(|cost| {
             !can_pay_ability_cost_now(state, player, source_id, cost, Some(ability_index), &life)
+                || (!payment_mode_pays_mana_manually(payment_mode)
+                    && !automatic_untap_cost_preserved_after_mana_payment(
+                        state,
+                        player,
+                        source_id,
+                        Some(ability_index),
+                        cost,
+                    ))
                 || (matches!(life, ActivationLifeWindow::Current)
                     && !automatic_activation_phyrexian_life_payable_now(
                         state,
