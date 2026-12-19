@@ -2321,7 +2321,6 @@ face = [
   { key = "vhati il-dal", class = "extra_effect", clauses = ["{T}: Until end of turn, target creature has base power 1 or base toughness 1."] },
   { key = "vial smasher the fierce", class = "wrong_player", clauses = ["Vial Smasher deals damage equal to that spell's mana value to that player or a planeswalker that player controls."] },
   { key = "victor timely, wily tycoon", class = "missing_effect", clauses = ["If that spell would be put into your graveyard, exile it instead."] },
-  { key = "viewpoint synchronization", class = "wrong_zone", clauses = ["Put two of them onto the battlefield tapped and the other into your hand, then shuffle."] },
   { key = "vincent valentine", class = "wrong_object", clauses = ["Whenever a creature an opponent controls dies, put a number of +1/+1 counters on Vincent Valentine equal to that creature's power."] },
   { key = "vine snare", class = "target_wrong", clauses = ["Prevent all combat damage that would be dealt this turn by creatures with power 4 or less."] },
   { key = "vines of vastwood", class = "wrong_player", clauses = ["Target creature can't be the target of spells or abilities your opponents control this turn."] },

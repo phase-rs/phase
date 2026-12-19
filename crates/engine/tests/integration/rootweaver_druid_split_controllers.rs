@@ -56,6 +56,8 @@ enum DruidFate {
 struct Table {
     runner: GameRunner,
     druid: ObjectId,
+    /// Spelunking, when the conflicting entry replacements are on the board.
+    spelunking: Option<ObjectId>,
     /// P1's library: the land P1 gives away, then the land P1 keeps.
     p1_lands: [ObjectId; 2],
     /// P2's library: the land P2 gives away, then the two lands P2 keeps.
@@ -78,8 +80,13 @@ fn table(conflicting_entry_replacements: bool) -> Table {
 fn table_with(conflicting_entry_replacements: bool, terramancer: bool) -> Table {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
+    let mut spelunking = None;
     if conflicting_entry_replacements {
-        scenario.add_enchantment_from_oracle(P0, "Spelunking", SPELUNKING_STATIC);
+        spelunking = Some(
+            scenario
+                .add_enchantment_from_oracle(P0, "Spelunking", SPELUNKING_STATIC)
+                .id(),
+        );
         scenario.add_enchantment_from_oracle(P1, "Frozen Aether", FROZEN_AETHER);
     }
     if terramancer {
@@ -111,6 +118,7 @@ fn table_with(conflicting_entry_replacements: bool, terramancer: bool) -> Table 
     Table {
         runner: scenario.build(),
         druid,
+        spelunking,
         p1_lands,
         p2_lands,
     }
@@ -222,6 +230,7 @@ fn play(fate: DruidFate) {
         druid,
         p1_lands: [island, swamp],
         p2_lands: [forest, mountain, plains],
+        ..
     } = table(false);
 
     runner.cast(druid).commit().stop_at_optional().resolve();
@@ -268,18 +277,20 @@ fn a_departed_druid_still_gives_the_land_to_its_caster() {
 }
 
 /// CR 616.1 + CR 110.5b + CR 608.2f: the given-away land (entering under P0)
-/// is subject to both Spelunking and Frozen Aether; the kept land (entering
-/// under P1) is subject to neither. On this legal board both lands must still
-/// enter tapped under their own controllers, whether or not the engine pauses
-/// the combined batch to order the given-away land's replacements.
+/// is subject to both Spelunking and Frozen Aether, so P0 must be asked to
+/// order them; the kept land (entering under P1) is subject to neither. The
+/// kept land's explicit "tapped" instruction must survive that pause, and
+/// both lands must then enter under their own seats.
 #[test]
-fn both_piles_enter_tapped_on_a_board_with_conflicting_entry_replacements() {
+fn both_piles_enter_under_their_seats_across_a_replacement_ordering_pause() {
     let Table {
         mut runner,
         druid,
+        spelunking,
         p1_lands: [island, swamp],
         ..
     } = table(true);
+    let spelunking = spelunking.expect("the conflicting replacements are on the board");
 
     runner.cast(druid).commit().stop_at_optional().resolve();
     runner
@@ -296,18 +307,32 @@ fn both_piles_enter_tapped_on_a_board_with_conflicting_entry_replacements() {
         })
         .expect("choosing the land to give away must be legal");
 
-    // CR 616.1: if the engine asks the affected land's controller to order the
-    // two replacements, that player answers; the Druid's explicit "tapped"
-    // instruction must hold either way.
-    while let WaitingFor::ReplacementChoice { player, .. } = &runner.state().waiting_for {
-        assert_eq!(*player, P0, "the affected land's controller orders them");
-        runner
-            .act(GameAction::ChooseReplacement { index: 0 })
-            .expect("ordering the replacements must be legal");
-    }
+    // CR 616.1: the given-away land's new controller orders the two
+    // replacements. The prompt is required, not optional.
+    let index = match &runner.state().waiting_for {
+        WaitingFor::ReplacementChoice {
+            player, candidates, ..
+        } => {
+            assert_eq!(*player, P0, "the affected land's controller orders them");
+            assert_eq!(candidates.len(), 2, "Spelunking and Frozen Aether");
+            assert!(
+                candidates.iter().any(|c| c.source_name == "Frozen Aether"),
+                "Frozen Aether is offered"
+            );
+            candidates
+                .iter()
+                .position(|c| c.source_id == spelunking)
+                .expect("Spelunking is offered")
+        }
+        other => panic!("expected P0's replacement ordering prompt, got {other:?}"),
+    };
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("ordering the replacements must be legal");
 
-    // Whichever order was chosen, the Druid's explicit "tapped" instruction is
-    // not lost for the land that was not part of the conflict.
+    // CR 616.1f: Spelunking was chosen first, so Frozen Aether's "tapped" is
+    // the last write on the given-away land. The kept land is not part of the
+    // conflict and keeps the Druid's explicit "tapped" through the pause.
     assert_tapped_under(&runner, island, P0);
     assert_tapped_under(&runner, swamp, P1);
     match &runner.state().waiting_for {
@@ -370,23 +395,22 @@ fn a_two_card_split_answer_naming_one_land_twice_is_refused() {
     let spell = scenario
         .add_spell_to_hand_from_oracle(
             P0,
-            "Viewpoint Split",
+            "Viewpoint Synchronization",
             false,
-            "Search your library for up to three basic land cards and reveal them. Put two of them onto the battlefield tapped and the other into your hand, then shuffle.",
+            "Freerunning {2}{G} (You may cast this spell for its freerunning cost if you dealt combat damage to a player this turn with an Assassin or commander.)\nSearch your library for up to three basic land cards and reveal them. Put two of them onto the battlefield tapped and the other into your hand, then shuffle.",
         )
         .with_mana_cost(ManaCost::Cost {
-            generic: 1,
-            shards: vec![],
+            generic: 4,
+            shards: vec![ManaCostShard::Green],
         })
         .id();
     scenario.with_mana_pool(
         P0,
-        vec![ManaUnit::new(
-            ManaType::Colorless,
-            ObjectId(0),
-            false,
-            vec![],
-        )],
+        [ManaType::Green]
+            .into_iter()
+            .chain([ManaType::Colorless; 4])
+            .map(|kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
+            .collect(),
     );
     let lands = [
         basic(&mut scenario, P0, "Forest", ""),

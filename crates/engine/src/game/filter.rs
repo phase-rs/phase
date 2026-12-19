@@ -7488,6 +7488,26 @@ pub fn matches_target_filter_on_battlefield_entry(
                     filter,
                     ctx,
                 )
+            } else if let (Some(controller), Some(live)) =
+                (controller_override, state.objects.get(object_id))
+            {
+                // CR 614.12 + CR 110.2a: an entrant that enters under another
+                // player's control (Rootweaver Druid's "under your control") is
+                // matched as it would exist on the battlefield, so a
+                // controller-relative entry replacement ("lands you control")
+                // reads the controller it enters under, not its owner.
+                let mut staged = live.clone();
+                staged.controller = *controller;
+                entry_filter_matches_staged(
+                    state,
+                    &staged,
+                    HeldObject::Detached,
+                    *object_id,
+                    crate::types::proposed_event::EntryChoices::of(enter_with_choices),
+                    *controller_override,
+                    filter,
+                    ctx,
+                )
             } else {
                 matches_target_filter(state, *object_id, filter, ctx)
             }
