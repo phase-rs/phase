@@ -1843,7 +1843,8 @@ pub enum GameEvent {
     SpellCastCancelled {
         player_id: PlayerId,
         object_id: ObjectId,
-        /// CR 733.1: the zone the spell returned to (hand, graveyard for a flashback cast, exile, command zone, library).
+        /// CR 733.1: the cast's origin zone at rollback (hand, graveyard for a flashback cast, exile, command zone, library).
+        /// The enclosing effect may move the card afterward, so the resulting state says where it ends up.
         /// `None` for a copy created outside the game (CR 707.13): outside the game
         /// is not a zone (CR 400.11), so there is nowhere for it to return to.
         returned_to: Option<Zone>,

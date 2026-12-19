@@ -38912,7 +38912,7 @@ pub fn handle_cancel_cast(
     }
 
     // CR 601.2 + CR 733.1: Emit the cancellation once, after every restore step,
-    // so viewers can return the card to its origin zone. Activated abilities
+    // to report the cast's origin before any enclosing effect resumes. Activated abilities
     // have no card to return and emit nothing. The origin comes from
     // `spell_cast_provenance`, the single authority for where a spell is cast
     // from: a copy created outside the game (CR 707.13, Garth One-Eye) is only
