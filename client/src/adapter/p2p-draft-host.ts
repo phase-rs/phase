@@ -395,7 +395,42 @@ type OwedPublication =
       session: DraftPeerSession;
       reduced: boolean;
     }
-  | { kind: "event"; epoch: number; event: OwedEventPayload };
+  | { kind: "event"; epoch: number; event: OwedEventPayload }
+  | {
+      kind: "seatMessage";
+      epoch: number;
+      seat: number;
+      token: string | null;
+      key: string;
+      message: SeatMessage;
+    }
+  | {
+      kind: "matchTail";
+      epoch: number;
+      phase: "sideboard" | "playDraw" | "gameStart";
+      matchId: string;
+      gameNumber: number;
+      timerMs: number;
+    };
+
+/** The messages `sendToSeat` carries: one seat's share of a committed result. */
+type SeatMessage = Extract<
+  DraftP2PMessage,
+  {
+    type:
+      | "draft_match_start"
+      | "draft_commander_launch"
+      | "draft_bo3_sideboard_prompt"
+      | "draft_bo3_play_draw_prompt"
+      | "draft_bo3_game_start"
+      | "draft_bo3_intergame_authorized"
+      | "draft_bo3_score_update"
+      | "draft_error";
+  }
+>;
+
+type SeatMessageEntry = Extract<OwedPublication, { kind: "seatMessage" }>;
+type MatchTailEntry = Extract<OwedPublication, { kind: "matchTail" }>;
 
 type GraceExpiredEntry = Extract<OwedPublication, { kind: "graceExpired" }>;
 type KickEntry = Extract<OwedPublication, { kind: "kick" }>;
@@ -416,9 +451,52 @@ function owedKey(entry: OwedPublication): string {
       return `${entry.kind}:${entry.seat}`;
     case "event":
       return `event:${entry.event.type}`;
+    case "seatMessage":
+      return `seatMessage:${entry.seat}:${entry.key}`;
+    case "matchTail":
+      return `matchTail:${entry.phase}:${entry.matchId}:${entry.gameNumber}`;
     default:
       return assertNever(entry);
   }
+}
+
+/**
+ * The identity of a seat message within the owed ledger, or null for one the
+ * requester retries itself and the ledger never holds. A new `SeatMessage`
+ * member does not compile until it is keyed here.
+ */
+function owedSeatMessageKey(msg: SeatMessage): string | null {
+  switch (msg.type) {
+    case "draft_bo3_sideboard_prompt":
+      return `sideboard:${msg.matchId}:${msg.gameNumber}`;
+    case "draft_bo3_play_draw_prompt":
+      return `playDraw:${msg.matchId}:${msg.gameNumber}`;
+    case "draft_bo3_game_start":
+      return `gameStart:${msg.matchId}:${msg.gameNumber}`;
+    case "draft_bo3_intergame_authorized":
+      return `intergame:${msg.command.commandId}`;
+    case "draft_match_start":
+      return `matchStart:${msg.launch.matchId}`;
+    case "draft_bo3_score_update":
+      return `score:${msg.matchId}`;
+    case "draft_error":
+    case "draft_commander_launch":
+      return null;
+    default:
+      return assertNever(msg);
+  }
+}
+
+/** A pairing of the current round that is still to be played or being played. */
+function isOpenPairing(view: DraftPlayerView, pairing: PairingView): boolean {
+  return (
+    pairing.round === view.current_round
+    && (pairing.status === "Pending" || pairing.status === "InProgress")
+  );
+}
+
+function findOpenPairing(view: DraftPlayerView, matchId: string): PairingView | undefined {
+  return view.pairings.find((pairing) => pairing.match_id === matchId && isOpenPairing(view, pairing));
 }
 
 /** The seats an entry is owed to, each with the token the entry was made for. */
@@ -429,10 +507,12 @@ function owedScope(entry: OwedPublication): ReadonlyMap<number, string | null> {
     case "graceExpired":
     case "kick":
     case "disconnect":
+    case "seatMessage":
       return new Map([[entry.seat, entry.token]]);
     case "lobby":
     case "pause":
     case "event":
+    case "matchTail":
       return new Map();
     default:
       return assertNever(entry);
@@ -1993,6 +2073,7 @@ export class P2PDraftHost {
 
     // Resume if no other seats disconnected
     this.reconcileEffectivePause();
+    this.requestOwedDrain();
   }
 
   // ── Message handling ───────────────────────────────────────────────
@@ -3381,6 +3462,10 @@ export class P2PDraftHost {
         if (!this.canPublish()) return "kept";
         this.emit(entry.event);
         return "delivered";
+      case "seatMessage":
+        return this.deliverSeatMessage(entry);
+      case "matchTail":
+        return this.deliverMatchTail(entry);
       default:
         return assertNever(entry);
     }
@@ -3500,6 +3585,155 @@ export class P2PDraftHost {
     });
     this.publishPause(DraftPauseReason.DisconnectGraceExpired);
     this.reconcileEffectivePause();
+    return "delivered";
+  }
+
+  /** Whether a seat can still be sent a seat message: not a bot, kicked or expired seat. */
+  private canReceiveSeatMessages(seat: number): boolean {
+    if (seat === 0) return true;
+    const token = this.seatTokens.get(seat);
+    return (
+      token !== undefined
+      && !this.kickedTokens.has(token)
+      && !this.expiredDisconnectedSeats.has(seat)
+    );
+  }
+
+  /**
+   * Notes that a seat is owed a message. A match start is rebuilt by the
+   * reconnect replay for a seat with no deliverable session, so it is held
+   * only for a recipient that can be sent it now.
+   */
+  private recordSeatMessage(seat: number, message: SeatMessage): void {
+    const key = owedSeatMessageKey(message);
+    if (key === null || !this.canReceiveSeatMessages(seat)) return;
+    if (message.type === "draft_match_start" && seat !== 0 && !this.deliverableSession(seat)) return;
+    this.recordOwed({
+      kind: "seatMessage",
+      epoch: this.engineEpoch,
+      seat,
+      token: this.seatTokens.get(seat) ?? null,
+      key,
+      message,
+    });
+  }
+
+  /** The message as it is true now, or null when it is no longer owed. */
+  private async liveSeatMessage(entry: SeatMessageEntry): Promise<SeatMessage | null> {
+    const message = entry.message;
+    if (!this.canReceiveSeatMessages(entry.seat)) return null;
+    switch (message.type) {
+      case "draft_match_start": {
+        const matchId = message.launch.matchId;
+        const view = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
+        if (!findOpenPairing(view, matchId)) return null;
+        const launch = this.matchLaunches.get(matchId)?.get(entry.seat);
+        return launch ? { type: "draft_match_start", launch } : null;
+      }
+      case "draft_bo3_sideboard_prompt":
+        return this.bo3State.get(message.matchId)?.gameNumber === message.gameNumber ? message : null;
+      case "draft_bo3_play_draw_prompt": {
+        const state = this.bo3State.get(message.matchId);
+        return state?.gameNumber === message.gameNumber && state.loserSeat === entry.seat ? message : null;
+      }
+      case "draft_bo3_score_update": {
+        const view = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
+        return findOpenPairing(view, message.matchId) ? message : null;
+      }
+      case "draft_bo3_game_start": {
+        const view = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
+        return findOpenPairing(view, message.matchId) && !this.bo3State.has(message.matchId)
+          ? message
+          : null;
+      }
+      case "draft_bo3_intergame_authorized": {
+        const live = this.intergameCommands
+          .snapshot()
+          .find((candidate) => candidate.commandId === message.command.commandId);
+        if (
+          !live
+          || (live.status !== "Executing" && live.status !== "Authorized")
+          || this.dispatchedIntergameCommands.has(live.commandId)
+          || this.bo3State.get(live.matchId)?.gameNumber !== live.gameNumber
+        ) {
+          return null;
+        }
+        return {
+          type: "draft_bo3_intergame_authorized",
+          command: { ...live, status: "Authorized" },
+          acknowledgement: commandAcknowledgement(live),
+        };
+      }
+      case "draft_commander_launch":
+      case "draft_error":
+        return null;
+      default:
+        return assertNever(message);
+    }
+  }
+
+  private async deliverSeatMessage(entry: SeatMessageEntry): Promise<OwedOutcome> {
+    if (!this.canPublish()) return "kept";
+    const message = await this.liveSeatMessage(entry);
+    if (!this.canPublish()) return "kept";
+    // A live send of the same message, or a seat clear, can discharge the
+    // entry while the view is being read.
+    if (this.owed.get(owedKey(entry)) !== entry) return "dropped";
+    if (message === null) return "dropped";
+    if (entry.seat !== 0 && !this.deliverableSession(entry.seat)) return "kept";
+    if (!this.sendToSeat(entry.seat, message)) return "kept";
+    if (message.type === "draft_bo3_intergame_authorized") {
+      this.dispatchedIntergameCommands.add(message.command.commandId);
+    }
+    return "delivered";
+  }
+
+  /** Whether the match state the tail announces is still the one it was made for. */
+  private async matchTailIsLive(entry: MatchTailEntry): Promise<boolean> {
+    switch (entry.phase) {
+      case "sideboard":
+      case "playDraw":
+        return this.bo3State.get(entry.matchId)?.gameNumber === entry.gameNumber;
+      case "gameStart": {
+        const view = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
+        return findOpenPairing(view, entry.matchId) !== undefined && !this.bo3State.has(entry.matchId);
+      }
+      default:
+        return assertNever(entry.phase);
+    }
+  }
+
+  private async deliverMatchTail(entry: MatchTailEntry): Promise<OwedOutcome> {
+    if (!this.canPublish()) return "kept";
+    const live = await this.matchTailIsLive(entry);
+    if (!this.canPublish()) return "kept";
+    // A tail the live path announced meanwhile is not announced again.
+    if (this.owed.get(owedKey(entry)) !== entry) return "dropped";
+    if (!live) return "dropped";
+    return this.announceMatchTail(entry);
+  }
+
+  /**
+   * Starts the clock and raises the event a match transition owes the host.
+   * A clock starts when its tail is announced and is never held by a seat.
+   */
+  private announceMatchTail(entry: MatchTailEntry): OwedOutcome {
+    if (!this.canPublish()) return "kept";
+    this.owed.delete(owedKey(entry));
+    switch (entry.phase) {
+      case "sideboard":
+        if (entry.timerMs > 0) this.startSideboardTimer(entry.matchId);
+        this.emit({ type: "bo3SideboardPromptSent", matchId: entry.matchId });
+        break;
+      case "playDraw":
+        if (entry.timerMs > 0) this.startPlayDrawTimer(entry.matchId);
+        break;
+      case "gameStart":
+        this.emit({ type: "bo3GameStarted", matchId: entry.matchId, gameNumber: entry.gameNumber });
+        break;
+      default:
+        return assertNever(entry.phase);
+    }
     return "delivered";
   }
 
@@ -4455,7 +4689,7 @@ export class P2PDraftHost {
 
     this.assertCleanDurableState(binding);
     signal.throwIfAborted();
-    const launchFor = (deck: DraftDeckPayload): DraftP2PMessage => ({
+    const launchFor = (deck: DraftDeckPayload): SeatMessage => ({
       type: "draft_commander_launch",
       launch: {
         gameId,
@@ -4582,8 +4816,10 @@ export class P2PDraftHost {
       const humanSeat = seatAIsBot ? seatB : seatA;
       const frozen = this.matchLaunches.get(pairing.match_id)?.get(humanSeat);
       if (ordinary && frozen?.type === "Bot") {
+        const botMessage: SeatMessage = { type: "draft_match_start", launch: frozen };
+        this.recordSeatMessage(humanSeat, botMessage);
         await this.persistSessionStrict();
-        this.sendToSeat(humanSeat, { type: "draft_match_start", launch: frozen });
+        this.sendToSeat(humanSeat, botMessage);
         return;
       }
       const session = await this.exportDraftSession();
@@ -4623,13 +4859,15 @@ export class P2PDraftHost {
     const frozenGuest = frozen?.get(guestSeat);
     if (frozenHost?.type === "HumanHost" && frozenGuest?.type === "HumanGuest") {
       // A retry may be replaying a pair whose first durable write failed.
+      const hostMessage: SeatMessage = { type: "draft_match_start", launch: frozenHost };
+      const guestMessage: SeatMessage = { type: "draft_match_start", launch: frozenGuest };
+      const sendsHost = replaySeat === undefined || replaySeat === matchHostSeat;
+      const sendsGuest = replaySeat === undefined || replaySeat === guestSeat;
+      if (sendsHost) this.recordSeatMessage(matchHostSeat, hostMessage);
+      if (sendsGuest) this.recordSeatMessage(guestSeat, guestMessage);
       await this.persistSessionStrict();
-      if (replaySeat === undefined || replaySeat === matchHostSeat) {
-        this.sendToSeat(matchHostSeat, { type: "draft_match_start", launch: frozenHost });
-      }
-      if (replaySeat === undefined || replaySeat === guestSeat) {
-        this.sendToSeat(guestSeat, { type: "draft_match_start", launch: frozenGuest });
-      }
+      if (sendsHost) this.sendToSeat(matchHostSeat, hostMessage);
+      if (sendsGuest) this.sendToSeat(guestSeat, guestMessage);
       return;
     }
 
@@ -4702,15 +4940,21 @@ export class P2PDraftHost {
 
     this.rememberMatchLaunch(matchHostSeat, hostLaunch);
     this.rememberMatchLaunch(guestSeat, guestLaunch);
+    const hostMessage: SeatMessage = { type: "draft_match_start", launch: hostLaunch };
+    const guestMessage: SeatMessage = { type: "draft_match_start", launch: guestLaunch };
+    this.recordSeatMessage(matchHostSeat, hostMessage);
+    this.recordSeatMessage(guestSeat, guestMessage);
     await this.persistSessionStrict();
-    this.sendToSeat(matchHostSeat, { type: "draft_match_start", launch: hostLaunch });
-    this.sendToSeat(guestSeat, { type: "draft_match_start", launch: guestLaunch });
+    this.sendToSeat(matchHostSeat, hostMessage);
+    this.sendToSeat(guestSeat, guestMessage);
   }
 
   private async sendMatchLaunch(seat: number, launch: DraftMatchLaunch): Promise<void> {
     this.rememberMatchLaunch(seat, launch);
+    const message: SeatMessage = { type: "draft_match_start", launch };
+    this.recordSeatMessage(seat, message);
     await this.persistSessionStrict();
-    this.sendToSeat(seat, { type: "draft_match_start", launch });
+    this.sendToSeat(seat, message);
   }
 
   private rememberMatchLaunch(seat: number, launch: DraftMatchLaunch): void {
@@ -4752,8 +4996,7 @@ export class P2PDraftHost {
 
   private async dispatchMatchLaunchesForSeat(view: DraftPlayerView, seat: number): Promise<void> {
     for (const pairing of view.pairings) {
-      if (pairing.round !== view.current_round) continue;
-      if (pairing.status !== "Pending" && pairing.status !== "InProgress") continue;
+      if (!isOpenPairing(view, pairing)) continue;
       if (pairing.seat_a !== seat && pairing.seat_b !== seat) continue;
 
       await this.dispatchMatchLaunch(pairing, view, seat);
@@ -5017,30 +5260,42 @@ export class P2PDraftHost {
     });
 
     const timerMs = this.podPolicy === "Competitive" ? 60_000 : 0;
-
-    await this.persistSessionStrict();
-
-    // Send sideboard prompt to both pairing players via draft pod channel
-    const prompt: DraftP2PMessage = {
+    const prompt: SeatMessage = {
       type: "draft_bo3_sideboard_prompt",
       matchId, gameNumber, score, loserSeat, timerMs,
     };
-    this.sendToSeat(seatA, prompt);
-    this.sendToSeat(seatB, prompt);
-
-    // Broadcast live score to all guests for standings display
-    this.broadcastToGuests({
+    const scoreUpdate: SeatMessage = {
       type: "draft_bo3_score_update",
       matchId,
       scoreA: score.p0_wins,
       scoreB: score.p1_wins,
-    });
+    };
+    // Every guest seat is owed the live score for standings display, a seat
+    // that is away included.
+    const guestSeats = [...this.seatTokens.keys()];
+    const tail: MatchTailEntry = {
+      kind: "matchTail",
+      epoch: this.engineEpoch,
+      phase: "sideboard",
+      matchId,
+      gameNumber,
+      timerMs,
+    };
+    // The state change above is not rolled back, so what it owes is recorded
+    // before the persist that can fail or find the publish gate shut.
+    this.recordSeatMessage(seatA, prompt);
+    this.recordSeatMessage(seatB, prompt);
+    for (const seat of guestSeats) this.recordSeatMessage(seat, scoreUpdate);
+    this.recordOwed(tail);
 
-    if (timerMs > 0) {
-      this.startSideboardTimer(matchId);
-    }
+    await this.persistSessionStrict();
 
-    this.emit({ type: "bo3SideboardPromptSent", matchId });
+    // Send sideboard prompt to both pairing players via draft pod channel
+    this.sendToSeat(seatA, prompt);
+    this.sendToSeat(seatB, prompt);
+    for (const seat of guestSeats) this.sendToSeat(seat, scoreUpdate);
+
+    this.announceMatchTail(tail);
   }
 
   private async handleGuestBetweenGames(
@@ -5143,16 +5398,17 @@ export class P2PDraftHost {
   }
 
   private deliverAuthorizedIntergameCommand(command: DraftIntergameCommand): void {
-    if (this.dispatchedIntergameCommands.has(command.commandId) || !this.canPublish()) {
-      return;
-    }
-    const acknowledgement = commandAcknowledgement(command);
-    this.sendToSeat(command.seat, {
+    if (this.dispatchedIntergameCommands.has(command.commandId)) return;
+    const sent = this.sendToSeat(command.seat, this.authorizationMessage(command));
+    if (sent) this.dispatchedIntergameCommands.add(command.commandId);
+  }
+
+  private authorizationMessage(command: DraftIntergameCommand): SeatMessage {
+    return {
       type: "draft_bo3_intergame_authorized",
       command: { ...command, status: "Authorized" },
-      acknowledgement,
-    });
-    this.dispatchedIntergameCommands.add(command.commandId);
+      acknowledgement: commandAcknowledgement(command),
+    };
   }
 
   private async authorizeIntergameCommand(command: DraftIntergameCommand): Promise<void> {
@@ -5165,6 +5421,7 @@ export class P2PDraftHost {
     // This deliberate no-op consumption proves the issuer created the permit;
     // the participant performs the same pre-execution check with its own issuer.
     void permit;
+    this.recordSeatMessage(authorized.seat, this.authorizationMessage(authorized));
     await this.persistSessionStrict();
     this.deliverAuthorizedIntergameCommand(authorized);
   }
@@ -5174,6 +5431,7 @@ export class P2PDraftHost {
     const permit = this.intergameCommands.begin(command.commandId, acknowledgement);
     if (!permit) return;
     void permit;
+    this.recordSeatMessage(command.seat, this.authorizationMessage(command));
     await this.persistSessionStrict();
     this.deliverAuthorizedIntergameCommand(command);
   }
@@ -5322,15 +5580,26 @@ export class P2PDraftHost {
   private async transitionToPlayDraw(matchId: string, state: Bo3MatchState): Promise<void> {
     if (state.loserSeat !== null) {
       const timerMs = this.podPolicy === "Competitive" ? 10_000 : 0;
-      const prompt: DraftP2PMessage = {
+      const prompt: SeatMessage = {
         type: "draft_bo3_play_draw_prompt",
         matchId,
         gameNumber: state.gameNumber,
         score: state.score,
         timerMs,
       };
+      const tail: MatchTailEntry = {
+        kind: "matchTail",
+        epoch: this.engineEpoch,
+        phase: "playDraw",
+        matchId,
+        gameNumber: state.gameNumber,
+        timerMs,
+      };
+      // There is no persist before this send; the gate branch of `sendToSeat`
+      // records the prompt, and the clock waits for the same gate.
+      if (timerMs > 0) this.recordOwed(tail);
       this.sendToSeat(state.loserSeat, prompt);
-      if (timerMs > 0) this.startPlayDrawTimer(matchId);
+      if (timerMs > 0) this.announceMatchTail(tail);
     } else {
       // Draw — keep previous first player. Signal game start immediately.
       await this.resolvePlayDrawChoice(matchId, true);
@@ -5353,17 +5622,30 @@ export class P2PDraftHost {
         this.dispatchedIntergameCommands.delete(candidate.commandId);
       }
     }
-    await this.persistSessionStrict();
-    const msg: DraftP2PMessage = {
+    const msg: SeatMessage = {
       type: "draft_bo3_game_start",
       matchId,
       gameNumber: state.gameNumber,
       firstPlayerSeat,
     };
+    const tail: MatchTailEntry = {
+      kind: "matchTail",
+      epoch: this.engineEpoch,
+      phase: "gameStart",
+      matchId,
+      gameNumber: state.gameNumber,
+      timerMs: 0,
+    };
+    // The state is gone before the persist, so the game start is frozen and
+    // recorded here rather than rebuilt from it.
+    this.recordSeatMessage(state.seatA, msg);
+    this.recordSeatMessage(state.seatB, msg);
+    this.recordOwed(tail);
+    await this.persistSessionStrict();
     this.sendToSeat(state.seatA, msg);
     this.sendToSeat(state.seatB, msg);
 
-    this.emit({ type: "bo3GameStarted", matchId, gameNumber: state.gameNumber });
+    this.announceMatchTail(tail);
   }
 
   /** Single delivery-eligibility authority shared by the Commander finalizer and sendToSeat. */
@@ -5372,9 +5654,20 @@ export class P2PDraftHost {
     return session && !this.disconnectedSeats.has(seat) ? session : undefined;
   }
 
-  private sendToSeat(seat: number, msg: DraftP2PMessage): void {
+  /**
+   * Hands a seat its message, or records it as owed when the seat cannot take
+   * it now. True when it was handed to the seat's consumer or session.
+   */
+  private sendToSeat(seat: number, msg: SeatMessage): boolean {
+    const session = seat === 0 ? undefined : this.deliverableSession(seat);
+    const deliverable = seat === 0
+      ? this.canPublish() || this.lifecycle === "provisional"
+      : this.canPublish() && session !== undefined;
+    if (!deliverable) {
+      this.recordSeatMessage(seat, msg);
+      return false;
+    }
     if (seat === 0) {
-      if (!this.canPublish() && this.lifecycle !== "provisional") return;
       // Host is seat 0 — emit event directly instead of sending over network
       switch (msg.type) {
         case "draft_match_start":
@@ -5420,13 +5713,13 @@ export class P2PDraftHost {
         default:
           break;
       }
-      return;
+    } else {
+      session?.send(msg);
     }
-    if (!this.canPublish()) return;
-    const session = this.deliverableSession(seat);
-    if (session) {
-      session.send(msg);
-    }
+    const key = owedSeatMessageKey(msg);
+    // A live delivery discharges what was owed.
+    if (key !== null) this.owed.delete(`seatMessage:${seat}:${key}`);
+    return true;
   }
 
   // ── Host controls ──────────────────────────────────────────────────

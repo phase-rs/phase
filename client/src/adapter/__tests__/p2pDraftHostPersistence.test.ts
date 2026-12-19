@@ -54,7 +54,7 @@ import {
 import type { DraftPeerSession } from "../../network/draftPeerSession";
 import { FakeDraftDataConnection } from "../../network/__tests__/fakeDraftDataConnection";
 import type { DraftHostSessionOwner, PersistedDraftHostSession } from "../../services/draftPersistence";
-import { draftIntergameDigest, type DraftIntergameCommand } from "../../services/intergameCommandLedger";
+import { commandAcknowledgement, draftIntergameDigest, type DraftIntergameCommand } from "../../services/intergameCommandLedger";
 import { draftProcedureFixture } from "./draftProcedureFixture";
 import type { DraftWorkspaceState } from "../../components/draft/workspace/types";
 
@@ -5845,6 +5845,876 @@ describe("P2PDraftHost persistence disposal", () => {
       await admit(second);
       expect(countOf(second, "draft_welcome")).toBe(1);
       expect([...pod.priv.owed.values()].filter((entry) => entry.kind !== "lobby")).toHaveLength(0);
+      await pod.host.dispose();
+    });
+
+    // ── Seat messages and match tails ──────────────────────────────────
+
+    type SeatHost = OwedInternals & {
+      enqueueAuthoritativeMutation: <T>(run: () => Promise<T>) => Promise<T>;
+      handleMatchBetweenGamesDurably: (
+        matchId: string, gameNumber: number, score: unknown, loserSeat: number | null, seatA: number, seatB: number,
+      ) => Promise<void>;
+      resolvePlayDrawChoice: (matchId: string, playFirst: boolean) => Promise<void>;
+      transitionToPlayDraw: (matchId: string, state: unknown) => Promise<void>;
+      dispatchMatchLaunch: (pairing: unknown, view: unknown, replaySeat?: number) => Promise<void>;
+      dispatchMatchLaunchesForSeat: (view: unknown, seat: number) => Promise<void>;
+      sendMatchLaunch: (seat: number, launch: unknown) => Promise<void>;
+      sendToSeat: (seat: number, message: DraftP2PMessage) => boolean;
+      announceMatchTail: (entry: unknown) => string;
+      expireReconnectGrace: (seat: number) => Promise<void>;
+      bo3State: Map<string, { loserSeat: number | null; gameNumber: number }>;
+      matchLaunches: Map<string, Map<number, unknown>>;
+      launchDigests: Map<string, Map<number, string>>;
+      matchDecks: Map<string, Map<number, unknown>>;
+      intergameCommands: {
+        snapshot: () => DraftIntergameCommand[];
+        receipt: (id: string, ack: unknown, receiptId: string) => unknown;
+      };
+      dispatchedIntergameCommands: Set<string>;
+      disconnectedSeats: Map<number, unknown>;
+      kickedTokens: Set<string>;
+      expiredDisconnectedSeats: Set<number>;
+      engineEpoch: number;
+      lifecycle: string;
+      preparedEvents: DraftHostEvent[];
+    };
+
+    const matchScore = { p0_wins: 1, p1_wins: 0, draws: 0 };
+    const bo3Pairing = (seatA: number, seatB: number, status = "Pending") => ({
+      round: 0, table: 0, seat_a: seatA, name_a: "A", seat_b: seatB, name_b: "B", match_id: "m1",
+      status, winner_seat: null, score_a: null, score_b: null,
+    });
+
+    /** A started pod with the match `m1` between two seats and a view the test can change. */
+    function bo3Pod(options: {
+      podPolicy?: "Competitive" | "Casual";
+      seatA?: number;
+      seatB?: number;
+      ephemeral?: boolean;
+    } = {}) {
+      const seatA = options.seatA ?? 1;
+      const seatB = options.seatB ?? 2;
+      const shared = { view: simpleDraftingView({ pairings: [bo3Pairing(seatA, seatB)] }) };
+      const adapter = { getViewForSeat: vi.fn(async () => shared.view) };
+      let pod: ReturnType<typeof owedPod>;
+      if (options.ephemeral) {
+        const host = new P2PDraftHost(
+          { id: "host-peer" } as never,
+          () => () => {},
+          { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+          "Premier", 3, "Host", "Swiss", options.podPolicy ?? "Casual", 60_000,
+        );
+        const priv = host as unknown as OwedHost;
+        const events: DraftHostEvent[] = [];
+        host.onEvent((event) => { events.push(event); });
+        const sessions = new Map<number, OwedSession>();
+        priv.draftStarted = true;
+        priv.activePodSize = 3;
+        for (const seat of [1, 2]) {
+          const session = fakeSession();
+          sessions.set(seat, session);
+          priv.guestSessions.set(seat, session);
+          priv.seatTokens.set(seat, `t${seat}`);
+          priv.seatNames.set(seat, `Guest ${seat}`);
+        }
+        priv.adapter = {
+          getViewForSeat: adapter.getViewForSeat,
+          setSeatConnected: vi.fn(async () => shared.view),
+          exportSession: vi.fn(async () => "{}"),
+        };
+        pod = { host, priv, events, sessions };
+      } else {
+        pod = owedPod({ podPolicy: options.podPolicy ?? "Casual", adapter });
+      }
+      const priv = pod.priv as unknown as SeatHost;
+      const launchOf = (seat: number) => ({
+        type: seat === Math.min(seatA, seatB) ? "HumanHost" : "HumanGuest", matchId: "m1", localSeat: seat,
+      });
+      priv.matchLaunches.set("m1", new Map([[seatA, launchOf(seatA)], [seatB, launchOf(seatB)]]));
+      priv.launchDigests.set("m1", new Map([
+        [seatA, draftIntergameDigest(launchOf(seatA))], [seatB, draftIntergameDigest(launchOf(seatB))],
+      ]));
+      const emptyDeck = { main_deck: [], sideboard: [], commander: [] };
+      priv.matchDecks.set("m1", new Map([[seatA, emptyDeck], [seatB, emptyDeck]]));
+      return { ...pod, priv, shared, launchOf, seatA, seatB };
+    }
+    type Bo3Pod = ReturnType<typeof bo3Pod>;
+
+    const inQueue = <T,>(pod: { priv: SeatHost }, run: () => Promise<T>) => pod.priv.enqueueAuthoritativeMutation(run);
+    const betweenGames = (pod: Bo3Pod, gameNumber = 2) => inQueue(pod, () =>
+      pod.priv.handleMatchBetweenGamesDurably("m1", gameNumber, matchScore, pod.seatA, pod.seatA, pod.seatB));
+    const bo3Entry = (pod: Bo3Pod, loserSeat: number | null = pod.seatA, gameNumber = 2) => {
+      const state = {
+        seatA: pod.seatA, seatB: pod.seatB, submittedA: true, submittedB: true,
+        loserSeat, gameNumber, score: matchScore, decks: [],
+      };
+      pod.priv.bo3State.set("m1", state);
+      return state;
+    };
+
+    /** Raises a persist outside the queue from the target save; its own save stays open until released. */
+    function overlapOnNextSave(priv: OwedHost) {
+      let overlap: Promise<void> = Promise.resolve();
+      saveDraftHostSession.mockImplementationOnce(() => {
+        overlap = priv.persistSessionStrict();
+        return Promise.resolve();
+      });
+      const release = holdNextSave();
+      return { release: async () => { release(); await overlap; } };
+    }
+
+    const heal = async (pod: { host: P2PDraftHost; priv: OwedHost }) => {
+      await pod.host.getHostView();
+      await settle(pod.priv);
+    };
+
+    it("delivers the sideboard prompt, score update and tail of a transition that met an overlapping persist", async () => {
+      vi.useFakeTimers();
+      const pod = bo3Pod({ podPolicy: "Competitive" });
+      const overlap = overlapOnNextSave(pod.priv);
+      await betweenGames(pod);
+      // Reach guard: the transition ran and recorded what it owes while the gate was shut.
+      expect(pod.priv.bo3State.get("m1")?.gameNumber).toBe(2);
+      expect(pod.priv.owed.has("seatMessage:1:sideboard:m1:2")).toBe(true);
+      for (const session of pod.sessions.values()) expect(session.sent.map((m) => m.type)).not.toContain("draft_bo3_sideboard_prompt");
+      expect(eventCount(pod.events, "bo3SideboardPromptSent")).toBe(0);
+
+      await overlap.release();
+      await settle(pod.priv);
+      for (const session of pod.sessions.values()) {
+        expect(countOf(session, "draft_bo3_sideboard_prompt")).toBe(1);
+        expect(countOf(session, "draft_bo3_score_update")).toBe(1);
+      }
+      expect(eventCount(pod.events, "bo3SideboardPromptSent")).toBe(1);
+      expect(pod.priv.owed.size).toBe(0);
+      await pod.host.dispose();
+    });
+
+    it("delivers a transition's messages once when nothing interfered, however long the drain waits", async () => {
+      vi.useFakeTimers();
+      const pod = bo3Pod({ podPolicy: "Competitive" });
+      await betweenGames(pod);
+      await settle(pod.priv);
+      await vi.advanceTimersByTimeAsync(60_000);
+      for (const session of pod.sessions.values()) {
+        expect(countOf(session, "draft_bo3_sideboard_prompt")).toBe(1);
+        expect(countOf(session, "draft_bo3_score_update")).toBe(1);
+      }
+      expect(eventCount(pod.events, "bo3SideboardPromptSent")).toBe(1);
+      expect(pod.priv.owed.size).toBe(0);
+      await pod.host.dispose();
+    });
+
+    it("delivers a transition's messages and tail once the save that failed heals", async () => {
+      vi.useFakeTimers();
+      const pod = bo3Pod({ podPolicy: "Competitive" });
+      saveDraftHostSession.mockRejectedValueOnce(new Error("transition save failed"));
+      await expect(betweenGames(pod)).rejects.toThrow("transition save failed");
+      await settle(pod.priv);
+      for (const session of pod.sessions.values()) {
+        expect(session.sent.map((m) => m.type)).not.toContain("draft_bo3_sideboard_prompt");
+        expect(session.sent.map((m) => m.type)).not.toContain("draft_bo3_score_update");
+      }
+      expect(eventCount(pod.events, "bo3SideboardPromptSent")).toBe(0);
+
+      await heal(pod);
+      for (const session of pod.sessions.values()) {
+        expect(countOf(session, "draft_bo3_sideboard_prompt")).toBe(1);
+        expect(countOf(session, "draft_bo3_score_update")).toBe(1);
+      }
+      expect(eventCount(pod.events, "bo3SideboardPromptSent")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    /** A seat away in its grace window while the transition runs, then the seat returns. */
+    async function reconnectHeldSeat(pod: Bo3Pod, persistent = true) {
+      const returning = fakeSession();
+      const priv = pod.priv;
+      await inQueue(pod, () => priv.handleReconnect(returning, "t2"));
+      await settle(priv);
+      void persistent;
+      return returning;
+    }
+    const awaySeat = (pod: Bo3Pod, seat = 2) => {
+      pod.priv.guestSessions.delete(seat);
+      pod.priv.disconnectedSeats.set(seat, { deadlineAt: Date.now() + 60_000, timer: null });
+    };
+
+    it("holds a seat's prompt and score update until the seat reconnects, leaving the other seat one of each", async () => {
+      vi.useFakeTimers();
+      const pod = bo3Pod({ podPolicy: "Competitive" });
+      awaySeat(pod);
+      await betweenGames(pod);
+      await settle(pod.priv);
+      expect(countOf(pod.sessions.get(1)!, "draft_bo3_sideboard_prompt")).toBe(1);
+      expect(countOf(pod.sessions.get(1)!, "draft_bo3_score_update")).toBe(1);
+      expect(pod.host.activeTimerContext).toBe("sideboard");
+      expect(eventCount(pod.events, "bo3SideboardPromptSent")).toBe(1);
+
+      const returning = await reconnectHeldSeat(pod);
+      expect(typesOf(returning).filter((type) => ["draft_reconnect_ack", "draft_bo3_sideboard_prompt", "draft_bo3_score_update"].includes(type)))
+        .toEqual(["draft_reconnect_ack", "draft_bo3_sideboard_prompt", "draft_bo3_score_update"]);
+      expect(countOf(returning, "draft_reconnect_ack")).toBe(1);
+      expect(countOf(returning, "draft_bo3_sideboard_prompt")).toBe(1);
+      expect(countOf(returning, "draft_bo3_score_update")).toBe(1);
+      expect(countOf(pod.sessions.get(1)!, "draft_bo3_sideboard_prompt")).toBe(1);
+      expect(countOf(pod.sessions.get(1)!, "draft_bo3_score_update")).toBe(1);
+      expect(pod.priv.owed.size).toBe(0);
+      await pod.host.dispose();
+    });
+
+    it("delivers a returning seat's prompt on a host with no persistence, where the reconnect is the only drain trigger", async () => {
+      const pod = bo3Pod({ ephemeral: true });
+      awaySeat(pod);
+      await betweenGames(pod);
+      await settle(pod.priv);
+      // Reach guard: the held seat's prompt is owed and the other seat has its own.
+      expect(pod.priv.owed.has("seatMessage:2:sideboard:m1:2")).toBe(true);
+      expect(countOf(pod.sessions.get(1)!, "draft_bo3_sideboard_prompt")).toBe(1);
+
+      const returning = await reconnectHeldSeat(pod, false);
+      expect(countOf(returning, "draft_reconnect_ack")).toBe(1);
+      expect(countOf(returning, "draft_bo3_sideboard_prompt")).toBe(1);
+      expect(countOf(returning, "draft_bo3_score_update")).toBe(1);
+      expect(pod.priv.owed.size).toBe(0);
+
+      // A reconnect that fails leaves the entry owed and delivers nothing.
+      const failing = bo3Pod({ ephemeral: true });
+      awaySeat(failing);
+      await betweenGames(failing);
+      const stranger = fakeSession();
+      await inQueue(failing, () => failing.priv.handleReconnect(stranger, "unknown"));
+      await settle(failing.priv);
+      expect(failing.priv.owed.has("seatMessage:2:sideboard:m1:2")).toBe(true);
+      expect(countOf(stranger, "draft_bo3_sideboard_prompt")).toBe(0);
+      await pod.host.dispose();
+      await failing.host.dispose();
+    });
+
+    it("starts the sideboard clock and raises its event once however many drains are asked for", async () => {
+      vi.useFakeTimers();
+      const pod = bo3Pod({ podPolicy: "Competitive" });
+      const start = vi.spyOn(pod.host as unknown as { startSideboardTimer: (m: string) => void }, "startSideboardTimer");
+      const overlap = overlapOnNextSave(pod.priv);
+      await betweenGames(pod);
+      await overlap.release();
+      await settle(pod.priv);
+      pod.priv.requestOwedDrain();
+      pod.priv.requestOwedDrain();
+      await settle(pod.priv);
+      expect(eventCount(pod.events, "bo3SideboardPromptSent")).toBe(1);
+      expect(start).toHaveBeenCalledTimes(1);
+      await pod.host.dispose();
+    });
+
+    it("delivers the play/draw prompt and starts its clock once a gate-shut transition reopens", async () => {
+      vi.useFakeTimers();
+      const pod = bo3Pod({ podPolicy: "Competitive" });
+      const state = bo3Entry(pod, 1);
+      const start = vi.spyOn(pod.host as unknown as { startPlayDrawTimer: (m: string) => void }, "startPlayDrawTimer");
+      const release = holdNextSave();
+      await inQueue(pod, async () => {
+        void pod.priv.persistSessionStrict();
+        await pod.priv.transitionToPlayDraw("m1", state);
+      });
+      expect(countOf(pod.sessions.get(1)!, "draft_bo3_play_draw_prompt")).toBe(0);
+      expect(start).not.toHaveBeenCalled();
+      release();
+      await settle(pod.priv);
+      expect(countOf(pod.sessions.get(1)!, "draft_bo3_play_draw_prompt")).toBe(1);
+      expect(countOf(pod.sessions.get(2)!, "draft_bo3_play_draw_prompt")).toBe(0);
+      expect(start).toHaveBeenCalledTimes(1);
+      await pod.host.dispose();
+    });
+
+    it("drops a recorded play/draw prompt whose match state is gone", async () => {
+      vi.useFakeTimers();
+      const pod = bo3Pod({ podPolicy: "Competitive" });
+      const state = bo3Entry(pod, 1);
+      const release = holdNextSave();
+      await inQueue(pod, async () => {
+        void pod.priv.persistSessionStrict();
+        await pod.priv.transitionToPlayDraw("m1", state);
+      });
+      expect(pod.priv.owed.has("seatMessage:1:playDraw:m1:2")).toBe(true);
+      pod.priv.bo3State.delete("m1");
+      release();
+      await settle(pod.priv);
+      expect(countOf(pod.sessions.get(1)!, "draft_bo3_play_draw_prompt")).toBe(0);
+      expect(pod.priv.owed.has("seatMessage:1:playDraw:m1:2")).toBe(false);
+      await pod.host.dispose();
+    });
+
+    it("delivers a game start whose persist met an overlap or failed, once, with the frozen first player", async () => {
+      vi.useFakeTimers();
+      const overlapped = bo3Pod();
+      bo3Entry(overlapped, 1);
+      const overlap = overlapOnNextSave(overlapped.priv);
+      await inQueue(overlapped, () => overlapped.priv.resolvePlayDrawChoice("m1", true));
+      expect(overlapped.priv.bo3State.has("m1")).toBe(false);
+      for (const session of overlapped.sessions.values()) expect(countOf(session, "draft_bo3_game_start")).toBe(0);
+      expect(eventCount(overlapped.events, "bo3GameStarted")).toBe(0);
+      await overlap.release();
+      await settle(overlapped.priv);
+      for (const session of overlapped.sessions.values()) {
+        const starts = session.sent.filter((m) => m.type === "draft_bo3_game_start");
+        expect(starts).toHaveLength(1);
+        expect(starts[0]).toMatchObject({ matchId: "m1", gameNumber: 2, firstPlayerSeat: 1 });
+      }
+      expect(eventCount(overlapped.events, "bo3GameStarted")).toBe(1);
+
+      const failed = bo3Pod();
+      bo3Entry(failed, 1);
+      saveDraftHostSession.mockRejectedValueOnce(new Error("game start save failed"));
+      await expect(inQueue(failed, () => failed.priv.resolvePlayDrawChoice("m1", true)))
+        .rejects.toThrow("game start save failed");
+      await settle(failed.priv);
+      for (const session of failed.sessions.values()) expect(countOf(session, "draft_bo3_game_start")).toBe(0);
+      await heal(failed);
+      for (const session of failed.sessions.values()) expect(countOf(session, "draft_bo3_game_start")).toBe(1);
+      expect(eventCount(failed.events, "bo3GameStarted")).toBe(1);
+      await overlapped.host.dispose();
+      await failed.host.dispose();
+    });
+
+    it("drops a recorded game start once its pairing is complete or a newer game state exists, and delivers it otherwise", async () => {
+      vi.useFakeTimers();
+      const run = async (change: ((pod: Bo3Pod) => void) | null) => {
+        const pod = bo3Pod();
+        bo3Entry(pod, 1);
+        const overlap = overlapOnNextSave(pod.priv);
+        await inQueue(pod, () => pod.priv.resolvePlayDrawChoice("m1", true));
+        expect(pod.priv.owed.has("seatMessage:1:gameStart:m1:2")).toBe(true);
+        change?.(pod);
+        await overlap.release();
+        await settle(pod.priv);
+        return pod;
+      };
+      const complete = await run((pod) => {
+        pod.shared.view = simpleDraftingView({ pairings: [bo3Pairing(1, 2, "Complete")] });
+      });
+      const newer = await run((pod) => { bo3Entry(pod, 1, 3); });
+      const open = await run(null);
+      for (const pod of [complete, newer]) {
+        for (const session of pod.sessions.values()) expect(countOf(session, "draft_bo3_game_start")).toBe(0);
+        expect(pod.priv.owed.has("seatMessage:1:gameStart:m1:2")).toBe(false);
+      }
+      expect(countOf(open.sessions.get(1)!, "draft_bo3_game_start")).toBe(1);
+      for (const pod of [complete, newer, open]) await pod.host.dispose();
+    });
+
+    // ── Intergame authorizations ───────────────────────────────────────
+
+    const sideboardCommand = (pod: Bo3Pod, seat: number, id: string): DraftIntergameCommand => ({
+      commandId: id,
+      matchId: "m1",
+      gameNumber: 2,
+      seat,
+      payload: { type: "SubmitSideboard", main: [], sideboard: [] },
+      launchPayload: pod.launchOf(seat) as never,
+      launchDigest: draftIntergameDigest(pod.launchOf(seat)),
+      payloadDigest: draftIntergameDigest({ type: "SubmitSideboard", main: [], sideboard: [] }),
+      status: "Pending",
+    });
+    const playDrawCommand = (pod: Bo3Pod, seat: number, id: string): DraftIntergameCommand => ({
+      commandId: id,
+      matchId: "m1",
+      gameNumber: 2,
+      seat,
+      payload: { type: "ChoosePlayDraw", playFirst: true },
+      launchPayload: pod.launchOf(seat) as never,
+      launchDigest: draftIntergameDigest(pod.launchOf(seat)),
+      payloadDigest: draftIntergameDigest({ type: "ChoosePlayDraw", playFirst: true }),
+      status: "Pending",
+    });
+    const authorizations = (pod: Bo3Pod, id: string) =>
+      pod.events.filter((e) => e.type === "bo3AuthorizedCommand" && e.command.commandId === id);
+
+    /** A two-seat pod, the host against guest seat 1, with the loser at seat 1. */
+    function intergamePod(policy: "Competitive" | "Casual") {
+      const pod = bo3Pod({ podPolicy: policy, seatA: 0, seatB: 1 });
+      bo3Entry(pod, 1);
+      return pod;
+    }
+    const settledAuthorizations = async (pod: Bo3Pod) => {
+      await settle(pod.priv);
+      await pod.priv.mutationQueue;
+    };
+
+    it("delivers a play/draw authorization that met an overlapping persist once, built from the live command", async () => {
+      vi.useFakeTimers();
+      const pod = intergamePod("Casual");
+      const guest = pod.sessions.get(1)!;
+      const overlap = overlapOnNextSave(pod.priv);
+      pod.host.submitAuthorized(1, playDrawCommand(pod, 1, "pd-1"));
+      await settledAuthorizations(pod);
+      // Reach guard: the command is Executing and nothing was sent.
+      expect(pod.priv.intergameCommands.snapshot().find((c) => c.commandId === "pd-1")?.status).toBe("Executing");
+      expect(countOf(guest, "draft_bo3_intergame_authorized")).toBe(0);
+      expect(pod.priv.dispatchedIntergameCommands.has("pd-1")).toBe(false);
+
+      await overlap.release();
+      await settledAuthorizations(pod);
+      const sent = guest.sent.filter((m) => m.type === "draft_bo3_intergame_authorized");
+      expect(sent).toHaveLength(1);
+      const live = pod.priv.intergameCommands.snapshot().find((c) => c.commandId === "pd-1")!;
+      expect(sent[0]).toMatchObject({
+        command: { ...live, status: "Authorized" },
+        acknowledgement: commandAcknowledgement(live),
+      });
+      expect(pod.priv.dispatchedIntergameCommands.has("pd-1")).toBe(true);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(countOf(guest, "draft_bo3_intergame_authorized")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("sends exactly one authorization before the play/draw clock fires and none more at the tick", async () => {
+      vi.useFakeTimers();
+      const pod = intergamePod("Competitive");
+      const guest = pod.sessions.get(1)!;
+      (pod.priv as unknown as { startPlayDrawTimer: (m: string, ms: number) => void }).startPlayDrawTimer("m1", 1_000);
+      const overlap = overlapOnNextSave(pod.priv);
+      pod.host.submitAuthorized(1, playDrawCommand(pod, 1, "pd-1"));
+      await settledAuthorizations(pod);
+      expect(countOf(guest, "draft_bo3_intergame_authorized")).toBe(0);
+
+      await overlap.release();
+      await settledAuthorizations(pod);
+      expect(countOf(guest, "draft_bo3_intergame_authorized")).toBe(1);
+      expect(pod.priv.dispatchedIntergameCommands.has("pd-1")).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await settledAuthorizations(pod);
+      expect(countOf(guest, "draft_bo3_intergame_authorized")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("drops a recorded authorization whose command was receipted, and never sends the recorded copy", async () => {
+      vi.useFakeTimers();
+      const pod = intergamePod("Casual");
+      const guest = pod.sessions.get(1)!;
+      const overlap = overlapOnNextSave(pod.priv);
+      pod.host.submitAuthorized(1, playDrawCommand(pod, 1, "pd-1"));
+      await settledAuthorizations(pod);
+      expect(pod.priv.owed.has("seatMessage:1:intergame:pd-1")).toBe(true);
+      const live = pod.priv.intergameCommands.snapshot().find((c) => c.commandId === "pd-1")!;
+      pod.priv.intergameCommands.receipt("pd-1", commandAcknowledgement(live), "receipt-1");
+      await overlap.release();
+      await settledAuthorizations(pod);
+      expect(countOf(guest, "draft_bo3_intergame_authorized")).toBe(0);
+      expect(pod.priv.owed.has("seatMessage:1:intergame:pd-1")).toBe(false);
+      await pod.host.dispose();
+    });
+
+    /** Two sideboard commands; the third save (the first authorization) fails, then storage heals. */
+    async function failedSideboardAuthorization(policy: "Competitive" | "Casual") {
+      const pod = intergamePod(policy);
+      if (policy === "Competitive") {
+        (pod.priv as unknown as { startSideboardTimer: (m: string, ms: number) => void }).startSideboardTimer("m1", 1_000);
+      }
+      pod.priv.bo3State.get("m1")!.gameNumber = 2;
+      const state = pod.priv.bo3State.get("m1") as unknown as { submittedA: boolean; submittedB: boolean };
+      state.submittedA = false;
+      state.submittedB = false;
+      saveDraftHostSession
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error("sideboard auth save failed"))
+        .mockResolvedValue(undefined);
+      pod.host.submitAuthorized(0, sideboardCommand(pod, 0, "sb-0"));
+      pod.host.submitAuthorized(1, sideboardCommand(pod, 1, "sb-1"));
+      await settledAuthorizations(pod);
+      return pod;
+    }
+
+    it("delivers a sideboard authorization whose save failed once storage heals, in a pod with no clock", async () => {
+      vi.useFakeTimers();
+      const pod = await failedSideboardAuthorization("Casual");
+      expect(authorizations(pod, "sb-0")).toHaveLength(0);
+      await heal(pod);
+      expect(authorizations(pod, "sb-0")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(130_000);
+      expect(authorizations(pod, "sb-0")).toHaveLength(1);
+      await pod.host.dispose();
+    });
+
+    it("delivers a failed sideboard authorization once at the heal and not again at the clock's tick", async () => {
+      vi.useFakeTimers();
+      const pod = await failedSideboardAuthorization("Competitive");
+      expect(authorizations(pod, "sb-0")).toHaveLength(0);
+      await heal(pod);
+      expect(authorizations(pod, "sb-0")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await settledAuthorizations(pod);
+      expect(authorizations(pod, "sb-0")).toHaveLength(1);
+      await pod.host.dispose();
+    });
+
+    // ── Match start ────────────────────────────────────────────────────
+
+    const matchStarts = (session: OwedSession) => session.sent.filter((m) => m.type === "draft_match_start");
+
+    it("delivers a match start that met an overlap or a failed save, as the launch remembered at delivery", async () => {
+      vi.useFakeTimers();
+      const overlapped = bo3Pod();
+      const first = overlapped.launchOf(2);
+      const overlap = overlapOnNextSave(overlapped.priv);
+      await inQueue(overlapped, () => overlapped.priv.sendMatchLaunch(2, first));
+      expect(matchStarts(overlapped.sessions.get(2)!)).toHaveLength(0);
+      expect(overlapped.priv.owed.has("seatMessage:2:matchStart:m1")).toBe(true);
+      const changed = { ...first, localSeat: 2, changed: true };
+      overlapped.priv.matchLaunches.get("m1")!.set(2, changed);
+      await overlap.release();
+      await settle(overlapped.priv);
+      expect(matchStarts(overlapped.sessions.get(2)!)).toEqual([{ type: "draft_match_start", launch: changed }]);
+
+      const failed = bo3Pod();
+      saveDraftHostSession.mockRejectedValueOnce(new Error("match start save failed"));
+      await expect(inQueue(failed, () => failed.priv.sendMatchLaunch(2, failed.launchOf(2))))
+        .rejects.toThrow("match start save failed");
+      expect(matchStarts(failed.sessions.get(2)!)).toHaveLength(0);
+      await heal(failed);
+      expect(matchStarts(failed.sessions.get(2)!)).toHaveLength(1);
+      await overlapped.host.dispose();
+      await failed.host.dispose();
+    });
+
+    const frozenPairs = (pod: Bo3Pod) => ({
+      pairing: bo3Pairing(pod.seatA, pod.seatB),
+      view: simpleDraftingView({ status: "MatchInProgress", pairings: [bo3Pairing(pod.seatA, pod.seatB)] }),
+    });
+
+    it("rebuilds a held seat's match start at its reconnect and records none for it", async () => {
+      vi.useFakeTimers();
+      const pod = bo3Pod();
+      const { pairing, view } = frozenPairs(pod);
+      pod.shared.view = view;
+      awaySeat(pod);
+      await inQueue(pod, () => pod.priv.dispatchMatchLaunch(pairing, view));
+      await settle(pod.priv);
+      expect(matchStarts(pod.sessions.get(1)!)).toHaveLength(1);
+      expect(pod.priv.owed.has("seatMessage:2:matchStart:m1")).toBe(false);
+
+      const returning = await reconnectHeldSeat(pod);
+      expect(matchStarts(returning)).toHaveLength(1);
+      expect(pod.priv.owed.size).toBe(0);
+      await pod.host.dispose();
+    });
+
+    it("discharges a recorded match start when the replay delivers it, leaving the other seat's entry owed", async () => {
+      vi.useFakeTimers();
+      const pod = bo3Pod();
+      const { pairing, view } = frozenPairs(pod);
+      pod.shared.view = view;
+      const overlap = overlapOnNextSave(pod.priv);
+      await inQueue(pod, () => pod.priv.dispatchMatchLaunch(pairing, view));
+      expect(pod.priv.owed.has("seatMessage:1:matchStart:m1")).toBe(true);
+      expect(pod.priv.owed.has("seatMessage:2:matchStart:m1")).toBe(true);
+      const drain = disableDrain(pod.host);
+      await overlap.release();
+      await inQueue(pod, () => pod.priv.dispatchMatchLaunchesForSeat(view, 1));
+      expect(matchStarts(pod.sessions.get(1)!)).toHaveLength(1);
+      expect(pod.priv.owed.has("seatMessage:1:matchStart:m1")).toBe(false);
+      expect(pod.priv.owed.has("seatMessage:2:matchStart:m1")).toBe(true);
+      expect(matchStarts(pod.sessions.get(2)!)).toHaveLength(0);
+      drain.mockRestore();
+      pod.priv.requestOwedDrain();
+      await settle(pod.priv);
+      expect(matchStarts(pod.sessions.get(1)!)).toHaveLength(1);
+      expect(matchStarts(pod.sessions.get(2)!)).toHaveLength(1);
+      await pod.host.dispose();
+    });
+
+    it("drops a recorded match start whose pairing is complete and delivers it while the pairing is open", async () => {
+      vi.useFakeTimers();
+      const run = async (status: string) => {
+        const pod = bo3Pod();
+        const overlap = overlapOnNextSave(pod.priv);
+        await inQueue(pod, () => pod.priv.sendMatchLaunch(2, pod.launchOf(2)));
+        expect(pod.priv.owed.has("seatMessage:2:matchStart:m1")).toBe(true);
+        pod.shared.view = simpleDraftingView({ pairings: [bo3Pairing(1, 2, status)] });
+        await overlap.release();
+        await settle(pod.priv);
+        return pod;
+      };
+      const complete = await run("Complete");
+      const pending = await run("Pending");
+      expect(matchStarts(complete.sessions.get(2)!)).toHaveLength(0);
+      expect(complete.priv.owed.has("seatMessage:2:matchStart:m1")).toBe(false);
+      expect(matchStarts(pending.sessions.get(2)!)).toHaveLength(1);
+      await complete.host.dispose();
+      await pending.host.dispose();
+    });
+
+    it("emits the host's own match start once when the restore replay runs, and never again from the ledger", async () => {
+      vi.useFakeTimers();
+      const pod = bo3Pod({ seatA: 0, seatB: 1, ephemeral: true });
+      const { view } = frozenPairs(pod);
+      pod.shared.view = view;
+      pod.priv.lifecycle = "provisional";
+      await pod.priv.dispatchMatchLaunchesForSeat(view, 0);
+      expect(pod.priv.preparedEvents.filter((e) => e.type === "matchStart")).toHaveLength(1);
+      expect(pod.priv.owed.has("seatMessage:0:matchStart:m1")).toBe(false);
+      pod.priv.lifecycle = "standalone";
+      pod.priv.requestOwedDrain();
+      await settle(pod.priv);
+      expect(eventCount(pod.events, "matchStart")).toBe(0);
+      expect(pod.priv.owed.size).toBe(0);
+      await pod.host.dispose();
+    });
+
+    // ── Seats that change hands, and seats that never receive ──────────
+
+    /** A held seat 2 with its prompt and score update owed, ready for a site that clears the seat. */
+    async function heldPromptPod() {
+      vi.useFakeTimers();
+      const pod = bo3Pod({ podPolicy: "Competitive" });
+      awaySeat(pod);
+      await betweenGames(pod);
+      await settle(pod.priv);
+      expect(pod.priv.owed.has("seatMessage:2:sideboard:m1:2")).toBe(true);
+      expect(pod.priv.owed.has("seatMessage:2:score:m1")).toBe(true);
+      return pod;
+    }
+    /** A new occupant takes the seat once the site ran, with the drain held off until then. */
+    async function newOccupant(pod: Bo3Pod, drain: ReturnType<typeof disableDrain>) {
+      const occupant = fakeSession();
+      pod.priv.seatTokens.set(2, "t2-new");
+      pod.priv.guestSessions.set(2, occupant);
+      pod.priv.disconnectedSeats.delete(2);
+      pod.priv.expiredDisconnectedSeats.delete(2);
+      drain.mockRestore();
+      pod.priv.requestOwedDrain();
+      await settle(pod.priv);
+      return occupant;
+    }
+    const expectNoneOwedTo = (pod: Bo3Pod, occupant: OwedSession) => {
+      expect(countOf(occupant, "draft_bo3_sideboard_prompt")).toBe(0);
+      expect(countOf(occupant, "draft_bo3_score_update")).toBe(0);
+      expect([...pod.priv.owed.keys()].filter((key) => key.startsWith("seatMessage:2:"))).toEqual([]);
+    };
+
+    it("keeps a held seat's prompt for the same token, as the positive guard of the seat-clearing rows", async () => {
+      const pod = await heldPromptPod();
+      const returning = await reconnectHeldSeat(pod);
+      expect(countOf(returning, "draft_bo3_sideboard_prompt")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("gives a seat's owed messages to no new occupant after the seat left", async () => {
+      vi.useFakeTimers();
+      const pod = bo3Pod({ podPolicy: "Competitive" });
+      const drain = disableDrain(pod.host);
+      const overlap = overlapOnNextSave(pod.priv);
+      await betweenGames(pod);
+      expect(pod.priv.owed.has("seatMessage:2:sideboard:m1:2")).toBe(true);
+      const leaving = inQueue(pod, () => pod.priv.handleGuestMessage(2, leaveMessage("t2"), pod.sessions.get(2)));
+      await overlap.release();
+      await leaving;
+      await settle(pod.priv);
+      expectNoneOwedTo(pod, await newOccupant(pod, drain));
+      expect(countOf(pod.sessions.get(1)!, "draft_bo3_sideboard_prompt")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("gives a seat's owed messages to no new occupant after its grace expired", async () => {
+      const pod = await heldPromptPod();
+      const drain = disableDrain(pod.host);
+      await inQueue(pod, () => pod.priv.expireReconnectGrace(2));
+      expectNoneOwedTo(pod, await newOccupant(pod, drain));
+      await pod.host.dispose();
+    });
+
+    it("gives a seat's owed messages to no new occupant after a bot replaced the seat", async () => {
+      const pod = await heldPromptPod();
+      const drain = disableDrain(pod.host);
+      (pod.priv.adapter as Record<string, unknown>).replaceSeatWithBot = vi.fn(async () => pod.shared.view);
+      await pod.host.replaceSeatWithBot(2);
+      await settle(pod.priv);
+      expectNoneOwedTo(pod, await newOccupant(pod, drain));
+      await pod.host.dispose();
+    });
+
+    it("gives a seat's owed messages to no new occupant after the seat was kicked", async () => {
+      const pod = await heldPromptPod();
+      const drain = disableDrain(pod.host);
+      pod.host.kickPlayer(2);
+      await settle(pod.priv);
+      expectNoneOwedTo(pod, await newOccupant(pod, drain));
+      await pod.host.dispose();
+    });
+
+    it("records nothing for a bot seat or a kicked token, while the human seat of the same pairing is served", async () => {
+      vi.useFakeTimers();
+      const pod = bo3Pod();
+      pod.priv.seatTokens.delete(2);
+      pod.priv.guestSessions.delete(2);
+      pod.priv.seatNames.delete(2);
+      const overlap = overlapOnNextSave(pod.priv);
+      await betweenGames(pod);
+      expect(pod.priv.owed.has("seatMessage:1:sideboard:m1:2")).toBe(true);
+      expect([...pod.priv.owed.keys()].filter((key) => key.startsWith("seatMessage:2:"))).toEqual([]);
+      await overlap.release();
+      await settle(pod.priv);
+      expect(countOf(pod.sessions.get(1)!, "draft_bo3_sideboard_prompt")).toBe(1);
+      expect(countOf(pod.sessions.get(1)!, "draft_bo3_score_update")).toBe(1);
+      expect(pod.priv.owed.size).toBe(0);
+
+      const kicked = bo3Pod();
+      kicked.priv.kickedTokens.add("t2");
+      const gate = overlapOnNextSave(kicked.priv);
+      await betweenGames(kicked);
+      expect([...kicked.priv.owed.keys()].filter((key) => key.startsWith("seatMessage:2:"))).toEqual([]);
+      expect(kicked.priv.owed.has("seatMessage:1:sideboard:m1:2")).toBe(true);
+      await gate.release();
+      await settle(kicked.priv);
+
+      // A seat whose grace expired keeps its token but is owed nothing.
+      const expired = bo3Pod();
+      expired.priv.guestSessions.delete(2);
+      expired.priv.expiredDisconnectedSeats.add(2);
+      expect(expired.priv.seatTokens.get(2)).toBe("t2");
+      const hold = overlapOnNextSave(expired.priv);
+      await betweenGames(expired);
+      // Reach guard: the live seat's prompt is recorded while the gate is shut.
+      expect(expired.priv.owed.has("seatMessage:1:sideboard:m1:2")).toBe(true);
+      expect([...expired.priv.owed.keys()].filter((key) => key.startsWith("seatMessage:2:"))).toEqual([]);
+      await hold.release();
+      await settle(expired.priv);
+      expect([...expired.priv.owed.keys()].filter((key) => key.startsWith("seatMessage:2:"))).toEqual([]);
+      expect(countOf(expired.sessions.get(1)!, "draft_bo3_sideboard_prompt")).toBe(1);
+      expect(countOf(expired.sessions.get(1)!, "draft_bo3_score_update")).toBe(1);
+      expect(expired.priv.owed.size).toBe(0);
+      await pod.host.dispose();
+      await kicked.host.dispose();
+      await expired.host.dispose();
+    });
+
+    // ── The ledger's other disciplines ─────────────────────────────────
+
+    it("holds no draft error or commander launch, while the owed kinds are held", async () => {
+      vi.useFakeTimers();
+      const pod = bo3Pod();
+      const overlap = overlapOnNextSave(pod.priv);
+      await betweenGames(pod);
+      pod.priv.sendToSeat(1, { type: "draft_error", reason: "refused" });
+      pod.priv.sendToSeat(1, { type: "draft_commander_launch", launch: {} as never });
+      expect([...pod.priv.owed.keys()].filter((key) => key.startsWith("seatMessage:1:")).sort())
+        .toEqual(["seatMessage:1:score:m1", "seatMessage:1:sideboard:m1:2"]);
+      await overlap.release();
+      await settle(pod.priv);
+      expect(countOf(pod.sessions.get(1)!, "draft_error")).toBe(0);
+      expect(countOf(pod.sessions.get(1)!, "draft_commander_launch")).toBe(0);
+      expect(countOf(pod.sessions.get(1)!, "draft_bo3_sideboard_prompt")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it.each(["retire", "block", "dispose"] as const)("leaves the ledger empty with seat messages and a tail owed once the host ends by %s", async (end) => {
+      vi.useFakeTimers();
+      const pod = bo3Pod({ podPolicy: "Competitive" });
+      const overlap = overlapOnNextSave(pod.priv);
+      await betweenGames(pod);
+      expect(pod.priv.owed.has("seatMessage:1:sideboard:m1:2")).toBe(true);
+      expect([...pod.priv.owed.keys()].some((key) => key.startsWith("matchTail:"))).toBe(true);
+      if (end === "retire") pod.host.retireInstallation();
+      else if (end === "block") pod.host.blockInstallation();
+      else void pod.host.dispose();
+      expect(pod.priv.owed.size).toBe(0);
+      await overlap.release();
+      await settle(pod.priv);
+      for (const session of pod.sessions.values()) expect(countOf(session, "draft_bo3_sideboard_prompt")).toBe(0);
+      expect(eventCount(pod.events, "bo3SideboardPromptSent")).toBe(0);
+      if (end !== "dispose") await pod.host.dispose();
+    });
+
+    it("discards a seat message and a tail recorded under an earlier engine epoch, and delivers them under the live one", async () => {
+      vi.useFakeTimers();
+      const run = async (epochOffset: number) => {
+        const pod = bo3Pod();
+        bo3Entry(pod);
+        const epoch = pod.priv.engineEpoch + epochOffset;
+        pod.priv.recordOwed({
+          kind: "seatMessage", epoch, seat: 1, token: "t1", key: "sideboard:m1:2",
+          message: {
+            type: "draft_bo3_sideboard_prompt", matchId: "m1", gameNumber: 2, score: matchScore, loserSeat: 1, timerMs: 0,
+          },
+        });
+        pod.priv.recordOwed({ kind: "matchTail", epoch, phase: "sideboard", matchId: "m1", gameNumber: 2, timerMs: 0 });
+        pod.priv.requestOwedDrain();
+        await settle(pod.priv);
+        return pod;
+      };
+      const stale = await run(-1);
+      const live = await run(0);
+      expect(countOf(stale.sessions.get(1)!, "draft_bo3_sideboard_prompt")).toBe(0);
+      expect(eventCount(stale.events, "bo3SideboardPromptSent")).toBe(0);
+      expect(stale.priv.owed.size).toBe(0);
+      expect(countOf(live.sessions.get(1)!, "draft_bo3_sideboard_prompt")).toBe(1);
+      expect(eventCount(live.events, "bo3SideboardPromptSent")).toBe(1);
+      await stale.host.dispose();
+      await live.host.dispose();
+    });
+
+    /** Lets queued work run without waiting for the mutation queue, which a held read keeps busy. */
+    const flush = async () => { for (let i = 0; i < 12; i++) await vi.advanceTimersByTimeAsync(0); };
+
+    it("sends a message a live send already discharged once, and the next one owed by the same drain", async () => {
+      vi.useFakeTimers();
+      const pod = bo3Pod();
+      const second = { ...bo3Pairing(1, 2), match_id: "m2" };
+      pod.shared.view = simpleDraftingView({ pairings: [bo3Pairing(1, 2), second] });
+      const scoreFor = (matchId: string): DraftP2PMessage => ({ type: "draft_bo3_score_update", matchId, scoreA: 1, scoreB: 0 });
+      const releaseSave = holdNextSave();
+      await inQueue(pod, async () => {
+        void pod.priv.persistSessionStrict();
+        pod.priv.sendToSeat(1, scoreFor("m1"));
+        pod.priv.sendToSeat(1, scoreFor("m2"));
+      });
+      expect(pod.priv.owed.has("seatMessage:1:score:m1")).toBe(true);
+      expect(pod.priv.owed.has("seatMessage:1:score:m2")).toBe(true);
+
+      // Hold the drain's read of the view, then discharge the first entry by a live send.
+      let releaseRead!: () => void;
+      const held = new Promise<void>((resolve) => { releaseRead = resolve; });
+      const view = pod.shared.view;
+      (pod.priv.adapter.getViewForSeat as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+        await held;
+        return view;
+      });
+      releaseSave();
+      await flush();
+      expect(pod.priv.owed.has("seatMessage:1:score:m1")).toBe(true);
+      expect(pod.sessions.get(1)!.sent).toHaveLength(0);
+      pod.priv.sendToSeat(1, scoreFor("m1"));
+      releaseRead();
+      await settle(pod.priv);
+      const scores = pod.sessions.get(1)!.sent.flatMap((m) => (m.type === "draft_bo3_score_update" ? [m.matchId] : []));
+      expect(scores.filter((id) => id === "m1")).toHaveLength(1);
+      expect(scores.filter((id) => id === "m2")).toHaveLength(1);
+      expect(pod.priv.owed.size).toBe(0);
+      await pod.host.dispose();
+    });
+
+    it("announces a tail once when a live path announced it while the drain's view read was open", async () => {
+      vi.useFakeTimers();
+      const pod = bo3Pod();
+      const tail = { kind: "matchTail", epoch: pod.priv.engineEpoch, phase: "gameStart", matchId: "m1", gameNumber: 2, timerMs: 0 };
+      pod.priv.recordOwed(tail);
+      let releaseRead!: () => void;
+      const held = new Promise<void>((resolve) => { releaseRead = resolve; });
+      const view = pod.shared.view;
+      (pod.priv.adapter.getViewForSeat as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+        await held;
+        return view;
+      });
+      pod.priv.requestOwedDrain();
+      await flush();
+      expect(eventCount(pod.events, "bo3GameStarted")).toBe(0);
+      pod.priv.announceMatchTail(pod.priv.owed.get("matchTail:gameStart:m1:2"));
+      expect(eventCount(pod.events, "bo3GameStarted")).toBe(1);
+      releaseRead();
+      await settle(pod.priv);
+      expect(eventCount(pod.events, "bo3GameStarted")).toBe(1);
       await pod.host.dispose();
     });
   });
