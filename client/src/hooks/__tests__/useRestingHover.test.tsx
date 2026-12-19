@@ -23,9 +23,15 @@ function setup() {
 }
 
 describe("useRestingHover", () => {
-  it("rests once a pointer stops on the element", () => {
+  it("rests at once when a pointer arrives at an ordinary speed", () => {
+    const { onRest, probe } = setup();
+    fireEvent.pointerEnter(probe, { pointerType: "mouse", buttons: 0, movementX: 12, movementY: 0 });
+    expect(onRest).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for a flicked pointer to stop on the element", () => {
     const { onRest, probe, wait } = setup();
-    fireEvent.pointerEnter(probe, { pointerType: "mouse", buttons: 0 });
+    fireEvent.pointerEnter(probe, { pointerType: "mouse", buttons: 0, movementX: 80, movementY: 0 });
     expect(onRest).not.toHaveBeenCalled();
     wait();
     expect(onRest).toHaveBeenCalledTimes(1);
