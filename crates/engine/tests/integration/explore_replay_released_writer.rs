@@ -549,3 +549,140 @@ fn released_v0_146_save_with_a_flickered_explorer_behind_a_scry_is_refused() {
         );
     }
 }
+
+/// The flicker-then-retrigger line: Branchwalker's first explore completed (the
+/// first Forest went to hand); later that turn P0 cast Ephemerate on
+/// Branchwalker, and the save is at Twists and Turns' scry for the returned
+/// Branchwalker's new ETB trigger, a second Forest on top.
+const RETRIGGERED_SAVE: &[u8] = include_bytes!(
+    "../fixtures/legacy_saves/v0_146_0/twists_scry_ephemerated_branchwalker_retriggered.json.gz"
+);
+
+/// Round-4 implementation review r2 (CR 400.7 + CR 701.44c): a v0.146.0 save
+/// whose Branchwalker was flickered by Ephemerate ("Exile target creature you
+/// control, then return it to the battlefield under its owner's control.")
+/// after its first explore completed, paused at Twists and Turns' scry for the
+/// returned Branchwalker's new ETB trigger. The parked link names only the
+/// object id and the flicker is in this turn's ledger, but the resolving
+/// trigger was put on the stack by the returned Branchwalker itself: its
+/// stamped source incarnation is the live one, so the live object is the
+/// explorer. Restore accepts the save (trusted and raw); answering the scry
+/// lets the returned Branchwalker explore, and the second Forest goes to P0's
+/// hand. Full record in `tests/fixtures/legacy_saves/v0_146_0.provenance`.
+#[test]
+fn released_v0_146_save_with_a_flickered_explorer_whose_own_new_trigger_explores_resumes() {
+    let saved = decode_save(RETRIGGERED_SAVE);
+    let PersistedGameState::Trusted(envelope) = &saved else {
+        panic!("the released writer exported a trusted save");
+    };
+    let recorded = envelope.as_ref().clone().into_game_state();
+    let branchwalker = named(&recorded, "Merfolk Branchwalker");
+    let WaitingFor::ScryChoice { player, cards } = &recorded.waiting_for else {
+        panic!("saved at the scry prompt, got {:?}", recorded.waiting_for);
+    };
+    assert_eq!(*player, P0);
+    let [second_forest] = cards.as_slice() else {
+        panic!("the scry shows one card: {cards:?}");
+    };
+    let second_forest = *second_forest;
+    assert_eq!(recorded.objects[&second_forest].name, "Forest");
+    assert_eq!(recorded.library_of(P0).front(), Some(&second_forest));
+    let forests_in_hand = |state: &GameState| {
+        state.players[0]
+            .hand
+            .iter()
+            .filter(|id| state.objects[*id].name == "Forest")
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    let first_forest = forests_in_hand(&recorded);
+    assert_eq!(
+        first_forest.len(),
+        1,
+        "reach: the first explore completed before the flicker"
+    );
+    // Reach: the returned Branchwalker is live, the flicker is in the ledger
+    // (the refusal's ledger arm is reached), and the resolving trigger was put
+    // on the stack by the returned incarnation.
+    let live = &recorded.objects[&branchwalker];
+    assert_eq!(live.zone, Zone::Battlefield);
+    assert!(
+        recorded.zone_changes_this_turn.iter().any(|change| {
+            change.object_id == branchwalker && change.from_zone == Some(Zone::Battlefield)
+        }),
+        "reach: the flicker is recorded"
+    );
+    let resolving = recorded
+        .resolving_stack_entry
+        .as_ref()
+        .and_then(|entry| entry.ability())
+        .expect("the new trigger is resolving");
+    assert_eq!(resolving.source_id, branchwalker);
+    assert_eq!(resolving.source_incarnation, Some(live.incarnation));
+    assert!(recorded.stack.is_empty(), "no older trigger waits");
+    assert_legacy_explore_link(&recorded, branchwalker);
+    let explorer = ObjectIncarnationRef::from_object(live);
+
+    let raw = serde_json::from_slice::<PersistedGameState>(
+        &serde_json::to_vec(&PersistedGameState::Raw(Box::new(recorded.clone())))
+            .expect("encode the raw save"),
+    )
+    .expect("decode the raw save");
+    for saved in [saved, raw] {
+        let restored = saved.into_game_state().unwrap_or_else(|error| {
+            panic!(
+                "restore refused a save whose resolving trigger names the live explorer: {error}"
+            )
+        });
+        let mut runner = GameRunner::from_state(restored);
+        let mut events = runner
+            .act(GameAction::SelectCards {
+                cards: vec![second_forest],
+            })
+            .expect("the scry answer is accepted")
+            .events;
+        for _ in 0..8 {
+            if runner.state().stack.is_empty()
+                && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            {
+                break;
+            }
+            events.extend(
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority")
+                    .events,
+            );
+        }
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(runner.state().objects[&second_forest].zone, Zone::Hand);
+        let mut expected_hand = vec![first_forest[0], second_forest];
+        expected_hand.sort();
+        let mut forests = forests_in_hand(runner.state());
+        forests.sort();
+        assert_eq!(forests, expected_hand);
+        let explored: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::Explored {
+                    explorer: Some(snapshot),
+                    revealed,
+                } => Some((snapshot.identity, *revealed)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(explored, vec![(explorer, Some(ExploredCard::Land))]);
+        assert_eq!(
+            runner.state().objects[&branchwalker]
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0),
+            0
+        );
+    }
+}

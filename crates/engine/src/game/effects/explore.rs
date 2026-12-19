@@ -491,7 +491,10 @@ fn bind_explorer_identity(
 ///   (`explorer_left_battlefield_this_turn`): the live object may be a new
 ///   object (CR 400.7) that returned after the explore was set up, and the
 ///   save does not say which incarnation the replacement saw, so binding it
-///   could put the explore's counter on the wrong object.
+///   could put the explore's counter on the wrong object. Unless the resolving
+///   stack entry names that live incarnation
+///   (`resolving_entry_names_explorer`): then the returned object is the one
+///   whose ability set the explore up, and the live binding stands.
 pub(crate) fn chain_has_unbindable_replacement_explore(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -502,6 +505,7 @@ pub(crate) fn chain_has_unbindable_replacement_explore(
         && bind_explorer_identity(state, ability).is_none_or(|bound| {
             binds_only_live_object(state, ability, bound)
                 && explorer_left_battlefield_this_turn(state, bound.object_id)
+                && !resolving_entry_names_explorer(state, bound)
         });
     unbindable
         || ability
@@ -538,6 +542,30 @@ fn explorer_left_battlefield_this_turn(state: &GameState, object_id: ObjectId) -
         change.object_id == object_id
             && change.from_zone == Some(crate::types::zones::Zone::Battlefield)
     })
+}
+
+/// CR 400.7 + CR 701.44c: whether the resolving stack entry, the ability whose
+/// resolution set the explore up, names `bound` exactly: as its own source at
+/// the incarnation stamped when it went on the stack (a self-explore trigger
+/// such as Merfolk Branchwalker's, put there by the returned object itself), or
+/// through a keyed `target_incarnations` pin. A legacy parked explore is saved
+/// mid-resolution, with no priority in between, so the explorer cannot have
+/// moved since the replacement saw it; an object that left and returned after
+/// the entry went on the stack is a new object with a newer incarnation and
+/// matches neither.
+fn resolving_entry_names_explorer(state: &GameState, bound: ObjectIncarnationRef) -> bool {
+    state
+        .resolving_stack_entry
+        .as_ref()
+        .and_then(|entry| entry.ability())
+        .is_some_and(|resolving| {
+            (resolving.source_id == bound.object_id
+                && resolving.source_incarnation == Some(bound.incarnation))
+                || resolving.target_incarnations.iter().any(|pin| {
+                    pin.incarnation != crate::types::identifiers::LEGACY_INCARNATION
+                        && *pin == bound
+                })
+        })
 }
 
 /// CR 701.44b + CR 701.44c: publish one performed explore — the single
@@ -1911,6 +1939,42 @@ mod tests {
         assert!(!chain_has_unbindable_replacement_explore(
             &state,
             &link(true, vec![returned])
+        ));
+        // (f) CR 400.7: the resolving entry names the returned incarnation (its
+        // own source stamp, or a keyed pin), so the returned object set the
+        // explore up and the live binding stands. A stamp or pin naming the
+        // departed incarnation is still refused.
+        let resolving = |source_incarnation: u64, pins: Vec<ObjectIncarnationRef>| {
+            let mut ability = ResolvedAbility::new(Effect::Explore, vec![], explorer, PlayerId(0));
+            ability.source_incarnation = Some(source_incarnation);
+            ability.target_incarnations = pins;
+            crate::types::game_state::StackEntry {
+                id: ObjectId(900),
+                source_id: explorer,
+                controller: PlayerId(0),
+                kind: crate::types::game_state::StackEntryKind::ActivatedAbility {
+                    source_id: explorer,
+                    ability: Box::new(ability),
+                },
+            }
+        };
+        state.resolving_stack_entry = Some(resolving(returned.incarnation, vec![]));
+        assert!(!chain_has_unbindable_replacement_explore(
+            &state,
+            &link(true, vec![])
+        ));
+        state.resolving_stack_entry = Some(resolving(incarnation, vec![returned]));
+        assert!(!chain_has_unbindable_replacement_explore(
+            &state,
+            &link(true, vec![])
+        ));
+        state.resolving_stack_entry = Some(resolving(
+            incarnation,
+            vec![ObjectIncarnationRef::of(explorer, incarnation)],
+        ));
+        assert!(chain_has_unbindable_replacement_explore(
+            &state,
+            &link(true, vec![])
         ));
     }
 }
