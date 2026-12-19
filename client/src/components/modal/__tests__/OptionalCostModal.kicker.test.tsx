@@ -8,11 +8,17 @@ import { SUPPORTED_LNGS } from "../../../i18n/resources";
 import { OptionalCostModal } from "../../../pages/GamePage";
 import { useGameStore } from "../../../stores/gameStore";
 
-const dispatch = vi.hoisted(() => vi.fn());
+const { dispatch, imageRequest, inspectHoverProps } = vi.hoisted(() => ({
+  dispatch: vi.fn(),
+  imageRequest: vi.fn(() => ({ isLoading: true })),
+  inspectHoverProps: vi.fn(() => ({})),
+}));
+vi.mock("../../../hooks/useCardImage.ts", () => ({ useCardImage: imageRequest }));
+vi.mock("../../../hooks/useInspectHoverProps.ts", () => ({ useInspectHoverProps: () => inspectHoverProps }));
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({ useGameDispatch: () => dispatch }));
 afterEach(() => {
   cleanup();
-  dispatch.mockClear();
+  vi.clearAllMocks();
   useGameStore.setState({ waitingFor: null, gameState: null, viewerInteraction: null });
 });
 
@@ -127,17 +133,45 @@ it("displays the engine's next total without recomputing it", () => {
   expect(button("Stop at 2")).toBeTruthy();
 });
 
-it("never looks up a hidden name and never inspects a name-only source", () => {
+it("requests art and registers inspection for the visible kicker source", () => {
   const frame = capturedKicker("Kavu");
-  frame.view.source = null;
   publish(frame);
   render(<OptionalCostModal />);
   expect(button("Kick this spell")).toBeTruthy();
-  expect(document.body.innerHTML).not.toContain("Pouncing Kavu");
-  frame.view.source = { name: "Disclosed", object_id: null };
-  publish(structuredClone(frame));
-  expect(screen.getByText("Disclosed")).toBeTruthy();
-  expect(screen.queryByRole("link")).toBeNull();
+  expect(screen.getByText("Pouncing Kavu")).toBeTruthy();
+  expect(imageRequest).toHaveBeenCalledWith("Pouncing Kavu", expect.objectContaining({ size: "normal" }));
+  expect(inspectHoverProps).toHaveBeenCalledWith(frame.wait.data.pending_cast.object_id);
+});
+
+it.each([null, { name: "Disclosed", object_id: null }])(
+  "neither requests art nor registers inspection for source %j", (source) => {
+    const frame = capturedKicker("Kavu");
+    frame.view.source = source;
+    publish(frame);
+    render(<OptionalCostModal />);
+    expect(button("Kick this spell")).toBeTruthy();
+    expect(document.body.innerHTML).not.toContain("Pouncing Kavu");
+    if (source) expect(screen.getByText(source.name)).toBeTruthy();
+    expect(imageRequest).not.toHaveBeenCalled();
+    expect(inspectHoverProps).not.toHaveBeenCalled();
+  },
+);
+
+it.each([{ name: {} }, { name: 42 }])("keeps legacy answers and cancellation for source %j", ({ name }) => {
+  const frame = capturedKicker("Kavu");
+  frame.view.source = { object_id: frame.wait.data.pending_cast.object_id, name: name as never };
+  publish(frame);
+  for (const [label, action] of [
+    [/kick it/i, payload(0)],
+    [/cast without kicking/i, payload(1)],
+    ["Close", { type: "CancelCast" }],
+  ] as const) {
+    const modal = render(<OptionalCostModal />);
+    fireEvent.click(button(label));
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(action);
+    dispatch.mockClear();
+    modal.unmount();
+  }
 });
 
 it.each([

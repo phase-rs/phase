@@ -66,6 +66,7 @@ function kickerOptions(
   const { family } = question;
   const [offer] = cost.data.costs;
   if (cost.data.costs.length !== 1 || offer?.type !== "Mana" || !matchesCost(question.cost, offer.cost)
+    || (source != null && typeof source.name !== "string")
     || (source?.object_id != null && source.object_id !== pending_cast.object_id)
     || (family?.type === "Repeatable") !== !!cost.data.repeatable
     || (family?.type === "Repeatable" && family.declared !== times_kicked)
