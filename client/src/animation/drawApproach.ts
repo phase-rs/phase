@@ -15,7 +15,7 @@ export interface DrawApproachState {
 }
 
 export const APPROACH_SLOW_FROM = 0.8;
-export const APPROACH_CAP = 0.97;
+export const APPROACH_CAP = 0.999;
 export const CATCH_MS = 100;
 export const RATE_LAG_MS = 60;
 /** How long a draw's target glides from the provisional slot to its own node. */
