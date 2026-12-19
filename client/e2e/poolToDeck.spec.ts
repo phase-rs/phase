@@ -429,26 +429,40 @@ test("desktop column designations keep their hover label", async ({ page }) => {
   expect(hovered).toBe(true);
 });
 
-test.describe("Sealed tablet Stacks", () => {
+test.describe("Sealed tablet columns", () => {
   test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
 
-  test("keeps a full removal target at twenty columns", async ({ page }) => {
-    await startBuilder(page, "Sealed", "touch");
-    await chooseBuilderLayout(page, "Stacks");
-    const deck = page.locator('[data-builder-layout="stacks"] [data-zone="deck"]');
-    const columns = deck.locator("[data-board-column]");
-    await expect(deck.locator("[data-row-headers]")).toBeVisible();
-    await expect(columns).toHaveCount(7);
-    await deck.getByRole("button", { name: "Sort", exact: true }).tap();
-    const dialog = page.getByRole("dialog", { name: "Sort" });
-    for (let count = 8; count <= 20; count++) {
-      await dialog.getByRole("button", { name: "Add column" }).tap();
-      await expect(columns).toHaveCount(count);
-    }
-    await page.keyboard.press("Escape");
-    await expect(dialog).toBeHidden();
+  for (const layout of ["Stacks", "Inspector"] as const) {
+    test(`${layout} keeps a full removal target at twenty columns`, async ({ page }) => {
+      await startBuilder(page, "Sealed", "touch");
+      await chooseBuilderLayout(page, layout);
+      const stacks = layout === "Stacks";
+      const board = page.locator(stacks
+        ? '[data-builder-layout="stacks"] [data-zone="deck"]'
+        : '[data-builder-layout="inspector"] > [data-zone="sideboard"]');
+      const columns = board.locator("[data-board-column]");
+      if (stacks) {
+        await expect(board.locator("[data-row-headers]")).toBeVisible();
+        await board.getByRole("button", { name: "Sort", exact: true }).tap();
+      }
+      const controls = stacks ? page.getByRole("dialog", { name: "Sort" }) : board;
+      const initial = stacks ? 7 : 6;
+      await expect(columns).toHaveCount(initial);
+      for (let count = initial + 1; count <= 20; count++) {
+        await controls.getByRole("button", { name: "Add column" }).tap();
+        await expect(columns).toHaveCount(count);
+      }
+      if (stacks) {
+        await page.keyboard.press("Escape");
+        await expect(controls).toBeHidden();
+      }
+      await checkRemovalTarget(board);
+      await expect(columns).toHaveCount(19);
+    });
+  }
 
-    const remove = deck.getByRole("button", { name: "Remove column 20" });
+  async function checkRemovalTarget(board: Locator) {
+    const remove = board.getByRole("button", { name: "Remove column 20" });
     await remove.scrollIntoViewIfNeeded();
     // Intersection includes clipping by the header and the board scrollport.
     await expect(remove).toBeInViewport({ ratio: 1 });
@@ -473,8 +487,7 @@ test.describe("Sealed tablet Stacks", () => {
     });
     expect(edgesHit).toBe(true);
     await remove.tap();
-    await expect(columns).toHaveCount(19);
-  });
+  }
 });
 
 test("Sealed Stacks layout keeps lands in its rail and moves spells between the stacks and the tray", async ({ page }) => {

@@ -4799,7 +4799,8 @@ describe("Pool-first phone deckbuilding", () => {
 
     // The card data now knows it: the next reading counts the known Creature row.
     registerFakeWorkspaceCards({ "Mystery Card": { core_types: ["Creature"], mana_value: 3, pips: [1, 0, 0, 0, 0] } });
-    rerender(<PhoneBuilder view={{ ...view }} initial={initial} />);
+    const resolved = { ...mystery, type_line: "Creature", cmc: 3 };
+    rerender(<PhoneBuilder view={{ ...view, pool: [resolved] }} initial={initial} />);
     await settleWorkspaceAnalysis();
     expect(dock.querySelector("[data-mobile-deck-breakdown]")).toHaveTextContent("2 spells + 0 lands");
     expect(container.querySelector("[data-mana-curve-meter='2']")).toHaveAttribute("aria-valuenow", "1");
@@ -5329,6 +5330,41 @@ describe("review round: authorized additions in the Add Lands picker", () => {
     await settleWorkspaceAnalysis();
     expect(rail).toHaveTextContent("Basic lands (1)");
     expect(headers()).toEqual(before);
+  });
+
+  it.each(["Pool", "Deck"])("checks a pending Deck sort after a %s edit with an added Island", async (edit) => {
+    const { container, order } = mountedStacks(view, {
+      ...createDraftWorkspaceState(),
+      virtualBasics: [{ instanceId: "added", name: "Island" }],
+      placements: { added: deckAt(0), "card-1": { zone: "sideboard", row: 0, column: 0, order: 0 } },
+    });
+    await settleWorkspaceAnalysis();
+    const deck = within(container.querySelector<HTMLElement>('[data-zone="deck"]')!);
+    const openSort = () => {
+      fireEvent.click(deck.getByRole("button", { name: "Sort" }));
+      return within(screen.getByRole("dialog", { name: "Sort" })).getByRole("group", { name: "Then order by" });
+    };
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    order.mockImplementationOnce(async (...args) => {
+      await gate;
+      return projectPoolListingFake()(...args);
+    });
+    fireEvent.click(within(openSort()).getByRole("button", { name: "Name" }));
+    expect(order).toHaveBeenLastCalledWith(expect.any(Array), expect.objectContaining({ order: "name" }));
+    fireEvent.keyDown(document, { key: "Escape" });
+    const before = analysisRequests.length;
+    const card = container.querySelector<HTMLButtonElement>('[data-zone="sideboard"] [data-instance-id="card-1"] > button')!;
+    if (edit === "Pool") fireEvent.keyDown(card, { key: "ArrowRight", ctrlKey: true });
+    else fireEvent.click(card);
+    await settleWorkspaceAnalysis();
+    const destination = edit === "Pool" ? '[data-zone="sideboard"] [data-board-column="1"]' : '[data-zone="deck"]';
+    expect(container.querySelector(`${destination} [data-instance-id="card-1"]`)).toBeInTheDocument();
+    const after = analysisRequests.length;
+    await act(async () => release());
+    expect(within(openSort()).getByRole("button", { name: "Name" })).toHaveAttribute("aria-pressed", String(edit === "Pool"));
+    if (edit === "Pool") expect(after).toBe(before);
+    else expect(after).toBeGreaterThan(before);
   });
 
   it("seats a virtual spell on addition and rebuilds its creature stack through the Deck listing", async () => {

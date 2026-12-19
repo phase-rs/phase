@@ -679,8 +679,8 @@ const PENDING_ANALYSIS: WorkspaceDeckAnalysisState = { status: "pending" };
 /**
  * The engine's reading of the current workspace's Deck: card types, curve,
  * mana symbols, basic-land identity and Clear's dispositions. Keyed by the
- * exact view and workspace it was asked about: `current` is only ever the
- * answer for this pair, so nothing ACTS on a stale classification. While the
+ * Deck request, including its columns and authorized additions. Pool-only
+ * edits keep the same answer, so nothing ACTS on a stale classification. While the
  * next answer is pending, `display` keeps showing the previous one, so the
  * statistics and land rows do not blink out (or drop focus) on every edit.
  */
@@ -695,7 +695,7 @@ function useWorkspaceDeckAnalysis(
 } {
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
-  const request = useMemo<DraftWorkspaceDeckRequest>(() => {
+  const candidate = useMemo<DraftWorkspaceDeckRequest>(() => {
     // The Deck alone: its statistics and Clear's dispositions both read it.
     const virtualDeck: DraftWorkspaceVirtualCopy[] = workspace.virtualBasics
       .filter((basic) => workspace.placements[basic.instanceId]?.zone === "deck")
@@ -711,9 +711,12 @@ function useWorkspaceDeckAnalysis(
         ...(view.grantable_commander_fillers ?? []).map((grant) => grant.card_name),
       ])],
     };
-    // `attempt` is a dependency only: a retry builds a new request to ask again.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, workspace, attempt]);
+  }, [view, workspace]);
+  const key = useMemo(() => JSON.stringify(candidate), [candidate]);
+  // Keep the same request while its serialized engine input is unchanged.
+  // A retry needs a fresh identity even with the same cards.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const request = useMemo(() => ({ ...candidate }), [key, attempt]);
   const [answer, setAnswer] = useState<{
     request: DraftWorkspaceDeckRequest;
     state: WorkspaceDeckAnalysisState;

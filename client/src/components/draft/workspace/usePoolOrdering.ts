@@ -49,6 +49,8 @@ const SOURCE_ZONE: Readonly<Record<OrderingSource, DraftZone>> = {
   "list:sideboard": "sideboard",
 };
 
+type PendingOrdering = DraftBoardOrdering & { columnCount?: number };
+
 interface OrderingInput extends WorkspaceOrderingSnapshot {
   stacksLayout: boolean;
   waitingForSpells: boolean;
@@ -132,7 +134,7 @@ export function usePoolOrdering(input: OrderingInput) {
   const live = useRef(input);
   const mounted = useRef(false);
   const stacksGeneration = useRef(0);
-  const [pending, setPending] = useState<Partial<Record<OrderingSource, DraftBoardOrdering>>>({});
+  const [pending, setPending] = useState<Partial<Record<OrderingSource, PendingOrdering>>>({});
   const revisions = useRef<Record<DraftZone, number>>({ deck: 0, sideboard: 0 });
   // A newer explicit sort supersedes initialization even if the Deck
   // also changed before the initial projection arrived.
@@ -220,10 +222,11 @@ export function usePoolOrdering(input: OrderingInput) {
     }
     // Show the latest requested axes only in the controls. A second choice
     // composes with them even if the first projection is still in flight.
-    const pair = { sort: requested.sort, order: requested.order };
+    const pair: PendingOrdering = { ...pending[source], sort: requested.sort, order: requested.order };
+    if (requested.columnCount !== undefined) pair.columnCount = requested.columnCount;
     setPending((known) => ({ ...known, [source]: pair }));
     try {
-      return await arrange(source, requested);
+      return await arrange(source, { ...requested, ...pair });
     } finally {
       setPending((known) => known[source] === pair ? { ...known, [source]: undefined } : known);
     }

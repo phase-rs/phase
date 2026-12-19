@@ -229,6 +229,9 @@ pub fn refresh_cube_copies(
             .ok_or_else(|| format!("Cannot restore Cube: card not found: {}", card.name))?;
         let entry = DeckEntry::from_resolved_face(db, face, 1);
         *card = DraftCardInstance {
+            // Accepted decks match a saved copy by both ID and name. Only
+            // fresh imports may replace a back-face name with the front face.
+            name: std::mem::take(&mut card.name),
             printing: card.printing.take(),
             set_code: std::mem::take(&mut card.set_code),
             rarity: std::mem::take(&mut card.rarity),

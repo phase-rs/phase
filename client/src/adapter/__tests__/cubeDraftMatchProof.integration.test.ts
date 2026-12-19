@@ -477,6 +477,74 @@ describe("custom Cube submission to real Limited game", () => {
     return { owner: started.owner, view };
   }
 
+  function mockHostRoom() {
+    hostRoom.mockImplementation(async (_signal: AbortSignal | undefined, options: { preferredRoomCode?: string } = {}) => {
+      const roomCode = options.preferredRoomCode ?? "ABCDE";
+      return {
+        roomCode,
+        peerId: `host-${roomCode}`,
+        peer: { destroy: vi.fn() } as never,
+        onGuestConnected: vi.fn(() => vi.fn()),
+        destroy: vi.fn(),
+      };
+    });
+  }
+
+  it("restores an accepted back-face copy and its exact sideboard in an older Cube pod", async () => {
+    const adapter = new DraftAdapter();
+    const [front, back] = BALA_GED;
+    const list = `40 ${back}`;
+    const cubeName = "Back faces";
+    await createLegacyCubePod(adapter, cubeName, 291, list);
+    for (let pick = 0; pick < 20; pick++) {
+      for (const seat of [0, 1]) {
+        const { current_pack } = await adapter.getViewForSeat(seat);
+        await adapter.submitPickForSeat(seat, [current_pack![0].instance_id]);
+      }
+    }
+    const { pool } = await adapter.getViewForSeat(0);
+    expect(pool[0].name).toBe(front);
+    const id = pool[0].instance_id;
+    const mainDeck = [front, ...Array<string>(19).fill("Forest")];
+    const copySelection = [id, ...Array<null>(19).fill(null)];
+    const { accepted_deck: accepted } = await adapter.submitDeckForSeat(0, mainDeck, [], null, copySelection);
+    const sideboardCopyIds = pool.slice(1).map((card) => card.instance_id);
+    expect(accepted?.sideboardCopyIds).toEqual(expect.arrayContaining(sideboardCopyIds));
+
+    // Older imports stored the listed face throughout the session and owner record.
+    const draftSessionJson = JSON.stringify(JSON.parse(await adapter.exportSession()), (_, value) =>
+      value?.instance_id && value.name === front
+        ? { ...value, name: back, type_line: "Land", cmc: 0, colors: [] }
+        : value === front ? back : value);
+    const savedMain = [back, ...mainDeck.slice(1)];
+    const session: PersistedDraftHostSession = {
+      persistenceId: "back-face", roomCode: "BBBBB", kind: "Premier", podSize: 2,
+      hostDisplayName: "Host", tournamentFormat: "Swiss", podPolicy: "Casual",
+      seatTokens: { 0: "host" }, seatNames: { 0: "Host" }, kickedTokens: [],
+      draftStarted: true, draftCode: "cube-proof", draftSessionJson,
+      poolInput: { type: "Cube", data: { cube_list_text: list, cube_name: cubeName, cube_draft_settings: settings(20) } },
+      acceptedDeckOwners: [{ ...accepted!, seat: 0, revision: 1, mainDeck: savedMain }],
+    };
+    mockHostRoom();
+    const store = useMultiplayerDraftStore.getState;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(cardData())));
+    try {
+      expect(await store().resumeHostedDraft({
+        config: { ...session, preferredRoomCode: session.roomCode, recovery: { session } },
+        isCurrent: () => true, routeSignal: new AbortController().signal,
+      })).toBe("resumed");
+      expect(store().mainDeck).toEqual([back]);
+      expect(store().landCounts).toEqual({ Forest: 19 });
+      const placements = store().workspaceState!.placements;
+      expect(placements[id].zone).toBe("deck");
+      for (const sideId of sideboardCopyIds) expect(placements[sideId].zone).toBe("sideboard");
+      expect((await adapter.getViewForSeat(0)).pool[0]).toMatchObject({ name: back, cmc: 3, type_line: "Sorcery" });
+    } finally {
+      await store().leave(true);
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("restores old single-face Cube copies with the fresh import's groups and filters", async () => {
     const adapter = new DraftAdapter();
     const { owner, view } = await draftPicking(adapter, "40 Fire", ["Fire"]);
@@ -631,16 +699,7 @@ describe("custom Cube submission to real Limited game", () => {
     const savedUnder = (persistenceId: string) => saveDraftHostSession.mock.calls
       .filter((call) => (call as unknown[])[0] === persistenceId)
       .map((call) => ((call as unknown[])[1] as PersistedDraftHostSession).draftSessionJson);
-    hostRoom.mockImplementation(async (_signal: AbortSignal | undefined, options: { preferredRoomCode?: string } = {}) => {
-      const roomCode = options.preferredRoomCode ?? "ABCDE";
-      return {
-        roomCode,
-        peerId: `host-${roomCode}`,
-        peer: { destroy: vi.fn() } as never,
-        onGuestConnected: vi.fn(() => vi.fn()),
-        destroy: vi.fn(),
-      };
-    });
+    mockHostRoom();
     const poolInput = { type: "Set" as const, data: { pools: [{ code: "TST" }], sequence: ["TST"] } };
     const started = vi.spyOn(P2PDraftHost.prototype, "initialize");
     const realImport = DraftAdapter.prototype.importSession;

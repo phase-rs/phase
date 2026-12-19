@@ -3151,6 +3151,26 @@ describe("explicit workspace ordering and filters", () => {
     expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ sort: "type", order: "name", showHeaders });
   });
 
+  it.each(["column", "grouping"])("keeps both Pool choices with %s first", async (firstChoice) => {
+    const first = heldProjection();
+    const second = heldProjection();
+    const project = vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
+      .mockImplementationOnce(first.answer).mockImplementationOnce(second.answer);
+    const { sideboard, preferenceChanges } = setup();
+    const add = () => fireEvent.click(sideboard.getByRole("button", { name: "Add column" }));
+    const group = () => {
+      fireEvent.click(sideboard.getByRole("button", { name: "Group by" }));
+      fireEvent.click(screen.getByRole("option", { name: "Type" }));
+    };
+    for (const choose of firstChoice === "column" ? [add, group] : [group, add]) choose();
+    expect(preferenceChanges).not.toHaveBeenCalled();
+    expect(project).toHaveBeenLastCalledWith([cards[2]], expect.objectContaining({ grouping: "type" }));
+    await act(async () => first.resolve(["side"]));
+    await act(async () => second.resolve(["side"]));
+    expect(preferenceChanges).toHaveBeenCalledOnce();
+    expect(preferenceChanges.mock.lastCall?.[0].sideboard).toMatchObject({ sort: "type", columnCount: 3 });
+  });
+
   it("keeps a pending grouping when adding a column", async () => {
     const grouping = heldProjection();
     const resize = heldProjection();
@@ -4117,7 +4137,7 @@ describe("builder Boards layout", () => {
       }
       // The Pool's columns stop growing, so its cards are smaller than the Deck's.
       expect(pool.querySelector<HTMLElement>("[data-board-columns]")!.style.gridTemplateColumns)
-        .toBe("repeat(6, minmax(0, 132px))");
+        .toBe(responsiveLayout === "desktop" ? "repeat(6, minmax(0, 132px))" : "repeat(6, minmax(96px, 132px))");
 
       chooseBuilderLayout("Deck rail");
       expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({ builderLayout: "rail" }));
@@ -4723,6 +4743,11 @@ describe("builder Inspector layout", () => {
       const pool = within(inspector).getByRole("region", { name: "Pool" });
       const panel = within(inspector).getByRole("complementary", { name: "Card and Deck" });
       expect([...inspector.children]).toEqual([filters, pool, panel]);
+      if (responsiveLayout === "tablet-landscape") {
+        expect(pool.querySelector<HTMLElement>("[data-board-columns]")!.style.gridTemplateColumns)
+          .toBe("repeat(6, minmax(96px, 1fr))");
+        expect(pool.querySelector("[data-drop-state]")).toHaveClass("overflow-x-auto");
+      }
       expect(inspector.querySelector('[data-zone="deck"]')).toBeNull();
       // The Pool's filters stand in their rail, stacked, instead of behind a button.
       expect(filters.querySelector('[data-pool-filters="column"]')).toBeInTheDocument();
