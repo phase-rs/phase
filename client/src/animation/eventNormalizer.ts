@@ -1,6 +1,9 @@
 import type { GameEvent, GameState, ReportedLife } from "../adapter/types";
 import type { AnimationEvent, AnimationStep, CardAnimationStyle, PacingCategory, StepEffect } from "./types";
-import { cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots } from "./cardDrawFlights.ts";
+import {
+  cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots, withCountedDrawMoves,
+  type UncountedDraw,
+} from "./cardDrawFlights.ts";
 import { CLASSIC_DRAW_FLIGHT_MS } from "./cardFlightTiming.ts";
 import { classifyQuietRemovals, pairBattlefieldDepartures, QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "./quietRemoval.ts";
 import {
@@ -1029,9 +1032,81 @@ function holdNamedGainsInReportOrder(
 // ---------------------------------------------------------------------------
 
 export function normalizeEvents(
-  events: GameEvent[],
+  reported: GameEvent[],
   options?: NormalizeEventsOptions,
 ): AnimationStep[] {
+  let events = reported;
+  // Pair a marker to the move it reports, not to an earlier tutor of the same
+  // object. Gallery/replayed batches can also report the marker first.
+  let pendingMoves = new Map<number, GameEvent>();
+  let earlyMarkers = new Map<number, GameEvent>();
+  let pairedMarkers = new Set<GameEvent>();
+  let drawCueMoves = new Set<AnimationEvent>();
+  let dealMoves = new Map<number, GameEvent[]>();
+  let drawPlayers = new Map<number, number>();
+  let uncounted: UncountedDraw[] = [];
+  const pairDraws = () => {
+    pendingMoves = new Map();
+    earlyMarkers = new Map();
+    pairedMarkers = new Set();
+    drawCueMoves = new Set();
+    dealMoves = new Map();
+    drawPlayers = new Map();
+    uncounted = [];
+    for (const [index, event] of events.entries()) {
+      if (isCardDrawMove(event)) {
+        const id = event.data.object_id;
+        const marker = earlyMarkers.get(id);
+        if (marker) {
+          earlyMarkers.delete(id);
+          pairedMarkers.add(marker);
+          drawCueMoves.add(event);
+        } else {
+          pendingMoves.set(id, event);
+          const owner = drawOwner(options?.postEventState, options?.preEventState, id);
+          if (owner !== undefined) {
+            let moves = dealMoves.get(owner);
+            if (!moves) dealMoves.set(owner, moves = []);
+            moves.push(event);
+          }
+        }
+      } else if (event.type === "ZoneChanged") {
+        pendingMoves.delete(event.data.object_id);
+      } else if (event.type === "CardDrawn") {
+        const { object_id, player_id } = event.data;
+        drawPlayers.set(object_id, player_id);
+        const move = pendingMoves.get(object_id);
+        if (move) {
+          pendingMoves.delete(object_id);
+          pairedMarkers.add(event);
+          drawCueMoves.add(move);
+        } else earlyMarkers.set(object_id, event);
+      } else if (event.type === "CardsDrawn") {
+        // Pregame emits one marker after each recipient's last card, not one per card.
+        const moves = dealMoves.get(event.data.player_id);
+        let remaining = event.data.count;
+        // Moves a draw marker already cued are reported draws too: the count covers them.
+        let covered = 0;
+        while (moves?.length && remaining > 0) {
+          const move = moves.pop()!;
+          if (drawCueMoves.has(move)) {
+            covered++;
+            continue;
+          }
+          drawCueMoves.add(move);
+          remaining--;
+        }
+        if (remaining > covered) uncounted.push({ index, owner: event.data.player_id, remaining: remaining - covered });
+      }
+    }
+  };
+  pairDraws();
+  // A viewer without access to a hand gets the count of a draw without the move: place its moves.
+  const counted = withCountedDrawMoves(events, uncounted, options?.preEventState, options?.postEventState);
+  if (counted !== events) {
+    events = counted;
+    pairDraws();
+  }
   const pacingMultipliers = options?.pacingMultipliers ?? defaultPacingMultipliers();
   const departurePairs = pairBattlefieldDepartures(events);
   // One band decision per combat hit, from the state before this batch.
@@ -1056,54 +1131,6 @@ export function normalizeEvents(
   );
   const skipIndices = meldPresentedZoneChanges(events);
   const announcements = pausedSpellAnnouncements(events, options?.announcementState);
-  // Pair a marker to the move it reports, not to an earlier tutor of the same
-  // object. Gallery/replayed batches can also report the marker first.
-  const pendingMoves = new Map<number, GameEvent>();
-  const earlyMarkers = new Map<number, GameEvent>();
-  const pairedMarkers = new Set<GameEvent>();
-  const drawCueMoves = new Set<AnimationEvent>();
-  const dealMoves = new Map<number, GameEvent[]>();
-  const drawPlayers = new Map<number, number>();
-  for (const event of events) {
-    if (isCardDrawMove(event)) {
-      const id = event.data.object_id;
-      const marker = earlyMarkers.get(id);
-      if (marker) {
-        earlyMarkers.delete(id);
-        pairedMarkers.add(marker);
-        drawCueMoves.add(event);
-      } else {
-        pendingMoves.set(id, event);
-        const owner = drawOwner(options?.postEventState, options?.preEventState, id);
-        if (owner !== undefined) {
-          let moves = dealMoves.get(owner);
-          if (!moves) dealMoves.set(owner, moves = []);
-          moves.push(event);
-        }
-      }
-    } else if (event.type === "ZoneChanged") {
-      pendingMoves.delete(event.data.object_id);
-    } else if (event.type === "CardDrawn") {
-      const { object_id, player_id } = event.data;
-      drawPlayers.set(object_id, player_id);
-      const move = pendingMoves.get(object_id);
-      if (move) {
-        pendingMoves.delete(object_id);
-        pairedMarkers.add(event);
-        drawCueMoves.add(move);
-      } else earlyMarkers.set(object_id, event);
-    } else if (event.type === "CardsDrawn") {
-      // Pregame emits one marker after each recipient's last card, not one per card.
-      const moves = dealMoves.get(event.data.player_id);
-      let remaining = event.data.count;
-      while (moves?.length && remaining > 0) {
-        const move = moves.pop()!;
-        if (drawCueMoves.has(move)) continue;
-        drawCueMoves.add(move);
-        remaining--;
-      }
-    }
-  }
   for (const replacement of aggregateReplacements) {
     for (const index of replacement.skipIndices) skipIndices.add(index);
   }

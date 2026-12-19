@@ -71,6 +71,15 @@ export const OPPONENT_CARD_SCALE = 0.78;
 const COMPACT_HEIGHT_VERTICAL_SCALE = 0.5;
 /** Opponent cards render at 0.78x the base card while the standard hand renders
  *  at 1.4x. Scale the mirrored vertical depth by the same 0.78 / 1.4 ratio. */
+/** An opponent's hand names its size beside the fan once it is larger than the fan reads at a glance. */
+/** An opponent's resting cards are turned a half turn, so the art sits as their side of the table sees it.
+ *  A card flying into that hand turns the same way, or its art flips as it lands. */
+export const OPPONENT_CARD_TURN = "rotate(180deg)";
+
+export const opponentHandShowsCount = (cardCount: number) => cardCount > 5;
+export const OPPONENT_HAND_COUNT_BADGE_CLASS =
+  "ml-2 rounded bg-gray-700 px-1.5 py-0.5 text-xs font-medium text-gray-300";
+
 export const OPPONENT_HAND_VERTICAL_SCALE = OPPONENT_CARD_SCALE / HAND_CARD_HEIGHT_SCALE;
 export const MULLIGAN_REVIEW_OVERLAP = "clamp(-26px, -3vw, -16px)";
 /** Shared by the drawer's button and its inert draw destination. */

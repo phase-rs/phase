@@ -108,7 +108,7 @@ async function load(
 /** Pass priority until the active seat has drawn for the turn, and return its flight and settled card. */
 async function drawForTurn(page: Page, handCard: string, count: number) {
   // An empty hand already matches on the menu: wait for the player's priority.
-  await expect(page.getByRole("button", { name: /^Pass turn/ })).toBeEnabled();
+  await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await expect(page.locator(handCard)).toHaveCount(count);
   await recordFlights(page, handCard, count);
   await page.keyboard.press("Space");
@@ -141,29 +141,31 @@ function expectSameSlot(parked: Box, slot: Box) {
   }
 }
 
-/** Pass priority until the active opponent has drawn for the turn; no flight may appear. */
-async function passForOpponentDraw(page: Page, handCard: string, count: number) {
-  await expect(page.getByRole("button", { name: /^Pass turn/ })).toBeEnabled();
+/** Pass priority until the active opponent has drawn for the turn: a face-down card flies to the slot their hand gives it. */
+async function opponentDrawForTurn(page: Page, handCard: string, count: number) {
+  await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await expect(page.locator(handCard)).toHaveCount(count);
-  await page.evaluate(() => {
-    const seen = { flight: false };
-    Object.assign(window, { opponentDraw: seen });
-    const sample = () => {
-      if (document.querySelector("[data-hand-draw-flight]")) seen.flight = true;
-      requestAnimationFrame(sample);
-    };
-    requestAnimationFrame(sample);
-  });
+  await recordFlights(page, handCard, count);
   await page.keyboard.press("Space");
   await expect(page.locator(handCard)).toHaveCount(count + 1);
-  // Give a flight that started on the draw commit time to mount before asserting none did.
-  await page.waitForTimeout(300);
-  const seen = await page.evaluate(() => {
-    const state = window as Window & { opponentDraw?: { flight: boolean } };
-    return state.opponentDraw?.flight;
+  await expect(page.locator("[data-hand-draw-flight]")).toHaveCount(0);
+  const card = page.locator(`${handCard} >> nth=${count}`);
+  await expect(card).toBeVisible();
+  let last = "";
+  await expect.poll(async () => {
+    const box = JSON.stringify(await card.boundingBox());
+    const still = box === last;
+    last = box;
+    return still;
+  }, { intervals: [250] }).toBe(true);
+  const slot = await card.evaluate((node): Box => {
+    const { left, top, width, height } = node.getBoundingClientRect();
+    return { left, top, width, height };
   });
-  expect(seen, "an opponent's draw shows no flight").toBe(false);
-  expect(await page.locator("[data-hand-draw-flight]").count()).toBe(0);
+  const flight = await page.evaluate(() =>
+    (window as unknown as { drawFlight: { parked?: Flight } }).drawFlight.parked);
+  expect(flight, "the opponent's draw flew").toBeDefined();
+  return { flight: flight!, slot };
 }
 
 for (const [width, height, hand, preferences] of [
@@ -185,14 +187,68 @@ for (const [width, height, hand, preferences] of [
   });
 }
 
-test("an opponent's draw shows no flight with the log docked left", async ({ page }) => {
+test("an opponent's draw flies to its own slot with the log docked left", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await load(page, 4, 1, { logPanelLastChoice: "open", logDockSide: "left" });
-  await passForOpponentDraw(page, "[data-opponent-hand-card]", 4);
+  const { flight, slot } = await opponentDrawForTurn(page, "[data-opponent-hand-card]", 4);
+  expectSameSlot(flight.parked, slot);
 });
 
-test("an opponent's draw shows no flight in a four-player split view", async ({ page }) => {
+test("an opponent's draw flies to its own slot in a four-player split view", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await load(page, 4, 1, { multiplayerBoardLayout: "split" }, 4);
-  await passForOpponentDraw(page, '[data-opponent-hand="1"] [data-opponent-hand-card]', 4);
+  const { flight, slot } = await opponentDrawForTurn(page, '[data-opponent-hand="1"] [data-opponent-hand-card]', 4);
+  expectSameSlot(flight.parked, slot);
+});
+
+for (const [width, height] of [[1920, 1080], [1366, 1024]] as const) {
+  test(`an opponent's draw flies to its own slot at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await load(page, 5, 1);
+    const { flight, slot } = await opponentDrawForTurn(page, "[data-opponent-hand-card]", 5);
+    expectSameSlot(flight.parked, slot);
+  });
+}
+
+// The WebGL canvas paints above the board and cannot pass a card under the life plate, so an
+// opponent's draw is Classic's even when the card animation style is WebGL (the default).
+test("an opponent's draw under the WebGL style still passes under their life plate", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, 5, 1, { cardAnimationStyle: "webgl" });
+  await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
+  await page.evaluate(() => {
+    const seen = { clipped: false };
+    Object.assign(window, { plateClip: seen });
+    const sample = () => {
+      const layer = document.querySelector<HTMLElement>("[data-hand-draw-flight]")?.parentElement;
+      if (layer?.style.clipPath.includes("polygon")) seen.clipped = true;
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  const { flight, slot } = await opponentDrawForTurn(page, "[data-opponent-hand-card]", 5);
+  expectSameSlot(flight.parked, slot);
+  const clipped = await page.evaluate(() => (window as Window & { plateClip?: { clipped: boolean } }).plateClip?.clipped);
+  expect(clipped, "the flight was clipped around the plate").toBe(true);
+});
+
+test("an opponent's draw flies nothing under reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, 4, 1);
+  await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
+  await page.evaluate(() => {
+    const seen = { flight: false };
+    Object.assign(window, { opponentDraw: seen });
+    const sample = () => {
+      if (document.querySelector("[data-hand-draw-flight]")) seen.flight = true;
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  await page.keyboard.press("Space");
+  await expect(page.locator("[data-opponent-hand-card]")).toHaveCount(5);
+  await page.waitForTimeout(300);
+  const seen = await page.evaluate(() => (window as Window & { opponentDraw?: { flight: boolean } }).opponentDraw?.flight);
+  expect(seen, "reduced motion shows no flight").toBe(false);
 });
