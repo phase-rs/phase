@@ -4332,7 +4332,7 @@ export type GameEvent =
   | { type: "AbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; kind?: ActivatedAbilityKind; loyalty_counters_removed?: number } }
   | { type: "ExhaustAbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; is_mana_ability: boolean } }
   // `from` is null for an object that enters from no zone (a created token).
-  | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone; record?: { library_pile_seat?: PlayerId } } }
+  | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone; record?: { library_pile_seat?: PlayerId; owner?: PlayerId; arrival?: { owner: PlayerId } } } }
   // `new_total` is the settled displayed total and its projection: shared-side
   // life for a pooled seat, otherwise individual life. `player_id`/`amount`
   // remain individual. Supplied by the engine; absent on old events, which

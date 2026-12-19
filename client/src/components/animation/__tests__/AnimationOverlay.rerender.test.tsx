@@ -269,7 +269,7 @@ describe("settled P/T mounted one-shot ownership", () => {
     act(() => vi.advanceTimersByTime(150));
     expect(useAnimationStore.getState().activeStep).toBe(second);
     expect(handles).toHaveLength(4);
-    expect(presented).toHaveBeenNthCalledWith(2, second);
+    expect(presented.mock.calls[1][0]).toBe(second);
     expect(handles.slice(0, 2).every(h => vi.mocked(h.animation.cancel).mock.calls.length === 0)).toBe(true);
     act(() => vi.advanceTimersByTime(150));
     expect(useAnimationStore.getState().activeStep).toBeNull();
