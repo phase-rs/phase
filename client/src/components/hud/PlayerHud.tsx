@@ -9,6 +9,7 @@ import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useLifeBarFits } from "../../hooks/useLifeBarFits.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useIsSlimBar } from "../../hooks/useIsSlimBar.ts";
+import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";

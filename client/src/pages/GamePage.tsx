@@ -59,6 +59,8 @@ import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
 import { useIsSlimBar } from "../hooks/useIsSlimBar.ts";
+import { useMediaQuery } from "../hooks/useMediaQuery.ts";
+import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
 import { useDockRoom, useReachesRow } from "../hooks/useDockRoom.ts";
 import { useMeasuredChild } from "../hooks/useMeasuredChild.ts";
 import { useStripRoom } from "../hooks/useStripRoom.ts";
@@ -1179,6 +1181,9 @@ function GamePageContent({
   // The docked slim bar draws on anything wider than a phone (tablets held
   // upright included). Phones, either way up, keep the stacked HUD in the board.
   const slimBar = useIsSlimBar();
+  const isCompactHeight = useIsCompactHeight();
+  // The query the rail strip's CSS reads (`max-lg:landscape`), so the copy that shows is the one with the tick.
+  const railStripShown = useMediaQuery("(width < 64rem) and (orientation: landscape)");
   const cardCarried = useUiStore((s) => s.isDragging || s.cardCarrySettleOwners.size > 0);
   useGameViewportLock();
   const focusedGridTemplateRows = useResolvedGridRows(HAND_BAND_FLOOR);
