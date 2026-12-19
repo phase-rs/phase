@@ -4701,13 +4701,24 @@ function SpellbookDraftModal() {
 
 // ── Optional Cost Choice Modal ──────────────────────────────────────────
 
-function OptionalCostModal() {
+export function OptionalCostModal() {
+  const derived = useGameStore((s) => s.gameState?.derived);
+  const opportunity = useGameStore((s) => s.viewerInteraction?.opportunities[0]?.interactionId);
+  const presentation = derived?.choice_presentation;
   const dispatch = useGameDispatch();
   const waitingFor = useGameStore((s) => s.waitingFor);
 
   if (waitingFor?.type !== "OptionalCostChoice") return null;
 
-  return <OptionalCostModalContent waitingFor={waitingFor} dispatch={dispatch} />;
+  return (
+    <OptionalCostModalContent
+      key={presentation?.interaction_id ?? opportunity ?? derived?.waiting_for_identity}
+      waitingFor={waitingFor}
+      presentation={presentation}
+      opportunity={opportunity}
+      dispatch={dispatch}
+    />
+  );
 }
 
 // ── Defiler Payment Modal ────────────────────────────────────────────

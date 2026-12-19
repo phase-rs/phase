@@ -116,6 +116,7 @@ function OptionalEffectPrompt({
         return question.player.type === "You"
           ? t("choicePrompt.drawQuestion", { count: question.count })
           : t("choicePrompt.drawPlayerQuestion", { player: seat(question.player.id), count: question.count });
+      case "PayKicker":
       case "PayLifeForEntry":
       case "DiscardLandForEntry":
       case "Generic":
@@ -147,6 +148,8 @@ function OptionalEffectPrompt({
           : t("choicePrompt.alwaysDrawPlayer", { player: seat(label.player.id), count: label.count });
       case "DontDraw": return t("choicePrompt.dontDraw");
       case "NeverDraw": return t("choicePrompt.neverDraw");
+      case "Kick":
+      case "DeclineKicker":
       case "PayLifeForEntry":
       case "DiscardLandForEntry": return answer.type === "Accept" ? t("optionalEffect.yes") : t("optionalEffect.no");
       case "Accept": return t("optionalEffect.yes");
