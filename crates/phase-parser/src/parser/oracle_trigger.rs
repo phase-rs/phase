@@ -120,7 +120,7 @@ use crate::types::phase::{Phase, PhaseGroup};
 use crate::types::statics::TriggerCause;
 use crate::types::triggers::{
     AbilityLifecyclePoint, AttackTargetFilter, CausedAbilitySource, ControlChangeSide,
-    PlaneswalkRole, TriggerMode,
+    ExploredCard, PlaneswalkRole, TriggerMode,
 };
 use crate::types::zones::Zone;
 use std::num::NonZeroUsize;
@@ -6790,6 +6790,7 @@ fn reflexive_optional_payment_preserves_the_printed_affirmative_connector() {
         cost,
         AbilityCost::TapCreatures {
             requirement: TapCreaturesRequirement::Count { count: 5 },
+            direction: TapStateChange::Tap,
             ..
         }
     ));
@@ -7274,6 +7275,7 @@ fn parse_unless_tap_untapped_cost(rest: &str) -> Option<AbilityCost> {
     Some(AbilityCost::TapCreatures {
         requirement: TapCreaturesRequirement::count(count),
         filter,
+        direction: TapStateChange::Tap,
     })
 }
 
@@ -19134,7 +19136,11 @@ fn try_parse_event(
         /// creature by CR 702.154a), so the object carries no information.
         Enlists,
         /// CR 701.44b: A permanent "explores" after the explore process completes.
-        Explores,
+        /// `revealed` is the CR 701.44a branch the text qualifies ("explores a
+        /// land card" / "explores a nonland card"); `None` is unqualified.
+        Explores {
+            revealed: Option<ExploredCard>,
+        },
         /// CR 701.50f: A permanent "connives" after the connive process completes.
         Connives,
         /// CR 702.100b: A creature "evolves" when +1/+1 counters are put on it
@@ -19198,6 +19204,26 @@ fn try_parse_event(
                 victim: Some(victim),
             },
         ))
+    }
+    /// CR 701.44a + CR 701.44b: explore event — "explores" / "explore", optionally
+    /// qualified by the branch the revealed card took ("explores a land card" /
+    /// "explores a nonland card"). CR 701.44a splits only on land vs. otherwise,
+    /// so any other card quality ("explores a creature card") is left in the
+    /// remainder and the caller's empty-remainder guard fails it closed.
+    fn parse_explores_event(input: &str) -> OracleResult<'_, SimpleEvent> {
+        let (rest, _) = alt((tag("explores"), tag("explore"))).parse(input)?;
+        let (rest, revealed) = opt(preceded(
+            (space1, tag("a"), space1),
+            terminated(
+                alt((
+                    value(ExploredCard::Nonland, tag("nonland")),
+                    value(ExploredCard::Land, tag("land")),
+                )),
+                (space1, tag("card")),
+            ),
+        ))
+        .parse(rest)?;
+        Ok((rest, SimpleEvent::Explores { revealed }))
     }
     /// CR 702.154c: actor-side enlist event — "enlists" / "enlists a creature".
     /// Only the vacuous object is admitted (only creatures can be enlisted, CR
@@ -19460,9 +19486,9 @@ fn try_parse_event(
             ),
             value(SimpleEvent::Mutates, tag("mutates")),
             parse_exploits_event,
-            // CR 701.44b: "explores" / "explore" — explore trigger
-            value(SimpleEvent::Explores, tag("explores")),
-            value(SimpleEvent::Explores, tag("explore")),
+            // CR 701.44b: "explores" / "explore" — explore trigger, optionally
+            // qualified by the revealed card's CR 701.44a branch.
+            parse_explores_event,
             // CR 701.50f: "connives" — connive trigger (fires after the connive
             // process completes).
             value(SimpleEvent::Connives, tag("connives")),
@@ -19844,12 +19870,13 @@ fn try_parse_event(
                 def.mode = TriggerMode::Enlisted;
                 def.valid_card = Some(subject.clone());
             }
-            SimpleEvent::Explores => {
+            SimpleEvent::Explores { revealed } => {
                 if !remaining.trim().is_empty() {
                     return None;
                 }
-                // CR 701.44b: "explores" fires after the explore process completes.
-                def.mode = TriggerMode::Explored;
+                // CR 701.44b: "explores" fires after the explore process completes;
+                // CR 701.44a: `revealed` narrows it to the revealed card's branch.
+                def.mode = TriggerMode::Explored { revealed };
                 def.valid_card = Some(subject.clone());
             }
             SimpleEvent::Connives => {

@@ -95,27 +95,6 @@ fn sync_derived_from_counters(obj: &mut GameObject, counter_type: &CounterType) 
     }
 }
 
-/// Mark layers dirty if this counter type projects into a derived characteristic
-/// computed by the layer system. P/T counters feed layer 7c (CR 613.4c);
-/// Loyalty/Defense are cached fields mirrored from the counter map; keyword
-/// counters grant abilities at layer 6 (CR 613.1f + CR 122.1b); generic
-/// counters can gate static/trigger conditions (e.g. Spacecraft Station
-/// thresholds) whose effects are realized by layer recomputation. Setting
-/// `layers_dirty` for these is defensive — the layer reset/re-derive path is
-/// idempotent when counters already match.
-pub(crate) fn counter_type_affects_layers(counter_type: &CounterType) -> bool {
-    // CR 613.1: Recompute the continuous-effect layer system whenever a
-    // counter change can alter condition-gated effects.
-    counter_type.power_toughness_delta().is_some()
-        || matches!(
-            counter_type,
-            CounterType::Loyalty
-                | CounterType::Defense
-                | CounterType::Keyword(_)
-                | CounterType::Generic(_)
-        )
-}
-
 /// The replacement-aware result of previewing a counter addition.
 ///
 /// This is intentionally an engine-internal decision fact rather than wire
@@ -1508,6 +1487,12 @@ fn apply_pending_counter_post_action(
             }
             true
         }
+        // CR 701.44a + CR 701.44b: the explore's counter settled; deal with the
+        // revealed card or publish the explore. `false` = the disposition
+        // prompt is open and owns its own resumption.
+        PendingCounterPostAction::ContinueExploreAfterCounter { tail } => {
+            super::explore::finish_explore_after_counter(state, tail, events)
+        }
     }
 }
 
@@ -1673,7 +1658,6 @@ pub fn apply_resolved_counter_edit(
         })
         .collect();
 
-    let affects_layers = counter_type_affects_layers(&command.counter_type);
     let added_record = {
         let object = state.objects.get_mut(&command.object.object_id).ok_or(
             ResolvedObjectCounterReplayInvariantError::MissingObject(command.object),
@@ -1738,7 +1722,6 @@ pub fn apply_resolved_counter_edit(
 
     // CR 611.2a + CR 611.2b: Retire effects whose duration ends on this
     // edit; later counters cannot resume an ended effect.
-    let mut retired = false;
     if !started_counter_durations.is_empty() {
         state.transient_continuous_effects.retain(|effect| {
             if !started_counter_durations.contains(&effect.id) {
@@ -1755,21 +1738,22 @@ pub fn apply_resolved_counter_edit(
             else {
                 return true;
             };
-            let still_holds = state
+            state
                 .objects
                 .get(&command.object.object_id)
                 .is_some_and(|object| {
                     crate::game::conditions::counter_condition_matches(
                         object, counters, *minimum, *maximum,
                     )
-                });
-            retired |= !still_holds;
-            still_holds
+                })
         });
     }
-    if affects_layers || retired {
-        state.layers_dirty.mark_full();
-    }
+    // CR 613.1 + CR 613.1f + CR 122.1: Any accepted counter edit can change
+    // whether a continuous effect or static ability observes "has a counter"
+    // (keyword counters grant abilities at layer 6, and a counter-gated grant
+    // such as Rishkar's "{T}: Add {G}" stops when the last counter leaves).
+    // Mark layers dirty unconditionally rather than whitelisting counter kinds.
+    state.layers_dirty.mark_full();
     if let Some(record) = added_record {
         state.counter_added_this_turn.push_back(record);
     }
@@ -6676,6 +6660,43 @@ mod tests {
         state.layers_dirty = crate::types::game_state::LayersDirty::Clean;
         apply_counter_removal(&mut state, obj_id, counter_type, 1, &mut events);
         assert!(state.layers_dirty.is_dirty());
+    }
+
+    #[test]
+    fn stun_counter_add_and_remove_marks_layers_dirty() {
+        let mut state = GameState::new_two_player(42);
+        let obj_id = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Creature".to_string(),
+            Zone::Battlefield,
+        );
+        let mut events = Vec::new();
+
+        state.layers_dirty = crate::types::game_state::LayersDirty::Clean;
+        apply_counter_addition(
+            &mut state,
+            PlayerId(0),
+            obj_id,
+            CounterType::Stun,
+            1,
+            &mut events,
+        );
+        assert!(state.layers_dirty.is_dirty());
+        assert_eq!(
+            state.objects[&obj_id]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
+            Some(&1)
+        );
+
+        state.layers_dirty = crate::types::game_state::LayersDirty::Clean;
+        apply_counter_removal(&mut state, obj_id, CounterType::Stun, 1, &mut events);
+        assert!(state.layers_dirty.is_dirty());
+        assert!(!state.objects[&obj_id]
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Stun));
     }
 
     #[test]

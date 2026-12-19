@@ -230,8 +230,8 @@
         "body": "Rozstrzygnięcie oznacza, że pasujesz priorytet, aby górny czar lub zdolność na stosie mogły się rozstrzygnąć, jeśli wszyscy inni również spasują."
       },
       "passToEnd": {
-        "title": "Pasuj do końca",
-        "body": "Pasowanie do końca pasuje priorytet przez całą turę, chyba że przerwie je wybór, zatrzymanie lub Pełna kontrola."
+        "title": "Zakończ turę",
+        "body": "„Zakończ turę” w turze dowolnego gracza przekazuje priorytet aż do końca bieżącej tury, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Gdy inny gracz rzuci czar lub aktywuje zdolność inną niż zdolność many, otrzymasz priorytet; w trybie „Mniej zatrzymań” tylko wtedy, gdy możesz odpowiedzieć."
       },
       "manaPayment": {
         "title": "Płatność many",
