@@ -264,7 +264,6 @@ import {
   resolvePileSeat,
   shouldRenderFocusedOpponentTopRow,
 } from "../viewmodel/gameStateView.ts";
-import { onlyFadingPictures } from "../components/board/cornerFading.ts";
 import { gameButtonClass } from "../components/ui/buttonStyles.ts";
 import { GAME_Z, GAME_Z_LAYER } from "../constants/ui.ts";
 
@@ -1847,10 +1846,7 @@ function GamePageContent({
     if (slot) observer.observe(slot);
     // The fan's right edge moves with its cards and the row's width.
     const handRow = document.querySelector<HTMLElement>("[data-flex-zone='playerHandRow']");
-    // The corner buttons' fading pictures come and go inside the board too: decoration, not a change of cards.
-    const handObserver = new MutationObserver((records) => {
-      if (!onlyFadingPictures(records)) publish();
-    });
+    const handObserver = new MutationObserver(publish);
     if (handRow) {
       observer.observe(handRow);
       handObserver.observe(handRow, { childList: true, subtree: true });

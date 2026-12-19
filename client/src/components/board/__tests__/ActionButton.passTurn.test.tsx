@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, InteractionSubmission, PriorityPassingMode } from "../../../adapter/types";
 import { dispatchAction, dispatchPassTurnInteraction } from "../../../game/dispatch.ts";
+import { useAnimationStore } from "../../../stores/animationStore";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
@@ -509,5 +510,46 @@ describe("ActionButton for a teammate with no manual pass left", () => {
     fireEvent.click(screen.getByRole("button", { name: "End turn" }));
 
     await vi.waitFor(() => expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]));
+  });
+});
+
+describe("End turn while its own look is still fading", () => {
+  it("takes a press over the picture copied again when the server answers mid-fade", () => {
+    const speed = usePreferencesStore.getState().animationSpeedMultiplier;
+    const pace = useAnimationStore.getState().pace;
+    const animate = vi.spyOn(Element.prototype, "animate").mockImplementation(() => ({
+      playState: "running",
+      cancel: vi.fn(),
+      finished: new Promise<Animation>(() => {}),
+      effect: { getComputedTiming: () => ({ progress: 0.25 }) },
+    }) as unknown as Animation);
+    try {
+      useAnimationStore.setState({ pace: null });
+      usePreferencesStore.setState({ priorityPassingMode: "Standard", animationSpeedMultiplier: 1 });
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+      const pictures = () => Array.from(document.querySelectorAll<HTMLElement>(".corner-action-fading > *"))
+        .filter((picture) => picture.textContent?.includes("End turn"));
+
+      // An action goes to the server, so End turn dims, and the answer comes while the first picture still shows.
+      act(() => useMultiplayerStore.setState({ actionPending: true }));
+      const [first] = pictures();
+      expect(first).toBeDefined();
+      act(() => useMultiplayerStore.setState({ actionPending: false }));
+      const [second] = pictures();
+      expect(second).toBeDefined();
+      expect(second).not.toBe(first);
+
+      // The fade is faked, so the strength it would show at this point is written out.
+      second.style.opacity = "0.4";
+      const endTurn = screen.getByRole("button", { name: "End turn" });
+      fireEvent.pointerDown(endTurn, { clientX: 0, clientY: 0 });
+      fireEvent.click(endTurn, { detail: 1 });
+      expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]);
+    } finally {
+      animate.mockRestore();
+      usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+      useAnimationStore.setState({ pace });
+    }
   });
 });

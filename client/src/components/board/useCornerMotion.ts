@@ -212,7 +212,9 @@ function pictureOf(el: HTMLElement): HTMLElement {
   copy.className = el.className.replace(/\bcorner-action-(?:primary|secondary-button|offer|turn)\b/g, "");
   copy.style.fontSize = getComputedStyle(el).fontSize;
   // What the picture shows, so the press guard can tell it from something else (see `useCornerPressGuard`).
-  if (el.dataset.cornerPress) copy.dataset.cornerWas = el.dataset.cornerPress;
+  // A picture can be copied again while it still fades, and it already carries its action as `cornerWas`.
+  const was = el.dataset.cornerPress ?? el.dataset.cornerWas;
+  if (was) copy.dataset.cornerWas = was;
   copy.append(...Array.from(el.querySelectorAll("[data-corner-label]"), (label) => label.cloneNode(true)));
   return copy;
 }
