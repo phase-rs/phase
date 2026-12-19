@@ -512,6 +512,7 @@ export function PlayerBar({
             onClick={onClick}
             className={`flex shrink-0 items-center gap-1.5 empty:hidden ${onClick ? "cursor-pointer" : ""}`}
           >
+            <span aria-hidden className="two-mains-div" />
             {fold > 0 && manaTotal > 0 ? (
               <PopoverMenu
                 ariaLabel={t("playerBar.detailsTitle")}
@@ -540,6 +541,7 @@ export function PlayerBar({
             ) : (
               <span data-glide="mana" className="flex empty:hidden">{mana}</span>
             )}
+            <span aria-hidden className="two-mains-div" />
             <div
               ref={badgesRef}
               data-plate-badges=""
