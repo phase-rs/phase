@@ -49,8 +49,10 @@ export function useRafPositions(
   return useMemo(() => {
     const positions = new Map<string, LinePosition>();
     const gap = ARROW_ENDPOINT_GAP * scale;
-    // Blockers landing on one attacker spread their heads across it, ordered
-    // left to right by blocker so the lines do not cross.
+    // Blocks landing on one box spread their heads across it, ordered left to
+    // right by blocker so the lines do not cross. The box is the one drawn on
+    // screen, not the attacker: every creature hidden in a pile is drawn as the
+    // pile, so two blocks into one pile land apart instead of on one spot.
     const byTarget = new Map<string, { key: string; fromRect: LiveRect; toRect: LiveRect }[]>();
     for (const line of lines) {
       const fromKey = line.from[0];
@@ -59,12 +61,14 @@ export function useRafPositions(
       const fromRect = rects.get(fromKey);
       const toRect = rects.get(toKey);
       if (!fromRect || !toRect) continue;
-      const group = byTarget.get(toKey) ?? [];
+      const landing = `${Math.round(toRect.left)},${Math.round(toRect.top)},${Math.round(toRect.width)},${Math.round(toRect.height)}`;
+      const group = byTarget.get(landing) ?? [];
       group.push({ key: line.key, fromRect, toRect });
-      byTarget.set(toKey, group);
+      byTarget.set(landing, group);
     }
     for (const group of byTarget.values()) {
-      group.sort((a, b) => (a.fromRect.left + a.fromRect.width / 2) - (b.fromRect.left + b.fromRect.width / 2));
+      group.sort((a, b) => (a.fromRect.left + a.fromRect.width / 2) - (b.fromRect.left + b.fromRect.width / 2)
+        || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
       group.forEach(({ key, fromRect, toRect }, index) => {
         // `to` is the visible tip's target; the router pulls the path end back
         // along the chosen route's actual end tangent by the head projection.

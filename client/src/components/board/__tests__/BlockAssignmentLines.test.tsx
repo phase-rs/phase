@@ -21,7 +21,7 @@ import {
   buildGameState,
   buildPlayers,
 } from "../../../test/factories/gameStateFactory.ts";
-import { BlockAssignmentLines } from "../BlockAssignmentLines.tsx";
+import { BLOCK_ARROW_MIN_BEND, BlockAssignmentLines } from "../BlockAssignmentLines.tsx";
 
 describe("BlockAssignmentLines", () => {
   let rafCallbacks: FrameRequestCallback[];
@@ -419,6 +419,85 @@ describe("BlockAssignmentLines", () => {
       }
     },
   );
+
+  it("lands two blocks into one pile apart, because both attackers are drawn as the pile", () => {
+    usePreferencesStore.setState({ vfxQuality: "minimal" });
+    const blocker = buildGameObject({ name: "Arrow Test Permanent", id: 20, controller: 2 });
+    const first = buildGameObject({ name: "Arrow Test Permanent", id: 100, controller: 3 });
+    const second = buildGameObject({ name: "Arrow Test Permanent", id: 101, controller: 3 });
+    const gameState = buildGameState({
+      players: buildPlayers([0, 1, 2, 3]),
+      seat_order: [0, 1, 2, 3],
+      objects: buildObjectMap(blocker, first, second),
+      derived: { blocker_assignment_pairs: [[20, 100], [20, 101]] },
+    });
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+
+    const blockerAnchor = document.createElement("div");
+    blockerAnchor.dataset.objectId = "20";
+    blockerAnchor.getBoundingClientRect = () => new DOMRect(400, 520, 60, 84);
+    // Both attackers resolve to the one pile drawn on screen.
+    const pile = new DOMRect(220, 220, 80, 110);
+    for (const id of ["100", "101"]) {
+      const anchor = document.createElement("div");
+      anchor.dataset.objectId = id;
+      anchor.getBoundingClientRect = () => pile;
+      document.body.append(anchor);
+    }
+    document.body.append(blockerAnchor);
+
+    render(<BlockAssignmentLines />);
+    flushAnimationFrames();
+
+    const ends = ["20:100", "20:101"].map((key) => {
+      const path = parseArcRoutePath(
+        document.querySelector(`[data-arrow-key="${key}"] [data-arrow-line]`)?.getAttribute("d") ?? "",
+      );
+      expect(path).not.toBeNull();
+      return path!.to;
+    });
+    expect(Math.hypot(ends[0].x - ends[1].x, ends[0].y - ends[1].y)).toBeGreaterThanOrEqual(20);
+  });
+
+  it("arcs a block arrow by at least its least bend with nothing in the way", () => {
+    usePreferencesStore.setState({ vfxQuality: "minimal" });
+    const blocker = buildGameObject({ name: "Arrow Test Permanent", id: 20, controller: 2 });
+    const attacker = buildGameObject({ name: "Arrow Test Permanent", id: 100, controller: 3 });
+    const gameState = buildGameState({
+      players: buildPlayers([0, 1, 2, 3]),
+      seat_order: [0, 1, 2, 3],
+      objects: buildObjectMap(blocker, attacker),
+      derived: { blocker_assignment_pairs: [[20, 100]] },
+    });
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+
+    // The blocker sits below and to the right of the attacker; no other card is on the board.
+    const blockerAnchor = document.createElement("div");
+    blockerAnchor.dataset.objectId = "20";
+    blockerAnchor.getBoundingClientRect = () => new DOMRect(520, 520, 60, 84);
+    const attackerAnchor = document.createElement("div");
+    attackerAnchor.dataset.objectId = "100";
+    attackerAnchor.getBoundingClientRect = () => new DOMRect(220, 220, 60, 84);
+    document.body.append(blockerAnchor, attackerAnchor);
+
+    render(<BlockAssignmentLines />);
+    flushAnimationFrames();
+
+    const path = parseArcRoutePath(
+      document.querySelector('[data-arrow-key="20:100"] [data-arrow-line]')?.getAttribute("d") ?? "",
+    );
+    expect(path).not.toBeNull();
+    const chordX = path!.to.x - path!.from.x;
+    const chordY = path!.to.y - path!.from.y;
+    const chordLength = Math.hypot(chordX, chordY);
+    const offset = Math.abs(
+      ((path!.control.x - path!.from.x) * -chordY + (path!.control.y - path!.from.y) * chordX) / chordLength,
+    );
+    // A straight-first route would put the control on the chord (offset 0). The
+    // drawn path is trimmed at its head, so allow a little under the least bend.
+    expect(offset).toBeGreaterThanOrEqual(chordLength * BLOCK_ARROW_MIN_BEND * 0.8);
+    expect(offset).toBeLessThan(chordLength * 0.3);
+  });
 
   it("keeps another pair's block at the quiet weight with no glow or flow", () => {
     usePreferencesStore.setState({ vfxQuality: "full" });
