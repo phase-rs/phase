@@ -82,7 +82,10 @@ export function useRowGlide(frameRef: RefObject<HTMLElement | null>, snapRef?: R
       && (before.turn === turn ? steps >= before.steps : turn === before.turn + 1);
     // `snapRef` is set while the bar re-fits to a new width: the passes of that ladder are layout, not a step change, and a
     // glide started by one would make the next pass read the row as moving.
-    const animate = moved && pace > 0 && !reducedMotion && !document.hidden && snapRef?.current !== true
+    // Only a step or a turn moving forward glides the row. A re-fit (a resize, a badge or a pip appearing, the ladder's own passes)
+    // snaps: a glide it started would be read by the next fit pass as the row still moving.
+    const advanced = before !== null && (before.turn !== turn || before.steps !== steps);
+    const animate = moved && advanced && pace > 0 && !reducedMotion && !document.hidden && snapRef?.current !== true
       && typeof frame.animate === "function";
 
     const origin = frame.getBoundingClientRect();
