@@ -102,8 +102,9 @@ const ANCHOR_TOP = 200;
 // that take animation time, are scripted through the adapter; the dispatch
 // pipeline, event normalizer, director, stores and CardVfxLayer are real.
 //
-// CR 117.4: the top of the stack resolves, or an empty stack ends the step,
-// once both players pass in succession. Every action here is such a pass.
+// CR 117.4: once both players pass in succession, the top of the stack
+// resolves or, if the stack is empty, the phase or step ends. Every action here
+// is such a pass.
 const PASS: GameAction = { type: "PassPriority" };
 
 function flickerwispTrigger(id: number, description: string): StackEntry {
