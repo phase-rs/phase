@@ -4,7 +4,7 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
-const LABEL: string = "after2";
+const LABEL: string = "after3";
 const OUT = `/tmp/aw-mp/${LABEL}`;
 const CARDS = JSON.parse(readFileSync(new URL("./fixtures/aw-refine-cards.json", import.meta.url), "utf8"));
 const envelope = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
