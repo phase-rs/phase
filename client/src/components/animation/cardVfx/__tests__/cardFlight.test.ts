@@ -4,6 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
 import type { Aim, CardPose } from "../cardAnchors.ts";
 import {
+  QUIET_REMOVAL_DRAIN_MS, QUIET_REMOVAL_FLIGHT_MS, QUIET_REMOVAL_GROW,
+  QUIET_REMOVAL_LEAD_MS, QUIET_REMOVAL_LIFT_MS, QUIET_REMOVAL_LIFT_PX,
+} from "../../../../animation/quietRemoval.ts";
+import {
   ABANDON_FADE_MS,
   ABSENT_FRAMES_AFTER_COMMIT,
   type BoardSurface,
@@ -77,6 +81,7 @@ function fly(
     endBack,
     front = null,
     draw,
+    drain,
   }: {
     aim: () => Aim;
     committed?: () => boolean;
@@ -88,6 +93,7 @@ function fly(
     endBack?: FlightBackImage;
     front?: Texture | null;
     draw?: CardFlightParams["draw"];
+    drain?: CardFlightParams["drain"];
   },
 ): Harness {
   const releases: FlightRelease[] = [];
@@ -109,6 +115,7 @@ function fly(
     aim,
     committed,
     draw,
+    drain,
     onRelease: (reason) => releases.push(reason),
   });
   return {
@@ -126,6 +133,34 @@ function fly(
 function card(effectHost: EffectHost) {
   return effectHost.scene.getObjectByName("card-flight") as Mesh<never, ShaderMaterial>;
 }
+
+it("drains and lifts on the stagger, then lands on the graveyard stand-in before commit", () => {
+  const delayMs = 90;
+  const departure = delayMs + QUIET_REMOVAL_LEAD_MS;
+  const { frame, releases, host: effectHost } = fly(
+    { from: "Battlefield", to: "Graveyard", ownerId: 4 },
+    {
+      aim: () => ({ kind: "provisional", el: null, pose: TO }),
+      delayMs: departure,
+      drain: {
+        delayMs, durationMs: QUIET_REMOVAL_DRAIN_MS, riseMs: QUIET_REMOVAL_LIFT_MS,
+        grow: QUIET_REMOVAL_GROW, risePx: QUIET_REMOVAL_LIFT_PX,
+      },
+    },
+  );
+  const mesh = card(effectHost);
+  frame(0);
+  frame(delayMs - 1);
+  expect(mesh.material.uniforms.uDrain.value).toBe(0);
+  expect(mesh.position.y).toBe(-FROM.y);
+  frame(delayMs + QUIET_REMOVAL_DRAIN_MS / 2);
+  expect(mesh.material.uniforms.uDrain.value).toBeCloseTo(0.5);
+  expect(mesh.position.y).toBeGreaterThan(-FROM.y);
+  frame(departure);
+  frame(delayMs + QUIET_REMOVAL_FLIGHT_MS);
+  expect(releases).toEqual(["land"]);
+  expect(mesh.position.x).toBeCloseTo(TO.x);
+});
 
 it("switches sleeves at the midpoint and shares the current texture to a successor", () => {
   const slate = { seat: 0, image: { texture: new Texture(), loading: false } };

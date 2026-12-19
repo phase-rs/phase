@@ -64,7 +64,7 @@ const TOKEN = 9;
 function boardObject(id: number, zone: GameObject["zone"] = "Battlefield"): GameObject {
   return buildGameObject({
     id,
-    name: `Card ${id}`,
+    name: "Llanowar Elves",
     zone,
     display_visible_to_viewer: true,
   });
@@ -95,6 +95,9 @@ function recordingClassic(
     spawnReveal: () => calls.push("reveal"),
     spawnCastArc: (_from, _to, _snapshot, mode) => calls.push(`castArc:${mode}`),
     spawnHandDraw: () => calls.push("handDraw"),
+    spawnQuietRemoval: (box) => calls.push(`quietRemoval:${box.look}:${box.cardName ?? "hidden"}`),
+    quietRemovalPosition: () => rect(),
+    presentingBounds: () => ({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }),
     measureDrawHand: () => new Map(),
     spawnMillReveal: () => calls.push("millReveal"),
     spawnRippleReveal: () => calls.push("rippleReveal"),
@@ -1103,6 +1106,77 @@ describe("classic spell flights", () => {
 
     expect(arcs).toEqual([{ from: { x: 321, y: 123 }, to: { x: 50, y: 60 } }]);
   });
+});
+
+describe("quiet removal presentation", () => {
+  it.each([
+    [40, 1, false, 800], [80, 1, false, 800], [40, 0.5, false, 400], [80, 2, false, 1600], [40, 1, true, null],
+  ] as const)("times the last of %i exiles at pace %s (reduced motion %s)", (count, pace, reduceMotion, lastDelay) => {
+    const ids = Array.from({ length: count }, (_, index) => 300 + index);
+    seed(gameState(...ids.map((id) => boardObject(id))), gameState(...ids.map((id) => boardObject(id, "Exile"))));
+    const [step] = normalizeEvents(ids.map((id): GameEvent => ({
+      type: "ZoneChanged", data: { object_id: id, from: "Battlefield", to: "Exile" },
+    })), { quietRemovalPresentation: "classic" });
+    const delays: number[] = [];
+    const classic: ClassicPresenter = { ...recordingClassic([]), spawnQuietRemoval: (box) => delays.push(box.delayMs) };
+    for (const effect of step.effects) {
+      presentEffect(effect, {
+        stepEffects: step.effects, owningStepMs: step.duration, snapshotSeq: 1, pace,
+        vfxQuality: "full", reduceMotion, classic,
+        cardVfx: createCardVfxPresenter(() => layerFor("decline").handle),
+      });
+    }
+    if (lastDelay === null) expect(delays).toEqual([]);
+    else {
+      expect(delays).toHaveLength(count);
+      expect(Math.max(...delays)).toBeCloseTo(lastDelay);
+    }
+  });
+
+  it("offers the presenter's board bounds with a quiet removal's veil lifetime", () => {
+    const move = effectFor({ type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } });
+    seed(gameState(boardObject(X)), gameState(boardObject(X, "Exile")));
+    const layer = layerFor("accept");
+    const bounds = { left: 16, top: 24, right: 1000, bottom: 720 };
+    const classic: ClassicPresenter = { ...recordingClassic([]), presentingBounds: () => bounds };
+
+    presentEffect(move, {
+      stepEffects: [move],
+      owningStepMs: 500,
+      snapshotSeq: 1,
+      pace: 1,
+      vfxQuality: "full",
+      reduceMotion: false,
+      classic,
+      cardVfx: createCardVfxPresenter(() => layer.handle),
+    });
+
+    expect(layer.specs).toHaveLength(1);
+    expect(layer.specs[0]).toMatchObject({ kind: "dissolve", removal: { bounds } });
+  });
+
+  it.each([["Battlefield", "quietRemoval:exile:"], ["Hand", undefined]] as const)(
+    "with the card shown in the %s, presents its exile from the battlefield as %s",
+    (shownIn, cue) => {
+      const move = effectFor({ type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } });
+      seed(gameState(boardObject(X, shownIn)), gameState(boardObject(X, "Exile")));
+      const calls: string[] = [];
+      presentEffect(move, {
+        stepEffects: [move],
+        owningStepMs: 500,
+        snapshotSeq: 1,
+        pace: 1,
+        vfxQuality: "full",
+        reduceMotion: false,
+        classic: recordingClassic(calls),
+        cardVfx: createCardVfxPresenter(() => layerFor("decline").handle),
+      });
+      const boxes = calls.filter((call) => call.startsWith("quietRemoval:"));
+      expect(boxes).toHaveLength(cue ? 1 : 0);
+      if (cue) expect(boxes[0]).toContain(cue);
+      expect(boxes.join()).not.toContain("hidden");
+    },
+  );
 });
 
 describe("a step's mill batch", () => {

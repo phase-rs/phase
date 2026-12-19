@@ -11,7 +11,7 @@ import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
-import { useAnimationStore } from "../../stores/animationStore.ts";
+import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { CASTABLE_AFFORDANCE_IDLE } from "../../viewmodel/castableAffordance.ts";
@@ -101,7 +101,7 @@ export function LibraryPile({ playerId, size, onView, phoneHitArea = false }: Li
   // A card flight is presenting the top card itself, so the pile shows a back
   // in its place.
   const topInFlight = useAnimationStore(
-    (s) => topObjectId != null && s.flightVeiledObjectIds.has(topObjectId),
+    (s) => topObjectId != null && flightVeilCovers(s, topObjectId, "Library"),
   );
   const isRevealed = useGameStore((s) => {
     if (topObjectId == null) return false;

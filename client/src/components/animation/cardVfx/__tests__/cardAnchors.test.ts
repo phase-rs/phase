@@ -12,14 +12,17 @@ import {
   drawAnchors,
   faceImages,
   faceImagesSettled,
+  isDrawerHandCard,
   measureCardPose,
   measureDrawHand,
   measureDrawHandCard,
+  measureQuietRemovalCardPose,
   measureSurface,
   ownNode,
   provisionalNode,
   resolveAim,
   sourceElement,
+  zoneSurface,
 } from "../cardAnchors.ts";
 import type { CardFlightRoute } from "../cardFlightSpecs.ts";
 
@@ -55,11 +58,50 @@ function mount(attributes: Record<string, string>, box: Box | null = { left: 0, 
 afterEach(() => {
   useGameStore.setState({ gameState: null });
   useAnimationStore.getState().setAnimationNewState(null);
+  useUiStore.setState({ mobileHandOpen: false });
   document.body.replaceChildren();
   vi.restoreAllMocks();
 });
 
 describe("zone-scoped anchors", () => {
+  it("resolves a Hand surface to the visible drawer card while the drawer is open, else the fan card", () => {
+    const fan = mount({ "data-hand-card": "", "data-object-id": String(X) });
+    const drawer = mount({ "data-draw-drawer-hand": "0" }, { left: 0, top: 400, width: 400, height: 300 });
+    const drawerCard = mount(
+      { "data-draw-hand-card": String(X), "data-object-id": String(X) },
+      { left: 40, top: 440, width: 63, height: 88 },
+      drawer,
+    );
+
+    useUiStore.setState({ mobileHandOpen: false });
+    expect(zoneSurface("Hand", X, 0)).toBe(fan);
+    expect(sourceElement(CAST, X)).toBe(fan);
+    expect(isDrawerHandCard(fan)).toBe(false);
+
+    useUiStore.setState({ mobileHandOpen: true });
+    expect(zoneSurface("Hand", X, 0)).toBe(drawerCard);
+    expect(sourceElement(CAST, X)).toBe(drawerCard);
+    expect(isDrawerHandCard(drawerCard)).toBe(true);
+  });
+
+  it("F3: clips a drawer card's quiet-removal anchor to the drawer grid", () => {
+    const drawer = mount({ "data-draw-drawer-hand": "0" }, { left: 0, top: 400, width: 400, height: 300 });
+    const card = mount(
+      { "data-draw-hand-card": String(X), "data-object-id": String(X) },
+      { left: 40, top: 322, width: 63, height: 88 },
+      drawer,
+    );
+    useUiStore.setState({ mobileHandOpen: true });
+    // Fully on screen, but only its bottom 10 px shows inside the drawer grid.
+    expect(measureQuietRemovalCardPose(card, ORIGIN, "Hand", ORIGIN)).toBeNull();
+
+    // 48 px of the card (54%) shows inside the grid: enough to depart from it.
+    layOut(card, { left: 40, top: 360, width: 63, height: 88 });
+    expect(measureQuietRemovalCardPose(card, ORIGIN, "Hand", ORIGIN)).toEqual({
+      x: 40 + 63 / 2, y: 360 + 88 / 2, w: 63, h: 88, angleDeg: 0,
+    });
+  });
+
   it("V3-5a: one id in four zones resolves to each route's own zone node", () => {
     const hand = mount({ "data-hand-card": "", "data-object-id": String(X) });
     const stack = mount({ "data-stack-entry": String(X), "data-object-id": String(X) });
