@@ -625,6 +625,7 @@ export function PlayerBar({
         >
           {step.turn}
         </span>
+        {stripMode && step.phase != null && hasTile ? <span aria-hidden className="two-mains-div" /> : null}
         {stripMode && step.phase != null && hasTile ? <StepNameSlot phase={step.phase} /> : null}
         </div></StripDock>
         {layout === "collapsed" ? (

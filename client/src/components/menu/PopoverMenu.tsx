@@ -36,6 +36,8 @@ interface PopoverMenuStyle {
   width: number;
   maxHeight: number;
   contentScale: number;
+  /** Where the menu grows from: the trigger's centre, on the edge facing it. */
+  origin: string;
 }
 
 interface PopoverMenuTriggerArgs {
@@ -118,7 +120,11 @@ export function PopoverMenu({
     width: menuWidthPx,
     maxHeight: 320,
     contentScale: 1,
+    origin: "100% 100%",
   });
+  // On the docked strip a menu pops out of its trigger and folds back into it (scale + opacity, 150ms).
+  const [closing, setClosing] = useState(false);
+  const wasOpen = useRef(false);
 
   // Single authority for open transitions so `onOpenChange` fires on every
   // path (toggle, outside-click, Escape) — never as a bare `setOpen`.
@@ -209,12 +215,27 @@ export function PopoverMenu({
       width,
       maxHeight: Math.max(0, openUp ? spaceAbove : spaceBelow),
       contentScale,
+      origin: `${Math.round(rect.left + rect.width / 2 - left)}px ${openUp ? "100%" : "0%"}`,
     });
   }, [matchTriggerScale, menuWidthPx]);
 
   useLayoutEffect(() => {
     if (open) position();
   }, [open, position]);
+
+  useLayoutEffect(() => {
+    if (open) {
+      wasOpen.current = true;
+      setClosing(false);
+      return;
+    }
+    if (!wasOpen.current) return;
+    wasOpen.current = false;
+    if (document.documentElement.dataset.strip !== "1" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    setClosing(true);
+    const timer = window.setTimeout(() => setClosing(false), 150);
+    return () => window.clearTimeout(timer);
+  }, [open]);
 
   useLayoutEffect(() => {
     if (open && variant === "dialog") {
@@ -343,10 +364,12 @@ export function PopoverMenu({
         </button>
       )}
 
-      {open &&
+      {(open || closing) &&
         createPortal(
           <div
             ref={menuRef}
+            data-popover-menu=""
+            data-state={open ? "open" : "closing"}
             role={variant}
             aria-label={ariaLabel}
             tabIndex={variant === "dialog" ? -1 : undefined}
@@ -371,6 +394,7 @@ export function PopoverMenu({
               left: style.left,
               width: style.width,
               maxHeight: style.maxHeight,
+              transformOrigin: style.origin,
             }}
             className="fixed z-[120] flex flex-col overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-[#0a0f1b]/98 py-1 shadow-xl backdrop-blur-md thin-scrollbar"
           >
