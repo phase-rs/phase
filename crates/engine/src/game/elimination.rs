@@ -210,6 +210,7 @@ fn abandon_pending_casts(
                         object_id,
                         counter_type: CounterType::Minus1Minus1,
                         cause: CounterCause::Other,
+                        ability_tag: _,
                     },
                     ..
                 }),
@@ -7575,6 +7576,7 @@ mod tests {
                     object_id: o,
                     counter_type: CounterType::Plus1Plus1,
                     cause: CounterCause::Other,
+                    ability_tag: None,
                 },
                 count: 1,
                 applied: HashSet::new(),

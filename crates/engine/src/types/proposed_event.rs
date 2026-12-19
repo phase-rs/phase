@@ -10,8 +10,8 @@ use super::counter::CounterType;
 use super::definitions::ReplacementIdentity;
 
 use super::ability::{
-    ContinuousModification, CopiableValues, DieRollIgnoreRule, Duration, FaceDownProfile,
-    LibraryPosition, TargetFilter, TargetRef,
+    AbilityTag, ContinuousModification, CopiableValues, DieRollIgnoreRule, Duration,
+    FaceDownProfile, LibraryPosition, TargetFilter, TargetRef,
 };
 use super::events::{DamageResultSource, EventObjectSnapshot};
 use super::identifiers::{
@@ -406,6 +406,16 @@ pub enum CounterPlacement {
         /// CR 614.16 provenance; inert until the eligibility gate lands.
         #[serde(default)]
         cause: CounterCause,
+        /// CR 614.1a + CR 702.43a: keyword origin of the resolving ability that
+        /// proposes this placement ("a modular triggered ability", Zabaz). Stamped
+        /// only from `ResolvedAbility.context.ability_tag` by the PutCounter resolver
+        /// (`resolved_counter_additions`) and the probes that mirror it
+        /// (`resolution_prompt`'s chooser probe, `stack_reach::proposed_events`);
+        /// `None` for every other producer. Survives replacement modification
+        /// (appliers move `placement` whole; `promote_counter_placement_cause`
+        /// rewrites only `cause`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ability_tag: Option<AbilityTag>,
     },
     Player {
         actor: PlayerId,
@@ -461,7 +471,8 @@ impl ProposedEvent {
     /// counter appliers that return a modified placement (`add_counter_applier`'s
     /// three `Modified` arms and `apply_compleated_replacement`); every other
     /// shape — including the move's remove stage, which is not a "put" — is
-    /// returned unchanged.
+    /// returned unchanged. The placement's `ability_tag` is preserved: a
+    /// modified placement is still proposed by the same ability (CR 616.1f + CR 616.2).
     pub fn promote_counter_placement_cause(mut event: ProposedEvent) -> ProposedEvent {
         match &mut event {
             ProposedEvent::AddCounter { placement, .. } => match placement {
@@ -2399,6 +2410,7 @@ mod tests {
                 object_id: ObjectId(1),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -2414,6 +2426,9 @@ mod tests {
         assert!(add_counter.get("actor").is_some());
         assert!(add_counter.get("object_id").is_some());
         assert!(add_counter.get("counter_type").is_some());
+        // CR 702.43a: an origin-less placement keeps the pre-origin wire shape
+        // (no `ability_tag` key at all).
+        assert!(add_counter.get("ability_tag").is_none());
 
         let roundtrip: ProposedEvent = serde_json::from_value(value).unwrap();
         assert!(matches!(
@@ -2431,6 +2446,50 @@ mod tests {
         ));
     }
 
+    /// CR 614.1a + CR 702.43a: a keyword-origin stamp serializes flat beside
+    /// `object_id`, round-trips, and a pre-origin save (no `ability_tag` key)
+    /// loads as `None`.
+    #[test]
+    fn add_counter_object_serde_carries_ability_tag() {
+        let event = ProposedEvent::AddCounter {
+            placement: CounterPlacement::Object {
+                actor: PlayerId(0),
+                object_id: ObjectId(1),
+                counter_type: CounterType::Plus1Plus1,
+                cause: CounterCause::ResolvingEffect,
+                ability_tag: Some(AbilityTag::Modular),
+            },
+            count: 2,
+            applied: HashSet::new(),
+        };
+        let mut wire = serde_json::to_value(&event).unwrap();
+        // Reach-guard: a fresh save carries the origin key flat in the payload.
+        assert_eq!(
+            wire["AddCounter"]["ability_tag"],
+            serde_json::json!({"type": "Modular"})
+        );
+        let roundtrip: ProposedEvent = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(roundtrip, event);
+
+        wire["AddCounter"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ability_tag");
+        let legacy: ProposedEvent = serde_json::from_value(wire).unwrap();
+        assert!(matches!(
+            legacy,
+            ProposedEvent::AddCounter {
+                placement: CounterPlacement::Object {
+                    object_id: ObjectId(1),
+                    ability_tag: None,
+                    ..
+                },
+                count: 2,
+                ..
+            }
+        ));
+    }
+
     #[test]
     fn add_counter_object_serde_accepts_legacy_missing_actor() {
         let event = ProposedEvent::AddCounter {
@@ -2439,6 +2498,7 @@ mod tests {
                 object_id: ObjectId(1),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -2479,6 +2539,7 @@ mod tests {
                 object_id: ObjectId(1),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             CounterPlacement::Player {
                 actor: PlayerId(0),
