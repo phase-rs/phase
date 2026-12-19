@@ -2770,7 +2770,7 @@ select.select-dark option {
   html[data-strip] { transition: --strip-who 260ms cubic-bezier(0.2, 0, 0, 1), --strip-tint 260ms cubic-bezier(0.2, 0, 0, 1); }
   html[data-strip]:not(:has([data-turn-mine])) { --strip-tint: 0.28; }
   html[data-strip="1"] {
-    --k: clamp(1, calc(100dvh / 768px), 2.2);
+    --k: clamp(1, calc(100dvh / 768px), 2.9);
     --player-bar-height: calc(30px * var(--k));
   }
   /* The HUD widget is already zoomed by --screen-scale; the strip scales by --k alone, so cancel it. */
