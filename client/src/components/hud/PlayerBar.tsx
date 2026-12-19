@@ -16,7 +16,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { LifeBar } from "../controls/LifeBar.tsx";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
-import { PhaseBarTiles, PhaseCurrentTile, PHASE_TILE_ORDER } from "../controls/PhaseStopBar.tsx";
+import { PhaseBarTiles, PhaseCurrentTile, PhaseTickTrack, PHASE_TILE_ORDER } from "../controls/PhaseStopBar.tsx";
 import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { UnderAttackOverlay } from "./UnderAttackOverlay.tsx";
@@ -153,7 +153,7 @@ interface PlayerBarProps {
  * phase tiles, then everything the old plate showed. The frame has a fixed
  * base width and shrinks to fit its slot.
  *
- * The tiles are the `PhaseDot` authority, so the amber `PhaseTick`, click-to-
+ * The tiles are the `PhaseDot` authority, so the amber tick, click-to-
  * cycle stops, the done underline and the dimmed-later read all stay identical
  * to the old stacked row.
  *
@@ -484,7 +484,7 @@ export function PlayerBar({
           className={`${layout === "full" ? "flex" : "hidden"} shrink-0 items-center gap-[10px]`}
         >
           {stepChip}
-          <PhaseBarTiles />
+          <PhaseTickTrack enabled={layout === "full"}><PhaseBarTiles /></PhaseTickTrack>
         </div>
         {/* Narrow: the current step alone, named while there is room. Its
             group never shrinks below the 28px tile face. */}
@@ -494,7 +494,9 @@ export function PlayerBar({
           } items-center gap-[6px] touch-tablet:mr-[10px]`}
         >
           {stepChip}
-          {step.phase != null && hasTile ? <PhaseCurrentTile phase={step.phase} /> : null}
+          <PhaseTickTrack enabled={layout !== "full"}>
+            {step.phase != null && hasTile ? <PhaseCurrentTile phase={step.phase} /> : null}
+          </PhaseTickTrack>
         </div>
         {/* Compact only: the stop popover beside the current tile. Mounted in
             every arrangement and hidden by class, so an arrangement change

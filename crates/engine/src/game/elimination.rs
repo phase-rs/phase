@@ -1709,6 +1709,21 @@ pub(crate) fn eliminate_players(
             restore_rebuilt_fanout_mode_labels(state, labels);
         }
 
+        let pile_event_start = events.len();
+        let private_pile_settlement =
+            super::effects::separate_piles::private_library::reconcile_departure(state, events);
+        if departure_triggers == DepartureTriggers::CollectedByDeparture
+            && private_pile_settlement
+                == super::engine_resolution_choices::DepartureSettlement::Settled
+        {
+            super::triggers::collect_unclaimed_triggers_into_deferred(
+                state,
+                events,
+                pile_event_start,
+                None,
+            );
+        }
+
         super::merge::reconcile_mutate_choice(state, events);
         // CR 800.4a + CR 118.3: the departure may have removed the permanent a turn-up
         // announcement names, the control effect that let its chooser turn it up, or the
@@ -1879,6 +1894,10 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    private_pile_settlement,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     departed_seat_zone_choice,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -1952,6 +1971,7 @@ pub(crate) fn eliminate_players(
                 resolution_object_choice,
                 entry_attack_choice,
                 resolution_player_choice,
+                private_pile_settlement,
                 departed_seat_zone_choice,
                 departed_seat_optional_offer,
                 zone_choice_candidates,
@@ -4930,6 +4950,8 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
     {
         return;
     }
+    // CR 104.1: a private pile prompt has no remaining authority when the game ends.
+    state.private_library_piles = None;
     // CR 104.1: cleanup is turn-based work, not necessarily a resolving spell.
     // Retire its collection/settlement authority even without a resolution frame.
     // The admitted match-forfeit policy abandons that same work without delivery.
@@ -9387,7 +9409,9 @@ mod r4b_staged_elimination_tests {
             member.approved_event = Some(event);
         }
         let arrangements = vec![StagedLibraryArrangement {
-            position: LibraryPosition::Bottom,
+            position: crate::types::game_state::StagedArrangementPlacement::Library(
+                LibraryPosition::Bottom,
+            ),
             batch: MassLibraryOrderBatch {
                 owner: PlayerId(0),
                 arranger: None,
@@ -9441,6 +9465,7 @@ mod r4b_staged_elimination_tests {
                 population_devour_snapshot: None,
                 asking: None,
                 replacement_destructions: Vec::new(),
+                deferred_library_shuffles: Vec::new(),
                 destruction_member_index: None,
             }),
             pre_entry_battlefield: None,
@@ -9509,7 +9534,9 @@ mod r4b_staged_elimination_tests {
         let group_id: LogicalZoneChangeGroupId = group.logical_group_id;
         let members = vec![member(&state, a, 0), member(&state, b, 1)];
         let arrangements = vec![StagedLibraryArrangement {
-            position: LibraryPosition::Bottom,
+            position: crate::types::game_state::StagedArrangementPlacement::Library(
+                LibraryPosition::Bottom,
+            ),
             batch: MassLibraryOrderBatch {
                 owner: PlayerId(0),
                 arranger: None,
@@ -9529,6 +9556,7 @@ mod r4b_staged_elimination_tests {
             population_devour_snapshot: None,
             asking: None,
             replacement_destructions: Vec::new(),
+            deferred_library_shuffles: Vec::new(),
             destruction_member_index: None,
         };
         state.push_batch_delivery(PendingBatchDeliveries {
@@ -9645,7 +9673,9 @@ mod r4b_staged_elimination_tests {
         let group_id = group.logical_group_id;
         let members = vec![member(&state, a, 0), member(&state, b, 1)];
         let arrangements = vec![StagedLibraryArrangement {
-            position: LibraryPosition::Bottom,
+            position: crate::types::game_state::StagedArrangementPlacement::Library(
+                LibraryPosition::Bottom,
+            ),
             batch: MassLibraryOrderBatch {
                 owner: PlayerId(1),
                 arranger: None,
@@ -9682,6 +9712,7 @@ mod r4b_staged_elimination_tests {
                 population_devour_snapshot: None,
                 asking: None,
                 replacement_destructions: Vec::new(),
+                deferred_library_shuffles: Vec::new(),
                 destruction_member_index: None,
             }),
             pre_entry_battlefield: None,
