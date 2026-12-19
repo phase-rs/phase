@@ -2935,8 +2935,13 @@ fn bind_search_split_destination(
 /// back to single-zone destination handling.
 fn detect_search_split_destination_raw(lower: &str) -> Option<RawSearchDestinationSplit> {
     nom_primitives::scan_first_preceded(lower, "put ", |i| {
-        preceded(tag::<_, _, OracleError<'_>>("put "), parse_search_split_destination_raw).parse(i)
-    }).map(|(_, split, _)| split)
+        preceded(
+            tag::<_, _, OracleError<'_>>("put "),
+            parse_search_split_destination_raw,
+        )
+        .parse(i)
+    })
+    .map(|(_, split, _)| split)
 }
 
 /// Whether `lower` is a standalone put-destination clause already handled by a
@@ -2947,8 +2952,13 @@ fn detect_search_split_destination_raw(lower: &str) -> Option<RawSearchDestinati
 /// ("and put one onto the battlefield tapped and the other into your hand").
 pub(super) fn is_zone_pair_search_split_clause(lower: &str) -> bool {
     nom_primitives::scan_first_preceded(lower, "put ", |i| {
-        preceded(tag::<_, _, OracleError<'_>>("put "), parse_search_split_destination_raw).parse(i)
-    }).is_some()
+        preceded(
+            tag::<_, _, OracleError<'_>>("put "),
+            parse_search_split_destination_raw,
+        )
+        .parse(i)
+    })
+    .is_some()
 }
 
 /// CR 701.23a + CR 608.2c: a search puts its card where the first destination phrase in

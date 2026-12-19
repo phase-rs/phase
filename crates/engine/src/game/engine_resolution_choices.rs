@@ -3322,16 +3322,12 @@ pub(crate) fn settle_search_after_zone_owner_elimination(
     Ok(())
 }
 
-/// `change_zone::resolve` ETB pipeline (carrying `enter_tapped` so ETB-tapped
-/// REPLACEMENT effects can intercept — "lands you control enter untapped
-/// instead"); `rest_ids` are routed to `rest_destination` via the shared rest
-/// mover. The `Shuffle` continuation drain is the caller's responsibility.
-/// `change_zone::resolve` ETB pipeline (carrying `enter_tapped` so ETB-tapped
-/// REPLACEMENT effects can intercept — "lands you control enter untapped
-/// instead"); both `primary_ids` and `rest_ids` are routed in ONE simultaneous
-/// batch so that CR 608.2f's "processed simultaneously" applies — a "one or
-/// more" trigger (e.g., Deep Gnome Terramancer) fires once for the combined
-/// entry. The `Shuffle` continuation drain is the caller's responsibility.
+/// Moves both piles of a split search in ONE simultaneous batch, so CR 608.2f's
+/// "processed simultaneously" applies and a "one or more" trigger (e.g., Deep
+/// Gnome Terramancer) fires once for the combined entry. Each request carries its
+/// own pile's `enter_tapped` and controller, so replacement effects can still
+/// intercept each card's entry. The `Shuffle` continuation drain is the caller's
+/// responsibility.
 fn apply_search_partition(
     state: &mut GameState,
     primary_ids: &[ObjectId],
