@@ -108,6 +108,11 @@ for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160], [1024, 
   });
 }
 
+// Takes everything but the choices out of the hit test, so no choice has a card or control under its face.
+const leaveOnlyChoicesTappable = (page: Page) => page.addStyleTag({
+  content: `* { pointer-events: none !important; } ${actionRow} > button { pointer-events: auto !important; }`,
+});
+
 // These fixtures check at least 44px of tappable height for choices with no card or control under their faces: the button's own ::before
 // grows its tap area upward when the button itself is shorter (just below it
 // lie the hand and the plate, which paint over the choices).
@@ -121,21 +126,16 @@ for (const [width, height] of [[375, 812], [812, 375]] as const) {
       // A choice whose face already lies over a card or a control grows no tap area (it would take
       // that card's or control's taps); it is checked for an uncovered face instead.
       await page.evaluate(installReach);
-      const taps = () => page.locator(`${actionRow} > button`).evaluateAll((buttons, choiceName) =>
+      const taps = () => page.locator(`${actionRow} > button`).evaluateAll((buttons) =>
         buttons.map((button) => ({
-          player: choiceName.test(button.textContent?.trim() ?? ""),
           capped: button.style.getPropertyValue("--board-choice-reach") !== "",
           ...(window as unknown as ReachWindow).reachOf(button),
-        })), choiceName);
+        })));
       expect((await taps()).length).toBeGreaterThan(0);
-      await expect.poll(async () => {
-        const all = await taps();
-        return {
-          // A player choice, not Cancel, which reaches down and is never capped.
-          uncapped: all.some((tap) => tap.player && !tap.capped),
-          short: all.filter((tap) => !tap.centre || (!tap.capped && !tap.tall)),
-        };
-      }).toEqual({ uncapped: true, short: [] });
+      await expect.poll(async () => (await taps()).filter((tap) => !tap.centre || (!tap.capped && !tap.tall))).toEqual([]);
+      // With nothing under them, no choice may lose its tap area.
+      await leaveOnlyChoicesTappable(page);
+      await expect.poll(async () => (await taps()).filter((tap) => tap.capped || !tap.centre || !tap.tall)).toEqual([]);
     });
   });
 }
@@ -149,7 +149,7 @@ test.describe("phone 320x812 with a 10px default font, wrapped choices", () => {
     await cdp.send("Page.setFontSizes", { fontSizes: { standard: 10, fixed: 10 } });
     await loadTargetChoice(page);
     await page.evaluate(installReach);
-    const read = () => page.locator(`${actionRow} > button`).evaluateAll((buttons, choiceName) => {
+    const read = () => page.locator(`${actionRow} > button`).evaluateAll((buttons) => {
       const boxes = buttons.map((button) => button.getBoundingClientRect());
       const lines = [...new Set(boxes.map((box) => Math.round(box.top)))].sort((a, b) => a - b);
       return {
@@ -157,18 +157,22 @@ test.describe("phone 320x812 with a 10px default font, wrapped choices", () => {
         // A choice over a card grows no tap area (see the 44px test); every other keeps 44px.
         reach: buttons.map((button) => ({ capped: button.style.getPropertyValue("--board-choice-reach") !== "", ...(window as unknown as ReachWindow).reachOf(button) }))
           .filter((r) => !r.centre || (!r.tall && !r.capped)).length,
-        uncapped: buttons.some((button) => choiceName.test(button.textContent?.trim() ?? "") && button.style.getPropertyValue("--board-choice-reach") === ""),
+        capped: buttons.filter((button) => button.style.getPropertyValue("--board-choice-reach") !== "").length,
         // Each choice on an upper line owns its bottom edge.
         edges: buttons.filter((_button, i) => Math.round(boxes[i].top) < lines[lines.length - 1]).map((button) => {
           const box = button.getBoundingClientRect();
           return button.contains(document.elementFromPoint(box.left + box.width / 2, box.bottom - 0.5));
         }),
       };
-    }, choiceName);
-    await expect.poll(async () => {
+    });
+    const summary = async () => {
       const state = await read();
-      return { wrapped: state.lines > 1, short: state.reach, uncapped: state.uncapped, edgesOwn: state.edges.length > 0 && state.edges.every(Boolean) };
-    }).toEqual({ wrapped: true, short: 0, uncapped: true, edgesOwn: true });
+      return { wrapped: state.lines > 1, short: state.reach, capped: state.capped, edgesOwn: state.edges.length > 0 && state.edges.every(Boolean) };
+    };
+    await expect.poll(summary).toMatchObject({ wrapped: true, short: 0, edgesOwn: true });
+    // With nothing under them, no choice may lose its tap area.
+    await leaveOnlyChoicesTappable(page);
+    await expect.poll(summary).toEqual({ wrapped: true, short: 0, capped: 0, edgesOwn: true });
   });
 });
 
