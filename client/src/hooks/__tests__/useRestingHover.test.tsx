@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useRestingHover } from "../useRestingHover.ts";
@@ -23,12 +23,26 @@ function setup() {
 }
 
 describe("useRestingHover", () => {
-  it("rests on the second sample of an ordinary-speed approach, without waiting for a stop", () => {
+  function sample(probe: HTMLElement, type: "pointerEnter" | "pointerMove", x: number, time: number) {
+    const event = createEvent[type](probe, { pointerType: "mouse", buttons: 0, clientX: x, clientY: 0 });
+    Object.defineProperty(event, "timeStamp", { value: time });
+    fireEvent(probe, event);
+  }
+
+  it("rests on the second sample of an ordinary approach, without waiting for a stop", () => {
     const { onRest, probe } = setup();
-    fireEvent.pointerEnter(probe, { pointerType: "mouse", buttons: 0, clientX: 0, clientY: 0, timeStamp: 0 });
+    sample(probe, "pointerEnter", 0, 100);
     expect(onRest).not.toHaveBeenCalled();
-    act(() => vi.advanceTimersByTime(8));
-    fireEvent.pointerMove(probe, { pointerType: "mouse", buttons: 0, clientX: 12, clientY: 0 });
+    sample(probe, "pointerMove", 16, 108); // 2px/ms
+    expect(onRest).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for a flick to stop", () => {
+    const { onRest, probe, wait } = setup();
+    sample(probe, "pointerEnter", 0, 100);
+    sample(probe, "pointerMove", 40, 108); // 5px/ms: passing through
+    expect(onRest).not.toHaveBeenCalled();
+    wait();
     expect(onRest).toHaveBeenCalledTimes(1);
   });
 
