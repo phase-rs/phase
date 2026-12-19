@@ -624,3 +624,64 @@ fn redirected_found_card_exile_keeps_its_owner_in_a_shared_library() {
         .map(|player| player.id);
     assert_eq!(holder, Some(P0));
 }
+
+#[test]
+fn competing_agents_keep_the_found_destination_prompt() {
+    let (mut runner, tutor, _) = precedence_runner(100, 50, P2);
+    resolve_to_search(&mut runner, tutor);
+    let WaitingFor::SearchChoice { cards, .. } = &runner.state().waiting_for else {
+        panic!()
+    };
+    let found = cards[0];
+    runner
+        .act(GameAction::SelectCards { cards: vec![found] })
+        .unwrap();
+    crate::support::assert_legacy_replacement(
+        runner.state(),
+        engine::types::game_state::ReplacementChoiceKind::SearchFoundDestination,
+    );
+    runner
+        .act(GameAction::ChooseReplacement { index: 1 })
+        .unwrap();
+    assert_eq!(runner.state().objects[&found].zone, Zone::Exile);
+}
+
+#[test]
+fn synthetic_optional_search_destination_keeps_its_accept_decline_prompt() {
+    use engine::types::ability::ReplacementMode;
+    let (mut runner, agent, tutor, found) = setup_two_player();
+    // Synthetic guard. The export and integration fixtures contain no printed optional
+    // SearchFound replacement. Only Opposition Agent appears, with mandatory mode.
+    let object = runner.state_mut().objects.get_mut(&agent).unwrap();
+    for definitions in [
+        std::sync::Arc::make_mut(&mut object.base_replacement_definitions),
+        std::sync::Arc::make_mut(&mut object.replacement_definitions.0),
+    ] {
+        let [definition] = definitions.as_mut_slice() else {
+            panic!("expected one search modifier")
+        };
+        definition.mode = ReplacementMode::Optional { decline: None };
+    }
+    resolve_to_search(&mut runner, tutor);
+    runner
+        .act(GameAction::SelectCards { cards: vec![found] })
+        .unwrap();
+    crate::support::assert_legacy_replacement(
+        runner.state(),
+        engine::types::game_state::ReplacementChoiceKind::OptionalBranch,
+    );
+    assert_eq!(
+        runner
+            .state()
+            .pending_replacement
+            .as_ref()
+            .unwrap()
+            .search_found_candidates
+            .len(),
+        1
+    );
+    runner
+        .act(GameAction::ChooseReplacement { index: 1 })
+        .unwrap();
+    assert_eq!(runner.state().objects[&found].zone, Zone::Hand);
+}

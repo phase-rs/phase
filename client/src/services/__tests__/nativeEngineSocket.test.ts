@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { expectPaymentView, paymentDerived } from "../../adapter/__tests__/entryPaymentFixture";
+import { expectPonderView, ponderDerived } from "../../adapter/__tests__/ponderChoiceFixture";
 
 const { ChannelMock, channelConstructMock, emitChannelEvent, invokeMock, isDesktopTauriMock, resetChannelMock } = vi.hoisted(() => {
   let listener: ((event: unknown) => void) | undefined;
@@ -141,6 +143,25 @@ describe("NativeEngineSocket", () => {
     emitChannelEvent({ type: "fragment", text: "2" });
     emitChannelEvent({ type: "message", text: "}}}" });
     expect(messages).toEqual([head + "0}}}", head + "2}}}"]);
+
+    for (const viewer of [0, 1]) {
+      const frame = JSON.stringify({ type: "StateUpdate", data: { derived: ponderDerived(viewer, 0) } });
+      const middle = Math.floor(frame.length / 2);
+      emitChannelEvent({ type: "fragment", text: frame.slice(0, middle) });
+      emitChannelEvent({ type: "message", text: frame.slice(middle) });
+      const delivered = JSON.parse(messages[2 + viewer]);
+      expect(delivered.type).toBe("StateUpdate");
+      expectPonderView(delivered.data, viewer === 0);
+    }
+    for (const viewer of [0, 1]) {
+      const frame = JSON.stringify({ type: "StateUpdate", data: { derived: paymentDerived(viewer, 0) } });
+      const middle = Math.floor(frame.length / 2);
+      emitChannelEvent({ type: "fragment", text: frame.slice(0, middle) });
+      emitChannelEvent({ type: "message", text: frame.slice(middle) });
+      const delivered = JSON.parse(messages[4 + viewer]);
+      expect(delivered.type).toBe("StateUpdate");
+      expectPaymentView(delivered.data, viewer === 0);
+    }
   });
 
   it("finishes closing after a connection that was closed while connecting settles", async () => {

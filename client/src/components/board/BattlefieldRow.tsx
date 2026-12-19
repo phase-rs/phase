@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsPhoneScreen } from "../../hooks/useIsPhoneScreen.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { observeViewportSize, screenScale } from "../../utils/screenScale.ts";
+import { decorationScale, observeViewportSize, screenScale } from "../../utils/screenScale.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import type { GroupedPermanent } from "../../viewmodel/battlefieldProps";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
@@ -175,15 +175,22 @@ export function BattlefieldRow({
   // Tapped permanents in this row, held for the untap spring (see useTiltHold).
   const heldIds = useHeldTapIds(groups.flatMap((group) => group.ids.filter((id) => gameObjects?.[id]?.tapped)));
 
-  // Width the row's permanents take for fanned-out attachments (selected, or a choice among them), as each reports it.
+  // Width the row's permanents take for fanned-out attachments (selected, or a choice among them): what each reports, at the
+  // decoration scale its margin is laid out at. That scale is written on the fitted row and the root without a render here.
   const [fanPx, setFanPx] = useState(0);
   useLayoutEffect(() => {
     const row = containerRef.current;
     if (!row) return;
-    const read = () => setFanPx(Array.from(row.querySelectorAll<HTMLElement>("[data-fan-reserve]"), (card) => Number(card.dataset.fanReserve)).reduce((sum, px) => sum + px, 0));
+    const read = () => {
+      const reserved = Array.from(row.querySelectorAll<HTMLElement>("[data-fan-reserve]"), (card) => Number(card.dataset.fanReserve)).reduce((sum, px) => sum + px, 0);
+      setFanPx(reserved > 0 ? reserved * decorationScale(row) : 0);
+    };
     read();
     const observer = new MutationObserver(read);
     observer.observe(row, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-fan-reserve"] });
+    for (const scaled of [row.closest("[data-opponent-paint-row]"), document.documentElement]) {
+      if (scaled) observer.observe(scaled, { attributes: true, attributeFilter: ["style"] });
+    }
     return () => observer.disconnect();
   }, [hasGroups]);
 
@@ -553,6 +560,7 @@ export function BattlefieldRow({
     <div
       ref={containerRef}
       data-battlefield-row={rowType}
+      data-card-swing-clip={creatureScrolls ? "" : undefined}
       data-rail-targets={railTargets ? "" : undefined}
       data-expanded-groups={expandedGroupIds.size || undefined}
       data-opponent-cards={opponentCards ? "" : undefined}

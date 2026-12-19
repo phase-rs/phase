@@ -8,6 +8,7 @@ import type {
   SerializedAbility,
   SerializedAbilityCost,
   TapOneDisplay,
+  TapStateChangeDto,
   UnlessDrawCostView,
 } from "../adapter/types.ts";
 import i18n from "../i18n";
@@ -126,6 +127,7 @@ type SerializedCost = {
   cost?: { type: string; shards?: string[]; generic?: number };
   filter?: { type: string; type_filters?: unknown[] } | null;
   tap_display?: TapOneDisplay;
+  direction?: TapStateChangeDto;
   zone?: string | null;
   effect?: {
     type: string;
@@ -203,10 +205,24 @@ function formatFilteredCard(filter: SerializedCost["filter"], plural: boolean): 
   );
 }
 
-export function formatTapOneCost(display: TapOneDisplay | undefined): string {
-  return display?.type === "ControlledSubtype"
-    ? i18n.t("game:optionalCost.replicate.tapSubtype", { subtype: display.subtype })
-    : i18n.t("game:optionalCost.replicate.tapCreature");
+export function formatTapOneCost(
+  display: TapOneDisplay | undefined,
+  direction?: TapStateChangeDto,
+): string {
+  const untap = direction?.type === "Untap";
+  if (display?.type === "ControlledSubtype") {
+    return i18n.t(
+      untap
+        ? "game:optionalCost.replicate.untapSubtype"
+        : "game:optionalCost.replicate.tapSubtype",
+      { subtype: display.subtype },
+    );
+  }
+  return i18n.t(
+    untap
+      ? "game:optionalCost.replicate.untapCreature"
+      : "game:optionalCost.replicate.tapCreature",
+  );
 }
 
 export function formatEnergyCost(amount: SerializedCost["amount"]): string {
@@ -276,6 +292,8 @@ function formatQuantityRef(ref: { type: string; [key: string]: unknown }): strin
     case "LifeAboveStarting": return "life above your starting total";
     case "LifeLost":
       return ref.window === "LastTurn" ? "life you lost last turn" : "life you lost this turn";
+    case "LifeGained":
+      return ref.basis === "TriggeringEvent" ? "life you gained" : "life you gained this turn";
     case "LifeGainedThisTurn": return "life you gained this turn";
     case "OpponentLifeLostThisTurn": return "life an opponent lost this turn";
     // Source-object references
@@ -428,7 +446,9 @@ export function formatKnownCost(cost: SerializedCost): string | null {
     case "PayLife": return `Pay ${formatQuantity(cost.amount, 1)} life`;
     case "PayEnergy": return formatEnergyCost(cost.amount);
     case "TapCreatures":
-      return cost.tap_display ? formatTapOneCost(cost.tap_display) : null;
+      return cost.tap_display
+        ? formatTapOneCost(cost.tap_display, cost.direction)
+        : null;
     case "Sacrifice": return "Sacrifice";
     case "Discard": {
       const label = formatQuantity(cost.count, 1);

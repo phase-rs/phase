@@ -359,7 +359,9 @@ fn adopt_answer_after_departure(
 /// library and its keep count shrinks to match. When none remains, putting back
 /// or keeping zero cards does only what is possible (CR 609.3): the departure
 /// answers the emptied prompt and the resolution goes on (CR 608.2c). A prompt
-/// whose actor left is the generic dead-actor repoint's.
+/// whose actor left is the generic dead-actor repoint's, except an explore's
+/// prompt: its resolution goes on (CR 608.2m), so it is answered as emptied and
+/// the explore completes (CR 701.44b).
 pub(crate) fn settle_dig_choice_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -369,6 +371,7 @@ pub(crate) fn settle_dig_choice_after_departure(
         player,
         cards,
         selectable_cards,
+        explore_completion,
         ..
     } = &state.waiting_for
     else {
@@ -381,7 +384,16 @@ pub(crate) fn settle_dig_choice_after_departure(
             .get(id)
             .is_some_and(|object| object.zone == Zone::Library)
     };
-    if !super::players::is_alive(state, chooser) || cards.iter().all(in_library) {
+    // CR 608.2m + CR 800.4a: an explore whose resolution has started keeps
+    // resolving after any player leaves. Its prompt is put to the explorer's
+    // controller about the top card of their own library (CR 701.44a), so a
+    // departed chooser's card left the game with them (CR 800.4a) and no choice
+    // remains for a substitute (CR 800.4g, CR 800.4h): the prompt is answered
+    // below as emptied (CR 609.3) and the explore completes (CR 701.44b).
+    let resolving_explore = explore_completion.is_some();
+    if (!super::players::is_alive(state, chooser) && !resolving_explore)
+        || cards.iter().all(in_library)
+    {
         return Ok(());
     }
     let live_cards: Vec<ObjectId> = cards.iter().copied().filter(in_library).collect();
@@ -391,6 +403,10 @@ pub(crate) fn settle_dig_choice_after_departure(
         .filter(in_library)
         .collect();
     let emptied = live_cards.is_empty();
+    // CR 800.4a: the original pile no longer exists.
+    if let Some(frame) = state.active_ability_continuation_frame_mut() {
+        frame.pending.pending_look = Default::default();
+    }
     state.edit_waiting_for(|waiting| {
         if let WaitingFor::DigChoice {
             cards,
@@ -413,7 +429,7 @@ pub(crate) fn settle_dig_choice_after_departure(
 /// Is this node free of independent execution owners? The effect and the
 /// edges are checked separately; an ordinary trigger condition on the saved
 /// head has already been evaluated and is not run again on a decline.
-fn is_direct_optional_sacrifice_node(node: &ResolvedAbility) -> bool {
+pub(super) fn has_direct_execution(node: &ResolvedAbility) -> bool {
     use crate::types::ability::DetachedRemainder;
 
     node.repeat_for.is_none()
@@ -451,7 +467,7 @@ fn saved_optional_decline_bindings_are_complete(
     let mut node = decline;
     loop {
         let first = std::ptr::eq(node, decline);
-        if !is_direct_optional_sacrifice_node(node)
+        if !has_direct_execution(node)
             || node.source_id != root.source_id
             || node.controller != root.controller
             || node.optional
@@ -525,7 +541,7 @@ fn parked_optional_sacrifice_tail_matches(
             || parked.source_id != saved.source_id
             || parked.controller != saved.controller
             || parked.optional
-            || !is_direct_optional_sacrifice_node(parked)
+            || !has_direct_execution(parked)
             || !parked.context.optional_effect_performed
         {
             return false;
@@ -560,7 +576,7 @@ fn admitted_direct_optional_sacrifice_root(state: &GameState) -> Option<&Resolve
     if !effects::sacrifice::direct_optional_sacrifice_is_admitted(state, root)
         || root.source_id != entry.source_id
         || root.controller != entry.controller
-        || !is_direct_optional_sacrifice_node(root)
+        || !has_direct_execution(root)
         || !state
             .player_actions_this_way
             .contains(&(root.controller, PlayerActionKind::AcceptedOptionalEffect))
@@ -709,6 +725,7 @@ fn reconcile_direct_optional_sacrifice_after_departure(
         damage_total,
         return_result_occurrence,
         replacement_action,
+        completed_look: Default::default(),
         parked_poll: None,
         prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
     });
@@ -2917,6 +2934,7 @@ fn raise_second_dig_keep_choice(
         second_keep: None,
         prior_kept: pending.prior_kept,
         constraint: None,
+        explore_completion: None,
     });
     crate::game::zone_pipeline::BatchMoveResult::Done
 }
@@ -6125,6 +6143,7 @@ pub(super) fn handle_resolution_choice(
                 prior_kept,
                 source_id: dig_source_id,
                 constraint,
+                explore_completion,
                 ..
             },
             GameAction::SelectCards { cards: kept },
@@ -6238,6 +6257,9 @@ pub(super) fn handle_resolution_choice(
                 // information boundary as the shared reorder helper. Advance
                 // product knowledge before any unkept cards leave the library.
                 state.advance_library_knowledge_epoch(library_owner);
+                if kept.len() >= 2 {
+                    state.arranged_libraries_this_resolution.insert(holder);
+                }
                 if !rest_remainder.is_route() {
                     // CR 701.20a + CR 701.20e: the unchosen looked-at cards stay
                     // in the library, so their reveal ends with the instruction
@@ -6281,9 +6303,7 @@ pub(super) fn handle_resolution_choice(
                     ) {
                         crate::game::zone_pipeline::SimultaneousMoveResult::Done => {}
                         crate::game::zone_pipeline::SimultaneousMoveResult::NeedsChoice(owner) => {
-                            crate::game::zone_pipeline::defer_completion_on_paused_move(
-                                state,
-                                crate::game::zone_pipeline::PausedMoveOwner::Batch(owner),
+                            let cleanup =
                                 crate::types::game_state::BatchCompletion::RevealRestPile {
                                     delivery_stage:
                                         crate::types::game_state::DigDeliveryStage::Rest,
@@ -6310,6 +6330,20 @@ pub(super) fn handle_resolution_choice(
                                     continuation_targets: Vec::new(),
                                     rest_delivery: Default::default(),
                                     second_keep: None,
+                                };
+                            crate::game::zone_pipeline::defer_completion_on_paused_move(
+                                state,
+                                crate::game::zone_pipeline::PausedMoveOwner::Batch(owner),
+                                match explore_completion {
+                                    // CR 701.44b + CR 616.1: the explore completes
+                                    // when its paused graveyard move settles.
+                                    Some(explored) => {
+                                        crate::types::game_state::BatchCompletion::ExploreSettled {
+                                            explored,
+                                            then: Some(Box::new(cleanup)),
+                                        }
+                                    }
+                                    None => cleanup,
                                 },
                             );
                             return Ok(ResolutionChoiceOutcome::WaitingFor(
@@ -6325,7 +6359,26 @@ pub(super) fn handle_resolution_choice(
                 // either (a revealed card that is reordered in a library stops
                 // being revealed). Close the window for the whole pile before
                 // the continuation resumes.
+                //
+                // CR 701.44a + CR 701.44b: the revealed card was put back or put into the
+                // graveyard, so the explore is complete — publish it before the reveal
+                // window closes and before the resolution continues (a replacement chain's
+                // next explore must follow this one, CR 608.2c).
+                if let Some(explored) = explore_completion {
+                    effects::explore::publish_explored(state, explored, events);
+                }
                 hide_dig_reveal_markers(state, player, &cards);
+                // CR 701.20e + CR 608.2c: only returning the entire original
+                // private pile to the top completes this simple look and reorder.
+                if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                    let look = std::mem::take(&mut frame.pending.pending_look).into_inner();
+                    frame.pending.predecessor_look =
+                        crate::types::display_only::DisplayOnly::new(look.filter(|look| {
+                            look.library == library_owner
+                                && look.count as usize == cards.len()
+                                && kept.len() == cards.len()
+                        }));
+                }
                 return Ok(ResolutionChoiceOutcome::WaitingFor(
                     finish_with_continuation(state, player, events),
                 ));
@@ -7922,9 +7975,11 @@ pub(super) fn handle_resolution_choice(
                 source_id,
                 effect_kind,
                 up_to,
+                min_count,
                 unless_filter,
                 discard_frame,
                 occurrence_owner,
+                noun,
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
@@ -7945,6 +8000,17 @@ pub(super) fn handle_resolution_choice(
                     return Err(EngineError::InvalidAction(format!(
                         "Must discard at most {} card(s), got {}",
                         count,
+                        chosen.len()
+                    )));
+                }
+                // "Discard one or more" (card text) requires at least
+                // `min_count` cards. A floor is only emitted by the quantifier
+                // arm, which never carries an `unless_filter`, so the two never
+                // co-occur.
+                if up_to && chosen.len() < min_count {
+                    return Err(EngineError::InvalidAction(format!(
+                        "Must discard at least {} card(s), got {}",
+                        min_count,
                         chosen.len()
                     )));
                 }
@@ -8074,6 +8140,9 @@ pub(super) fn handle_resolution_choice(
                             // and any later pause, and its completion queues
                             // every selected card as one occurrence.
                             occurrence_owner,
+                            // CR 701.9c: the noun latched when the prompt
+                            // was raised; the batch's completion counts by it.
+                            noun,
                         },
                     ));
                     super::triggers::defer_observer_triggers_for_paused_choice(
@@ -8086,13 +8155,42 @@ pub(super) fn handle_resolution_choice(
             }
             let events_after_move = events.len();
 
+            let is_may_cost_discard = state
+                .pending_replacement
+                .as_ref()
+                .is_some_and(|pending| pending.may_cost_paid);
+            if effects::is_discard_effect_kind(effect_kind) && !is_may_cost_discard {
+                if matches!(
+                    occurrence_owner,
+                    Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction)
+                ) {
+                    effects::settle_discard_result_for_player_scope_seat(
+                        state,
+                        source_id,
+                        player,
+                        &events[events_before_effect..],
+                    );
+                } else {
+                    effects::settle_discard_result(
+                        state,
+                        source_id,
+                        &events[events_before_effect..],
+                    );
+                }
+            } else {
+                state.supersede_discard_zone_change_ledger();
+            }
             let completion =
                 crate::types::game_state::PendingDiscardBatchCompletion::DiscardChoice {
                     chosen: chosen_refs,
                 };
-            effects::finalize_discard_choice_completion(
+            // The synchronous answer has no later count install, so the
+            // completion's own count write stands; its return is only for the
+            // parked drain (`drain_pending_discard_batch`).
+            let _ = effects::finalize_discard_choice_completion(
                 state,
                 &completion,
+                noun.as_ref(),
                 source_id,
                 discard_frame,
                 &events[events_before_effect..],
@@ -8111,11 +8209,7 @@ pub(super) fn handle_resolution_choice(
             // `may_cost_remaining`, and finishes entering the permanent. This
             // runs instead of the ordinary continuation drain (there is no
             // `Effect::PayCost` chain behind a replacement-originated discard).
-            if state
-                .pending_replacement
-                .as_ref()
-                .is_some_and(|pending| pending.may_cost_paid)
-            {
+            if is_may_cost_discard {
                 let waiting_for =
                     super::engine_replacement::handle_replacement_choice(state, 0, events)?;
                 if let Some(outcome) = batch_or_drain_observer_triggers(
@@ -10147,6 +10241,7 @@ pub(super) fn handle_resolution_choice(
                     _ => None,
                 })
                 .collect();
+            state.supersede_discard_zone_change_ledger();
 
             // Step B: resolve the reflexive `WhenYouDo` continuation (Grist's
             // `[-2]`). `waiting_for` is still `Priority` here, so
@@ -11877,6 +11972,15 @@ fn finish_effect_zone_put_at_library_position(
     library_position: LibraryPosition,
     events: &mut Vec<GameEvent>,
 ) {
+    // CR 608.2c + CR 614.6: save this placement's own settled library arrival
+    // so a following clause reads the placement result, not a later
+    // instruction's zone-change ledger.
+    state.last_put_at_library_position_arrived = chosen.iter().any(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|object| object.zone == Zone::Library)
+    });
     if state.active_ability_continuation().is_some() {
         if matches!(library_position, LibraryPosition::Bottom) {
             publish_looked_at_bottom_remainder(state, state.chain_tracked_set_id, &chosen);
@@ -12491,7 +12595,7 @@ pub(crate) fn paused_payment_x_announcement(
     }
     match waiting_for {
         WaitingFor::PayCost {
-            kind: PayCostKind::TapCreatures { mode },
+            kind: PayCostKind::TapCreatures { mode, .. },
             resume: CostResume::Resolution,
             ..
         } => match mode {
@@ -12602,6 +12706,14 @@ pub(crate) fn run_batch_completion(
                 .expect("zone result completion publishes once into a live occurrence");
             crate::game::zone_pipeline::BatchMoveResult::Done
         }
+        BatchCompletion::PublishPausedZoneResult {
+            publication,
+            settled_records,
+        } => {
+            let records = settled_records.expect("paused zone result completion must be settled");
+            effects::publish_paused_zone_change_outcome(state, publication, &records);
+            crate::game::zone_pipeline::BatchMoveResult::Done
+        }
         BatchCompletion::MilledDeliveryComplete {
             player_id,
             cards,
@@ -12629,8 +12741,16 @@ pub(crate) fn run_batch_completion(
         BatchCompletion::ReturnAsAuraNoTargetComplete { source_id } => {
             effects::return_as_aura::complete_no_target_delivery(source_id, events)
         }
-        BatchCompletion::ExploreLandDeliveryComplete { explorer_id } => {
-            effects::explore::complete_land_delivery(explorer_id, events)
+        // CR 701.44a + CR 701.44b: an explore's last move settled — a revealed
+        // land's hand delivery, or a nonland card's paused graveyard move (after
+        // its CR 616.1 choice). Even a redirected move completes the explore, so
+        // publish it exactly once, then run the disposition's deferred cleanup.
+        BatchCompletion::ExploreSettled { explored, then } => {
+            effects::explore::publish_explored(state, explored, events);
+            match then {
+                Some(next) => run_batch_completion(state, *next, events),
+                None => crate::game::zone_pipeline::BatchMoveResult::Done,
+            }
         }
         BatchCompletion::CloakExileDeliveryComplete {
             player,
@@ -12826,6 +12946,7 @@ pub(crate) fn run_batch_completion(
             source_id,
             removed_exile_links,
             looked_at_bottom_selection,
+            settled_zone_changed_ids,
         } => {
             if let Some((pile, chosen)) = looked_at_bottom_selection {
                 publish_looked_at_bottom_remainder(state, Some(pile), &chosen);
@@ -12833,6 +12954,28 @@ pub(crate) fn run_batch_completion(
             state.exile_links.retain(|link| {
                 link.source_id != source_id || !removed_exile_links.contains(&link.exiled_id)
             });
+            // CR 608.2c + CR 614.6: republish the resolution-local "moved this
+            // way" ledger from the moves THIS batch completed, mirroring the
+            // synchronous publish `resolve_ability_chain` runs after a pause-free
+            // PutAtLibraryPosition. A delivery that paused for a CR 616.1 / CR
+            // 903.9b replacement choice stamped an empty ledger from its
+            // pre-delivery event slice, so a following "didn't put the card on
+            // top of their library" / "this way" head would otherwise read no
+            // arrival even when the card settled into the library.
+            let settled_zone_changed_ids =
+                settled_zone_changed_ids.expect("PutAtLibraryPosition completion must be settled");
+            // CR 608.2c + CR 614.6: save whether THIS placement's settled
+            // delivery actually arrived in a library, before any later
+            // instruction can move the card elsewhere or rewrite the ledger.
+            state.last_put_at_library_position_arrived =
+                settled_zone_changed_ids.iter().any(|id| {
+                    state
+                        .objects
+                        .get(id)
+                        .is_some_and(|object| object.zone == Zone::Library)
+                });
+            state.last_zone_changed_ids = settled_zone_changed_ids;
+            state.supersede_discard_zone_change_ledger();
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::PutAtLibraryPosition,
                 source_id,
@@ -12928,6 +13071,7 @@ pub(crate) fn run_batch_completion(
             // Peace) correctly fails the gate without any extra bookkeeping
             // here.
             state.last_zone_changed_ids = graveyard_bound;
+            state.supersede_discard_zone_change_ledger();
             surveil_keep_on_top(state, player, &top_cards);
             finish_with_continuation(state, player, events);
             crate::game::zone_pipeline::BatchMoveResult::Done
@@ -13257,10 +13401,12 @@ pub(crate) fn run_batch_completion(
                 // ledger even when every kept move was prevented or redirected
                 // so a `ZoneChangedThisWay` rider cannot read stale data.
                 state.last_zone_changed_ids = kept_completed;
+                state.supersede_discard_zone_change_ledger();
             } else if rest_delivery.destination.is_some() {
                 // A non-Dig reveal-rest completion has no kept delivery, so its
                 // settled rest pile remains the resolution's event population.
                 state.last_zone_changed_ids = rest_completed;
+                state.supersede_discard_zone_change_ledger();
             }
             if let Some(source_id) = emit_reveal_until_resolved {
                 events.push(crate::types::events::GameEvent::EffectResolved {
@@ -13619,6 +13765,7 @@ pub(crate) fn run_batch_completion(
                 .iter()
                 .map(|record| record.object_id)
                 .collect();
+            state.supersede_discard_zone_change_ledger();
             // CR 608.2c: a population that paused is completed outside the producer's chain
             // driver, which published from the events of its own slice. A following instruction
             // that names "those creatures" reads the chain's tracked set, so the arrivals in the
@@ -13760,6 +13907,7 @@ fn propagate_targets_through_search_shuffle(ability: &mut ResolvedAbility, targe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityCondition, AbilityDefinition, AbilityKind, AttachCardinality, AttachSelection,
@@ -14245,7 +14393,10 @@ mod tests {
                     let QuantityExpr::Fixed { value } = quantity else {
                         unreachable!("fixture counters are fixed");
                     };
-                    assert_eq!(entered.counters.get(counter).copied(), Some(*value as u32));
+                    assert_eq!(
+                        entered.counters(Reader::Outside).get(counter).copied(),
+                        Some(*value as u32)
+                    );
                 }
             }
             let shuffles: Vec<_> = events
@@ -15388,10 +15539,10 @@ mod tests {
         object.card_types.core_types.push(CoreType::Creature);
         object.base_card_types = object.card_types.clone();
         object.mana_cost = crate::types::mana::ManaCost::zero();
-        object.power = Some(2);
-        object.toughness = Some(2);
-        object.base_power = object.power;
-        object.base_toughness = object.toughness;
+        object.set_power(Some(2));
+        object.set_toughness(Some(2));
+        object.set_copiable_base_power(object.power(Reader::Outside));
+        object.set_copiable_base_toughness(object.toughness(Reader::Outside));
         id
     }
 
@@ -17571,6 +17722,7 @@ mod tests {
                 second_keep: None,
                 prior_kept: vec![],
                 constraint: None,
+                explore_completion: None,
             },
             GameAction::SelectCards { cards: vec![white] },
             &mut events,
@@ -17662,6 +17814,7 @@ mod tests {
                 second_keep: None,
                 prior_kept: vec![],
                 constraint: None,
+                explore_completion: None,
             },
             GameAction::SelectCards { cards: vec![keep] },
             &mut events,
@@ -17710,6 +17863,7 @@ mod tests {
                 second_keep: None,
                 prior_kept: vec![],
                 constraint: None,
+                explore_completion: None,
             },
             GameAction::SelectCards { cards: vec![keep] },
             &mut events,
@@ -18495,6 +18649,7 @@ mod tests {
                     second_keep: None,
                     prior_kept: vec![],
                     constraint: None,
+                    explore_completion: None,
                 },
                 GameAction::SelectCards {
                     cards: if keep_first { vec![first] } else { Vec::new() },

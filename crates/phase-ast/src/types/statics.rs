@@ -1189,6 +1189,13 @@ impl<'de> Deserialize<'de> for RequiredDefender {
     }
 }
 
+/// CR 120.3b + CR 120.3d: Source keywords that substitute counters for a damage result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::EnumCount)]
+pub enum DamageResultKeyword {
+    Wither,
+    Infect,
+}
+
 /// All static ability modes from Forge's static ability registry.
 /// Matched case-sensitively against Forge mode strings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1214,6 +1221,11 @@ pub enum StaticMode {
     /// filter, marked damage is checked against power instead of toughness wherever the game
     /// checks for lethal damage. Reader: `game::lethal_damage::lethal_damage_basis`.
     LethalDamageDeterminedByPower,
+    /// CR 609.4 + CR 120.3b + CR 120.3d: Treat damage to the recipients in `affected`
+    /// as though its source had this keyword, for damage results only.
+    DamageAsThoughSourceHad {
+        keyword: DamageResultKeyword,
+    },
     CantAttack,
     CantBlock,
     CantAttackOrBlock,
@@ -2714,6 +2726,7 @@ pub enum StaticModeKind {
     DamageNotRemovedDuringCleanup,
     DamagePreventionDisabled,
     LethalDamageDeterminedByPower,
+    DamageAsThoughSourceHad,
     CantAttack,
     CantBlock,
     CantAttackOrBlock,
@@ -2881,6 +2894,7 @@ impl StaticMode {
             StaticMode::LethalDamageDeterminedByPower => {
                 StaticModeKind::LethalDamageDeterminedByPower
             }
+            StaticMode::DamageAsThoughSourceHad { .. } => StaticModeKind::DamageAsThoughSourceHad,
             StaticMode::CantAttack => StaticModeKind::CantAttack,
             StaticMode::CantBlock => StaticModeKind::CantBlock,
             StaticMode::CantAttackOrBlock => StaticModeKind::CantAttackOrBlock,
@@ -3180,6 +3194,7 @@ impl StaticMode {
             | StaticMode::DamagePreventionDisabled { combat_scope: _ }
             | StaticMode::DamageNotRemovedDuringCleanup
             | StaticMode::LethalDamageDeterminedByPower
+            | StaticMode::DamageAsThoughSourceHad { .. }
             | StaticMode::CantSetSchemeInMotion
             | StaticMode::Other(_) => None,
         }
@@ -3190,13 +3205,19 @@ impl StaticMode {
 /// layers pipeline. Answers "does any functioning static of kind K exist?" without an
 /// O(battlefield) scan. Backed by a fixed-size `bool` array indexed by `kind as usize`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StaticModePresence([bool; StaticModeKind::COUNT]);
+pub struct StaticModePresence {
+    kinds: [bool; StaticModeKind::COUNT],
+    damage_keywords: [bool; DamageResultKeyword::COUNT],
+}
 
 impl StaticModePresence {
     /// All-false. Only used inside the layers-pipeline refresh fold, which rebuilds the index
     /// wholesale from the same iterator its consumers would scan.
     pub fn empty() -> Self {
-        StaticModePresence([false; StaticModeKind::COUNT])
+        Self {
+            kinds: [false; StaticModeKind::COUNT],
+            damage_keywords: [false; DamageResultKeyword::COUNT],
+        }
     }
 
     /// All-true conservative default. Used before the first layers flush makes the index
@@ -3205,17 +3226,32 @@ impl StaticModePresence {
     /// costs at most one redundant scan; a false negative would be a correctness bug and is
     /// impossible in the all-true state.
     pub fn all_present() -> Self {
-        StaticModePresence([true; StaticModeKind::COUNT])
+        Self {
+            kinds: [true; StaticModeKind::COUNT],
+            damage_keywords: [true; DamageResultKeyword::COUNT],
+        }
+    }
+
+    /// Record both the mode and the keyword that can affect damage results.
+    pub fn insert_mode(&mut self, mode: &StaticMode) {
+        self.insert(mode.kind());
+        if let StaticMode::DamageAsThoughSourceHad { keyword } = mode {
+            self.damage_keywords[*keyword as usize] = true;
+        }
+    }
+
+    pub fn contains_damage_keyword(&self, keyword: DamageResultKeyword) -> bool {
+        self.damage_keywords[keyword as usize]
     }
 
     /// Marks `kind` as present.
     pub fn insert(&mut self, kind: StaticModeKind) {
-        self.0[kind as usize] = true;
+        self.kinds[kind as usize] = true;
     }
 
     /// Returns whether any functioning static of `kind` is currently indexed as present.
     pub fn contains(&self, kind: StaticModeKind) -> bool {
-        self.0[kind as usize]
+        self.kinds[kind as usize]
     }
 }
 
@@ -3227,6 +3263,7 @@ impl Hash for StaticMode {
     fn hash<H: Hasher>(&self, state: &mut H) {
         std::mem::discriminant(self).hash(state);
         match self {
+            StaticMode::DamageAsThoughSourceHad { keyword } => keyword.hash(state),
             StaticMode::DamagePreventionDisabled { combat_scope } => combat_scope.hash(state),
             StaticMode::ReduceAbilityCost {
                 mode,
@@ -3573,6 +3610,7 @@ impl StaticMode {
             | StaticMode::DamagePreventionDisabled { combat_scope: _ }
             | StaticMode::DamageNotRemovedDuringCleanup
             | StaticMode::LethalDamageDeterminedByPower
+            | StaticMode::DamageAsThoughSourceHad { .. }
             | StaticMode::CantSetSchemeInMotion
             | StaticMode::Other(_) => None,
         }
@@ -3591,6 +3629,9 @@ impl fmt::Display for StaticMode {
             }
             StaticMode::LethalDamageDeterminedByPower => {
                 write!(f, "LethalDamageDeterminedByPower")
+            }
+            StaticMode::DamageAsThoughSourceHad { keyword } => {
+                write!(f, "DamageAsThoughSourceHad({keyword:?})")
             }
             StaticMode::CantAttack => write!(f, "CantAttack"),
             StaticMode::CantBlock => write!(f, "CantBlock"),
@@ -4107,6 +4148,12 @@ impl FromStr for StaticMode {
         let mode = match s {
             "Continuous" => StaticMode::Continuous,
             "LethalDamageDeterminedByPower" => StaticMode::LethalDamageDeterminedByPower,
+            "DamageAsThoughSourceHad(Wither)" => StaticMode::DamageAsThoughSourceHad {
+                keyword: DamageResultKeyword::Wither,
+            },
+            "DamageAsThoughSourceHad(Infect)" => StaticMode::DamageAsThoughSourceHad {
+                keyword: DamageResultKeyword::Infect,
+            },
             "CantAttack" => StaticMode::CantAttack,
             "CantBlock" => StaticMode::CantBlock,
             "CantAttackOrBlock" => StaticMode::CantAttackOrBlock,

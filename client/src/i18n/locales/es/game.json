@@ -54,6 +54,18 @@
     "previewTitle_other": "Repeating {{count}} times produces:",
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
+    "periodTitle": "Una repetición:",
+    "periodTitleSuggested": "Una repetición, para los objetivos sugeridos:",
+    "periodTitleSuggestedDefender": "Una repetición, para los defensores sugeridos:",
+    "periodNoChange": "Sin cambio neto.",
+    "periodDamageMarked": "{{name}}: {{amount}} de daño marcado",
+    "periodCounters_one": "{{name}}: {{count}} contador {{counter}}",
+    "periodCounters_few": "{{name}}: {{count}} contadores {{counter}}",
+    "periodCounters_many": "{{name}}: {{count}} contadores {{counter}}",
+    "periodCounters_other": "{{name}}: {{count}} contadores {{counter}}",
+    "periodRemade": "{{name}} se gasta y se vuelve a crear",
+    "periodSources": "Formado por:",
+    "manaColor": "Color de maná:",
     "allocationTitle": "Reparte las repeticiones entre los objetivos:",
     "allocationTitleDefender": "Reparte las declaraciones de ataque del atajo entre los defensores:",
     "allocationAria": "Repeticiones para {{subject}}",
@@ -244,12 +256,10 @@
     "resolveAll": "Resolver todo",
     "resolveAllTooltip": "Sigue pasando la prioridad mientras se resuelve la pila. Una elección obligatoria o una parada pueden interrumpirlo.",
     "priorityTooltip": "Pasa la prioridad. Si la pila está vacía, esto avanza por la ventana de prioridad actual. Atajo: Espacio.",
-    "pass": "Pasar turno",
+    "endTurn": "Terminar turno",
     "stopPassing": "Dejar de pasar",
-    "passHint": "Pasar prioridad",
-    "spaceKey": "Espacio",
-    "passToEndTooltip": "Pasar automáticamente hasta el paso final a menos que lo interrumpa una elección, una parada o el Control total. Atajo: Intro.",
-    "autoPassing": "Pasando automáticamente al paso final...",
+    "passToEndTooltip": "Sigue pasando la prioridad hasta que termine este turno, a menos que lo interrumpa una elección, una parada o el Control total. Cuando otro jugador lanza un hechizo o activa una habilidad que no sea de maná, recibes la prioridad; con Menos paradas, solo si puedes responder. Atajo: Intro.",
+    "passing": "Pasando…",
     "resolvingStack": "Resolviendo la pila..."
   },
   "cardReport": {
@@ -864,6 +874,7 @@
     "assignRemainingTo_other": "Asignar los {{count}} de daño restantes a {{target}}"
   },
   "cardTextReference": {
+    "disclosure": "Traducción oficial",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -1319,7 +1330,9 @@
         "commander": "tu comandante",
         "notOwnedByCaster": "hechizos que no posees",
         "noAbilities": "hechizos sin habilidades",
-        "withoutXInManaCost": "hechizos sin {X} en su coste de maná"
+        "withoutXInManaCost": "hechizos sin {X} en su coste de maná",
+        "noncreature": "hechizos que no son de criatura",
+        "kicked": "hechizos con patada"
       },
       "impossible": "Este maná no se puede gastar.",
       "convokePayment": "Solo para este pago de convocar.",
@@ -1911,6 +1924,8 @@
       "titleConnive_one": "Conspirar — Descarta una carta",
       "titleConnive_other": "Conspirar — Descarta {{count}} cartas",
       "titleUpTo": "Descarta hasta {{count}} cartas",
+      "titleMin_one": "Descarta al menos {{count}} carta",
+      "titleMin_other": "Descarta al menos {{count}} cartas",
       "titleExact_one": "Descarta una carta",
       "titleExact_other": "Descarta {{count}} cartas",
       "titleWard": "Guarda — Descarta una carta",
@@ -1923,6 +1938,8 @@
       },
       "subtitleUpTo_one": "Elige hasta {{count}} carta para descartar",
       "subtitleUpTo_other": "Elige hasta {{count}} cartas para descartar",
+      "subtitleMin_one": "Elige al menos {{count}} carta para descartar",
+      "subtitleMin_other": "Elige al menos {{count}} cartas para descartar",
       "subtitleUnless": "Elige {{count}} cartas o 1 carta que coincida para descartar",
       "subtitleExact_one": "Elige {{count}} carta para descartar",
       "subtitleExact_other": "Elige {{count}} cartas para descartar",
@@ -2193,6 +2210,7 @@
     "additionalCollectEvidence": "+ Reunir pruebas {{amount}}",
     "additionalDiscard": "+ Descartar una carta",
     "additionalTapCreatures": "+ Girar criaturas",
+    "additionalUntapCreatures": "+ Enderezar criaturas",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2236,7 +2254,9 @@
       "again": "¿Volver a pagar el coste de reproducir? (Pagado {{times}} veces)",
       "decline": "Listo",
       "tapSubtype": "Gira un {{subtype}} enderezado que controlas",
+      "untapSubtype": "Endereza un {{subtype}} girado que controlas",
       "tapCreature": "Gira una criatura enderezada",
+      "untapCreature": "Endereza una criatura girada",
       "payEnergy": "Paga {{amount}} de energía"
     },
     "gift": {
@@ -2565,6 +2585,69 @@
   "choiceModal": {
     "holdForFullCard": "Mantén pulsado para ver la carta completa"
   },
+  "entryPayment": {
+    "payToEnter": "¿Pagar {{amount}} vidas para que {{name}} entre enderezada?",
+    "payQuestion": "¿Pagar {{amount}} vidas?",
+    "discardToEnter": "¿Descartar una tierra para que {{name}} entre?",
+    "discardQuestion": "¿Descartar una tierra por {{name}}?",
+    "pay": "Pagar {{amount}} vidas",
+    "decline": "No pagar",
+    "tapped": "{{action}} · entra girada",
+    "untapped": "{{action}} · entra enderezada",
+    "change": "Vidas: {{before}} → {{after}}",
+    "unchanged": "Sigues con {{before}} vidas",
+    "discard": "Descartar una tierra",
+    "graveyard": "Poner {{name}} en el cementerio",
+    "keep": "No descartar una tierra"
+  },
+  "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "Mirar {{count}} carta",
+      "lookAtTop_few": "Mirar {{count}} cartas",
+      "lookAtTop_many": "Mirar {{count}} cartas",
+      "lookAtTop_other": "Mirar {{count}} cartas",
+      "lookAtTopPlayer_one": "Mirar {{count}} carta superior de la biblioteca de {{player}}",
+      "lookAtTopPlayer_few": "Mirar {{count}} cartas superiores de la biblioteca de {{player}}",
+      "lookAtTopPlayer_many": "Mirar {{count}} cartas superiores de la biblioteca de {{player}}",
+      "lookAtTopPlayer_other": "Mirar {{count}} cartas superiores de la biblioteca de {{player}}"
+    },
+    "shuffleQuestion": "¿Barajar tu biblioteca?",
+    "shufflePlayerQuestion": "¿Barajar la biblioteca de {{player}}?",
+    "keepOrder": "Mantener este orden",
+    "shuffle": "Barajar la biblioteca",
+    "shufflePlayer": "Barajar la biblioteca de {{player}}",
+    "alwaysShuffle": "Barajar siempre",
+    "alwaysShufflePlayer": "Barajar siempre la biblioteca de {{player}}",
+    "neverShuffle": "No barajar nunca",
+    "dontDraw": "No robar",
+    "neverDraw": "No robar nunca",
+    "alwaysAccept": "Aceptar siempre",
+    "alwaysDecline": "Rechazar siempre",
+    "draw_one": "Robar una carta",
+    "drawQuestion_one": "¿Robar una carta?",
+    "draw_few": "Robar {{count}} cartas",
+    "drawQuestion_few": "¿Robar {{count}} cartas?",
+    "draw_many": "Robar {{count}} cartas",
+    "drawQuestion_many": "¿Robar {{count}} cartas?",
+    "draw_other": "Robar {{count}} cartas",
+    "drawQuestion_other": "¿Robar {{count}} cartas?",
+    "drawPlayer_one": "Hacer que {{player}} robe una carta",
+    "drawPlayerQuestion_one": "¿Hacer que {{player}} robe una carta?",
+    "drawPlayer_few": "Hacer que {{player}} robe {{count}} cartas",
+    "drawPlayerQuestion_few": "¿Hacer que {{player}} robe {{count}} cartas?",
+    "drawPlayer_many": "Hacer que {{player}} robe {{count}} cartas",
+    "drawPlayerQuestion_many": "¿Hacer que {{player}} robe {{count}} cartas?",
+    "drawPlayer_other": "Hacer que {{player}} robe {{count}} cartas",
+    "drawPlayerQuestion_other": "¿Hacer que {{player}} robe {{count}} cartas?",
+    "alwaysDraw_one": "Robar siempre",
+    "alwaysDraw_few": "Robar siempre {{count}} cartas",
+    "alwaysDraw_many": "Robar siempre {{count}} cartas",
+    "alwaysDraw_other": "Robar siempre {{count}} cartas",
+    "alwaysDrawPlayer_one": "Hacer que {{player}} robe siempre una carta",
+    "alwaysDrawPlayer_few": "Hacer que {{player}} robe siempre {{count}} cartas",
+    "alwaysDrawPlayer_many": "Hacer que {{player}} robe siempre {{count}} cartas",
+    "alwaysDrawPlayer_other": "Hacer que {{player}} robe siempre {{count}} cartas"
+  },
   "optionalEffect": {
     "sourceFallback": "Efecto",
     "title": "{{name}} - Efecto opcional",
@@ -2787,7 +2870,21 @@
   "advance": {
     "resolve": "Resolver",
     "passPriority": "Pasar prioridad",
-    "toNextTurn": "Próximo turno"
+    "toNextTurn": "Ir al próximo turno",
+    "goTo": {
+      "Untap": "Ir a enderezar",
+      "Upkeep": "Ir a mantenimiento",
+      "Draw": "Ir a robar",
+      "PreCombatMain": "Ir a principal 1",
+      "BeginCombat": "Ir a combate",
+      "DeclareAttackers": "Ir a atacantes",
+      "DeclareBlockers": "Ir a bloqueadores",
+      "CombatDamage": "Ir a daño",
+      "EndCombat": "Ir a fin de combate",
+      "PostCombatMain": "Ir a principal 2",
+      "End": "Ir al paso final",
+      "Cleanup": "Ir a limpieza"
+    }
   },
   "outsideGame": {
     "fromExile": "Desde el exilio",
@@ -2919,7 +3016,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "Este punto de restauración no pertenece a la partida en curso.",

@@ -6,6 +6,7 @@
 //! noncreature spell" trigger sees the cast spell and not its copies.
 
 use crate::support::shared_card_db;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -121,7 +122,7 @@ fn resolve_stack(runner: &mut GameRunner) -> usize {
 }
 
 fn loyalty(runner: &GameRunner, ral: ObjectId) -> Option<u32> {
-    runner.state().objects[&ral].loyalty
+    runner.state().objects[&ral].loyalty(Reader::Outside)
 }
 
 fn p1_life(runner: &GameRunner) -> i32 {

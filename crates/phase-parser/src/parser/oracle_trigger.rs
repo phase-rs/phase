@@ -76,6 +76,7 @@ use super::oracle_target::{
     attachment_kinds_filter_prop, is_object_host_filter, parse_attachment_kind_disjunction,
     parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
     starts_with_type_list_continuation, starts_with_type_word,
+    target_filter_has_meaningful_content,
 };
 use super::oracle_trigger_cause::classify_trigger_cause;
 use super::oracle_util::{
@@ -119,7 +120,7 @@ use crate::types::phase::{Phase, PhaseGroup};
 use crate::types::statics::TriggerCause;
 use crate::types::triggers::{
     AbilityLifecyclePoint, AttackTargetFilter, CausedAbilitySource, ControlChangeSide,
-    PlaneswalkRole, TriggerMode,
+    ExploredCard, PlaneswalkRole, TriggerMode,
 };
 use crate::types::zones::Zone;
 use std::num::NonZeroUsize;
@@ -1180,17 +1181,21 @@ pub(crate) fn parse_trigger_lines_at_index_ir(
 /// post-phrase remainder in a single pass — no `str::find` fallback.
 /// Returns stripped text and the detected "for the first time ..." trigger-event limit.
 fn strip_first_time_each_turn_qualifier(condition: &str) -> (String, Option<FirstTimeLimit>) {
-    const PHRASE: &str = "for the first time each turn";
-    const PHRASE_PER_OPPONENT: &str = "for the first time during each of their turns";
     let lower = condition.to_lowercase();
     let Some((before_lower, matched_phrase, rest_lower)) = scan_preceded(&lower, |i| {
-        alt((
-            value(
-                FirstTimeLimit::EachOpponentTurn,
-                tag::<_, _, OracleError<'_>>(PHRASE_PER_OPPONENT),
-            ),
-            value(FirstTimeLimit::EachTurn, tag(PHRASE)),
-        ))
+        preceded(
+            tag::<_, _, OracleError<'_>>("for the first time "),
+            alt((
+                value(FirstTimeLimit::Turn, tag("each turn")),
+                preceded(
+                    tag("during each of "),
+                    alt((
+                        value(FirstTimeLimit::OpponentTurn, tag("their turns")),
+                        value(FirstTimeLimit::OwnTurn, tag("your turns")),
+                    )),
+                ),
+            )),
+        )
         .parse(i)
     }) else {
         return (condition.to_string(), None);
@@ -2444,6 +2449,10 @@ pub(crate) fn parse_trigger_line_with_index_ir(
         // CR 603.1 + CR 608.2k: what the condition names decides whether a
         // bare "it" in the body can only be the ability's own object.
         trigger_condition_objects: trigger_condition_objects(&cond_lower, &partial_def),
+        // CR 119.9 + CR 603.2c: each source's gain is a separate occurrence.
+        life_gain_player: (partial_def.mode == TriggerMode::LifeGained
+            && partial_def.valid_target == Some(TargetFilter::Controller))
+        .then_some(PlayerScope::Controller),
         departure_subject_noun: if !partial_def.batched
             && matches!(partial_def.valid_card, Some(TargetFilter::Typed(_)))
             && (condition == TriggerMode::LeavesBattlefield
@@ -3484,20 +3493,31 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // invariant, not for a live card.
     if let Some(optional_player) = &modifiers.optional_player {
         if let Some(ability) = execute.as_deref_mut() {
-            if ability.optional_player.is_none() && ability.optional_for.is_none() {
-                ability.optional_player = Some(optional_player.clone());
-                // CR 608.2d + CR 118.12: the stamped announcer is also the payer
-                // when the head is a still-default-payer `PayCost` — the "they
-                // may <cost>" shape in a trigger whose subject names no player
-                // (Bow to My Command's "they may tap … with total power 8 or
-                // greater" under a phase head). Subject injection never rebound
-                // the payer there (no player `affected`), so without this the
-                // stamped opponent would announce whether the CONTROLLER pays.
-                // Heads whose payer subject injection already bound (Horn of
-                // Plenty, Wandering Archaic: TriggeringPlayer) are untouched.
+            if ability.optional_for.is_none() {
+                // CR 608.2d + CR 118.12: the trigger head's "they may" names the
+                // triggering player. A clause-subject producer may already have
+                // written the generic loop-iterator `ScopedPlayer` for the same
+                // pronoun (Jace, Multiverse Architect's phase head); the
+                // trigger-head provenance is the precise replacement in that
+                // one shape. Every other pre-existing clause anaphor is kept.
+                let announcer = match ability.optional_player.take() {
+                    None | Some(TargetFilter::ScopedPlayer) => optional_player.clone(),
+                    Some(actor) => actor,
+                };
+                ability.optional_player = Some(announcer.clone());
+                // CR 608.2d + CR 118.12: the same stamped announcer is also the
+                // payer when the head is a still-default-payer `PayCost` — the
+                // "they may <cost>" shape in a trigger whose subject names no
+                // player (Bow to My Command's "they may tap … with total power 8
+                // or greater" under a phase head). Subject injection never
+                // rebound the payer there (no player `affected`), so without
+                // this the stamped opponent would announce whether the
+                // CONTROLLER pays. Heads whose payer subject injection already
+                // bound (Horn of Plenty, Wandering Archaic: TriggeringPlayer)
+                // are untouched.
                 if let Effect::PayCost { payer, cost, .. } = ability.effect.as_mut() {
                     if matches!(payer, TargetFilter::Controller) {
-                        *payer = optional_player.clone();
+                        *payer = announcer;
                         // CR 805.4 + CR 805.6: under a phase head, "they" is the
                         // team whose turn it is — not the singular active seat
                         // `TriggeringPlayer` resolves to. The stamped announcer
@@ -3878,6 +3898,12 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     def.attack_declaration_ordinal =
         attack_declaration_ordinal(modifiers, &def.mode).or(def.attack_declaration_ordinal);
     def.constraint = lowered_trigger_constraint(modifiers, &def);
+    if lower_first_time_own_turn(modifiers, &mut def).is_err() {
+        return crate::parser::oracle_ir::history_provenance::Lowered {
+            value: unknown_trigger_definition(&ir.source_text).1,
+            history: Vec::new(),
+        };
+    }
     // CR 603.2h + CR 608.2d: the engine observes the indicated action as the controller
     // accepting the ability's single non-iterated "you may" instruction. Any other body
     // names an action the engine cannot observe — strict failure, not a limit that never
@@ -5588,8 +5614,54 @@ fn conjoin_valid_card(def: &mut TriggerDefinition, filter: TargetFilter) {
 /// incarnation this turn, independently of which abilities triggered.
 fn attack_declaration_ordinal(modifiers: &TriggerModifiers, mode: &TriggerMode) -> Option<u32> {
     (*mode == TriggerMode::Attacks
-        && matches!(modifiers.first_time_limit, Some(FirstTimeLimit::EachTurn)))
+        && matches!(modifiers.first_time_limit, Some(FirstTimeLimit::Turn)))
     .then_some(1)
+}
+
+/// CR 603.2 + CR 109.5: the single lowering authority for the "for the first time
+/// during each of your turns" trigger-event qualifier. "Your" is the trigger's
+/// controller (CR 603.3a), read when the event happens: an event in another
+/// player's turn does not match and spends nothing (`OnlyDuringYourTurn`).
+///
+/// "For the first time" is part of the trigger event, not an intervening "if"
+/// (CR 603.4), so the first-occurrence test is an `EventTime` condition: read
+/// when the event happens and never rechecked on resolution. It reads the
+/// event's own history, not how often this ability fired, so an event that
+/// happened before the ability existed still counts as the first.
+///
+/// Only an event mode with a per-object history building block is lowered.
+/// Every other mode is `Err`, and the caller turns the line into a strict
+/// failure: a qualifier the engine cannot honor must never be dropped.
+fn lower_first_time_own_turn(
+    modifiers: &TriggerModifiers,
+    def: &mut TriggerDefinition,
+) -> Result<(), ()> {
+    if modifiers.first_time_limit != Some(FirstTimeLimit::OwnTurn) {
+        return Ok(());
+    }
+    let first_occurrence = match def.mode {
+        // CR 701.26a + CR 603.2e: the tap history counts every time the event's
+        // object became tapped this turn, whatever tapped it.
+        TriggerMode::Taps => TriggerCondition::FirstTimeObjectTappedThisTurn,
+        // Only taps are wired for this own-turn first-time qualifier. Cat Collector's
+        // "gain life" needs player-scoped life-gain history, and a firing-count
+        // limit would read the wrong fact.
+        _ => return Err(()),
+    };
+    def.constraint = match def.constraint.take() {
+        None | Some(TriggerConstraint::OnlyDuringYourTurn) => {
+            Some(TriggerConstraint::OnlyDuringYourTurn)
+        }
+        // A second printed limit would displace the own-turn gate.
+        Some(_) => return Err(()),
+    };
+    def.condition = Some(and_trigger_conditions(
+        def.condition.take(),
+        TriggerCondition::EventTime {
+            condition: Box::new(first_occurrence),
+        },
+    ));
+    Ok(())
 }
 
 /// The explicit printed limit takes precedence over a limit from the event
@@ -5607,11 +5679,15 @@ fn lowered_trigger_constraint(
                 return None;
             }
             // CR 603.2: Apply trigger-event frequency limits as a fallback.
-            modifiers.first_time_limit.map(|limit| match limit {
-                FirstTimeLimit::EachTurn => TriggerConstraint::OncePerTurn {
+            modifiers.first_time_limit.and_then(|limit| match limit {
+                // A firing count. It is not claimed for event history: no printed
+                // card says "becomes tapped for the first time each turn".
+                FirstTimeLimit::Turn => Some(TriggerConstraint::OncePerTurn {
                     spent_by: TriggerLimitSpend::Triggering,
-                },
-                FirstTimeLimit::EachOpponentTurn => TriggerConstraint::OncePerOpponentPerTurn,
+                }),
+                FirstTimeLimit::OpponentTurn => Some(TriggerConstraint::OncePerOpponentPerTurn),
+                // Lowered by `lower_first_time_own_turn`, which owns this limit.
+                FirstTimeLimit::OwnTurn => None,
             })
         })
 }
@@ -6714,6 +6790,7 @@ fn reflexive_optional_payment_preserves_the_printed_affirmative_connector() {
         cost,
         AbilityCost::TapCreatures {
             requirement: TapCreaturesRequirement::Count { count: 5 },
+            direction: TapStateChange::Tap,
             ..
         }
     ));
@@ -7198,6 +7275,7 @@ fn parse_unless_tap_untapped_cost(rest: &str) -> Option<AbilityCost> {
     Some(AbilityCost::TapCreatures {
         requirement: TapCreaturesRequirement::count(count),
         filter,
+        direction: TapStateChange::Tap,
     })
 }
 
@@ -8317,11 +8395,10 @@ fn rebind_attack_anaphor_in_quantity(expr: &mut QuantityExpr) {
     }
 }
 
-// pub so phase-engine's runtime gate tests in game/triggers.rs can drive the
-// production bridge directly (discriminating against this function rather than a
-// hand-built filter). Sole non-test caller remains parse_trigger_line below.
+// Shared by trigger parsing and the delayed trigger path in game/triggers.rs.
 pub fn static_condition_to_trigger_condition(sc: &StaticCondition) -> Option<TriggerCondition> {
     match sc {
+        StaticCondition::CurrentPhaseIs { phases } => Some(TriggerCondition::CurrentPhaseIs { phases: phases.clone() }),
         StaticCondition::DuringYourTurn => Some(TriggerCondition::DuringPlayersTurn {
             player: PlayerFilter::Controller,
         }),
@@ -8533,6 +8610,13 @@ pub fn static_condition_to_trigger_condition(sc: &StaticCondition) -> Option<Tri
         StaticCondition::IsMonarch { player } => Some(TriggerCondition::IsMonarch {
             player: player.clone(),
         }),
+        // CR 603.4 + CR 608.2a: check the same opponent threshold at the
+        // triggering event and again at resolution.
+        StaticCondition::OpponentPoisonAtLeast { count } => {
+            static_condition_to_trigger_condition(
+                &crate::parser::oracle_effect::conditions::opponent_poison_at_least_comparison(*count),
+            )
+        }
         // CR 122.1f + CR 109.5 + CR 603.4: "player is poisoned" bridges
         // directly, carrying its subject scope (Controller, Opponent,
         // ScopedPlayer, DefendingPlayer). Mirrors IsMonarch axis.
@@ -8630,7 +8714,6 @@ pub fn static_condition_to_trigger_condition(sc: &StaticCondition) -> Option<Tri
         // `TriggerCondition` equivalent — lowering returns `None`.
         | StaticCondition::IsTapped { .. }
         | StaticCondition::SourceAttachedToCreature
-        | StaticCondition::OpponentPoisonAtLeast { .. }
         | StaticCondition::UnlessPay { .. }
         | StaticCondition::Unrecognized { .. }
         | StaticCondition::EnchantedIsFaceDown
@@ -10229,15 +10312,10 @@ fn extract_if_condition_with_card_name(
     // downstream re-homer (`strip_suffix_conditional`) can attach it as a
     // clause-level `AbilityCondition`, hoisted only when it cannot be re-homed.
     //
-    // CR 608.2c: A trailing `unless` is NOT a CR 603.4 intervening predicate —
-    // it is resolution-checked, not trigger-gated. When it binds to the
-    // trigger's first instruction we hoist it via
-    // `PostEffectPolicy::DeferIfLaterInstruction` as a pragmatic engine
-    // simplification; one bound to a later instruction (CR 608.2c) stays in the
-    // effect text for `strip_unless_entered_suffix` to attach to that clause.
-    // `unless` is the negation of `if`, so wrap the parsed predicate in `Not`. Cost-form `unless` ("unless you pay {2}",
-    // "unless you sacrifice a creature") is already stripped upstream by
-    // `extract_unless_pay_modifier`.
+    // CR 603.5 + CR 608.2c: `strip_unless_entered_suffix` handles an
+    // opponent poison threshold or a later instruction's `unless` at
+    // resolution. Other first-instruction predicates retain the existing
+    // trigger-level negation. `extract_unless_pay_modifier` handles costs.
     if let Some((stripped, cond)) = try_extract_spell_targets_intervening_if(&tp, &lower, text) {
         return IfExtraction {
             text: stripped,
@@ -11652,11 +11730,22 @@ enum PostEffectPolicy {
     /// `strip_suffix_conditional` to re-home onto a clause-level
     /// `AbilityCondition`; hoist only non-re-homeable (source-referential) ones.
     DeferIfRehomeable,
-    /// `unless`: hoist when the "unless" binds to the trigger's first
-    /// instruction; defer when it binds to a later one (CR 608.2c), leaving it
-    /// in the effect text for the clause-level re-homer
-    /// (`strip_unless_entered_suffix`) to attach to its own instruction.
+    /// CR 608.2c: leave a later instruction's `unless` on that instruction.
+    /// The first instruction still needs the typed check in `defer_to_effect`.
     DeferIfLaterInstruction,
+}
+
+impl PostEffectPolicy {
+    // CR 603.5: an opponent poison threshold in an "unless" clause is
+    // checked at resolution. Keep the whole clause on its instruction.
+    fn defer_to_effect(&self, sc: &StaticCondition) -> bool {
+        match self {
+            Self::DeferIfRehomeable => false,
+            Self::DeferIfLaterInstruction => {
+                sc.any_leaf(|leaf| matches!(leaf, StaticCondition::OpponentPoisonAtLeast { .. }))
+            }
+        }
+    }
 }
 
 /// Try to extract an intervening predicate introduced by `keyword`.
@@ -11683,11 +11772,9 @@ enum PostEffectPolicy {
 ///   Wilds' "if its power is greater than each other creature's power") has no
 ///   `AbilityCondition` form, so it is hoisted to the trigger-level condition
 ///   instead. Re-homeability is decided by `condition_text_is_rehomeable`.
-/// - `PostEffectPolicy::DeferIfLaterInstruction` (the `unless` path): hoist
-///   only when the "unless" binds to the first instruction. One bound to a
-///   later instruction (Seven of Nine, Unassimilated: "draw a card. Then
-///   discard a card unless ...") is left for the clause-level re-homer so the
-///   earlier instructions stay unconditional (CR 608.2c).
+/// - `PostEffectPolicy::DeferIfLaterInstruction` keeps a later instruction's
+///   `unless` on that instruction (CR 608.2c). An opponent poison threshold
+///   stays on the effect even in the first instruction (CR 603.5).
 fn try_extract_spell_targets_intervening_if(
     _tp: &TextPair<'_>,
     lower: &str,
@@ -11834,7 +11921,7 @@ fn try_extract_intervening(
                 }
             }
         }
-        // Non-re-homeable, or bound to the first instruction: hoist.
+        // The remaining clauses still need the typed policy check below.
     }
     let cond_fragment = &lower[pos + keyword.len()..];
     // CR 113.6b: the source-bound contraction in a leading intervening-if
@@ -11884,6 +11971,9 @@ fn try_extract_intervening(
     let at_boundary =
         rest_trimmed.is_empty() || rest_trimmed.starts_with(',') || rest_trimmed.starts_with('.');
     if has_otherwise || !at_boundary {
+        return InterveningExtraction::Absent;
+    }
+    if policy.defer_to_effect(&sc) {
         return InterveningExtraction::Absent;
     }
     let Some(inner) = static_condition_to_trigger_condition(&sc).map(wrap) else {
@@ -14252,6 +14342,43 @@ fn capitalize_first(s: &str) -> String {
         None => String::new(),
         Some(c) => c.to_uppercase().to_string() + chars.as_str(),
     }
+}
+
+/// CR 603.1 + CR 603.4: recheck the printed boundary before reminder removal.
+/// Only the leading intervening condition may separate the head from the body.
+pub(crate) fn printed_trigger_body(
+    line: &str,
+    card_name: &str,
+    trigger: &TriggerIr,
+) -> Option<String> {
+    // split_trigger slices the original at lowercase byte offsets. Width
+    // changes on opposite sides of the comma can cancel in the total length.
+    if !line.is_ascii()
+        && line
+            .chars()
+            .any(|c| c.to_lowercase().map(char::len_utf8).sum::<usize>() != c.len_utf8())
+    {
+        return None;
+    }
+    let lower = line.to_lowercase();
+    let (head, effect) = split_trigger(TextPair::new(line, &lower));
+    if trigger.modifiers.intervening_if.is_none() {
+        return Some(effect);
+    }
+    if parse_if_keyword(&effect.to_lowercase()).is_err() {
+        return None;
+    }
+    let head = head.to_lowercase();
+    let extraction = extract_if_condition_with_card_name(
+        &effect,
+        card_name,
+        Some(&trigger.modifiers.trigger_subject),
+        trigger_head_dies_zone_change(&head),
+        trigger_head_enters_battlefield(&head),
+        attack_head_scope(&head).as_ref(),
+    );
+    (extraction.condition == trigger.modifiers.intervening_if && !extraction.leading_guard_refused)
+        .then_some(extraction.text)
 }
 
 fn split_trigger(tp: TextPair<'_>) -> (String, String) {
@@ -19009,7 +19136,11 @@ fn try_parse_event(
         /// creature by CR 702.154a), so the object carries no information.
         Enlists,
         /// CR 701.44b: A permanent "explores" after the explore process completes.
-        Explores,
+        /// `revealed` is the CR 701.44a branch the text qualifies ("explores a
+        /// land card" / "explores a nonland card"); `None` is unqualified.
+        Explores {
+            revealed: Option<ExploredCard>,
+        },
         /// CR 701.50f: A permanent "connives" after the connive process completes.
         Connives,
         /// CR 702.100b: A creature "evolves" when +1/+1 counters are put on it
@@ -19073,6 +19204,26 @@ fn try_parse_event(
                 victim: Some(victim),
             },
         ))
+    }
+    /// CR 701.44a + CR 701.44b: explore event — "explores" / "explore", optionally
+    /// qualified by the branch the revealed card took ("explores a land card" /
+    /// "explores a nonland card"). CR 701.44a splits only on land vs. otherwise,
+    /// so any other card quality ("explores a creature card") is left in the
+    /// remainder and the caller's empty-remainder guard fails it closed.
+    fn parse_explores_event(input: &str) -> OracleResult<'_, SimpleEvent> {
+        let (rest, _) = alt((tag("explores"), tag("explore"))).parse(input)?;
+        let (rest, revealed) = opt(preceded(
+            (space1, tag("a"), space1),
+            terminated(
+                alt((
+                    value(ExploredCard::Nonland, tag("nonland")),
+                    value(ExploredCard::Land, tag("land")),
+                )),
+                (space1, tag("card")),
+            ),
+        ))
+        .parse(rest)?;
+        Ok((rest, SimpleEvent::Explores { revealed }))
     }
     /// CR 702.154c: actor-side enlist event — "enlists" / "enlists a creature".
     /// Only the vacuous object is admitted (only creatures can be enlisted, CR
@@ -19335,9 +19486,9 @@ fn try_parse_event(
             ),
             value(SimpleEvent::Mutates, tag("mutates")),
             parse_exploits_event,
-            // CR 701.44b: "explores" / "explore" — explore trigger
-            value(SimpleEvent::Explores, tag("explores")),
-            value(SimpleEvent::Explores, tag("explore")),
+            // CR 701.44b: "explores" / "explore" — explore trigger, optionally
+            // qualified by the revealed card's CR 701.44a branch.
+            parse_explores_event,
             // CR 701.50f: "connives" — connive trigger (fires after the connive
             // process completes).
             value(SimpleEvent::Connives, tag("connives")),
@@ -19719,12 +19870,13 @@ fn try_parse_event(
                 def.mode = TriggerMode::Enlisted;
                 def.valid_card = Some(subject.clone());
             }
-            SimpleEvent::Explores => {
+            SimpleEvent::Explores { revealed } => {
                 if !remaining.trim().is_empty() {
                     return None;
                 }
-                // CR 701.44b: "explores" fires after the explore process completes.
-                def.mode = TriggerMode::Explored;
+                // CR 701.44b: "explores" fires after the explore process completes;
+                // CR 701.44a: `revealed` narrows it to the revealed card's branch.
+                def.mode = TriggerMode::Explored { revealed };
                 def.valid_card = Some(subject.clone());
             }
             SimpleEvent::Connives => {
@@ -20939,6 +21091,27 @@ fn parse_damage_source_subject(input: &str) -> OracleResult<'_, TargetFilter> {
         |(filter, _)| filter,
     )
     .parse(input)
+}
+
+/// CR 603.7b + CR 603.7c: require a complete event referring to the
+/// earlier object. The general trigger parser also accepts partial heads,
+/// so check both ends of this narrower grammar before delegating to it.
+pub(super) fn parse_delayed_damage_event(
+    head: &str,
+    ctx: &mut ParseContext,
+) -> Option<TriggerDefinition> {
+    let (rest, _) = (tag("that "), parse_object_head_noun, tag(" deals "))
+        .parse(head)
+        .ok()?;
+    let (recipient, _) = parse_damage_predicate_tail(rest).ok()?;
+    all_consuming(parse_damage_to_qualifier_with_rest)
+        .parse(recipient)
+        .ok()?;
+    let (mode, trigger) = parse_trigger_condition(head, ctx);
+    (mode == TriggerMode::DamageDone
+        && trigger.valid_source == Some(TargetFilter::ParentTarget)
+        && trigger.valid_target.is_some())
+    .then_some(trigger)
 }
 
 /// CR 120.2a + CR 120.2b: Parse the damage-kind adjective (`"combat "` / `"noncombat "`).
@@ -23990,9 +24163,15 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
             .parse(payload)
             .unwrap_or((payload, None));
 
-        // First, try the post-spell-modifier-aware decomposition for shapes
-        // that include "with {X} in its mana cost" etc.
-        if let Some(filter) = parse_spell_qualifier_payload(payload) {
+        // CR 601.2: A top-level "or" may disjoin two complete spell qualities
+        // ("an Equipment spell or a spell that targets a creature you
+        // control", "a noncreature spell or a Dragon spell"). Try that first,
+        // then the post-spell-modifier-aware decomposition for shapes that
+        // include "with {X} in its mana cost" etc.; both share the same
+        // qualifier/owner wrapping below.
+        let filter = parse_spell_quality_disjunction(payload)
+            .or_else(|| parse_spell_qualifier_payload(payload));
+        if let Some(filter) = filter {
             let filter = if is_another {
                 add_another_prop(filter)
             } else {
@@ -25120,6 +25299,59 @@ fn parse_spell_that_clause_filter(payload: &str) -> Option<TargetFilter> {
     Some(TargetFilter::Typed(
         TypedFilter::default().properties(props),
     ))
+}
+
+/// CR 601.2: Parse a `SpellCast` spell-quality payload whose top-level `or`
+/// disjoins two complete spell-quality legs, such as Danitha, Sword of Hope's
+/// "Equipment spell or a spell that targets a creature you control" or
+/// Runescale Stormbrood's "noncreature spell or a Dragon spell".
+///
+/// `parse_type_phrase_folding` consumes the left leg and leaves the top-level
+/// `or <article> ...` separator in its remainder when the right leg is
+/// article-led. Parse that right leg through the shared spell-quality helpers
+/// and OR the two completed filters. Requiring full consumption on each leg
+/// keeps an `or` inside a relative clause ("instant or sorcery spell that
+/// targets an artifact or land") inside that clause instead of splitting it
+/// into a spell-quality disjunction.
+fn parse_spell_quality_disjunction(payload: &str) -> Option<TargetFilter> {
+    let (left, rest) = parse_type_phrase_folding(payload);
+    if !target_filter_has_meaningful_content(&left) {
+        return None;
+    }
+    let (after_or, ()) = value((), tag::<_, _, OracleError<'_>>("or "))
+        .parse(rest.trim_start())
+        .ok()?;
+    let right = parse_spell_quality_leg(after_or)?;
+    Some(merge_or_filters(left, right))
+}
+
+/// Parse one complete spell-quality leg for [`parse_spell_quality_disjunction`]:
+/// an article-led leg ("a spell that targets a creature you control", "a
+/// Dragon spell"), a post-spell-modifier leg ("with {X} in its mana cost"), or
+/// a bare type phrase ("Equipment spell"). Residual text declines so a partial
+/// leg cannot silently widen or narrow the disjunction.
+fn parse_spell_quality_leg(leg: &str) -> Option<TargetFilter> {
+    let leg = leg.trim();
+    // A non-initial disjunct restates its indefinite article while the trigger
+    // head already stripped the left leg's article. Remove one article with
+    // the shared article combinator so the payload parsers see the canonical
+    // spell phrase.
+    let article_stripped = nom_primitives::parse_article(leg)
+        .map(|(rest, ())| rest.trim_start())
+        .unwrap_or(leg);
+    for candidate in [article_stripped, leg] {
+        if let Some(filter) = parse_spell_that_clause_filter(candidate) {
+            return Some(filter);
+        }
+        if let Some(filter) = parse_spell_qualifier_payload(candidate) {
+            return Some(filter);
+        }
+        let (filter, rest) = parse_type_phrase_folding(candidate);
+        if rest.trim().is_empty() && target_filter_has_meaningful_content(&filter) {
+            return Some(filter);
+        }
+    }
+    None
 }
 
 /// Word-boundary scan: return the text preceding the trailing timing clause,
@@ -29780,6 +30012,46 @@ mod structural_marker_tests {
         ] {
             assert!(parse(declined).is_none(), "{declined:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod post_effect_policy_tests {
+    use super::{static_condition_to_trigger_condition, PostEffectPolicy};
+    use crate::parser::oracle_effect::conditions::opponent_poison_at_least_comparison;
+    use crate::types::ability::StaticCondition;
+
+    // SHAPE: CR 603.4 + CR 603.5 distinguish a leading "if" from an "unless"
+    // even when the poison threshold is nested inside a compound condition.
+    #[test]
+    fn corrupted_unless_defers_nested_poison() {
+        let nested = |leaf| StaticCondition::And {
+            conditions: vec![
+                StaticCondition::DuringYourTurn,
+                StaticCondition::Or {
+                    conditions: vec![
+                        StaticCondition::DuringYourTurn,
+                        StaticCondition::Not {
+                            condition: Box::new(leaf),
+                        },
+                    ],
+                },
+            ],
+        };
+        let poison = StaticCondition::OpponentPoisonAtLeast { count: 3 };
+        let guard = static_condition_to_trigger_condition(&opponent_poison_at_least_comparison(3))
+            .expect("opponent count comparison");
+        for sc in [poison.clone(), nested(poison)] {
+            let mapped = static_condition_to_trigger_condition(&sc).expect("bridgeable condition");
+            assert!(mapped.any_leaf(|leaf| leaf == &guard));
+            assert!(PostEffectPolicy::DeferIfLaterInstruction.defer_to_effect(&sc));
+            assert!(!PostEffectPolicy::DeferIfRehomeable.defer_to_effect(&sc));
+        }
+
+        let control = nested(StaticCondition::DuringOpponentsTurn);
+        let mapped = static_condition_to_trigger_condition(&control).expect("bridgeable control");
+        assert!(!mapped.any_leaf(|leaf| leaf == &guard));
+        assert!(!PostEffectPolicy::DeferIfLaterInstruction.defer_to_effect(&control));
     }
 }
 

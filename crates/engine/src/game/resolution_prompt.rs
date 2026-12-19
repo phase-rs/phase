@@ -804,6 +804,7 @@ pub(crate) fn node_names_choice(a: &ResolvedAbility) -> bool {
         coin_branches: _, // CR 705.1 + CR 601.2c: announced outcome carriers, classified by chain_offers_choice
         // ---- choice-bearing: folded into the verdict below ----
         optional,
+        printed_clause: _,
         accepted_counter_placement: _, // records an answered choice
         optional_player: _, // selects the optional actor; `optional` already records the choice
         optional_for,
@@ -1007,6 +1008,7 @@ pub(crate) struct BoardAxes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityCost, AbilityDefinition, AbilityKind, EffectScope, ModalChoice, OpponentMayScope,
@@ -1136,7 +1138,12 @@ mod tests {
             counters: state
                 .objects
                 .values()
-                .map(|o| o.counters.values().map(|n| i64::from(*n)).sum::<i64>())
+                .map(|o| {
+                    o.counters(Reader::Outside)
+                        .values()
+                        .map(|n| i64::from(*n))
+                        .sum::<i64>()
+                })
                 .sum(),
             battlefield: state.battlefield.len() as i64,
             cards_drawn: state

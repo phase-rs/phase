@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page, type Locator } from "@playwright/test";
+import { expectReach44 } from "./hitTargetReach";
 
 interface SavedCard {
   id: number;
@@ -112,7 +113,7 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
 const traySelector = "[data-combat-phase-indicator]";
 // The two actions are picked by accessible name: the primary's text also carries its aria-hidden hint.
 async function markPrimaryActions(page: Page) {
-  for (const name of ["Begin Combat", "Pass turn"]) {
+  for (const name of ["Go to Combat", "End turn"]) {
     await page.locator("[data-mobile-action-right]").getByRole("button", { name, exact: true })
       .evaluateAll((buttons, action) => buttons.forEach((button) => button.setAttribute("data-probe-action", action)), name);
   }
@@ -155,8 +156,7 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     trays, controls, cards, hand,
     localCards: cards.filter((card) => card.inside && card.hit).map((card) => card.name).sort(),
     phaseStops: phaseButtons.filter((button) => button.inside && button.hit).length,
-    phaseStopSizes: phaseButtons.map((button) => Math.min(button.width, button.height)),
-    primaryActions: controls.filter((button) => button.name === "Begin Combat" || button.name === "Pass turn")
+    primaryActions: controls.filter((button) => button.name === "Go to Combat" || button.name === "End turn")
       .filter((button) => button.inside && button.hit).map((button) => button.name).sort(),
     trayOverlaps: overlaps(trays, cards),
     controlOverlaps: overlaps(controls, cards),
@@ -192,7 +192,7 @@ test.afterEach(async ({ page }) => {
 
 const expectedClearance = {
   localCards: ["1", "2", "3", "4", "5"],
-  primaryActions: ["Begin Combat", "Pass turn"],
+  primaryActions: ["End turn", "Go to Combat"],
   trayOverlaps: [],
   controlOverlaps: [],
   trayHandOverlaps: [],
@@ -230,20 +230,22 @@ for (const [width, height, display = "full_card"] of [
           await expect.poll(async () => {
             const layout = await geometry(page);
             const boardReduced = !closed || (width < 1024 ? layout.boardHeight < closed.boardHeight : layout.boardWidth < closed.boardWidth);
-            const expectedTouchSize = width >= 1024 && width <= 1366 ? 44 : 0;
             const creatureHeight = layout.cards.find((card) => card.name === "1")?.height ?? 0;
             const beforeHeight = closed?.cards.find((card) => card.name === "1")?.height ?? 0;
             return {
               ...layout,
               boardReduced,
-              touchSizes: layout.phaseStopSizes.every((size) => size >= expectedTouchSize),
               creatureHeightPreserved: display !== "art_crop" || creatureHeight >= beforeHeight - 0.5,
               wideHandClear: width < 1920 || layout.actionHandOverlaps.length === 0,
             };
           }).toMatchObject({
-            ...expectedClearance, phaseStops: 0, boardReduced: true, touchSizes: true,
+            ...expectedClearance, phaseStops: 0, boardReduced: true,
             creatureHeightPreserved: true, wideHandClear: true,
           });
+          // Touch tablets take the phase stops on the slim bar: each live stop (or the button that opens them) takes a finger.
+          if (width >= 1024 && width <= 1366) {
+            await expectReach44(page.locator("[data-player-bar-layout]").getByRole("button", { name: /^Phase stop:|Open phase stop settings\.$/ }).filter({ visible: true }));
+          }
           const layout = await geometry(page);
           if (log === "closed") closed = layout;
           await testInfo.attach(`${log} geometry`, { body: JSON.stringify(layout), contentType: "application/json" });

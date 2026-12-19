@@ -48,19 +48,20 @@ use super::oracle_target::{
 use super::oracle_trigger::parse_distributed_x_cost_condition;
 use super::oracle_vote::parse_one_threshold_clause;
 use super::swallow_evidence::UnitEvidence;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, ActivationRestriction, CastManaObjectScope,
     CastManaSpentMetric, CastingPermission, ChooseFromZoneConstraint, CoinFlipRun,
     CombatRelationSubject, Comparator, ContinuousModification, CopyManaValueLimit,
-    CopyRetargetPermission, DamageModification, DelayedTriggerCondition, Duration, Effect,
-    FilterProp, ManaProduction, ModalSelectionConstraint, OpponentMayScope, ParsedCondition,
-    PerPlayerScope, PlayerFilter, QuantityExpr, QuantityRef, ReplacementCondition,
+    CopyRetargetPermission, DamageAssignmentBasis, DamageModification, DelayedTriggerCondition,
+    Duration, Effect, FilterProp, ManaProduction, ModalSelectionConstraint, OpponentMayScope,
+    ParsedCondition, PerPlayerScope, PlayerFilter, QuantityExpr, QuantityRef, ReplacementCondition,
     ReplacementDefinition, ReplacementMode, RestrictionExpiry, SpellStackToGraveyardReplacement,
     StaticCondition, StaticDefinition, TargetFilter, TargetReadOrigin, ThisWayCause, TieResolution,
     TriggerCondition, TriggerConstraint, TriggerDefinition, TypeFilter, UnlessPayScaling,
     VoteSubject, VoteTally, ZoneOwner,
 };
-use crate::types::ability::{CyclingHistoryWindow, TurnWindow};
+use crate::types::ability::{HistoryWindow, TurnWindow};
 use crate::types::ability_visit::nodes::visit_ability_def as visit_ability_def_nodes;
 use crate::types::ability_visit::DefinitionNode;
 use crate::types::ability_visit::{
@@ -1467,12 +1468,12 @@ fn def_tree_has_target_replacement(def: &AbilityDefinition) -> bool {
         .any(def_tree_has_target_replacement)
 }
 
-/// CR 702.20a / CR 702.21: certain `ContinuousModification` variants
+/// CR 510.1c + CR 609.4: certain `ContinuousModification` variants
 /// encode an inherently-optional player choice that the def-level
 /// `optional` flag does not capture:
 ///   - `AssignDamageAsThoughUnblocked` ("you may have ~ assign its combat
 ///     damage as though it weren't blocked") — Lone Wolf class.
-///   - `AssignDamageFromToughness` is mandatory (Brontodon class), so
+///   - `AssignDamageFrom { basis: Toughness }` is mandatory (Brontodon class), so
 ///     it is NOT included here.
 fn static_carries_optional_modification(s: &StaticDefinition) -> bool {
     s.modifications.iter().any(|m| match m {
@@ -3590,13 +3591,15 @@ fn detect_dynamic_qty(
     }
     //   CR 702.143d AddKeywordWithDerivedCost — foretell cost "equal to its mana cost
     //              reduced by {N}", computed per recipient by `CostDerivation`.
-    //   CR 702.20a  AssignDamageFromToughness / AssignDamageAsThoughUnblocked —
+    //   CR 510.1a + CR 101.1  AssignDamageFrom { basis: Toughness } —
     //              Brontodon class; a typed modification, not a quantity expression.
+    //   CR 510.1c + CR 609.4  AssignDamageAsThoughUnblocked —
+    //              Lone Wolf class; also a typed modification.
     if evidence.any::<ContinuousModification>(|m| {
         matches!(
             m,
             ContinuousModification::AddKeywordWithDerivedCost { .. }
-                | ContinuousModification::AssignDamageFromToughness
+                | ContinuousModification::AssignDamageFrom { .. }
                 | ContinuousModification::AssignDamageAsThoughUnblocked
         )
     }) {
@@ -6285,7 +6288,7 @@ fn any_static_has_per_object_as_long_as_gate(parsed: &ParsedAbilities) -> bool {
             .is_some_and(|description| description.to_ascii_lowercase().contains("as long as ")) // allow-noncombinator: swallow detector marker scan on parsed static description
             && static_def
                 .modifications
-                .contains(&ContinuousModification::AssignDamageFromToughness)
+                .contains(&ContinuousModification::AssignDamageFrom { basis: DamageAssignmentBasis::Toughness })
             && static_def
                 .affected
                 .as_ref()
@@ -6512,7 +6515,7 @@ fn detect_duration_this_turn(
     //     The deleted substring marker `"ThisTurn"` caught all 60 of these BY ACCIDENT —
     //     it matched any variant name containing the token, in any enum. Hand-picking a
     //     subset (as a first cut of this cutover did) silently reintroduces a
-    //     false-positive wave: `QuantityRef::LifeGainedThisTurn` was missed, and Follow
+    //     false-positive wave: `QuantityRef::LifeGained` was missed, and Follow
     //     the Lumarets ("If you gained life this turn, ... instead") immediately reported
     //     a swallowed duration it does in fact represent. Generating the set closes that.
     //
@@ -6537,7 +6540,7 @@ fn detect_duration_this_turn(
                 window: TurnWindow::ThisTurn,
                 ..
             } | QuantityRef::CardsCycled {
-                window: CyclingHistoryWindow::ThisTurn,
+                window: HistoryWindow::ThisTurn,
                 ..
             } | QuantityRef::SpellsCastBeforeTriggeringSpell { .. }
                 | QuantityRef::EnteredThisTurn { .. }
@@ -6546,13 +6549,18 @@ fn detect_duration_this_turn(
                 | QuantityRef::RingTemptCount
                 | QuantityRef::EnergyPaidOrLostThisTurn
                 | QuantityRef::BendTypesThisTurn
-                | QuantityRef::LifeGainedThisTurn { .. }
+                | QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(_)
+                }
                 | QuantityRef::CardsDrawnThisTurn { .. }
                 | QuantityRef::BattlefieldEntriesThisTurn { .. }
                 | QuantityRef::LandsPlayedThisTurn { .. }
                 | QuantityRef::ZoneChangeCountThisTurn { .. }
                 | QuantityRef::ZoneChangeAggregateThisTurn { .. }
-                | QuantityRef::DamageDealtThisTurn { .. }
+                | QuantityRef::DamageDealtThisTurn {
+                    window: TurnWindow::ThisTurn,
+                    ..
+                }
                 | QuantityRef::AttackedThisTurn { .. }
                 | QuantityRef::DescendedThisTurn
                 | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
@@ -6880,9 +6888,9 @@ fn detect_optional_may_have(
     {
         return;
     }
-    // CR 702.20a: "you may have this creature assign its combat damage as though it
-    // weren't blocked" — a continuous modification whose optionality is the per-combat
-    // player decision.
+    // CR 510.1c + CR 609.4: "you may have this creature assign its combat damage as
+    // though it weren't blocked" — a continuous modification whose optionality is the
+    // per-combat player decision.
     if evidence.any::<ContinuousModification>(|m| {
         matches!(m, ContinuousModification::AssignDamageAsThoughUnblocked)
     }) {
@@ -11692,6 +11700,123 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         );
 
         assert!(has_swallowed_detector(&parsed, "Duration_ThisTurn"));
+    }
+
+    /// CR 500.1 + CR 514.2: `QuantityRef::DamageDealtThisTurn { window: TurnWindow::LastTurn, .. }`
+    /// must NOT discharge a `Duration_ThisTurn` swallow warning; only
+    /// `window: TurnWindow::ThisTurn` is evidence of a this-turn duration.
+    ///
+    /// Synthetic-card justification (Check 7a): no printed card carries both a
+    /// `"last turn"` damage-history condition and a separate dropped `"this turn"`
+    /// clause — the nearest printed card is **Command the Stage** (`fra #77`,
+    /// verbatim Oracle text: `"Create a 2/2 colorless Wizard Soldier creature token
+    /// named Cadet, then put a +1/+1 counter on each other Wizard token you control.\n
+    /// At the beginning of each upkeep, if an opponent was dealt noncombat damage
+    /// last turn, return this card from your graveyard to your hand."`), the sole
+    /// printed card in Class B's `"last turn"` damage subset, which has no `"this
+    /// turn"` clause. The `window: TurnWindow::ThisTurn` guard mirrors
+    /// `QuantityRef::LifeLost` and `QuantityRef::SpellsCast` as a fail-closed
+    /// detector soundness invariant.
+    #[test]
+    fn duration_this_turn_not_discharged_by_damage_dealt_last_turn() {
+        use crate::types::ability::TurnWindow;
+
+        // Parse verbatim Command the Stage (`window: TurnWindow::LastTurn`).
+        let last_turn_card = parse_named(
+            "Create a 2/2 colorless Wizard Soldier creature token named Cadet, then put a +1/+1 counter on each other Wizard token you control.\n\
+             At the beginning of each upkeep, if an opponent was dealt noncombat damage last turn, \
+             return this card from your graveyard to your hand.",
+            "Command the Stage",
+            &["Sorcery"],
+        );
+        // Reach-guard: the trigger parsed cleanly with `window: TurnWindow::LastTurn`
+        // (so it did not short-circuit on `Effect::Unimplemented`).
+        assert!(
+            last_turn_card.triggers.iter().any(|t| matches!(
+                t.condition,
+                Some(
+                    crate::types::ability::TriggerCondition::QuantityComparison {
+                        lhs: crate::types::ability::QuantityExpr::Ref {
+                            qty: QuantityRef::DamageDealtThisTurn {
+                                window: TurnWindow::LastTurn,
+                                ..
+                            },
+                        },
+                        ..
+                    }
+                )
+            )),
+            "REACH: trigger must carry DamageDealtThisTurn(LastTurn)"
+        );
+        let probe_text = "creatures you control can't block this turn.";
+        let mut last_turn_warnings = Vec::new();
+        super::detect_duration_this_turn(
+            probe_text,
+            probe_text,
+            &UnitEvidence::of(&last_turn_card),
+            &last_turn_card,
+            &mut last_turn_warnings,
+        );
+        assert!(
+            last_turn_warnings.iter().any(|w| matches!(
+                w,
+                crate::types::oracle_diagnostic::OracleDiagnostic::SwallowedClause {
+                    detector,
+                    ..
+                } if detector == "Duration_ThisTurn"
+            )),
+            "DamageDealtThisTurn(LastTurn) must not suppress Duration_ThisTurn, got {last_turn_warnings:?}"
+        );
+
+        // Paired positive reach-guard: verbatim Wall of Resistance (`mir #46`,
+        // CR 120.1 + CR 514.2) parses an end-step trigger with
+        // `window: TurnWindow::ThisTurn`, which discharges `Duration_ThisTurn`.
+        let wall_of_resistance = parse_oracle_text(
+            "Defender (This creature can't attack.)\n\
+             Flying\n\
+             At the beginning of each end step, if this creature was dealt damage this turn, \
+             put a +0/+1 counter on it.",
+            "Wall of Resistance",
+            &["Defender".into(), "Flying".into()],
+            &["Creature".into()],
+            &["Wall".into()],
+        );
+        assert!(
+            wall_of_resistance.triggers.iter().any(|t| matches!(
+                t.condition,
+                Some(
+                    crate::types::ability::TriggerCondition::QuantityComparison {
+                        lhs: crate::types::ability::QuantityExpr::Ref {
+                            qty: QuantityRef::DamageDealtThisTurn {
+                                window: TurnWindow::ThisTurn,
+                                ..
+                            },
+                        },
+                        ..
+                    }
+                )
+            )),
+            "REACH: Wall of Resistance end-step trigger must carry DamageDealtThisTurn(ThisTurn), got {:?}",
+            wall_of_resistance.triggers
+        );
+        let mut this_turn_warnings = Vec::new();
+        super::detect_duration_this_turn(
+            probe_text,
+            probe_text,
+            &UnitEvidence::of(&wall_of_resistance),
+            &wall_of_resistance,
+            &mut this_turn_warnings,
+        );
+        assert!(
+            !this_turn_warnings.iter().any(|w| matches!(
+                w,
+                crate::types::oracle_diagnostic::OracleDiagnostic::SwallowedClause {
+                    detector,
+                    ..
+                } if detector == "Duration_ThisTurn"
+            )),
+            "DamageDealtThisTurn(ThisTurn) must discharge Duration_ThisTurn, got {this_turn_warnings:?}"
+        );
     }
 
     #[test]
@@ -17018,6 +17143,7 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
         let mut reveal = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Controller,
                 card_filter: TargetFilter::Typed(crate::types::ability::TypedFilter::creature()),
                 count: None,

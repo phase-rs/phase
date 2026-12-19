@@ -1,6 +1,7 @@
 //! Tests relocated from `src/parser/oracle_trigger_tests.rs` (`parser::oracle_trigger`'s test module).
 
 use engine::game::ability_utils::ability_definition_supported;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle::has_unimplemented;
 use engine::parser::oracle_trigger::extract_illegal_targets_disposition;
@@ -134,8 +135,8 @@ fn endangered_armodon_state_trigger_fires_and_sacrifices_self() {
     {
         let obj = state.objects.get_mut(&armodon_id).unwrap();
         obj.controller = PlayerId(0);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types.core_types.push(CoreType::Creature);
         obj.base_trigger_definitions = Arc::new(parsed.triggers.clone());
@@ -154,8 +155,8 @@ fn endangered_armodon_state_trigger_fires_and_sacrifices_self() {
     {
         let obj = state.objects.get_mut(&token_id).unwrap();
         obj.controller = PlayerId(0);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types.core_types.push(CoreType::Creature);
     }
@@ -247,7 +248,7 @@ fn darksteel_reactor_state_trigger_fires_and_wins_game_at_twenty_counters() {
         obj.base_trigger_definitions = Arc::new(parsed.triggers.clone());
         obj.trigger_definitions = parsed.triggers.clone().into();
         obj.controller = PlayerId(0);
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 20);
     }
 

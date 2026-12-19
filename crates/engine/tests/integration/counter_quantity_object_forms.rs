@@ -14,6 +14,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::TargetRef;
@@ -369,7 +370,9 @@ fn dies_trigger_draws_per_kind_of_counter_the_creature_last_had() {
         "reach guard: the creature died"
     );
     assert!(
-        runner.state().objects[&dier].counters.is_empty(),
+        runner.state().objects[&dier]
+            .counters(Reader::Outside)
+            .is_empty(),
         "reach guard: the live object no longer carries the counters (CR 122.2)"
     );
     assert_eq!(
@@ -430,13 +433,16 @@ fn per_recipient_anthem_counts_each_creatures_own_counter_kinds() {
             "reach guard: {text:?} parsed to a counter-kind anthem"
         );
         assert_eq!(
-            state.objects[&two_kinds].counters.len(),
+            state.objects[&two_kinds].counters(Reader::Outside).len(),
             2,
             "reach guard: two counter kinds staged"
         );
         let pt = |id: ObjectId| {
             let obj = &state.objects[&id];
-            (obj.power.unwrap_or(0), obj.toughness.unwrap_or(0))
+            (
+                obj.power(Reader::Outside).unwrap_or(0),
+                obj.toughness(Reader::Outside).unwrap_or(0),
+            )
         };
         assert_eq!(pt(two_kinds), (4, 4), "{text:?}: charge + oil → +2/+2");
         assert_eq!(pt(one_kind), (3, 3), "{text:?}: slime → +1/+1");
@@ -468,7 +474,7 @@ fn moth_herb_elixir_puts_an_acquired_taste_counter_on_itself() {
     drive_to_empty_stack(&mut runner);
     assert_eq!(
         runner.state().objects[&elixir]
-            .counters
+            .counters(Reader::Outside)
             .get(&acquired_taste()),
         Some(&3)
     );
@@ -546,7 +552,7 @@ fn ulasht_enters_with_counters_for_red_and_for_green_creatures() {
     outcome.assert_zone(&[ulasht], Zone::Battlefield);
     assert_eq!(
         runner.state().objects[&ulasht]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&4)
     );

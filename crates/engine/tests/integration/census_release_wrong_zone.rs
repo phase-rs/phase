@@ -13,14 +13,15 @@
 //!   resolves to the caster's hand or the owner's hand. CR 400.3 sends a card to its OWNER's hand,
 //!   and the engine routes to the owner, which an existing test
 //!   (`gifts_given_opponent_partition.rs`) asserts; its census row stays pending an owner decision.
-//! - Gifts Ungiven is NOT released: "Target opponent chooses" parses as an untargeted Opponent
-//!   chooser, so the target is not announced at cast time (CR 115.1a, CR 601.2c). Its census row
-//!   stays.
+//! - Gifts Ungiven was NOT released here: "Target opponent chooses" then parsed as an untargeted
+//!   Opponent chooser (CR 115.1a, CR 601.2c). The targeted chooser is now announced at cast time
+//!   and bound to the choice; `gifts_given_opponent_partition.rs` holds its witnesses.
 //! - Peer Through Depths is NOT released: Peer Through Depths' ordinary DigChoice continuation
 //!   does not offer an order choice for the rest pile, so "in any order" is ignored. Its census
 //!   row stays.
 
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{LibraryPosition, TargetRef};
@@ -190,7 +191,7 @@ fn assert_connive_finished(choice: &TricksterChoice, own: ObjectId) {
     assert!(runner.state().players[P0.0 as usize].hand.is_empty());
     assert_eq!(
         runner.state().objects[&own]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
@@ -441,7 +442,13 @@ fn assert_spirit_trigger(choice: &mut WanChoice) {
     for id in spirits {
         let spirit = &choice.runner.state().objects[&id];
         assert_eq!((spirit.owner, spirit.controller), (P0, P0));
-        assert_eq!((spirit.power, spirit.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (
+                spirit.power(Reader::Outside),
+                spirit.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(1))
+        );
         assert_eq!(spirit.card_types.core_types, [CoreType::Creature]);
         assert_eq!(spirit.card_types.subtypes, ["Spirit"]);
         assert!(spirit.color.is_empty(), "the Spirit token is colorless");

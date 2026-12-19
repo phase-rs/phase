@@ -1187,6 +1187,7 @@ pub(super) fn parse_delayed_player_instruction<'a>(
                         up_to: false,
                         unless_filter: None,
                         filter: None,
+                        min_count: _,
                     }
                 )
             {
@@ -2111,13 +2112,8 @@ pub(super) fn parse_one_or_more_sacrifice(
     ctx: &mut ParseContext,
 ) -> Option<(QuantityExpr, TargetFilter, usize)> {
     let lower = text.to_lowercase();
-    let (min_count, filter_text) = nom_on_lower(text, &lower, |input| {
-        alt((
-            value(1usize, tag("one or more ")),
-            value(0usize, tag("any number of ")),
-        ))
-        .parse(input)
-    })?;
+    let (min_count, filter_text) =
+        nom_on_lower(text, &lower, nom_quantity::parse_selection_floor_quantifier)?;
     let target_text = strip_sacrifice_count_suffix(&strip_sacrifice_choice_marker(
         strip_article(filter_text.trim_start()).trim_end_matches('.'),
     ));
@@ -2494,6 +2490,8 @@ pub(super) fn parse_counted_discard<'a>(
                 up_to,
                 unless_filter,
                 filter,
+                // "up to N" caps the count with no floor (card text).
+                min_count: 0,
             },
             slot.where_x,
         ),
@@ -2865,6 +2863,7 @@ pub(super) fn parse_targeted_action_ast(
                 up_to,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             });
         }
         // CR 701.9a + CR 608.2c: "discards all <filter> cards" discards every card in the
@@ -2920,14 +2919,25 @@ pub(super) fn parse_targeted_action_ast(
                 up_to: false,
                 unless_filter: None,
                 filter: Some(filter),
+                min_count: 0,
             });
         }
-        // CR 701.9a: "discard any number of [filter] cards" — opt-choice
-        // discard where the player picks any 0..hand-size. Encoded as
-        // count = HandSize with up_to = true so the controller chooses how
-        // many to actually discard. Mind Maggots ("discard any number of
-        // creature cards"), Fervent Mastery, Sirocco-class chains.
-        if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("any number of ").parse(after_discard) {
+        // CR 701.9a + CR 701.9b: "discard any number of [filter] cards" /
+        // "discard one or more [filter] cards" — a chosen discard where the
+        // player picks how many. Encoded as count = HandSize with up_to = true
+        // so the player chooses how many to actually discard; `min_count`
+        // carries the quantifier's floor (0 for "any number of", CR 107.1c;
+        // 1 for "one or more"). Mind Maggots ("discard any number of creature
+        // cards"), Fervent Mastery, Sirocco-class chains, Loamcrafter Faun
+        // ("discard one or more land cards").
+        if let Ok((rest, min_count)) = nom_quantity::parse_selection_floor_quantifier(after_discard)
+        {
+            // CR 701.9b: A random discard has no player choice for a floor to
+            // bound; no printed card says "one or more ... at random", so that
+            // shape fails closed.
+            if random && min_count > 0 {
+                return None;
+            }
             let filter = parse_discard_card_filter(rest);
             return Some(TargetedImperativeAst::Discard {
                 count: QuantityExpr::Ref {
@@ -2939,6 +2949,7 @@ pub(super) fn parse_targeted_action_ast(
                 up_to: true,
                 unless_filter: None,
                 filter,
+                min_count,
             });
         }
         let original_after = &text[text.len() - after_discard.len()..];
@@ -3716,6 +3727,7 @@ pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
             cost: AbilityCost::TapCreatures {
                 requirement: TapCreaturesRequirement::total_power_at_least(power),
                 filter: target,
+                direction: TapStateChange::Tap,
             },
             scale: None,
             payer: TargetFilter::Controller,
@@ -3743,6 +3755,7 @@ pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
             up_to,
             unless_filter,
             filter,
+            min_count,
         } => Effect::Discard {
             count: if up_to {
                 QuantityExpr::up_to(count)
@@ -3759,6 +3772,7 @@ pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
             },
             unless_filter,
             filter,
+            min_count,
         },
         // CR 701.9a: Back-reference discard — "discard that card" / "discard those
         // cards" — discards specific cards via ParentTarget binding. Count is
@@ -5569,7 +5583,7 @@ pub(super) fn parse_hand_reveal_ast(
     // This function only handles hand-related reveals.
 
     if nom_primitives::scan_contains(lower, "hand") {
-        let (target, card_filter, cardinality) =
+        let (target, card_filter, cardinality, choice_count) =
             parse_hand_reveal_target_and_card_filter(after_reveal_lower, ctx);
         // CR 701.20a: a counted reveal ("X cards from their hand", "a card at
         // random from their hand") reveals that many cards, not the whole hand.
@@ -5595,6 +5609,7 @@ pub(super) fn parse_hand_reveal_ast(
             target,
             card_filter,
             cardinality,
+            choice_count,
         });
     }
 
@@ -5665,7 +5680,12 @@ fn parse_reveal_hand_owner(input: &str) -> OracleResult<'_, TargetFilter> {
 fn parse_hand_reveal_target_and_card_filter(
     after_reveal_lower: &str,
     ctx: &mut ParseContext,
-) -> (TargetFilter, TargetFilter, ObjectSelectionCardinality) {
+) -> (
+    TargetFilter,
+    TargetFilter,
+    ObjectSelectionCardinality,
+    Option<QuantityExpr>,
+) {
     if let Ok((_, target)) = all_consuming(terminated(parse_subject_hand_owner, opt(tag("."))))
         .parse(after_reveal_lower.trim())
     {
@@ -5673,6 +5693,7 @@ fn parse_hand_reveal_target_and_card_filter(
             target,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
+            None,
         );
     }
 
@@ -5695,10 +5716,14 @@ fn parse_hand_reveal_target_and_card_filter(
                     .is_ok();
 
             if chooses_card_from_it {
+                // CR 608.2c + CR 608.2d: a trailing "for each <quantity>" sets
+                // how many cards are chosen; the card filter is read without it.
+                let (choose, choice_count) = super::split_reveal_choice_for_each(choose, ctx);
                 return (
                     target,
                     super::parse_choose_filter(choose, ctx),
                     ObjectSelectionCardinality::SINGLE,
+                    choice_count,
                 );
             }
         }
@@ -5743,13 +5768,13 @@ fn parse_hand_reveal_target_and_card_filter(
             alt((tag::<_, _, OracleError<'_>>(noun_in), tag(noun_from))),
         )
         .parse(after_quantifier) else {
-            return (TargetFilter::Any, TargetFilter::None, cardinality);
+            return (TargetFilter::Any, TargetFilter::None, cardinality, None);
         };
         let target = parse_hand_possessive_target(hand_phrase)
             .map(|(_, target)| resolve_scoped_hand_owner(target, ctx))
             .unwrap_or(TargetFilter::Any);
         if descriptor.trim().is_empty() {
-            return (target, TargetFilter::Any, cardinality);
+            return (target, TargetFilter::Any, cardinality, None);
         }
         let singular = format!("{} card", descriptor.trim());
         let (filter, rem) =
@@ -5757,9 +5782,9 @@ fn parse_hand_reveal_target_and_card_filter(
         if rem.trim().is_empty()
             && matches!(filter, TargetFilter::Typed(_) | TargetFilter::Or { .. })
         {
-            return (target, filter, cardinality);
+            return (target, filter, cardinality, None);
         }
-        return (target, TargetFilter::None, cardinality);
+        return (target, TargetFilter::None, cardinality, None);
     }
 
     // CR 701.20a: "reveal a card from your hand" / "reveal an [type] card from ..."
@@ -5770,6 +5795,7 @@ fn parse_hand_reveal_target_and_card_filter(
             TargetFilter::Any,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
+            None,
         );
     };
     if let Ok((hand_phrase, _)) = tag::<_, _, OracleError<'_>>("card from ").parse(after_article) {
@@ -5780,6 +5806,7 @@ fn parse_hand_reveal_target_and_card_filter(
             target,
             TargetFilter::Any,
             ObjectSelectionCardinality::SINGLE,
+            None,
         );
     }
     let Ok((hand_phrase, descriptor)) = terminated(
@@ -5791,6 +5818,7 @@ fn parse_hand_reveal_target_and_card_filter(
             TargetFilter::Any,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
+            None,
         );
     };
     let target = parse_hand_possessive_target(hand_phrase)
@@ -5800,12 +5828,13 @@ fn parse_hand_reveal_target_and_card_filter(
     let (filter, rem) =
         parse_type_phrase_folding_with_ctx(&singular, &mut ctx.clone_player_antecedents());
     if rem.trim().is_empty() && matches!(filter, TargetFilter::Typed(_)) {
-        (target, filter, ObjectSelectionCardinality::SINGLE)
+        (target, filter, ObjectSelectionCardinality::SINGLE, None)
     } else {
         (
             target,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
+            None,
         )
     }
 }
@@ -5817,6 +5846,7 @@ pub(super) fn lower_hand_reveal_ast(ast: HandRevealImperativeAst) -> Effect {
             count,
             random,
         } => Effect::RevealHand {
+            choice_count: None,
             target,
             card_filter: TargetFilter::None,
             count,
@@ -5833,7 +5863,9 @@ pub(super) fn lower_hand_reveal_ast(ast: HandRevealImperativeAst) -> Effect {
             target,
             card_filter,
             cardinality,
+            choice_count,
         } => Effect::RevealHand {
+            choice_count,
             target,
             card_filter,
             count: None,
@@ -5849,6 +5881,7 @@ pub(super) fn lower_hand_reveal_ast(ast: HandRevealImperativeAst) -> Effect {
             target,
             selection,
         } => Effect::RevealHand {
+            choice_count: None,
             target,
             card_filter: TargetFilter::None,
             count: Some(count),
@@ -6006,6 +6039,7 @@ fn parse_choose_discard_rest_of_hand(text: &str, lower: &str) -> Option<Targeted
         up_to: false,
         unless_filter: None,
         filter: None,
+        min_count: 0,
     })
 }
 
@@ -6104,50 +6138,49 @@ pub(super) fn is_battlefield_object_class_filter(filter: &TargetFilter) -> bool 
 /// durability reconcile considers.
 ///
 /// `rest` is the original-case text after the "choose " strip; `rest_lower` is
-/// its lowercase twin.
+/// its lowercase twin. For an already-bound tracked set, validate its inner
+/// class and use the fresh parse only to check whole-phrase consumption.
 fn parse_battlefield_object_choice_core(
     rest: &str,
     rest_lower: &str,
     ctx: &mut ParseContext,
+    tracked_class: Option<&TargetFilter>,
 ) -> Option<(TargetFilter, u32, Option<u32>)> {
-    let (min, max, after_lower, count_word) =
-        if let Ok((after, _)) = tag::<_, _, OracleError<'_>>("any number of ").parse(rest_lower) {
-            (0u32, None, after, CountWord::Plain)
-        } else if let Ok((after, _)) = tag::<_, _, OracleError<'_>>("up to ").parse(rest_lower) {
-            let (after_count, count) = parse_multi_target_count_expr(after).ok()?;
-            // Mirror `multi_target_spec_min_max`: a literal max is concrete; a
-            // dynamic max ("up to X") collapses to the unbounded reading rather
-            // than guessing a number.
-            let max = match count {
-                QuantityExpr::Fixed { value } => u32::try_from(value).ok(),
-                _ => None,
-            };
-            (0u32, max, after_count, CountWord::Plain)
-        } else if let Ok((after, count_word)) = alt((
-            value(CountWord::Plain, tag::<_, _, OracleError<'_>>("a ")),
-            value(CountWord::Plain, tag("an ")),
-            value(CountWord::SourceExclusion, tag("another ")),
-        ))
-        .parse(rest_lower)
-        {
-            (1u32, Some(1u32), after, count_word)
-        } else {
-            return None;
-        };
-    // Map the lowercase remainder back to the original chunk text.
-    let after = &rest[rest.len() - after_lower.len()..];
+    let (after, spec) = strip_leading_quantifier(rest);
+    let (spec, after, count_word) = if let Some(spec) = spec {
+        (spec, after, CountWord::Plain)
+    } else {
+        let (count_word, after) = nom_on_lower(rest, rest_lower, |input| {
+            alt((
+                value(CountWord::Plain, tag("a ")),
+                value(CountWord::Plain, tag("an ")),
+                value(CountWord::SourceExclusion, tag("another ")),
+            ))
+            .parse(input)
+        })?;
+        (MultiTargetSpec::fixed(1, 1), after, count_word)
+    };
+    // Check the printed bound before lowering: "up to X" also lowers to (0, None).
+    if tracked_class.is_some()
+        && (spec.max.is_some() || nom_primitives::scan_contains(after, "target "))
+    {
+        return None;
+    }
     let (mut filter, remainder) = parse_target_with_ctx(after.trim_end(), ctx);
-    // Optional clause terminator ("." or ",") after a whole-phrase filter parse.
-    let remainder = opt(alt((tag::<_, _, OracleError<'_>>("."), tag(","))))
-        .parse(remainder.trim_end())
-        .ok()?
-        .0;
-    if !remainder.trim().is_empty() || matches!(filter, TargetFilter::Any) {
+    let whole = if tracked_class.is_some() {
+        terminal_punctuation_only(remainder)
+    } else {
+        opt(one_of::<_, _, OracleError<'_>>(".,"))
+            .parse(remainder.trim_end())
+            .ok()?
+            .0
+            .trim()
+            .is_empty()
+    };
+    if !whole || !is_battlefield_object_class_filter(tracked_class.unwrap_or(&filter)) {
         return None;
     }
-    if !is_battlefield_object_class_filter(&filter) {
-        return None;
-    }
+    let (min, max) = super::multi_target_spec_min_max(&spec);
     // CR 115.10: the class is affected, not targeted ("choose another creature
     // you control"). "another " scopes the class to objects other than the
     // source, but the quantifier consumed the word as a bare count of 1 — so
@@ -6195,7 +6228,7 @@ fn try_parse_choose_battlefield_object(
     if !nom_target::chain_text_mentions_chosen_object(chain_lower) {
         return None;
     }
-    let (filter, min, max) = parse_battlefield_object_choice_core(rest, rest_lower, ctx)?;
+    let (filter, min, max) = parse_battlefield_object_choice_core(rest, rest_lower, ctx, None)?;
     Some(ChooseImperativeAst::BattlefieldObject { filter, min, max })
 }
 
@@ -6218,6 +6251,7 @@ fn try_parse_choose_object_and_player(
         object_text.original,
         object_text.lower,
         &mut choice_ctx,
+        None,
     )?;
     if min != 1 || max != Some(1) {
         return None;
@@ -6248,7 +6282,19 @@ fn try_parse_choose_object_and_player(
 /// Gate A the producer?". The reader-text conjunct that completes Gate B's
 /// consideration set is applied by `reconcile_object_choice_durability`.
 pub(super) fn is_standalone_object_choice_clause(fragment: &str) -> bool {
+    is_battlefield_object_choice_clause(fragment, None)
+}
+
+pub(super) fn is_battlefield_object_choice_clause(
+    fragment: &str,
+    tracked_class: Option<&TargetFilter>,
+) -> bool {
     let lower = fragment.to_ascii_lowercase();
+    let fragment = if tracked_class.is_some() {
+        lower.as_str()
+    } else {
+        fragment
+    };
     let Some((_, rest)) = nom_on_lower(fragment, &lower, |input| {
         value((), tag("choose ")).parse(input)
     }) else {
@@ -6256,7 +6302,7 @@ pub(super) fn is_standalone_object_choice_clause(fragment: &str) -> bool {
     };
     let rest_lower = &lower[lower.len() - rest.len()..];
     let mut throwaway = ParseContext::default();
-    parse_battlefield_object_choice_core(rest, rest_lower, &mut throwaway).is_some()
+    parse_battlefield_object_choice_core(rest, rest_lower, &mut throwaway, tracked_class).is_some()
 }
 
 fn is_you_controlled_target(target: &TargetFilter) -> bool {
@@ -8490,16 +8536,12 @@ pub(super) fn parse_counted_group_anaphor(input: &str) -> OracleResult<'_, u32> 
 fn parse_choose_anaphoric(lower: &str) -> Option<(u32, Chooser, CardSelectionMode)> {
     type E<'a> = OracleError<'a>;
 
-    // Determine chooser from prefix: "an opponent chooses" / "target opponent chooses" → Opponent,
-    // "you choose" / bare "choose" → Controller.
+    // Determine chooser from prefix: "an opponent chooses" → Opponent,
+    // "you choose" / bare "choose" → Controller. The targeted form ("target
+    // opponent chooses", CR 115.1a / CR 115.1c / CR 115.1d + CR 601.2c)
+    // announces its chooser as a target; the subject lowering binds it (`lower_targeted_pool_chooser`).
     let (rest, chooser) = alt((
-        value(
-            Chooser::Opponent,
-            alt((
-                tag::<_, _, E>("an opponent chooses "),
-                tag("target opponent chooses "),
-            )),
-        ),
+        value(Chooser::Opponent, tag::<_, _, E>("an opponent chooses ")),
         value(
             Chooser::Controller,
             alt((tag::<_, _, E>("you choose "), tag("choose "))),
@@ -8861,6 +8903,7 @@ pub(super) fn lower_choose_ast(ast: ChooseImperativeAst) -> Effect {
             card_filter,
             choice_optional,
         } => Effect::RevealHand {
+            choice_count: None,
             target: TargetFilter::Any,
             card_filter,
             count: None,
@@ -19800,6 +19843,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                     selection: CardSelectionMode::Chosen,
                     unless_filter: None,
                     filter: None,
+                    min_count: 0,
                 },
             )
             .sub_ability(token);
@@ -26618,12 +26662,14 @@ mod tests {
                     matches!(
                         amount,
                         QuantityExpr::Ref {
-                            qty: QuantityRef::LifeGainedThisTurn {
-                                player: PlayerScope::Controller
+                            qty: QuantityRef::LifeGained {
+                                basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                                    PlayerScope::Controller
+                                )
                             }
                         }
                     ),
-                    "Expected LifeGainedThisTurn {{ Controller }}, got {amount:?}"
+                    "Expected LifeGained {{ Controller }}, got {amount:?}"
                 );
             }
             other => panic!("Expected LoseLife, got {other:?}"),
@@ -28543,8 +28589,10 @@ mod tests {
                 up_to,
                 unless_filter,
                 filter,
+                min_count,
             }) => {
                 assert!(!random && !up_to);
+                assert_eq!(min_count, 0);
                 assert!(unless_filter.is_none() && filter.is_none());
                 match count {
                     QuantityExpr::ClampMin { inner, minimum } => {

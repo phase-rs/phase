@@ -54,6 +54,18 @@
     "previewTitle_other": "Repeating {{count}} times produces:",
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
+    "periodTitle": "Una ripetizione:",
+    "periodTitleSuggested": "Una ripetizione, per i bersagli suggeriti:",
+    "periodTitleSuggestedDefender": "Una ripetizione, per i difensori suggeriti:",
+    "periodNoChange": "Nessuna variazione netta.",
+    "periodDamageMarked": "{{name}}: {{amount}} danni segnati",
+    "periodCounters_one": "{{name}}: {{count}} segnalino {{counter}}",
+    "periodCounters_few": "{{name}}: {{count}} segnalini {{counter}}",
+    "periodCounters_many": "{{name}}: {{count}} segnalini {{counter}}",
+    "periodCounters_other": "{{name}}: {{count}} segnalini {{counter}}",
+    "periodRemade": "{{name}} viene speso e ricreato",
+    "periodSources": "Composto da:",
+    "manaColor": "Colore di mana:",
     "allocationTitle": "Distribuisci le ripetizioni tra i bersagli:",
     "allocationTitleDefender": "Distribuisci le dichiarazioni d'attacco della scorciatoia tra i difensori:",
     "allocationAria": "Ripetizioni per {{subject}}",
@@ -244,12 +256,10 @@
     "resolveAll": "Risolvi tutto",
     "resolveAllTooltip": "Continua a passare la priorità mentre la pila si risolve. Una scelta richiesta o uno stop possono interromperla.",
     "priorityTooltip": "Passa la priorità. Se la pila è vuota, questo avanza attraverso la finestra di priorità corrente. Scorciatoia: Spazio.",
-    "pass": "Passa turno",
-    "stopPassing": "Interrompi passaggio",
-    "passHint": "Passa la priorità",
-    "spaceKey": "Spazio",
-    "passToEndTooltip": "Passa automaticamente fino al passo finale a meno che una scelta, uno stop o il Controllo totale non interrompa. Scorciatoia: Invio.",
-    "autoPassing": "Passaggio automatico fino al passo finale...",
+    "endTurn": "Termina turno",
+    "stopPassing": "Non passare",
+    "passToEndTooltip": "Continua a passare la priorità fino alla fine di questo turno, a meno che una scelta, uno stop o il Controllo totale non interrompa. Quando un altro giocatore lancia una magia o attiva un'abilità che non sia di mana, ricevi la priorità; con Meno soste, solo se puoi rispondere. Scorciatoia: Invio.",
+    "passing": "Passaggio…",
     "resolvingStack": "Risoluzione della pila..."
   },
   "cardReport": {
@@ -864,6 +874,7 @@
     "assignRemainingTo_other": "Assegna i {{count}} danni rimanenti a {{target}}"
   },
   "cardTextReference": {
+    "disclosure": "Traduzione ufficiale",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -1319,7 +1330,9 @@
         "commander": "il tuo comandante",
         "notOwnedByCaster": "le magie che non possiedi",
         "noAbilities": "le magie senza abilità",
-        "withoutXInManaCost": "le magie senza {X} nel loro costo di mana"
+        "withoutXInManaCost": "le magie senza {X} nel loro costo di mana",
+        "noncreature": "le magie non creatura",
+        "kicked": "le magie con kicker"
       },
       "impossible": "Questo mana non può essere speso.",
       "convokePayment": "Solo per questo pagamento di convocazione.",
@@ -1911,6 +1924,8 @@
       "titleConnive_one": "Connivere — Scarta una carta",
       "titleConnive_other": "Connivere — Scarta {{count}} carte",
       "titleUpTo": "Scarta fino a {{count}} carte",
+      "titleMin_one": "Scarta almeno {{count}} carta",
+      "titleMin_other": "Scarta almeno {{count}} carte",
       "titleExact_one": "Scarta una carta",
       "titleExact_other": "Scarta {{count}} carte",
       "titleWard": "Difesa — Scarta una carta",
@@ -1923,6 +1938,8 @@
       },
       "subtitleUpTo_one": "Scegli fino a {{count}} carta da scartare",
       "subtitleUpTo_other": "Scegli fino a {{count}} carte da scartare",
+      "subtitleMin_one": "Scegli almeno {{count}} carta da scartare",
+      "subtitleMin_other": "Scegli almeno {{count}} carte da scartare",
       "subtitleUnless": "Scegli {{count}} carte o 1 carta corrispondente da scartare",
       "subtitleExact_one": "Scegli {{count}} carta da scartare",
       "subtitleExact_other": "Scegli {{count}} carte da scartare",
@@ -2193,6 +2210,7 @@
     "additionalCollectEvidence": "+ Raccogli prove {{amount}}",
     "additionalDiscard": "+ Scarta una carta",
     "additionalTapCreatures": "+ TAPpa creature",
+    "additionalUntapCreatures": "+ STAPpa creature",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2236,7 +2254,9 @@
       "again": "Pagare di nuovo il costo di replicare? (Pagato {{times}} volte)",
       "decline": "Fatto",
       "tapSubtype": "Tappa un {{subtype}} STAPpato che controlli",
+      "untapSubtype": "STAPpa un {{subtype}} TAPpato che controlli",
       "tapCreature": "Tappa una creatura STAPpata",
+      "untapCreature": "STAPpa una creatura TAPpata",
       "payEnergy": "Paga {{amount}} energia"
     },
     "gift": {
@@ -2565,6 +2585,69 @@
   "choiceModal": {
     "holdForFullCard": "Tieni premuto per vedere la carta intera"
   },
+  "entryPayment": {
+    "payToEnter": "Pagare {{amount}} punti vita perché {{name}} entri STAPpata?",
+    "payQuestion": "Pagare {{amount}} punti vita?",
+    "discardToEnter": "Scartare una terra perché {{name}} entri?",
+    "discardQuestion": "Scartare una terra per {{name}}?",
+    "pay": "Paga {{amount}} punti vita",
+    "decline": "Non pagare",
+    "tapped": "{{action}} · entra TAPpata",
+    "untapped": "{{action}} · entra STAPpata",
+    "change": "Punti vita: {{before}} → {{after}}",
+    "unchanged": "Resti a {{before}} punti vita",
+    "discard": "Scarta una terra",
+    "graveyard": "Metti {{name}} nel cimitero",
+    "keep": "Non scartare una terra"
+  },
+  "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "Guarda {{count}} carta",
+      "lookAtTop_few": "Guarda {{count}} carte",
+      "lookAtTop_many": "Guarda {{count}} carte",
+      "lookAtTop_other": "Guarda {{count}} carte",
+      "lookAtTopPlayer_one": "Guarda {{count}} carta dalla cima del grimorio di {{player}}",
+      "lookAtTopPlayer_few": "Guarda {{count}} carte dalla cima del grimorio di {{player}}",
+      "lookAtTopPlayer_many": "Guarda {{count}} carte dalla cima del grimorio di {{player}}",
+      "lookAtTopPlayer_other": "Guarda {{count}} carte dalla cima del grimorio di {{player}}"
+    },
+    "shuffleQuestion": "Rimescolare il tuo grimorio?",
+    "shufflePlayerQuestion": "Rimescolare il grimorio di {{player}}?",
+    "keepOrder": "Mantieni questo ordine",
+    "shuffle": "Rimescola il grimorio",
+    "shufflePlayer": "Rimescola il grimorio di {{player}}",
+    "alwaysShuffle": "Rimescola sempre",
+    "alwaysShufflePlayer": "Rimescola sempre il grimorio di {{player}}",
+    "neverShuffle": "Non rimescolare mai",
+    "dontDraw": "Non pescare",
+    "neverDraw": "Non pescare mai",
+    "alwaysAccept": "Accetta sempre",
+    "alwaysDecline": "Rifiuta sempre",
+    "draw_one": "Pesca una carta",
+    "drawQuestion_one": "Pescare una carta?",
+    "draw_few": "Pesca {{count}} carte",
+    "drawQuestion_few": "Pescare {{count}} carte?",
+    "draw_many": "Pesca {{count}} carte",
+    "drawQuestion_many": "Pescare {{count}} carte?",
+    "draw_other": "Pesca {{count}} carte",
+    "drawQuestion_other": "Pescare {{count}} carte?",
+    "drawPlayer_one": "Fai pescare una carta a {{player}}",
+    "drawPlayerQuestion_one": "Far pescare una carta a {{player}}?",
+    "drawPlayer_few": "Fai pescare {{count}} carte a {{player}}",
+    "drawPlayerQuestion_few": "Far pescare {{count}} carte a {{player}}?",
+    "drawPlayer_many": "Fai pescare {{count}} carte a {{player}}",
+    "drawPlayerQuestion_many": "Far pescare {{count}} carte a {{player}}?",
+    "drawPlayer_other": "Fai pescare {{count}} carte a {{player}}",
+    "drawPlayerQuestion_other": "Far pescare {{count}} carte a {{player}}?",
+    "alwaysDraw_one": "Pesca sempre",
+    "alwaysDraw_few": "Pesca sempre {{count}} carte",
+    "alwaysDraw_many": "Pesca sempre {{count}} carte",
+    "alwaysDraw_other": "Pesca sempre {{count}} carte",
+    "alwaysDrawPlayer_one": "Fai sempre pescare una carta a {{player}}",
+    "alwaysDrawPlayer_few": "Fai sempre pescare {{count}} carte a {{player}}",
+    "alwaysDrawPlayer_many": "Fai sempre pescare {{count}} carte a {{player}}",
+    "alwaysDrawPlayer_other": "Fai sempre pescare {{count}} carte a {{player}}"
+  },
   "optionalEffect": {
     "sourceFallback": "Effetto",
     "title": "{{name}} - Effetto facoltativo",
@@ -2787,7 +2870,21 @@
   "advance": {
     "resolve": "Risolvi",
     "passPriority": "Passa priorità",
-    "toNextTurn": "Turno successivo"
+    "toNextTurn": "Vai al turno dopo",
+    "goTo": {
+      "Untap": "Vai allo STAP",
+      "Upkeep": "Vai al mantenimento",
+      "Draw": "Vai alla pesca",
+      "PreCombatMain": "Vai a principale 1",
+      "BeginCombat": "Vai al combatt.",
+      "DeclareAttackers": "Vai agli attaccanti",
+      "DeclareBlockers": "Vai ai bloccanti",
+      "CombatDamage": "Vai al danno",
+      "EndCombat": "Vai a fine combatt.",
+      "PostCombatMain": "Vai a principale 2",
+      "End": "Vai alla finale",
+      "Cleanup": "Vai alla ripulitura"
+    }
   },
   "outsideGame": {
     "fromExile": "Dall'esilio",
@@ -2919,7 +3016,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "Questo punto di ripristino non appartiene alla partita in corso.",

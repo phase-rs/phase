@@ -3260,6 +3260,7 @@ pub(crate) fn replicate_cost_instance(
         ReplicateCost::TapOne(filter) => AbilityCost::TapCreatures {
             requirement: TapCreaturesRequirement::count(1),
             filter: *filter,
+            direction: TapStateChange::Tap,
         },
         ReplicateCost::PayEnergy(amount) => AbilityCost::PayEnergy {
             amount: QuantityExpr::Fixed {
@@ -3424,6 +3425,7 @@ pub fn synthesize_conspire(face: &mut CardFace) {
             cost: AbilityCost::TapCreatures {
                 requirement: crate::types::ability::TapCreaturesRequirement::count(2),
                 filter: conspire_tap_filter(),
+                direction: TapStateChange::Tap,
             },
             printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -3541,6 +3543,7 @@ pub fn synthesize_teamwork(face: &mut CardFace) {
                     n as i32,
                 ),
                 filter: teamwork_tap_filter(),
+                direction: TapStateChange::Tap,
             },
             printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -9313,6 +9316,7 @@ fn bloodthirst_counter_quantity(value: &BloodthirstValue) -> QuantityExpr {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: crate::types::ability::TurnWindow::ThisTurn,
             },
         },
     }
@@ -11889,6 +11893,7 @@ mod bargain_synthesis_tests {
 #[cfg(test)]
 mod cycling_synthesis_tests {
     use super::*;
+    use crate::game::object_reads::Reader;
 
     #[test]
     fn typecycling_moves_found_card_to_hand_before_shuffle() {
@@ -12841,7 +12846,7 @@ mod cycling_synthesis_tests {
         // Hexproof from artifacts/creatures/enchantments does NOT block instants.
         runner.cast(bolt_id).target_object(nev_id).resolve();
         assert_eq!(
-            runner.state().objects[&nev_id].damage_marked,
+            runner.state().objects[&nev_id].damage_marked(Reader::Outside),
             3,
             "CR 702.11d: opposing instant must legally target and damage Nevinyrral"
         );
@@ -13209,7 +13214,7 @@ mod cycling_synthesis_tests {
         let kathril_obj = &runner.state().objects[&kathril_id];
         assert_eq!(
             kathril_obj
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Keyword(KeywordKind::FirstStrike))
                 .copied()
                 .unwrap_or(0),
@@ -13218,7 +13223,7 @@ mod cycling_synthesis_tests {
         );
         assert_eq!(
             kathril_obj
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Keyword(KeywordKind::Hexproof))
                 .copied()
                 .unwrap_or(0),
@@ -13294,7 +13299,7 @@ mod cycling_synthesis_tests {
             "Lightning Bolt must prompt TargetSelection"
         );
         assert_eq!(
-            runner.state().objects[&kathril_id].damage_marked,
+            runner.state().objects[&kathril_id].damage_marked(Reader::Outside),
             3,
             "opposing red Lightning Bolt must deal 3 damage to Kathril"
         );
@@ -14448,6 +14453,7 @@ mod fabricate_runtime_tests {
     //! triggered ability, resolves into `WaitingFor::ChooseOneOfBranch`,
     //! and each branch produces the rule-correct outcome (P1P1 counters
     //! or Servo tokens).
+    use crate::game::object_reads::Reader;
 
     use super::*;
     use crate::game::printed_cards::apply_card_face_to_object;
@@ -14484,6 +14490,7 @@ mod fabricate_runtime_tests {
             from: Some(Zone::Stack),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: name.to_string(),
                 core_types: vec![CoreType::Creature],
                 subtypes: vec![],
@@ -14593,7 +14600,7 @@ mod fabricate_runtime_tests {
 
         let obj = state.objects.get(&obj_id).unwrap();
         let p1p1_count: u32 = obj
-            .counters
+            .counters(Reader::Outside)
             .iter()
             .filter(|(ct, _)| **ct == crate::types::counter::CounterType::Plus1Plus1)
             .map(|(_, n)| *n)
@@ -14723,7 +14730,7 @@ mod fabricate_runtime_tests {
 
         let obj = state.objects.get(&obj_id).unwrap();
         let p1p1_count: u32 = obj
-            .counters
+            .counters(Reader::Outside)
             .iter()
             .filter(|(ct, _)| **ct == crate::types::counter::CounterType::Plus1Plus1)
             .map(|(_, n)| *n)
@@ -15476,6 +15483,7 @@ mod undying_persist_runtime_tests {
     //! `resolve_top` resolves `Effect::ChangeZone` to return the permanent with
     //! a single +1/+1 (or -1/-1) counter. The ObjectId-keyed cache is only an
     //! absence-only compatibility path for legacy/defaulted records.
+    use crate::game::object_reads::Reader;
 
     use super::*;
     use crate::game::printed_cards::apply_card_face_to_object;
@@ -15604,7 +15612,7 @@ mod undying_persist_runtime_tests {
         // CR 702.93a: "under its owner's control"
         assert_eq!(obj.controller, PlayerId(0));
         let p1p1: u32 = obj
-            .counters
+            .counters(Reader::Outside)
             .iter()
             .filter(|(ct, _)| **ct == CounterType::Plus1Plus1)
             .map(|(_, n)| *n)
@@ -15627,7 +15635,7 @@ mod undying_persist_runtime_tests {
             .objects
             .get_mut(&obj_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let _ = kill_and_resolve(&mut state, obj_id);
@@ -15659,7 +15667,7 @@ mod undying_persist_runtime_tests {
         let obj = state.objects.get(&obj_id).expect("object still tracked");
         assert_eq!(obj.zone, Zone::Battlefield);
         let m1m1: u32 = obj
-            .counters
+            .counters(Reader::Outside)
             .iter()
             .filter(|(ct, _)| **ct == CounterType::Minus1Minus1)
             .map(|(_, n)| *n)
@@ -15678,7 +15686,7 @@ mod undying_persist_runtime_tests {
             .objects
             .get_mut(&obj_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Minus1Minus1, 1);
 
         let _ = kill_and_resolve(&mut state, obj_id);
@@ -15721,8 +15729,8 @@ mod undying_persist_runtime_tests {
         for spirit in spirits {
             assert_eq!(spirit.owner, PlayerId(0));
             assert_eq!(spirit.controller, PlayerId(0));
-            assert_eq!(spirit.power, Some(1));
-            assert_eq!(spirit.toughness, Some(1));
+            assert_eq!(spirit.power(Reader::Outside), Some(1));
+            assert_eq!(spirit.toughness(Reader::Outside), Some(1));
             assert!(
                 spirit.card_types.core_types.contains(&CoreType::Creature),
                 "Spirit token must be a creature"
@@ -15977,7 +15985,7 @@ mod undying_persist_runtime_tests {
         // `enter_with_counters` never runs. Exactly one counter ends up on
         // the returned permanent (polarity = whichever trigger resolved
         // first).
-        let total_counters: u32 = obj.counters.values().sum();
+        let total_counters: u32 = obj.counters(Reader::Outside).values().sum();
         assert_eq!(
             total_counters, 1,
             "exactly one counter from the first-resolved trigger; the origin guard prevents the second"
@@ -18910,8 +18918,8 @@ mod myriad_runtime_tests {
         );
         {
             let obj = state.objects.get_mut(&muddle_id).unwrap();
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
             obj.base_card_types = crate::types::card_type::CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -19638,6 +19646,7 @@ mod scavenge_synthesis_tests {
 
 #[cfg(test)]
 mod scavenge_runtime_tests {
+    use crate::game::object_reads::Reader;
     use std::sync::Arc;
 
     use super::*;
@@ -19664,8 +19673,8 @@ mod scavenge_runtime_tests {
         );
         {
             let obj = state.objects.get_mut(&source).unwrap();
-            obj.power = Some(4);
-            obj.toughness = Some(4);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
             obj.card_types.core_types.push(CoreType::Creature);
             obj.keywords.push(Keyword::Scavenge(scavenge_cost.clone()));
         }
@@ -19685,8 +19694,8 @@ mod scavenge_runtime_tests {
         );
         {
             let obj = state.objects.get_mut(&target).unwrap();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.card_types.core_types.push(CoreType::Creature);
         }
 
@@ -19785,7 +19794,7 @@ mod scavenge_runtime_tests {
 
         // CR 702.97a + CR 208.3: target creature gains counters equal to source's LKI power (4).
         let counter_count = state.objects[&target]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
@@ -22695,6 +22704,7 @@ mod conspire_synthesis_tests {
                     AbilityCost::TapCreatures {
                         requirement,
                         filter,
+                        direction: TapStateChange::Tap,
                     },
                 printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -23086,6 +23096,7 @@ mod modular_runtime_tests {
     //! reads the LKI P1P1 counter count from `state.lki_cache` and places
     //! that many counters on a target artifact creature. The "you may" gate
     //! is honored by parking the engine in `WaitingFor::OptionalEffectChoice`.
+    use crate::game::object_reads::Reader;
 
     use super::*;
     use crate::game::printed_cards::apply_card_face_to_object;
@@ -23251,7 +23262,7 @@ mod modular_runtime_tests {
                 .objects
                 .get_mut(&obj_id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, *n);
         }
         obj_id
@@ -23284,7 +23295,10 @@ mod modular_runtime_tests {
             Zone::Battlefield,
             "object must reach battlefield after pipeline"
         );
-        let p1p1 = *obj.counters.get(&CounterType::Plus1Plus1).unwrap_or(&0);
+        let p1p1 = *obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .unwrap_or(&0);
         assert_eq!(
             p1p1, 2,
             "the synthesized ETB replacement routed through replace_event \
@@ -23368,7 +23382,7 @@ mod modular_runtime_tests {
             .objects
             .get(&target_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         assert_eq!(
@@ -23406,7 +23420,7 @@ mod modular_runtime_tests {
             .objects
             .get_mut(&arcbound_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         let target_card = CardId(state.next_object_id);
@@ -23434,7 +23448,7 @@ mod modular_runtime_tests {
             .objects
             .get(&target_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         assert_eq!(
@@ -23506,7 +23520,7 @@ mod modular_runtime_tests {
             .objects
             .get(&arcbound_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         assert_eq!(
@@ -23547,7 +23561,7 @@ mod modular_runtime_tests {
             .objects
             .get(&target_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         assert_eq!(
@@ -23603,7 +23617,7 @@ mod modular_runtime_tests {
             .objects
             .get(&target_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         assert_eq!(
@@ -23673,8 +23687,8 @@ mod modular_runtime_tests {
         {
             let obj = state.objects.get_mut(&p2_decoy_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         let mut events = Vec::new();
@@ -23700,14 +23714,14 @@ mod modular_runtime_tests {
             .objects
             .get(&p1_target_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         let p2_p1p1 = *state
             .objects
             .get(&p2_decoy_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         assert_eq!(
@@ -24062,6 +24076,7 @@ mod graft_runtime_tests {
     //! from the Graft source onto the entering creature. The "you may" gate
     //! parks the engine in `WaitingFor::OptionalEffectChoice` per CR 603.5.
     //! Mirrors `modular_runtime_tests` patterns end-to-end.
+    use crate::game::object_reads::Reader;
 
     use super::*;
     use crate::game::printed_cards::apply_card_face_to_object;
@@ -24140,7 +24155,7 @@ mod graft_runtime_tests {
                 .objects
                 .get_mut(&obj_id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, counters);
         }
         obj_id
@@ -24233,7 +24248,10 @@ mod graft_runtime_tests {
 
         let obj = state.objects.get(&obj_id).unwrap();
         assert_eq!(obj.zone, Zone::Battlefield);
-        let p1p1 = *obj.counters.get(&CounterType::Plus1Plus1).unwrap_or(&0);
+        let p1p1 = *obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .unwrap_or(&0);
         assert_eq!(
             p1p1, 2,
             "Graft 2 must place exactly 2 +1/+1 counters via the synthesized \
@@ -24284,14 +24302,14 @@ mod graft_runtime_tests {
             .objects
             .get(&graft_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         let target_p1p1 = *state
             .objects
             .get(&other_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         assert_eq!(
@@ -24329,14 +24347,14 @@ mod graft_runtime_tests {
             .objects
             .get(&graft_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         let target_p1p1 = *state
             .objects
             .get(&other_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         assert_eq!(source_p1p1, 2, "declining leaves the source unchanged");
@@ -24398,7 +24416,7 @@ mod graft_runtime_tests {
             .objects
             .get(&opp_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         assert_eq!(
@@ -25202,6 +25220,7 @@ mod bloodthirst_runtime_tests {
     //! creature enters with +1/+1 counters via the synthesized Moved
     //! replacement. Fixed N is gated by opponent damage; X is dynamic and
     //! resolves from opponent damage totals.
+    use crate::game::object_reads::Reader;
 
     use super::*;
     use crate::game::printed_cards::apply_card_face_to_object;
@@ -25342,7 +25361,10 @@ mod bloodthirst_runtime_tests {
 
         let obj = state.objects.get(&obj_id).expect("object exists");
         assert_eq!(obj.zone, Zone::Battlefield, "object must reach battlefield");
-        let p1p1 = *obj.counters.get(&CounterType::Plus1Plus1).unwrap_or(&0);
+        let p1p1 = *obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .unwrap_or(&0);
         assert_eq!(
             p1p1, 0,
             "Bloodthirst with no opponent damage this turn: no counters"
@@ -25372,7 +25394,10 @@ mod bloodthirst_runtime_tests {
 
         let obj = state.objects.get(&obj_id).expect("object exists");
         assert_eq!(obj.zone, Zone::Battlefield);
-        let p1p1 = *obj.counters.get(&CounterType::Plus1Plus1).unwrap_or(&0);
+        let p1p1 = *obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .unwrap_or(&0);
         assert_eq!(
             p1p1, 3,
             "Bloodthirst N=3 with opponent damaged earlier this turn → 3 counters"
@@ -25392,7 +25417,10 @@ mod bloodthirst_runtime_tests {
 
         let obj = state.objects.get(&obj_id).expect("object exists");
         assert_eq!(obj.zone, Zone::Battlefield, "object must reach battlefield");
-        let p1p1 = *obj.counters.get(&CounterType::Plus1Plus1).unwrap_or(&0);
+        let p1p1 = *obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .unwrap_or(&0);
         assert_eq!(p1p1, 0, "Bloodthirst X with no opponent damage: X = 0");
     }
 
@@ -25440,7 +25468,7 @@ mod bloodthirst_runtime_tests {
             .objects
             .get(&obj_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         assert_eq!(
@@ -25474,7 +25502,7 @@ mod bloodthirst_runtime_tests {
             .objects
             .get(&obj_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         assert_eq!(
@@ -25507,7 +25535,10 @@ mod bloodthirst_runtime_tests {
         });
 
         let obj = state.objects.get(&obj_id).expect("object exists");
-        let p1p1 = *obj.counters.get(&CounterType::Plus1Plus1).unwrap_or(&0);
+        let p1p1 = *obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .unwrap_or(&0);
         assert_eq!(
             p1p1, 0,
             "post-ETB damage must not retroactively add counters"
@@ -25555,7 +25586,7 @@ mod bloodthirst_runtime_tests {
             .objects
             .get(&obj_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         assert_eq!(p1p1, 1, "damage to ANY opponent satisfies CR 702.54a");
@@ -25608,7 +25639,7 @@ mod bloodthirst_runtime_tests {
             .objects
             .get(&obj_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         assert_eq!(
@@ -25657,7 +25688,7 @@ mod bloodthirst_runtime_tests {
             .objects
             .get(&obj_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0);
         assert_eq!(
@@ -26634,6 +26665,7 @@ mod reinforce_synthesis_tests {
 #[cfg(test)]
 mod fading_vanishing_tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::scenario::{GameScenario, P0};
     use crate::types::actions::GameAction;
     use crate::types::game_state::{GameState, WaitingFor};
@@ -26936,7 +26968,8 @@ mod fading_vanishing_tests {
         let mut runner = scenario.build();
         {
             let obj = runner.state_mut().objects.get_mut(&creature).unwrap();
-            obj.counters.insert(counter_type, counters);
+            obj.counters_mut(Reader::Outside)
+                .insert(counter_type, counters);
             for t in &triggers {
                 obj.trigger_definitions.push(t.clone());
                 std::sync::Arc::make_mut(&mut obj.base_trigger_definitions).push(t.clone());
@@ -26973,7 +27006,7 @@ mod fading_vanishing_tests {
         run_to_p0_upkeep(&mut state, start);
         assert_eq!(
             state.objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Fade)
                 .copied(),
             Some(1),
@@ -26986,7 +27019,7 @@ mod fading_vanishing_tests {
         run_to_p0_upkeep(&mut state, t2);
         assert_eq!(
             state.objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Fade)
                 .copied()
                 .unwrap_or(0),
@@ -27024,7 +27057,7 @@ mod fading_vanishing_tests {
             .objects
             .get_mut(&creature)
             .expect("fading permanent exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Fade, 0);
 
         while !state.stack.is_empty() {
@@ -27059,7 +27092,7 @@ mod fading_vanishing_tests {
         run_to_p0_upkeep(&mut state, start);
         assert_eq!(
             state.objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied(),
             Some(1),
@@ -27264,6 +27297,7 @@ mod sunburst_runtime_tests {
     //! synthesized ETB replacement reads via
     //! `QuantityRef::ManaSpentToCast { DistinctColors }`.
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::printed_cards::apply_card_face_to_object;
     use crate::game::scenario::GameRunner;
     use crate::game::zones::create_object;
@@ -27330,7 +27364,7 @@ mod sunburst_runtime_tests {
             .state()
             .objects
             .get(&id)
-            .and_then(|o| o.counters.get(ct))
+            .and_then(|o| o.counters(Reader::Outside).get(ct))
             .copied()
             .unwrap_or(0)
     }
@@ -28692,6 +28726,7 @@ mod absorb_synthesis_tests {
     //! replacement per instance.
     use super::*;
     use crate::game::effects::deal_damage;
+    use crate::game::object_reads::Reader;
     use crate::game::printed_cards::apply_card_face_to_object;
     use crate::game::zones::create_object;
     use crate::types::ability::{ResolvedAbility, TargetRef};
@@ -28753,7 +28788,7 @@ mod absorb_synthesis_tests {
         let mut events = Vec::new();
         deal_damage::resolve(&mut state, &ability, &mut events).unwrap();
 
-        state.objects[&target].damage_marked
+        state.objects[&target].damage_marked(Reader::Outside)
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
@@ -12,8 +13,9 @@ use crate::types::ability::{
     KickerVariant, ManaProduction, NotedManaPayment, ObjectProperty, PlayerRecipientCost,
     QuantityExpr, QuantityRef, ReplacementDefinition, ResolutionCastCleanup, ResolvedAbility,
     SacrificeCost, SacrificeRequirement, SpellCastingOptionKind, SpellContext,
-    SpellStackToGraveyardReplacement, StaticCondition, TapCreaturesSelectionMode, TargetFilter,
-    TargetRef, ThisWayCause, TypeFilter, TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
+    SpellStackToGraveyardReplacement, StaticCondition, TapCreaturesSelectionMode, TapStateChange,
+    TargetFilter, TargetRef, ThisWayCause, TypeFilter, TypedFilter, EXILE_COST_ANY_NUMBER,
+    EXILE_COST_X,
 };
 use crate::types::card_type::CoreType;
 use crate::types::casting_costs::{CostReductionElection, CostReductionEntry, ReductionProvenance};
@@ -61,10 +63,11 @@ use super::ability_utils::{
     assign_selected_slots_in_chain, auto_select_targets_for_ability,
     begin_target_selection_for_ability, build_target_slots, build_target_slots_labelled,
     build_target_slots_with_distribution_cap, declared_targets_in_chain,
-    has_departed_target_announcer, park_announcing_receipt, prompt_actor_for_selection,
-    random_select_targets_for_ability, reelect_departed_announcers, replay_announcing_receipt,
-    target_constraints_from_modal, KeyedAnnouncingTargetReceipt, RebuiltDepartureTargetSelection,
-    TargetAssignmentPolicy, TargetCostSignature,
+    has_departed_target_announcer, has_legal_target_assignment_for_ability,
+    park_announcing_receipt, prompt_actor_for_selection, random_select_targets_for_ability,
+    reelect_departed_announcers, replay_announcing_receipt, target_constraints_from_modal,
+    KeyedAnnouncingTargetReceipt, RebuiltDepartureTargetSelection, TargetAssignmentPolicy,
+    TargetCostSignature,
 };
 use super::effects::life::StagedLifeGainOutcome;
 use super::life_costs::{LifeGainCostRecipients, PayLifeCostResult};
@@ -3237,6 +3240,15 @@ fn handle_decide_kicker_cost(
 
     pending.ability.context.additional_cost_paid = true;
     pending.ability.context.kickers_paid.push(variant);
+    // CR 702.33d: once the controller declares the intention to pay a kicker
+    // cost, the spell has been "kicked". Stamp it on the spell object now
+    // (before cost payment, when `state.pending_cast` is withheld) so the
+    // payment-time `SpellMeta` snapshot can answer kicked-spell spend
+    // restrictions such as Elfhame Druid's "{G}{G} ... only to cast kicked
+    // spells".
+    crate::game::zones::stamp_cast(state, pending.object_id, |stamp| {
+        stamp.kickers_paid.push(variant);
+    });
     // CR 601.2b + CR 601.2f + CR 702.33d: Kicker is declared before total cost is
     // locked in. Recompute now so "kicked spell" cost reducers see the paid kicker
     // through `state.pending_cast` before mana payment.
@@ -3302,10 +3314,29 @@ fn next_kicker_option(
     None
 }
 
-fn next_offerable_kicker_option(
+/// Which feasibility checks a kicker offer must pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KickerOfferContext {
+    /// Castability probes payment alone; its caller checks the declaration's
+    /// targets separately against the projected cast state.
+    PaymentProbe,
+    /// A live announcement prompt before its targets are declared may offer
+    /// only a kicker whose resulting declaration can also declare its required
+    /// targets (CR 702.33g).
+    Announcement,
+    /// A live prompt reached outside the deferred-target path: the spell's
+    /// targets are already declared, or the spell is modal with its modes and
+    /// targets still ahead (the modal guard above skips this check), so target
+    /// existence must not reject the kicker here; CR 608.2b checks legality at
+    /// resolution.
+    TargetsDeclared,
+}
+
+pub(crate) fn next_offerable_kicker_option(
     state: &mut GameState,
     player: PlayerId,
     pending: &mut PendingCast,
+    context: KickerOfferContext,
 ) -> Result<
     Option<(
         KickerVariant,
@@ -3323,6 +3354,18 @@ fn next_offerable_kicker_option(
         // resulting total cost is payable. Preview the kicked state so reducers
         // such as Vine Gecko participate, and skip an unavailable and/or
         // kicker so a later, payable kicker remains selectable.
+        if context == KickerOfferContext::Announcement
+            && !kicker_declaration_targets_are_feasible(state, player, pending, variant)
+        {
+            if repeatability.is_repeatable() {
+                pending.additional_cost_flow = None;
+                return Ok(None);
+            }
+            if !pending.declined_kickers.contains(&variant) {
+                pending.declined_kickers.push(variant);
+            }
+            continue;
+        }
         let mut preview = pending.clone();
         preview.ability.context.additional_cost_paid = true;
         preview.ability.context.kickers_paid.push(variant);
@@ -3341,6 +3384,87 @@ fn next_offerable_kicker_option(
             pending.declined_kickers.push(variant);
         }
     }
+}
+
+/// CR 601.2b + CR 601.2c + CR 702.33g: whether the kicker declaration's target
+/// requirements can be met by the same target-declaration authority the live
+/// cast uses. A paid override that declares its own targets (Blood Beckoning's
+/// two-target replacement) is judged on the paid chain; one that inherits the
+/// parent target (Shivan Fire's damage override) preserves the base target
+/// requirement.
+fn kicker_declaration_targets_are_feasible(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    variant: KickerVariant,
+) -> bool {
+    if pending.deferred_modal_choice.is_some() {
+        // CR 601.2b + CR 700.2a: a modal spell's modes are chosen after the
+        // kicker decision, and the placeholder carries only the first mode.
+        // Its target legality cannot reject the kicker before the mode prompt;
+        // the mode prompt evaluates legality under the announced kicker context.
+        return true;
+    }
+    if super::casting::requires_additional_cost_declaration_before_targets(&pending.ability) {
+        let mut declared = pending.clone();
+        declared.ability.context.additional_cost_paid = true;
+        declared.ability.context.kickers_paid.push(variant);
+        stamp_pending_ability_context_recursive(&mut declared);
+        let constraints =
+            super::casting::additional_cost_paid_declaration_target_constraints(&pending.ability);
+        return target_declaration_is_feasible(state, player, &declared, constraints);
+    }
+    let constraints = if pending.target_constraints.is_empty() {
+        pending.ability.target_constraints.as_slice()
+    } else {
+        pending.target_constraints.as_slice()
+    };
+    let mut base = pending.clone();
+    base.ability.context.additional_cost_paid = false;
+    stamp_pending_ability_context_recursive(&mut base);
+    target_declaration_is_feasible(state, player, &base, constraints)
+}
+
+fn target_declaration_is_feasible(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    constraints: &[crate::types::game_state::TargetSelectionConstraint],
+) -> bool {
+    if pending.chosen_modes.is_empty() {
+        return match super::ability_utils::announcing_target_assignment_exists(
+            state,
+            &pending.ability,
+            pending.distribute.as_ref(),
+            constraints,
+        ) {
+            Ok(feasible) => feasible,
+            Err(_) => {
+                // Mirror castability's chosen-X fallback: an unresolved X target
+                // declaration is not yet proven infeasible, but only when the
+                // cast has an X source to announce.
+                super::ability_utils::ability_target_legality_needs_chosen_x(
+                    &pending.ability,
+                    pending.distribute.as_ref(),
+                ) && (required_additional_cost_can_declare_x(state, player, pending.object_id)
+                    .is_some()
+                    || state
+                        .objects
+                        .get(&pending.object_id)
+                        .is_some_and(|object| cost_has_x(&object.mana_cost)))
+            }
+        };
+    }
+    let Ok((target_slots, _)) = build_deferred_target_slots(state, pending) else {
+        return false;
+    };
+    target_slots.is_empty()
+        || has_legal_target_assignment_for_ability(
+            state,
+            &pending.ability,
+            &target_slots,
+            constraints,
+        )
 }
 
 fn handle_decide_repeatable_additional_cost(
@@ -3619,6 +3743,7 @@ fn replicate_tap_choices(
         pending.ability.context.granting_object,
         cost,
         filter,
+        TapStateChange::Tap,
     );
     candidates.retain(|id| {
         let object = &state.objects[id];
@@ -3939,7 +4064,11 @@ pub(crate) fn validate_restored_replicate_payment(state: &GameState) -> Result<(
     {
         if let WaitingFor::PayCost {
             player: offered_player,
-            kind: PayCostKind::TapCreatures { mode },
+            kind:
+                PayCostKind::TapCreatures {
+                    mode,
+                    direction: TapStateChange::Tap,
+                },
             choices,
             count,
             min_count,
@@ -4193,9 +4322,12 @@ pub(crate) fn finish_pending_cost_or_cast(
         Some(AdditionalCost::Kicker { .. })
     ) {
         if pending.deferred_target_selection {
-            if let Some((_, current_cost, repeatability)) =
-                next_offerable_kicker_option(state, player, &mut pending)?
-            {
+            if let Some((_, current_cost, repeatability)) = next_offerable_kicker_option(
+                state,
+                player,
+                &mut pending,
+                KickerOfferContext::Announcement,
+            )? {
                 // CR 702.33c/d: present the live Kicker cost (not a laundered
                 // Optional) so the frontend can render a kicker-aware modal and
                 // know whether the kicker is repeatable.
@@ -4225,9 +4357,12 @@ pub(crate) fn finish_pending_cost_or_cast(
                 );
             }
         }
-        if let Some((_, current_cost, repeatability)) =
-            next_offerable_kicker_option(state, player, &mut pending)?
-        {
+        if let Some((_, current_cost, repeatability)) = next_offerable_kicker_option(
+            state,
+            player,
+            &mut pending,
+            KickerOfferContext::TargetsDeclared,
+        )? {
             // CR 702.33c/d: present the live Kicker cost (not a laundered Optional)
             // so the frontend renders the kicker re-prompt with the running kick count.
             let times_kicked = pending.ability.context.kickers_paid.len() as u32;
@@ -5082,6 +5217,35 @@ fn capture_cost_paid_snapshots(
         .collect()
 }
 
+/// CR 608.2k + CR 608.2h + CR 106.7 + CR 701.26b + CR 614.17b: Capture the
+/// single object a sole-slot-binding Untap cost selects, BEFORE the untap
+/// payment, binding its identity and a fallback capture of its CR 106.7
+/// produceable mana types. Resolution reads current battlefield information
+/// while the same incarnation remains on the battlefield and uses the frozen
+/// snapshot only after the referent departs. `direction` must be Untap
+/// (CR 701.26b) and `chosen` must name exactly one object; an
+/// untapped/prevented selection is already rejected by the caller's eligibility
+/// gate (CR 614.17b; an applied untap replacement like a stun counter,
+/// CR 122.1d, still leaves the object on the battlefield for this capture).
+/// Returns `None` for Tap direction or a non-singular selection, so multi-object
+/// untap costs never bind a singular
+/// cost-paid referent.
+pub(crate) fn capture_single_untap_cost_paid_object(
+    state: &GameState,
+    direction: TapStateChange,
+    chosen: &[ObjectId],
+) -> Option<CostPaidObjectSnapshot> {
+    if !direction.is_untap() {
+        return None;
+    }
+    let [object_id] = chosen else {
+        return None;
+    };
+    let object = state.objects.get(object_id)?;
+    let lki = mana_sources::snapshot_with_produceable_mana_types(state, object);
+    Some(CostPaidObjectSnapshot::capture(object, lki))
+}
+
 /// CR 608.2h + CR 601.2g + CR 400.7j: RE-CAPTURE the SPELL object's
 /// `cast_cost_paid_object` carrier from the live object, immediately before a
 /// DEFERRED sacrifice cost actually pays.
@@ -5132,9 +5296,6 @@ fn refresh_deferred_cast_cost_paid_object(
     pending: &PendingCast,
     selected: &[(ObjectId, AdditionalCostOrigin)],
 ) {
-    if pending.activation_ability_index.is_some() {
-        return;
-    }
     let Some(mut refreshed) = state
         .objects
         .get(&pending.object_id)
@@ -5148,9 +5309,47 @@ fn refresh_deferred_cast_cost_paid_object(
         return;
     };
     refreshed.refresh_capture_from_live(state);
-    crate::game::zones::stamp_cast(state, pending.object_id, |stamp| {
-        stamp.cast_cost_paid_object = Some(refreshed);
-    });
+    stamp_refreshed_spell_cast_cost_paid_object(state, pending, refreshed);
+}
+
+/// CR 608.2h + CR 601.2g + CR 106.7: Refresh the deferred single-object untap
+/// cost's bound cost-paid snapshot from the selected object's live pre-untap
+/// state, keeping the `cost_origin` latched at selection. The CR 601.2g
+/// mana-ability window sits between selection and the payment commit, so the
+/// selected permanent's abilities can change before the untap; CR 608.2h
+/// entitles the resolving ability to the object's most recent information, and
+/// CR 106.7 keeps the reading replacement-aware and cost-insensitive. The
+/// recapture goes through `capture_single_untap_cost_paid_object` (which uses
+/// `snapshot_with_produceable_mana_types`) — never
+/// `CostPaidObjectSnapshot::refresh_capture_from_live`, whose
+/// `snapshot_for_mana_spent` recapture would erase `produceable_mana_types`.
+/// A no-op unless the singular bound snapshot names the same selected object
+/// and is current: an earlier printed binding on another object survives
+/// under `can_replace_cost_referent` precedence, and a multi-object untap
+/// selection never bound a singular snapshot.
+fn refresh_deferred_untap_cost_paid_object(
+    state: &mut GameState,
+    pending: &mut PendingCast,
+    direction: TapStateChange,
+    chosen: &[ObjectId],
+) {
+    let Some(mut fresh) = capture_single_untap_cost_paid_object(state, direction, chosen) else {
+        return;
+    };
+    let Some(latched_origin) = pending
+        .ability
+        .cost_paid_object
+        .as_ref()
+        .filter(|bound| bound.object_id == fresh.object_id && bound.is_current(state))
+        .map(|bound| bound.cost_origin)
+    else {
+        return;
+    };
+    fresh.cost_origin = latched_origin;
+    pending
+        .ability
+        .set_cost_paid_object_recursive(fresh.clone());
+    stamp_refreshed_spell_cast_cost_paid_object(state, pending, fresh);
 }
 
 fn bind_paid_cost_object(pending: &mut PendingCast, mut snapshot: CostPaidObjectSnapshot) {
@@ -5189,6 +5388,62 @@ fn stamp_spell_cast_cost_paid_object(
         if snapshot.can_replace_cost_referent(stamp.cast_cost_paid_object.as_ref()) {
             stamp.cast_cost_paid_object = Some(snapshot);
         }
+    });
+}
+
+/// CR 608.2k + CR 601.2h: Bind a selected single-object untap cost's snapshot
+/// onto the pending ability and, for a spell cast, publish it to the stack
+/// object's `cast_cost_paid_object` carrier. The caller supplies the explicit
+/// payment `origin` (the pending cast's current origin on the immediate path,
+/// or the declared additional-cost source at deferred selection) and it is
+/// normalized on the snapshot BEFORE both the recursive ability binding and
+/// `stamp_spell_cast_cost_paid_object`'s `can_replace_cost_referent` gate. This
+/// deliberately uses `set_cost_paid_object_recursive` directly instead of
+/// `bind_paid_cost_object`: the latter re-normalizes from mutable
+/// `pending.object_cost_origin`, which is reset to `Other` by
+/// `finish_pending_cost_or_cast` and cannot override the origin latched at
+/// deferred selection.
+fn bind_and_stamp_untap_cost_paid_object(
+    state: &mut GameState,
+    pending: &mut PendingCast,
+    mut snapshot: CostPaidObjectSnapshot,
+    origin: AdditionalCostOrigin,
+) {
+    snapshot.cost_origin = origin;
+    pending
+        .ability
+        .set_cost_paid_object_recursive(snapshot.clone());
+    stamp_spell_cast_cost_paid_object(state, pending, snapshot);
+}
+
+/// CR 608.2h + CR 608.2k: Restamp a spell cast's stack-object
+/// `cast_cost_paid_object` carrier with a freshly recaptured snapshot. Gated
+/// to SPELL CASTS ONLY and scoped to the carrier that names the same object
+/// and payment origin and is still the bound incarnation, so a deferred
+/// refresh can never overwrite a carrier belonging to another cost component.
+/// Shared by the deferred sacrifice refresh and the deferred untap refresh.
+fn stamp_refreshed_spell_cast_cost_paid_object(
+    state: &mut GameState,
+    pending: &PendingCast,
+    refreshed: CostPaidObjectSnapshot,
+) {
+    if pending.activation_ability_index.is_some() {
+        return;
+    }
+    let matches_carrier = state
+        .objects
+        .get(&pending.object_id)
+        .and_then(|spell_obj| spell_obj.cast_cost_paid_object.as_ref())
+        .is_some_and(|carrier| {
+            carrier.object_id == refreshed.object_id
+                && carrier.cost_origin == refreshed.cost_origin
+                && carrier.is_current(state)
+        });
+    if !matches_carrier {
+        return;
+    }
+    crate::game::zones::stamp_cast(state, pending.object_id, move |stamp| {
+        stamp.cast_cost_paid_object = Some(refreshed);
     });
 }
 
@@ -6799,11 +7054,22 @@ fn commit_deferred_spell_taps_and_energy(
     validate_deferred_spell_energy(state, player, pending)?;
     validate_deferred_spell_tap_reservations(state, player, pending)?;
     // CR 118.3 + CR 601.2g-h: mana abilities can change tap status before payment.
-    if pending
-        .deferred_tap_ids()
-        .any(|id| state.objects[&id].tapped || super::restrictions::object_cant_tap(state, id))
-    {
-        return Err(invalid_deferred_spell_tap());
+    for tap in &pending.deferred_tapped_permanents {
+        let direction = super::casting::find_tap_creatures_cost(&tap.cost)
+            .map_or(TapStateChange::Tap, |(_, _, direction)| direction);
+        let still_legal = tap.object_ids.iter().all(|id| {
+            state.objects.get(id).is_some_and(|object| match direction {
+                TapStateChange::Tap => {
+                    !object.tapped && !super::restrictions::object_cant_tap(state, *id)
+                }
+                TapStateChange::Untap => {
+                    object.tapped && !super::replacement::untap_would_be_prevented(state, *id)
+                }
+            })
+        });
+        if !still_legal {
+            return Err(invalid_deferred_spell_tap());
+        }
     }
     let selected = std::mem::take(&mut pending.deferred_tapped_permanents);
     debug_assert!(
@@ -6813,8 +7079,32 @@ fn commit_deferred_spell_taps_and_energy(
             .all(|id| !super::restrictions::payment_tap_reserved(state, *id)),
         "the payment commit must not see its own reservation"
     );
-    for id in selected.into_iter().flat_map(|tap| tap.object_ids) {
-        super::restrictions::tap_permanent_for_cost(state, id, events)?;
+    // CR 608.2h + CR 601.2g + CR 106.7: recapture a deferred single-object
+    // untap cost's bound snapshot from the latest live pre-untap state while
+    // preserving the origin latched at selection (the pending's mutable origin
+    // was reset at finish). Tap-direction selections never bound a cost-paid
+    // referent and keep their behavior unchanged.
+    for tap in &selected {
+        let Some((_, _, direction)) = super::casting::find_tap_creatures_cost(&tap.cost) else {
+            continue;
+        };
+        if direction.is_untap() {
+            refresh_deferred_untap_cost_paid_object(state, pending, direction, &tap.object_ids);
+        }
+    }
+    for tap in selected {
+        let direction = super::casting::find_tap_creatures_cost(&tap.cost)
+            .map_or(TapStateChange::Tap, |(_, _, direction)| direction);
+        for id in tap.object_ids {
+            match direction {
+                TapStateChange::Tap => {
+                    super::restrictions::tap_permanent_for_cost(state, id, events)?;
+                }
+                TapStateChange::Untap => {
+                    super::restrictions::untap_permanent_for_cost(state, id, events)?;
+                }
+            }
+        }
     }
     // CR 107.14 + CR 118.3 + CR 601.2h: Successful payment removes the reserved amount.
     let mut energy = std::mem::take(&mut pending.unpaid_replicate_energy);
@@ -6851,14 +7141,15 @@ fn validate_deferred_spell_tap_reservations(
         // CR 601.2h: each creature must still pay its selected cost and may
         // only be tapped once; aggregate costs must still meet their threshold (CR 208.1).
         let still_payable = super::casting::find_tap_creatures_cost(&tap.cost).is_some_and(
-            |(requirement, filter)| {
-                let candidates = super::casting::tap_creature_cost_candidates(
+            |(requirement, filter, direction)| {
+                let candidates = super::casting::find_eligible_tap_creatures_for_cost(
                     state,
                     player,
                     pending.object_id,
                     pending.ability.context.granting_object,
                     &tap.cost,
                     filter,
+                    direction,
                 );
                 let n = tap.object_ids.len();
                 let Some(mode) = requirement.selection_mode() else {
@@ -6878,6 +7169,7 @@ fn validate_deferred_spell_tap_reservations(
                     count,
                     count,
                     mode,
+                    direction,
                     &candidates,
                     &tap.object_ids,
                 )
@@ -6897,15 +7189,16 @@ fn validate_deferred_spell_tap_structure(pending: &PendingCast) -> Result<(), En
     let mut seen = std::collections::BTreeSet::new();
     for tap in &pending.deferred_tapped_permanents {
         let valid_count = match super::casting::find_tap_creatures_cost(&tap.cost) {
-            Some((TapCreaturesRequirement::Count { count }, _)) => {
+            Some((TapCreaturesRequirement::Count { count }, _, _)) => {
                 tap.object_ids.len() == *count as usize
             }
             Some((
                 TapCreaturesRequirement::ResolutionX | TapCreaturesRequirement::Aggregate { .. },
                 _,
+                _,
             )) => true,
             // CR 107.3a: an unannounced tap X never holds a reservation.
-            Some((TapCreaturesRequirement::AnnouncedX, _)) | None => false,
+            Some((TapCreaturesRequirement::AnnouncedX, _, _)) | None => false,
         };
         if !valid_count || tap.object_ids.iter().any(|id| !seen.insert(*id)) {
             return Err(invalid_deferred_spell_tap());
@@ -8921,7 +9214,7 @@ pub(crate) fn handle_remove_counter_for_cost(
         let removable = state
             .objects
             .get(&object_id)
-            .and_then(|obj| obj.counters.get(&concrete_counter))
+            .and_then(|obj| obj.counters(Reader::Ability).get(&concrete_counter))
             .copied()
             .unwrap_or(0);
         let to_remove = removable.min(remaining);
@@ -9303,7 +9596,7 @@ pub(crate) fn tap_creature_power_contribution(state: &GameState, id: ObjectId) -
     state
         .objects
         .get(&id)
-        .and_then(|obj| obj.power)
+        .and_then(|obj| obj.power(Reader::Ability))
         .filter(|&p| p > 0)
         .unwrap_or(0)
 }
@@ -9314,10 +9607,12 @@ pub(crate) fn tap_creature_power_contribution(state: &GameState, id: ObjectId) -
 /// enumerator, and the payment gates: if even the clamped total of every
 /// eligible creature falls short, no subset can satisfy the threshold (any
 /// signed subset total is <= its clamped twin).
+/// CR 107.1: the total saturates at the engine's i32 limits.
 pub(crate) fn tap_creatures_total_power(state: &GameState, ids: &[ObjectId]) -> i32 {
-    ids.iter()
-        .map(|&id| tap_creature_power_contribution(state, id))
-        .sum()
+    crate::game::arithmetic::sum_saturating_i32(
+        ids.iter()
+            .map(|&id| tap_creature_power_contribution(state, id)),
+    )
 }
 
 /// CR 107.1b + CR 208.1 + CR 601.2f: Sum the CURRENT SIGNED power of a set of
@@ -9326,51 +9621,76 @@ pub(crate) fn tap_creatures_total_power(state: &GameState, ids: &[ObjectId]) -> 
 /// chosen subset — shared by the selection validator, the AI legality probe,
 /// and the collective session's combined check — so every seam agrees on
 /// which submitted subsets are legal.
+/// CR 107.1: the total saturates at the engine's i32 limits.
 pub(crate) fn tap_creatures_signed_total_power(state: &GameState, ids: &[ObjectId]) -> i32 {
-    ids.iter()
-        .map(|&id| {
-            state
-                .objects
-                .get(&id)
-                .and_then(|obj| obj.power)
-                .unwrap_or(0)
-        })
-        .sum()
+    crate::game::arithmetic::sum_saturating_i32(ids.iter().map(|&id| {
+        state
+            .objects
+            .get(&id)
+            .and_then(|obj| obj.power(Reader::Ability))
+            .unwrap_or(0)
+    }))
 }
 
-/// CR 118.3 + CR 701.26a: Complete the tap-creatures cost after player selection.
+/// CR 118.3 + CR 701.26a + CR 701.26b: Complete the tap/untap creatures cost
+/// after player selection. `direction` selects the single cost action
+/// (`tap_permanent_for_cost` vs `untap_permanent_for_cost`) and the matching
+/// diagnostic copy; validation runs first so a refused selection mutates nothing
+/// (CR 601.2h).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn pay_tap_creatures_selection(
     state: &mut GameState,
     min_count: usize,
     count: usize,
     mode: TapCreaturesSelectionMode,
+    direction: TapStateChange,
     legal_creatures: &[ObjectId],
     chosen: &[ObjectId],
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
-    validate_tap_creatures_selection(state, min_count, count, mode, legal_creatures, chosen)?;
-    // CR 701.26a + CR 508.1f: Tap each chosen creature, routed through the single
-    // authority so a "can't become tapped" creature is refused.
+    validate_tap_creatures_selection(
+        state,
+        min_count,
+        count,
+        mode,
+        direction,
+        legal_creatures,
+        chosen,
+    )?;
     for &id in chosen {
-        crate::game::restrictions::tap_permanent_for_cost(state, id, events)?;
+        match direction {
+            TapStateChange::Tap => {
+                crate::game::restrictions::tap_permanent_for_cost(state, id, events)?;
+            }
+            TapStateChange::Untap => {
+                crate::game::restrictions::untap_permanent_for_cost(state, id, events)?;
+            }
+        }
     }
     Ok(())
 }
 
-/// CR 601.2b + CR 118.3: Validate a tap-creatures selection against the cost's
-/// requirement shape and the offered creatures, without tapping anything.
+/// CR 601.2b + CR 118.3: Validate a tap/untap-creatures selection against the
+/// cost's requirement shape and the offered creatures, without mutating anything.
 pub(super) fn validate_tap_creatures_selection(
     state: &GameState,
     min_count: usize,
     count: usize,
     mode: TapCreaturesSelectionMode,
+    direction: TapStateChange,
     legal_creatures: &[ObjectId],
     chosen: &[ObjectId],
 ) -> Result<(), EngineError> {
+    let verb = if direction.is_untap() { "untap" } else { "tap" };
+    let past = if direction.is_untap() {
+        "untapped"
+    } else {
+        "tapped"
+    };
     match mode {
         TapCreaturesSelectionMode::Fixed if chosen.len() != count => {
             return Err(EngineError::InvalidAction(format!(
-                "Must tap exactly {count} creature(s), got {}",
+                "Must {verb} exactly {count} creature(s), got {}",
                 chosen.len()
             )));
         }
@@ -9378,7 +9698,7 @@ pub(super) fn validate_tap_creatures_selection(
             if chosen.len() < min_count || chosen.len() > count =>
         {
             return Err(EngineError::InvalidAction(format!(
-                "Must tap between {min_count} and {count} creature(s), got {}",
+                "Must {verb} between {min_count} and {count} creature(s), got {}",
                 chosen.len()
             )));
         }
@@ -9387,7 +9707,7 @@ pub(super) fn validate_tap_creatures_selection(
             let total_power = tap_creatures_signed_total_power(state, chosen);
             if !aggregate.satisfied_by(total_power) {
                 return Err(EngineError::InvalidAction(format!(
-                    "Tapped creatures' total power {total_power} does not satisfy the \
+                    "{past} creatures' total power {total_power} does not satisfy the \
                      required {:?} {}",
                     aggregate.comparator, aggregate.value
                 )));
@@ -9397,24 +9717,18 @@ pub(super) fn validate_tap_creatures_selection(
 
     // CR 118.3 + CR 601.2h: one creature can only pay for itself once — a
     // creature already spent on this payment can't be spent again within the
-    // same payment. Checked unconditionally, for every `mode`, BEFORE the tap
-    // loop: the `Aggregate` arm above sums `chosen` with no dedup
-    // (`tap_creatures_signed_total_power` — a duplicated id would double-count
-    // its power, letting `[a, a]` on a power-2 creature satisfy a "total power
-    // >= 4" requirement with only one real creature), so this loop is what
-    // actually protects the aggregate case, not the match arm's own check.
-    // Combined into a single pass with the membership check, mirroring
-    // `handle_tap_creatures_for_mana_ability`.
+    // same payment. Checked unconditionally, for every `mode`, BEFORE the
+    // payment loop, since the `Aggregate` arm sums `chosen` with no dedup.
     for (index, id) in chosen.iter().enumerate() {
         if !legal_creatures.contains(id) {
-            return Err(EngineError::InvalidAction(
-                "Selected creature not eligible for tapping".to_string(),
-            ));
+            return Err(EngineError::InvalidAction(format!(
+                "Selected creature not eligible for this {verb} cost"
+            )));
         }
         if chosen[..index].contains(id) {
-            return Err(EngineError::InvalidAction(
-                "Cannot tap the same creature twice for a tap-creatures cost".to_string(),
-            ));
+            return Err(EngineError::InvalidAction(format!(
+                "Cannot {verb} the same creature twice for a tap-creatures cost"
+            )));
         }
     }
 
@@ -9443,6 +9757,7 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
     min_count: usize,
     count: usize,
     mode: TapCreaturesSelectionMode,
+    direction: TapStateChange,
     legal_creatures: &[ObjectId],
     chosen: &[ObjectId],
     paid_cost: Option<SpellCostPayment<'_>>,
@@ -9456,13 +9771,31 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
     if pending.activation_ability_index.is_some()
         && !chosen.iter().all(|id| {
             state.objects.get(id).is_some_and(|object| {
-                object.zone == Zone::Battlefield && object.controller == player && !object.tapped
+                object.zone == Zone::Battlefield
+                    && match direction {
+                        // CR 701.26a: a selected permanent must still be an
+                        // untapped, payer-controlled permanent that can tap.
+                        TapStateChange::Tap => {
+                            object.controller == player
+                                && !object.tapped
+                                && !super::restrictions::object_cant_tap(state, *id)
+                        }
+                        // CR 701.26b + CR 614.17b: a selected permanent must
+                        // still be tapped and its untap not prevented (the
+                        // filter already carried controller scope).
+                        TapStateChange::Untap => {
+                            object.tapped
+                                && !super::replacement::untap_would_be_prevented(state, *id)
+                        }
+                    }
             })
         })
     {
-        return Err(EngineError::InvalidAction(
-            "A selected permanent can no longer tap for this cost".into(),
-        ));
+        return Err(EngineError::InvalidAction(if direction.is_untap() {
+            "A selected permanent can no longer untap for this cost".into()
+        } else {
+            "A selected permanent can no longer tap for this cost".into()
+        }));
     }
     if pending.activation_ability_index.is_some()
         && pending.ability.chosen_x.is_some()
@@ -9482,12 +9815,20 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
         ));
     }
     if defers_spell_tap_cost(&pending) {
-        let cost = paid_cost
-            .map(|payment| payment.cost.clone())
-            .ok_or_else(|| {
-                EngineError::InvalidAction("A deferred tap cost must name its cost".to_string())
-            })?;
-        validate_tap_creatures_selection(state, min_count, count, mode, legal_creatures, chosen)?;
+        let payment = paid_cost.ok_or_else(|| {
+            EngineError::InvalidAction("A deferred tap cost must name its cost".to_string())
+        })?;
+        let cost = payment.cost.clone();
+        let origin = payment.source.additional_cost_origin();
+        validate_tap_creatures_selection(
+            state,
+            min_count,
+            count,
+            mode,
+            direction,
+            legal_creatures,
+            chosen,
+        )?;
         if let AbilityCost::TapCreatures { filter, .. } = &cost {
             if queued_replicate_ordinal(&pending, &cost).is_some() {
                 let live_choices =
@@ -9497,10 +9838,19 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
                     min_count,
                     count,
                     mode,
+                    direction,
                     &live_choices,
                     chosen,
                 )?;
             }
+        }
+        // CR 608.2k + CR 601.2h: latch the declared additional-cost origin and
+        // bind the selected single object's snapshot at selection. The deferred
+        // commit later resets `pending.object_cost_origin` to `Other`, so this
+        // origin must come from the explicit payment source and live on the
+        // snapshot; `DeferredSpellTap` keeps its serialized shape unchanged.
+        if let Some(snapshot) = capture_single_untap_cost_paid_object(state, direction, chosen) {
+            bind_and_stamp_untap_cost_paid_object(state, &mut pending, snapshot, origin);
         }
         let replicate_ordinal = queued_replicate_ordinal(&pending, &cost);
         pending
@@ -9511,11 +9861,19 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
                 replicate_ordinal,
             });
     } else {
+        // CR 608.2k + CR 601.2h: capture the sole untap-selected object's
+        // produceable mana types before the payment untaps it, normalizing to
+        // the pending cast's explicit payment origin.
+        if let Some(snapshot) = capture_single_untap_cost_paid_object(state, direction, chosen) {
+            let origin = pending.object_cost_origin;
+            bind_and_stamp_untap_cost_paid_object(state, &mut pending, snapshot, origin);
+        }
         pay_tap_creatures_selection(
             state,
             min_count,
             count,
             mode,
+            direction,
             legal_creatures,
             chosen,
             events,
@@ -10242,7 +10600,8 @@ pub(crate) fn target_first_activation_defers_interactive_costs_to_payment_bounda
         // non-mana component (CR 601.2g: mana abilities are activated before
         // costs are paid).
         && (super::casting::find_non_self_battlefield_removal_cost(cost).is_some()
-            || super::casting::activation_pays_mana_manually(pending)))
+            || super::casting::activation_pays_mana_manually(pending)
+            || super::casting::has_untap_direction_tap_creatures_cost(cost)))
         || (matches!(pending.activation_residual, ActivationResidual::XMana)
             && super::casting::find_non_self_sacrifice_cost(cost).is_some())
         || (pending.ability.chosen_x.is_some() && cost_has_targeted_symbolic_counter_removal(cost))
@@ -10955,7 +11314,50 @@ fn surface_next_interactive_activation_cost_leg(
         }));
     }
 
-    if let Some((requirement, filter)) = super::casting::find_tap_creatures_cost(cost) {
+    let tap_leg_cost = cost.clone();
+    if let Some((requirement, filter, direction)) =
+        super::casting::find_tap_creatures_cost(&tap_leg_cost)
+    {
+        // CR 601.2h + CR 701.26b: a composite activation cost's deterministic
+        // own `{T}`/`{Q}` symbol leg may be paid before its Untap-direction
+        // `TapCreatures` selection. Pay it now so the source's post-rotation
+        // tap state (including a stun counter replacing `{Q}`'s untap) is what
+        // the untap prompt sees and validates (CR 122.1d).
+        if direction.is_untap() && pending.activation_ability_index.is_some() {
+            let (remaining, rotation_legs) = super::casting::take_direct_source_rotation_legs(cost);
+            if !rotation_legs.is_empty() {
+                super::casting::require_locked_activation_cost(
+                    pending.activation_cost_snapshot.as_deref(),
+                    super::casting::ActivationCostGuardSite::RotationSymbolBeforeUntap,
+                )?;
+                let ability_index = pending.activation_ability_index.expect("checked above");
+                for rotation_leg in rotation_legs {
+                    match super::costs::pay_ability_cost_for_activation_with_loyalty_tally(
+                        state,
+                        player,
+                        source_id,
+                        &rotation_leg,
+                        Some(ability_index),
+                        &mut pending.ability.context,
+                        events,
+                    )? {
+                        super::casting::PaymentOutcome::Paid => {}
+                        super::casting::PaymentOutcome::Paused { .. } => {
+                            return Err(EngineError::ActionNotAllowed(
+                                "A rotation symbol cost cannot pause payment".to_string(),
+                            ))
+                        }
+                        super::casting::PaymentOutcome::Failed { reason } => {
+                            return Err(EngineError::ActionNotAllowed(reason.reason))
+                        }
+                    }
+                }
+                pending.activation_cost = remaining;
+                return surface_next_interactive_activation_cost_leg(
+                    state, player, pending, events,
+                );
+            }
+        }
         let mode = TapCreaturesSelectionMode::Fixed;
         let count = requirement.fixed_count().ok_or_else(|| {
             EngineError::ActionNotAllowed("Activation tap cost must have a bound count".into())
@@ -10966,7 +11368,13 @@ fn surface_next_interactive_activation_cost_leg(
                     .activation_cost
                     .take()
                     .expect("checked activation cost is present"),
-                |cost| matches!(cost, AbilityCost::TapCreatures { .. }),
+                |cost| {
+                    matches!(
+                        cost,
+                        AbilityCost::TapCreatures { direction: leg_direction, .. }
+                            if *leg_direction == direction
+                    )
+                },
             );
             return surface_next_unpaid_interactive_activation_cost(state, player, pending, events);
         }
@@ -10975,13 +11383,16 @@ fn surface_next_interactive_activation_cost_leg(
             player,
             source_id,
             granting_object,
-            cost,
+            &tap_leg_cost,
             filter,
+            direction,
         );
         if eligible.len() < count {
-            return Err(EngineError::ActionNotAllowed(
-                "Not enough eligible creatures to tap".into(),
-            ));
+            return Err(EngineError::ActionNotAllowed(if direction.is_untap() {
+                "Not enough eligible creatures to untap".into()
+            } else {
+                "Not enough eligible creatures to tap".into()
+            }));
         }
         let mut pending = pending.clone();
         pending.activation_cost = remove_first_activation_cost_matching(
@@ -10989,11 +11400,19 @@ fn surface_next_interactive_activation_cost_leg(
                 .activation_cost
                 .take()
                 .expect("checked activation cost is present"),
-            |cost| matches!(cost, AbilityCost::TapCreatures { .. }),
+            |cost| {
+                matches!(
+                    cost,
+                    AbilityCost::TapCreatures {
+                        direction: leg_direction,
+                        ..
+                    } if *leg_direction == direction
+                )
+            },
         );
         return Ok(Some(WaitingFor::PayCost {
             player,
-            kind: PayCostKind::TapCreatures { mode },
+            kind: PayCostKind::TapCreatures { mode, direction },
             choices: eligible,
             count,
             min_count: count,
@@ -11838,9 +12257,11 @@ pub(super) fn bind_activation_tap_count(cost: &AbilityCost, chosen_x: u32) -> Ab
         AbilityCost::TapCreatures {
             requirement,
             filter,
+            direction,
         } => AbilityCost::TapCreatures {
             requirement: requirement.bind_announced_x(chosen_x),
             filter: filter.clone(),
+            direction: *direction,
         },
         AbilityCost::Composite { costs } => AbilityCost::Composite {
             costs: costs
@@ -15639,11 +16060,11 @@ fn pay_additional_cost_with_source(
         AbilityCost::TapCreatures {
             ref requirement,
             ref filter,
+            direction,
         } => {
-            // CR 601.2b: Tap untapped creatures matching filter as a cost. The
-            // source is eligible unless a {T} cost is also present in the
-            // activation cost (in which case the source was already tapped, so
-            // !obj.tapped naturally excludes it).
+            // CR 601.2b: Tap/untap permanents matching filter as a cost. The
+            // source is eligible unless a matching source symbol ({T} for Tap,
+            // {Q} for Untap) is also present in the activation cost.
             // CR 601.2h: creatures already selected for another of this
             // spell's deferred tap costs are held for that payment. Before
             // payment the in-hand pending is the reservation's carrier.
@@ -15657,31 +16078,25 @@ fn pay_additional_cost_with_source(
                     pending.ability.context.granting_object,
                     &cost,
                     filter,
+                    direction,
                 )
                 .into_iter()
                 .filter(|id| !pending.holds_tap_reservation(*id))
                 .collect()
             };
-            // CR 601.2b: The requirement shapes drive different prompts.
-            // Fixed-count taps exactly `count`; the X-sentinel form (CR 107.3a)
-            // taps freely within [0, eligible]; aggregate (Crew/Saddle/Teamwork)
-            // taps any number whose total positive power (CR 208.1) satisfies the
-            // advertised comparator, so the player may select up to every
-            // eligible creature.
-            //
-            // CR 107.3a: compute the selection semantics once from the
-            // requirement and carry them verbatim to the completion handler.
+            let verb = if direction.is_untap() { "untap" } else { "tap" };
             let (kind, count, min_count) = match requirement {
                 crate::types::ability::TapCreaturesRequirement::Count { count } => {
                     let count = *count as usize;
                     if eligible.len() < count {
-                        return Err(EngineError::ActionNotAllowed(
-                            "Not enough eligible creatures to tap".into(),
-                        ));
+                        return Err(EngineError::ActionNotAllowed(format!(
+                            "Not enough eligible creatures to {verb}"
+                        )));
                     }
                     (
                         PayCostKind::TapCreatures {
                             mode: TapCreaturesSelectionMode::Fixed,
+                            direction,
                         },
                         count,
                         count,
@@ -15702,9 +16117,7 @@ fn pay_additional_cost_with_source(
                     ..
                 } => {
                     // CR 601.2f + CR 208.1: Snapshot the full constraint so the
-                    // payment validator honors the advertised comparator. The
-                    // precheck below uses the same `satisfied_by` evaluation as
-                    // the candidate enumerator and selection validator.
+                    // payment validator honors the advertised comparator.
                     let aggregate = crate::types::ability::TapCreaturesAggregate {
                         stat: *stat,
                         comparator: *comparator,
@@ -15716,13 +16129,10 @@ fn pay_additional_cost_with_source(
                             "Eligible creatures' total power does not satisfy this cost".into(),
                         ));
                     }
-                    // CR 208.1: the aggregate form legitimately has a zero floor
-                    // — any subset satisfying the power threshold is a complete
-                    // payment — which is precisely why `min_count == 0` is not a
-                    // usable X signal downstream; `mode` carries that distinction.
                     (
                         PayCostKind::TapCreatures {
                             mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                            direction,
                         },
                         eligible.len(),
                         0,
@@ -16150,12 +16560,16 @@ pub(super) fn activation_tap_x_max(
     cost: &AbilityCost,
     eligibility: TapCountEligibility<'_>,
 ) -> Option<u32> {
-    fn bound(cost: &AbilityCost, count: &impl Fn(&TargetFilter) -> u32) -> Option<u32> {
+    fn bound(
+        cost: &AbilityCost,
+        count: &impl Fn(&TargetFilter, TapStateChange) -> u32,
+    ) -> Option<u32> {
         match cost {
             AbilityCost::TapCreatures {
                 requirement: crate::types::ability::TapCreaturesRequirement::AnnouncedX,
                 filter,
-            } => Some(count(filter)),
+                direction,
+            } => Some(count(filter, *direction)),
             #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
             AbilityCost::Composite { costs } => {
                 costs.iter().filter_map(|leg| bound(leg, count)).min()
@@ -16163,10 +16577,11 @@ pub(super) fn activation_tap_x_max(
             _ => None,
         }
     }
-    let exclude_source = super::casting::requires_untapped(cost);
     let filter_context = super::filter::FilterContext::from_source_with_controller(source, player)
         .with_granting_object(granting_object);
-    bound(cost, &|filter| {
+    bound(cost, &|filter, direction| {
+        let exclude_source =
+            super::casting::tap_creatures_cost_excludes_source(state, source, cost, direction);
         state
             .battlefield
             .iter()
@@ -16176,8 +16591,17 @@ pub(super) fn activation_tap_x_max(
                     && !eligibility.excluded.contains(id)
                     && !super::restrictions::payment_tap_reserved(state, *id)
                     && state.objects.get(id).is_some_and(|object| {
-                        object.controller == player
-                            && (!object.tapped || eligibility.mana_can_change_taps)
+                        let state_matches = match direction {
+                            TapStateChange::Tap => {
+                                object.controller == player
+                                    && (!object.tapped || eligibility.mana_can_change_taps)
+                            }
+                            TapStateChange::Untap => {
+                                (object.tapped || eligibility.mana_can_change_taps)
+                                    && !super::replacement::untap_would_be_prevented(state, *id)
+                            }
+                        };
+                        state_matches
                             && super::filter::matches_target_filter(
                                 state,
                                 *id,
@@ -16775,6 +17199,7 @@ pub(super) fn effective_conspire_additional_cost(
             cost: AbilityCost::TapCreatures {
                 requirement: crate::types::ability::TapCreaturesRequirement::count(2),
                 filter: crate::database::synthesis::conspire_tap_filter(),
+                direction: TapStateChange::Tap,
             },
             printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -16826,6 +17251,7 @@ pub(super) fn effective_teamwork_additional_cost_instances(
                                 n as i32,
                             ),
                         filter: crate::database::synthesis::teamwork_tap_filter(),
+                        direction: TapStateChange::Tap,
                     },
                     printed_additional_cost_ordinal: None,
                     repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -17551,7 +17977,7 @@ pub(super) fn pay_and_push_with_lock(
                             && o.card_types
                                 .core_types
                                 .contains(&crate::types::card_type::CoreType::Creature)
-                            && o.power.is_some_and(|p| p > 0)
+                            && o.power(Reader::Keyword).is_some_and(|p| p > 0)
                             && !crate::game::restrictions::object_cant_tap(state, o.id)
                             && !crate::game::restrictions::payment_tap_reserved(state, o.id)
                     })
@@ -18566,10 +18992,9 @@ fn finalize_cast_with_phyrexian_choices_inner(
         // condition. Cast-triggers resolve BEFORE the spell does (CR 603.3), so
         // the permanent-entry stamp in stack.rs is too late for them. The
         // stamped Vec<KickerVariant> also carries multikicker counts
-        // (CR 702.33c).
-        if !kickers_paid.is_empty() {
-            stamp.kickers_paid.clone_from(&kickers_paid);
-        }
+        // (CR 702.33c). Overwrite unconditionally so an unkicked recast can
+        // never retain an earlier declaration's stamp.
+        stamp.kickers_paid.clone_from(&kickers_paid);
         // CR 702.174a: Stamp Gift recipient onto the spell-on-stack object
         // (kickers_paid pattern) so delivery / future permanent ETB consumers
         // can read it after the spell leaves the stack.
@@ -24089,6 +24514,7 @@ fn finalize_mana_payment_with_resume(
                 pending.activation_cost_snapshot.as_deref(),
                 super::casting::ActivationCostGuardSite::ManaResume,
             )?;
+            let pays_mana_leg = !pending.cost.is_without_paying_mana();
             let excluded_sources = pending
                 .activation_cost
                 .as_ref()
@@ -24190,6 +24616,15 @@ fn finalize_mana_payment_with_resume(
                         return Ok(state.waiting_for.clone());
                     }
                 }
+            }
+            // CR 601.2h + CR 602.2b: the mana leg is part of paying the
+            // activation's total cost. Phase's withdrawal policy: only an
+            // actual positive mana-leg payment (or a resume after prepaid
+            // cost) commits the activation and ends `CancelCast`; a
+            // NoCost/zero-obligation activation (e.g. Chthonian Nightmare
+            // after X) has paid nothing and stays cancellable.
+            if pays_mana_leg || resumed_prepaid_actual_mana_spent.is_some() {
+                pending.mark_activation_cost_committed();
             }
             pending.cost = ManaCost::NoCost;
             pending.prepaid_actual_mana_spent = Some(0);
@@ -24595,6 +25030,7 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                 pending.activation_cost_snapshot.as_deref(),
                 super::casting::ActivationCostGuardSite::PhyrexianResume,
             )?;
+            let pays_mana_leg = !pending.cost.is_without_paying_mana();
             let excluded_sources = pending
                 .activation_cost
                 .as_ref()
@@ -24639,6 +25075,15 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                         return Ok(state.waiting_for.clone());
                     }
                 }
+            }
+            // CR 601.2h + CR 602.2b: the mana leg is part of paying the
+            // activation's total cost. Phase's withdrawal policy: only an
+            // actual positive mana-leg payment (or a resume after prepaid
+            // cost) commits the activation and ends `CancelCast`; a
+            // NoCost/zero-obligation activation (e.g. Chthonian Nightmare
+            // after X) has paid nothing and stays cancellable.
+            if pays_mana_leg || resumed_prepaid_actual_mana_spent.is_some() {
+                pending.mark_activation_cost_committed();
             }
             pending.cost = ManaCost::NoCost;
             pending.prepaid_actual_mana_spent = Some(0);
@@ -26290,8 +26735,14 @@ mod tests {
                         result.assert_hand_drawn(P0, 1);
                         result.assert_zone(&[source], Zone::Graveyard);
                     } else {
-                        assert_eq!(result.state().objects[&source].power, Some(6));
-                        assert_eq!(result.state().objects[&source].toughness, Some(5));
+                        assert_eq!(
+                            result.state().objects[&source].power(Reader::Outside),
+                            Some(6)
+                        );
+                        assert_eq!(
+                            result.state().objects[&source].toughness(Reader::Outside),
+                            Some(5)
+                        );
                     }
                     assert_eq!(result.events().iter().filter(|event| matches!(event,
                         GameEvent::ManaAdded { source_id, mana_type: ManaType::Red, .. } if mountains.contains(source_id))).count(), 1);
@@ -26451,8 +26902,14 @@ mod tests {
             if let Some(mountain) = mountain {
                 assert!(runner.state().objects[&mountain].tapped);
                 runner.activate(weird, 0).resolve();
-                assert_eq!(runner.state().objects[&weird].power, Some(2));
-                assert_eq!(runner.state().objects[&weird].toughness, Some(3));
+                assert_eq!(
+                    runner.state().objects[&weird].power(Reader::Outside),
+                    Some(2)
+                );
+                assert_eq!(
+                    runner.state().objects[&weird].toughness(Reader::Outside),
+                    Some(3)
+                );
             } else {
                 assert!(runner
                     .act(GameAction::ActivateAbility {
@@ -26461,7 +26918,10 @@ mod tests {
                         payment_mode: CastPaymentMode::Auto
                     })
                     .is_err());
-                assert_eq!(runner.state().objects[&weird].power, Some(1));
+                assert_eq!(
+                    runner.state().objects[&weird].power(Reader::Outside),
+                    Some(1)
+                );
             }
             assert!(runner.state().players[0]
                 .mana_pool
@@ -26950,6 +27410,7 @@ mod tests {
             AbilityCost::TapCreatures {
                 requirement: TapCreaturesRequirement::ResolutionX,
                 filter: TargetFilter::Typed(TypedFilter::creature()),
+                direction: TapStateChange::Tap,
             },
             AbilityCost::PayLife {
                 amount: x_sentinel.clone(),
@@ -27484,6 +27945,7 @@ mod tests {
             paused_at_index,
             completion: PendingSacrificeCostCompletion::ResolutionOptionalPayment {
                 frame: Box::new(OptionalEffectFrame {
+                    completed_look: Default::default(),
                     parked_poll: None,
                     ability: Box::new(ability),
                     trigger_event: None,
@@ -28067,8 +28529,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&target).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         // Free-cast spell carrying the rider, targeting the bear.
@@ -28569,7 +29031,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 3);
 
         let cost = AbilityCost::RemoveCounter {
@@ -28671,8 +29133,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&plain).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
 
         // Build the pending spell cast (NOT an activated ability: index None so
@@ -28945,8 +29407,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&plain).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
 
         // TWO legal damage targets so deferred target selection is AMBIGUOUS and
@@ -28966,10 +29428,10 @@ mod tests {
             );
             let obj = state.objects.get_mut(&victim).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         let mut pending = make_pending(spell);
@@ -29682,7 +30144,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&sacrifice).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(1);
+            obj.set_power(Some(1));
         }
 
         let mut events = Vec::new();
@@ -29838,6 +30300,7 @@ mod tests {
                         AbilityCost::TapCreatures {
                             requirement,
                             filter,
+                            ..
                         },
                     printed_additional_cost_ordinal: None,
                     repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -30135,10 +30598,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&host).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(4);
-            obj.base_toughness = Some(4);
-            obj.power = Some(4);
-            obj.toughness = Some(4);
+            obj.set_copiable_base_power(Some(4));
+            obj.set_copiable_base_toughness(Some(4));
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
         }
 
         let glamdring = create_object(
@@ -30232,7 +30695,7 @@ mod tests {
         // CR 601.2f + CR 107.1b: a reduction can never take a cost below 0 —
         // an oversized equipped creature (power 9 against a {6} spell) floors
         // the generic cost at 0, it does not go negative or panic.
-        state.objects.get_mut(&host).unwrap().power = Some(9);
+        state.objects.get_mut(&host).unwrap().set_power(Some(9));
         assert_eq!(
             cost(&state, caster, instant),
             Some(ManaCost::generic(0)),
@@ -30330,7 +30793,12 @@ mod tests {
         // raw field poke) — power becomes 4 + 3 = 7.
         let outcome = runner.cast(pump).target_object(host).resolve();
         assert_eq!(
-            outcome.state().objects.get(&host).unwrap().power,
+            outcome
+                .state()
+                .objects
+                .get(&host)
+                .unwrap()
+                .power(Reader::Outside),
             Some(7),
             "pump must raise the equipped creature's power to 7"
         );
@@ -31252,8 +31720,8 @@ mod tests {
                     "nonland" if eligible => obj.card_types.core_types.push(CoreType::Land),
                     "creature" if eligible => {
                         obj.card_types.core_types = vec![CoreType::Artifact];
-                        obj.base_power = None;
-                        obj.base_toughness = None;
+                        obj.set_copiable_base_power(None);
+                        obj.set_copiable_base_toughness(None);
                     }
                     _ => {}
                 }
@@ -31886,7 +32354,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(CounterType::Plus1Plus1, 3);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 3);
         }
 
         let token_effect = Effect::Token {
@@ -31972,7 +32441,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1)
@@ -36306,9 +36775,10 @@ it for each time it was kicked.\n{T}: Add {C} for each charge counter on this ar
             .objects
             .get(&object_id)
             .and_then(|o| {
-                o.counters.get(&crate::types::counter::CounterType::Generic(
-                    "charge".to_string(),
-                ))
+                o.counters(Reader::Outside)
+                    .get(&crate::types::counter::CounterType::Generic(
+                        "charge".to_string(),
+                    ))
             })
             .copied()
             .unwrap_or(0)
@@ -36836,7 +37306,8 @@ many tokens that are copies of it.)";
         assert!(
             offspring_bears
                 .iter()
-                .any(|obj| obj.power == Some(1) && obj.toughness == Some(1)),
+                .any(|obj| obj.power(Reader::Outside) == Some(1)
+                    && obj.toughness(Reader::Outside) == Some(1)),
             "the granted-Offspring copy must be 1/1"
         );
     }
@@ -37316,7 +37787,7 @@ its replicate cost was paid.)\nDraw a card.";
             .objects
             .get(&id)
             .and_then(|o| {
-                o.counters
+                o.counters(Reader::Outside)
                     .get(&crate::types::counter::CounterType::Minus1Minus1)
             })
             .copied()
@@ -38869,6 +39340,7 @@ its replicate cost was paid.)\nDraw a card.";
                 AbilityCost::TapCreatures {
                     requirement: TapCreaturesRequirement::Count { count: 1 },
                     filter: creature.clone(),
+                    direction: TapStateChange::Tap,
                 },
             ),
             (
@@ -39355,8 +39827,16 @@ its replicate cost was paid.)\nDraw a card.";
                 .card_types
                 .core_types
                 .push(CoreType::Creature);
-            state.objects.get_mut(&id).unwrap().base_power = Some(2);
-            state.objects.get_mut(&id).unwrap().base_toughness = Some(2);
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .set_copiable_base_power(Some(2));
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .set_copiable_base_toughness(Some(2));
         }
         let targets: Vec<_> = (0..target_count)
             .map(|index| {
@@ -39374,8 +39854,16 @@ its replicate cost was paid.)\nDraw a card.";
                     .card_types
                     .core_types
                     .push(CoreType::Creature);
-                state.objects.get_mut(&id).unwrap().base_power = Some(2);
-                state.objects.get_mut(&id).unwrap().base_toughness = Some(1);
+                state
+                    .objects
+                    .get_mut(&id)
+                    .unwrap()
+                    .set_copiable_base_power(Some(2));
+                state
+                    .objects
+                    .get_mut(&id)
+                    .unwrap()
+                    .set_copiable_base_toughness(Some(1));
                 id
             })
             .collect();
@@ -39390,6 +39878,7 @@ its replicate cost was paid.)\nDraw a card.";
                     AbilityCost::TapCreatures {
                         requirement: TapCreaturesRequirement::Count { count: 1 },
                         filter: creature,
+                        direction: TapStateChange::Tap,
                     },
                 ],
             }
@@ -41622,7 +42111,7 @@ its replicate cost was paid.)\nDraw a card.";
                 board("{T}: Target creature gets +2/+0 until a player casts a noncreature spell.");
             activate(&mut board);
             let bird = board.bird;
-            let power = |runner: &GameRunner| runner.state().objects[&bird].power;
+            let power = |runner: &GameRunner| runner.state().objects[&bird].power(Reader::Outside);
             assert_eq!(power(&board.runner), Some(3), "reach: the pump applies");
 
             board.runner.cast(board.bear).resolve();
@@ -41845,7 +42334,7 @@ its replicate cost was paid.)\nDraw a card.";
             let mut runner: GameRunner = scenario.build();
             let counters = |runner: &GameRunner| {
                 runner.state().objects[&bearer]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&crate::types::counter::CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0)
@@ -42082,6 +42571,645 @@ its replicate cost was paid.)\nDraw a card.";
                     "the unbarred control drains the pool"
                 );
             }
+        }
+    }
+
+    /// Seam-only coverage for the spell-cast cost-paid-object binding. No printed non-mana card exhibits a spell with an Untap additional cost; the nearest printed card is Benthic Explorers — "{T}, Untap a tapped land an opponent controls: Add one mana of any type that land could produce." (CR 608.2k, CR 106.7, CR 601.2h). Halo Fountain supplies the printed two-object Untap cost shape used by the multi-object no-op row.
+    mod untap_cost_paid_object_seam_tests {
+        use super::super::SpellCostPayment;
+        use super::*;
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::ability::{
+            AbilityCost, AbilityDefinition, AdditionalCostOrigin, CostPaidObjectSnapshot,
+            TapCreaturesSelectionMode, TapStateChange,
+        };
+        use crate::types::game_state::{
+            CastPaymentMode, CastingVariant, GameState, PendingCast, SpellCostSource, WaitingFor,
+        };
+        use crate::types::identifiers::ObjectId;
+        use crate::types::mana::{ManaColor, ManaCost, ManaType};
+        use crate::types::phase::Phase;
+
+        const BENTHIC_ORACLE: &str = "{T}, Untap a tapped land an opponent controls: Add one mana of any type that land could produce.";
+        const HALO_ORACLE: &str = "{W}, {T}, Untap a tapped creature you control: Create a 1/1 green and white Citizen creature token.\n{W}{W}, {T}, Untap two tapped creatures you control: Draw a card.\n{W}{W}{W}{W}{W}, {T}, Untap fifteen tapped creatures you control: You win the game.";
+        const SPRINGLEAF_DRUM_ORACLE: &str =
+            "{T}, Tap an untapped creature you control: Add one mana of any color.";
+        const WASTES_ORACLE: &str = "{T}: Add {C}.";
+        const LLANOWAR_ELVES_ORACLE: &str = "{T}: Add {G}.";
+
+        fn benthic_ability_definition() -> AbilityDefinition {
+            crate::parser::oracle::parse_oracle_text(
+                BENTHIC_ORACLE,
+                "Benthic Explorers",
+                &[],
+                &["Creature".to_string()],
+                &["Merfolk".to_string(), "Scout".to_string()],
+            )
+            .abilities
+            .into_iter()
+            .next()
+            .expect("Benthic Explorers parses")
+        }
+
+        fn benthic_cost() -> AbilityCost {
+            benthic_ability_definition()
+                .cost
+                .expect("Benthic Explorers cost parses")
+        }
+
+        fn halo_two_untap_cost() -> AbilityCost {
+            crate::parser::oracle::parse_oracle_text(
+                HALO_ORACLE,
+                "Halo Fountain",
+                &[],
+                &["Artifact".to_string()],
+                &[],
+            )
+            .abilities[1]
+                .cost
+                .clone()
+                .expect("Halo Fountain's second ability cost parses")
+        }
+
+        fn springleaf_definition() -> AbilityDefinition {
+            crate::parser::oracle::parse_oracle_text(
+                SPRINGLEAF_DRUM_ORACLE,
+                "Springleaf Drum",
+                &[],
+                &["Artifact".to_string()],
+                &[],
+            )
+            .abilities
+            .into_iter()
+            .next()
+            .expect("Springleaf Drum parses")
+        }
+
+        fn add_provisional_spell(scenario: &mut GameScenario) -> ObjectId {
+            scenario
+                .add_spell_to_hand(P0, "Seam Spell", false)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![],
+                    generic: 1,
+                })
+                .id()
+        }
+
+        fn spell_on_stack(
+            scenario: GameScenario,
+            spell: ObjectId,
+        ) -> (GameState, crate::types::identifiers::CardId) {
+            let runner = scenario.build();
+            let mut state = runner.state().clone();
+            let card_id = state.objects[&spell].card_id;
+            let mut events = Vec::new();
+            crate::game::stack::push_to_stack(
+                &mut state,
+                crate::types::game_state::StackEntry {
+                    id: spell,
+                    source_id: spell,
+                    controller: P0,
+                    kind: crate::types::game_state::StackEntryKind::Spell {
+                        card_id,
+                        ability: None,
+                        casting_variant: CastingVariant::Normal,
+                        actual_mana_spent: 0,
+                    },
+                },
+                &mut events,
+            );
+            (state, card_id)
+        }
+
+        fn pending_for_spell(
+            spell: ObjectId,
+            card_id: crate::types::identifiers::CardId,
+            ability_def: &AbilityDefinition,
+            deferred: bool,
+            origin: AdditionalCostOrigin,
+        ) -> PendingCast {
+            let ability =
+                crate::game::ability_utils::build_resolved_from_def(ability_def, spell, P0);
+            let cost = ManaCost::Cost {
+                shards: vec![],
+                generic: 1,
+            };
+            let mut pending = PendingCast::new(spell, card_id, ability, cost.clone());
+            pending.base_cost = Some(cost);
+            pending.payment_mode = CastPaymentMode::Manual;
+            pending.deferred_target_selection = deferred;
+            pending.object_cost_origin = origin;
+            pending
+        }
+
+        /// CR 608.2k + CR 608.2h + CR 106.7 + CR 701.26b + CR 614.17b: the
+        /// production immediate path binds a single untap-selected object's
+        /// produceable snapshot before untapping, and the activation-only stamp
+        /// gate keeps the source permanent's `cast_cost_paid_object` untouched.
+        #[test]
+        fn untap_cost_selection_binds_produceable_snapshot_before_untap() {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let source = scenario
+                .add_creature_from_oracle(P0, "Benthic Explorers", 2, 4, BENTHIC_ORACLE)
+                .id();
+            let forest = scenario.add_basic_land(P1, ManaColor::Green);
+            let mut runner = scenario.build();
+            runner.state_mut().objects.get_mut(&forest).unwrap().tapped = true;
+            let definition = runner.state().objects[&source].abilities[0].clone();
+            let ability =
+                crate::game::ability_utils::build_resolved_from_def(&definition, source, P0);
+            let pending = PendingCast::for_activation(
+                source,
+                ability,
+                ManaCost::zero(),
+                0,
+                None,
+                CastPaymentMode::Manual,
+            );
+            let mut events = Vec::new();
+            let waiting = handle_tap_creatures_for_spell_cost(
+                runner.state_mut(),
+                P0,
+                pending,
+                1,
+                1,
+                TapCreaturesSelectionMode::Fixed,
+                TapStateChange::Untap,
+                &[forest],
+                &[forest],
+                None,
+                &mut events,
+            )
+            .expect("activation untap selection succeeds");
+            assert!(matches!(waiting, WaitingFor::ManaPayment { .. }));
+            assert!(
+                !runner.state().objects[&forest].tapped,
+                "CR 701.26b: the selected land untapped as the cost"
+            );
+            let pending = runner
+                .state()
+                .pending_cast
+                .as_ref()
+                .expect("pending activation parked at payment");
+            let snapshot = pending
+                .ability
+                .cost_paid_object
+                .as_ref()
+                .expect("untap selection bound the cost-paid snapshot");
+            assert_eq!(snapshot.object_id, forest);
+            assert_eq!(
+                snapshot.lki.produceable_mana_types,
+                vec![ManaType::Green],
+                "CR 106.7: snapshot captured before untap carries Forest's Green"
+            );
+            assert!(
+                runner.state().objects[&source]
+                    .cast_cost_paid_object
+                    .is_none(),
+                "activation stamp gate keeps the source permanent's cast carrier unset"
+            );
+        }
+
+        /// CR 608.2k + CR 601.2h: a non-activation spell cast normalizes the
+        /// captured single-object untap snapshot to the cast's explicit payment
+        /// origin and stamps the stack spell's `cast_cost_paid_object` carrier.
+        #[test]
+        fn spell_cast_untap_cost_binds_and_stamps_normalized_origin() {
+            for origin in [
+                AdditionalCostOrigin::Printed,
+                AdditionalCostOrigin::Conspire,
+            ] {
+                let mut scenario = GameScenario::new();
+                scenario.at_phase(Phase::PreCombatMain);
+                let spell = add_provisional_spell(&mut scenario);
+                let forest = scenario.add_basic_land(P1, ManaColor::Green);
+                let (mut state, card_id) = spell_on_stack(scenario, spell);
+                state.objects.get_mut(&forest).unwrap().tapped = true;
+                let definition = benthic_ability_definition();
+                let cost = benthic_cost();
+                let pending = pending_for_spell(spell, card_id, &definition, false, origin);
+                let mut events = Vec::new();
+                let waiting = handle_tap_creatures_for_spell_cost(
+                    &mut state,
+                    P0,
+                    pending,
+                    1,
+                    1,
+                    TapCreaturesSelectionMode::Fixed,
+                    TapStateChange::Untap,
+                    &[forest],
+                    &[forest],
+                    Some(SpellCostPayment {
+                        cost: &cost,
+                        source: SpellCostSource::Additional(origin),
+                    }),
+                    &mut events,
+                )
+                .unwrap_or_else(|error| {
+                    panic!("immediate spell untap selection succeeds ({origin:?}): {error:?}")
+                });
+                assert!(
+                    matches!(waiting, WaitingFor::ManaPayment { .. }),
+                    "{origin:?}: expected manual payment step, got {waiting:?}"
+                );
+                assert!(!state.objects[&forest].tapped);
+                let pending = state
+                    .pending_cast
+                    .as_ref()
+                    .expect("pending cast parked at manual payment");
+                assert_eq!(
+                    pending.object_cost_origin,
+                    AdditionalCostOrigin::Other,
+                    "finish_pending_cost_or_cast resets the mutable origin after binding"
+                );
+                let bound = pending
+                    .ability
+                    .cost_paid_object
+                    .as_ref()
+                    .expect("immediate selection bound the cost-paid snapshot");
+                assert_eq!(bound.cost_origin, origin, "explicit origin normalized");
+                assert_eq!(bound.object_id, forest);
+                assert_eq!(bound.lki.produceable_mana_types, vec![ManaType::Green]);
+                let stamped = state.objects[&spell]
+                    .cast_cost_paid_object
+                    .as_ref()
+                    .expect("stack spell's cast carrier is stamped");
+                assert_eq!(
+                    stamped, bound,
+                    "{origin:?}: stamped carrier equals the bound snapshot"
+                );
+                assert_eq!(stamped.cost_origin, origin);
+            }
+        }
+
+        /// CR 608.2h + CR 601.2g + CR 608.2k + CR 601.2h + CR 106.7 + CR 701.26b:
+        /// a deferred single-object untap cost latches the declared origin at
+        /// selection, survives `finish_pending_cost_or_cast`'s reset to Other,
+        /// and at commit recaptures latest pre-untap produceable LKI while
+        /// preserving the latched origin on both the ability snapshot and the
+        /// spell's gated cast carrier.
+        #[test]
+        fn deferred_spell_tap_commit_binds_and_stamps_normalized_origin() {
+            for origin in [
+                AdditionalCostOrigin::Printed,
+                AdditionalCostOrigin::Conspire,
+            ] {
+                let mut scenario = GameScenario::new();
+                scenario.at_phase(Phase::PreCombatMain);
+                let spell = add_provisional_spell(&mut scenario);
+                let wastes = scenario
+                    .add_land_from_oracle(P1, "Wastes", WASTES_ORACLE)
+                    .id();
+                let (mut state, card_id) = spell_on_stack(scenario, spell);
+                state.objects.get_mut(&wastes).unwrap().tapped = true;
+                let definition = benthic_ability_definition();
+                let cost = benthic_cost();
+                let pending = pending_for_spell(spell, card_id, &definition, true, origin);
+                let mut events = Vec::new();
+                let waiting = handle_tap_creatures_for_spell_cost(
+                    &mut state,
+                    P0,
+                    pending,
+                    1,
+                    1,
+                    TapCreaturesSelectionMode::Fixed,
+                    TapStateChange::Untap,
+                    &[wastes],
+                    &[wastes],
+                    Some(SpellCostPayment {
+                        cost: &cost,
+                        source: SpellCostSource::Additional(origin),
+                    }),
+                    &mut events,
+                )
+                .unwrap_or_else(|error| {
+                    panic!("deferred selection parks at payment ({origin:?}): {error:?}")
+                });
+                assert!(
+                    matches!(waiting, WaitingFor::ManaPayment { .. }),
+                    "{origin:?}: expected manual payment step, got {waiting:?}"
+                );
+                assert!(
+                    state.objects[&wastes].tapped,
+                    "selection defers the untap payment to the commit"
+                );
+                let mut pending = *state
+                    .pending_cast
+                    .take()
+                    .expect("pending cast parked at manual payment");
+                assert_eq!(
+                    pending.object_cost_origin,
+                    AdditionalCostOrigin::Other,
+                    "finish_pending_cost_or_cast reset the mutable origin"
+                );
+                let selected = pending
+                    .ability
+                    .cost_paid_object
+                    .as_ref()
+                    .expect("deferred selection bound the selected snapshot")
+                    .clone();
+                assert_eq!(selected.object_id, wastes);
+                assert_eq!(selected.cost_origin, origin);
+                assert_eq!(
+                    selected.lki.produceable_mana_types,
+                    vec![ManaType::Colorless]
+                );
+                assert_eq!(
+                    state.objects[&spell].cast_cost_paid_object.as_ref(),
+                    Some(&selected)
+                );
+
+                // CR 601.2g: the mana-ability window lets the selected land
+                // gain a Green mana ability before the deferred commit.
+                let llanowar = crate::parser::oracle::parse_oracle_text(
+                    LLANOWAR_ELVES_ORACLE,
+                    "Llanowar Elves",
+                    &[],
+                    &["Creature".to_string()],
+                    &["Elf".to_string(), "Druid".to_string()],
+                )
+                .abilities
+                .into_iter()
+                .next()
+                .expect("Llanowar Elves parses");
+                {
+                    let object = state.objects.get_mut(&wastes).unwrap();
+                    std::sync::Arc::make_mut(&mut object.abilities).push(llanowar);
+                }
+                let mut events = Vec::new();
+                commit_deferred_spell_taps_and_energy(&mut state, P0, &mut pending, &mut events)
+                    .expect("deferred untap commit succeeds");
+                assert!(
+                    !state.objects[&wastes].tapped,
+                    "CR 701.26b: the selected land untapped at commit"
+                );
+                let refreshed = pending
+                    .ability
+                    .cost_paid_object
+                    .as_ref()
+                    .expect("ability snapshot survives commit");
+                assert_eq!(refreshed.object_id, wastes);
+                assert_eq!(
+                    refreshed.cost_origin, origin,
+                    "commit preserves the origin latched at selection"
+                );
+                assert_eq!(
+                    refreshed.lki.produceable_mana_types,
+                    vec![ManaType::Green, ManaType::Colorless],
+                    "commit recaptures the latest pre-untap produceable LKI"
+                );
+                let stamped = state.objects[&spell]
+                    .cast_cost_paid_object
+                    .as_ref()
+                    .expect("spell cast carrier survives commit");
+                assert_eq!(stamped, refreshed, "commit restamps the cast carrier");
+                assert_eq!(stamped.cost_origin, origin);
+            }
+        }
+
+        /// CR 608.2k + CR 601.2h: an earlier Printed binding on a different
+        /// object blocks supplemental replacement under `can_replace_cost_referent`;
+        /// the deferred untap selection and commit leave that object/origin
+        /// untouched in both carriers while the selected Wastes still untaps.
+        #[test]
+        fn deferred_spell_tap_preserves_earlier_printed_cost_referent() {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let spell = add_provisional_spell(&mut scenario);
+            let earlier = scenario.add_basic_land(P1, ManaColor::Blue);
+            let wastes = scenario
+                .add_land_from_oracle(P1, "Wastes", WASTES_ORACLE)
+                .id();
+            let (mut state, card_id) = spell_on_stack(scenario, spell);
+            state.objects.get_mut(&wastes).unwrap().tapped = true;
+
+            let earlier_lki = crate::game::mana_sources::snapshot_with_produceable_mana_types(
+                &state,
+                &state.objects[&earlier],
+            );
+            let mut earlier_snapshot =
+                CostPaidObjectSnapshot::capture(&state.objects[&earlier], earlier_lki);
+            earlier_snapshot.cost_origin = AdditionalCostOrigin::Printed;
+
+            let definition = benthic_ability_definition();
+            let cost = benthic_cost();
+            let mut pending = pending_for_spell(
+                spell,
+                card_id,
+                &definition,
+                true,
+                AdditionalCostOrigin::Conspire,
+            );
+            pending
+                .ability
+                .set_cost_paid_object_recursive(earlier_snapshot.clone());
+            crate::game::zones::stamp_cast(&mut state, spell, |stamp| {
+                stamp.cast_cost_paid_object = Some(earlier_snapshot.clone());
+            });
+
+            let mut events = Vec::new();
+            let waiting = handle_tap_creatures_for_spell_cost(
+                &mut state,
+                P0,
+                pending,
+                1,
+                1,
+                TapCreaturesSelectionMode::Fixed,
+                TapStateChange::Untap,
+                &[wastes],
+                &[wastes],
+                Some(SpellCostPayment {
+                    cost: &cost,
+                    source: SpellCostSource::Additional(AdditionalCostOrigin::Conspire),
+                }),
+                &mut events,
+            )
+            .expect("deferred supplemental untap selection parks at payment");
+            assert!(matches!(waiting, WaitingFor::ManaPayment { .. }));
+            let mut pending = *state
+                .pending_cast
+                .take()
+                .expect("pending cast parked at manual payment");
+            assert_eq!(
+                pending.ability.cost_paid_object.as_ref(),
+                Some(&earlier_snapshot),
+                "earlier Printed binding survives the supplemental selection"
+            );
+            assert_eq!(
+                state.objects[&spell].cast_cost_paid_object.as_ref(),
+                Some(&earlier_snapshot)
+            );
+            assert!(pending
+                .deferred_tapped_permanents
+                .iter()
+                .flat_map(|tap| &tap.object_ids)
+                .any(|id| *id == wastes));
+
+            let llanowar = crate::parser::oracle::parse_oracle_text(
+                LLANOWAR_ELVES_ORACLE,
+                "Llanowar Elves",
+                &[],
+                &["Creature".to_string()],
+                &["Elf".to_string(), "Druid".to_string()],
+            )
+            .abilities
+            .into_iter()
+            .next()
+            .expect("Llanowar Elves parses");
+            {
+                let object = state.objects.get_mut(&wastes).unwrap();
+                std::sync::Arc::make_mut(&mut object.abilities).push(llanowar);
+            }
+            let mut events = Vec::new();
+            commit_deferred_spell_taps_and_energy(&mut state, P0, &mut pending, &mut events)
+                .expect("deferred untap commit succeeds with an earlier printed binding");
+            assert!(
+                !state.objects[&wastes].tapped,
+                "the selected Wastes still untaps"
+            );
+            assert_eq!(
+                pending.ability.cost_paid_object.as_ref(),
+                Some(&earlier_snapshot),
+                "commit refresh is a no-op for a different bound object"
+            );
+            let carrier = state.objects[&spell]
+                .cast_cost_paid_object
+                .as_ref()
+                .expect("earlier cast carrier survives commit");
+            assert_eq!(carrier, &earlier_snapshot);
+            assert_ne!(
+                carrier.object_id, wastes,
+                "carrier still names the earlier object"
+            );
+            assert_eq!(carrier.cost_origin, AdditionalCostOrigin::Printed);
+        }
+
+        /// CR 608.2k + CR 118.3: a two-object Untap selection (parsed Halo
+        /// Fountain's second ability cost shape) never binds or refreshes a
+        /// singular cost-paid snapshot, and still untaps both creatures.
+        #[test]
+        fn deferred_spell_tap_multi_object_untap_selection_does_not_bind_or_refresh() {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let spell = add_provisional_spell(&mut scenario);
+            let first = scenario.add_creature(P0, "Creature A", 1, 1).id();
+            let second = scenario.add_creature(P0, "Creature B", 1, 1).id();
+            let (mut state, card_id) = spell_on_stack(scenario, spell);
+            for id in [first, second] {
+                state.objects.get_mut(&id).unwrap().tapped = true;
+            }
+            let halo = crate::parser::oracle::parse_oracle_text(
+                HALO_ORACLE,
+                "Halo Fountain",
+                &[],
+                &["Artifact".to_string()],
+                &[],
+            );
+            let halo_definition = halo.abilities[1].clone();
+            let cost = halo_two_untap_cost();
+            let pending = pending_for_spell(
+                spell,
+                card_id,
+                &halo_definition,
+                true,
+                AdditionalCostOrigin::Printed,
+            );
+            let mut events = Vec::new();
+            let waiting = handle_tap_creatures_for_spell_cost(
+                &mut state,
+                P0,
+                pending,
+                2,
+                2,
+                TapCreaturesSelectionMode::Fixed,
+                TapStateChange::Untap,
+                &[first, second],
+                &[first, second],
+                Some(SpellCostPayment {
+                    cost: &cost,
+                    source: SpellCostSource::Additional(AdditionalCostOrigin::Printed),
+                }),
+                &mut events,
+            )
+            .expect("deferred two-object untap selection parks at payment");
+            assert!(matches!(waiting, WaitingFor::ManaPayment { .. }));
+            let mut pending = *state
+                .pending_cast
+                .take()
+                .expect("pending cast parked at manual payment");
+            assert!(
+                pending.ability.cost_paid_object.is_none(),
+                "multi-object untap selection binds no singular snapshot"
+            );
+            assert!(
+                state.objects[&spell].cast_cost_paid_object.is_none(),
+                "multi-object untap selection stamps no cast carrier"
+            );
+            assert!(state.objects[&first].tapped && state.objects[&second].tapped);
+
+            let mut events = Vec::new();
+            commit_deferred_spell_taps_and_energy(&mut state, P0, &mut pending, &mut events)
+                .expect("deferred two-object untap commit succeeds");
+            assert!(
+                !state.objects[&first].tapped && !state.objects[&second].tapped,
+                "both selected creatures untap at commit"
+            );
+            assert!(pending.ability.cost_paid_object.is_none());
+            assert!(state.objects[&spell].cast_cost_paid_object.is_none());
+        }
+
+        /// CR 608.2k + CR 118.3: the paired Tap-direction negative (verbatim
+        /// Springleaf Drum cost) binds no cost-paid snapshot and stamps no cast
+        /// carrier, while its immediate payment still taps the selected creature.
+        #[test]
+        fn tap_direction_selection_does_not_bind_cost_referent() {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let spell = add_provisional_spell(&mut scenario);
+            let creature = scenario.add_creature(P0, "Bear", 2, 2).id();
+            let (mut state, card_id) = spell_on_stack(scenario, spell);
+            let definition = springleaf_definition();
+            let cost = definition
+                .cost
+                .clone()
+                .expect("Springleaf Drum cost parses");
+            let pending = pending_for_spell(
+                spell,
+                card_id,
+                &definition,
+                false,
+                AdditionalCostOrigin::Other,
+            );
+            let mut events = Vec::new();
+            let waiting = handle_tap_creatures_for_spell_cost(
+                &mut state,
+                P0,
+                pending,
+                1,
+                1,
+                TapCreaturesSelectionMode::Fixed,
+                TapStateChange::Tap,
+                &[creature],
+                &[creature],
+                Some(SpellCostPayment {
+                    cost: &cost,
+                    source: SpellCostSource::Other,
+                }),
+                &mut events,
+            )
+            .expect("Tap-direction immediate selection succeeds");
+            assert!(matches!(waiting, WaitingFor::ManaPayment { .. }));
+            assert!(
+                state.objects[&creature].tapped,
+                "reach-guard: the Tap-direction selection still tapped the creature"
+            );
+            let pending = state
+                .pending_cast
+                .as_ref()
+                .expect("pending cast parked at manual payment");
+            assert!(pending.ability.cost_paid_object.is_none());
+            assert!(state.objects[&spell].cast_cost_paid_object.is_none());
         }
     }
 }

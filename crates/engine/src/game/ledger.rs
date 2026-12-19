@@ -12,7 +12,8 @@ use crate::types::player::PlayerId;
 use crate::types::resolved_commands::{
     ledger_edit_is_invalid, ResolvedCoinFlipLedgerEdit, ResolvedLedgerEdit,
     ResolvedLedgerEditCommand, ResolvedLedgerEditReplayInvariantError, ResolvedLoopDecisionCounter,
-    ResolvedOncePerTurnPermission, ResolvedTriggerLedgerEdit, ResolvedTurnTally, TrackedSetRow,
+    ResolvedOncePerTurnPermission, ResolvedTallyChange, ResolvedTriggerLedgerEdit,
+    ResolvedTurnTally, TrackedSetRow,
 };
 use crate::types::zones::Zone;
 
@@ -427,8 +428,43 @@ pub fn record_turn_tally_by(
             tally,
             expected_old,
             by,
+            change: ResolvedTallyChange::Increase,
         },
     )
+}
+
+/// Withdraw one occurrence from the per-turn tally `tally` names,
+/// the inverse of [`record_turn_tally`] for an action the engine reverses (an
+/// undone manual mana tap). The entry is removed when it reaches zero. A tally
+/// with no occurrence to withdraw is refused as an invalid edit.
+pub fn retract_turn_tally(
+    state: &mut GameState,
+    tally: ResolvedTurnTally,
+) -> Result<(), ResolvedLedgerEditReplayInvariantError> {
+    let expected_old = turn_tally_count(state, tally);
+    resolve_and_apply_ledger_edit(
+        state,
+        ResolvedLedgerEdit::TurnTally {
+            tally,
+            expected_old,
+            by: 1,
+            change: ResolvedTallyChange::Decrease,
+        },
+    )
+}
+
+/// Store `count` under `key`; a zero count has no entry, as before the first
+/// occurrence.
+fn store_turn_tally<K: Eq + std::hash::Hash>(
+    map: &mut std::collections::HashMap<K, u32>,
+    key: K,
+    count: u32,
+) {
+    if count == 0 {
+        map.remove(&key);
+    } else {
+        map.insert(key, count);
+    }
 }
 
 pub(crate) fn loop_decision_count(
@@ -891,6 +927,7 @@ pub fn apply_resolved_ledger_edit(
             tally,
             expected_old,
             by,
+            change,
         } => {
             let found = turn_tally_count(state, *tally);
             if found != *expected_old {
@@ -900,33 +937,44 @@ pub fn apply_resolved_ledger_edit(
                     found,
                 });
             }
-            let next = expected_old
-                .checked_add(*by)
-                .ok_or(ResolvedLedgerEditReplayInvariantError::CounterOverflow)?;
+            let next = match change {
+                ResolvedTallyChange::Increase => expected_old
+                    .checked_add(*by)
+                    .ok_or(ResolvedLedgerEditReplayInvariantError::CounterOverflow)?,
+                ResolvedTallyChange::Decrease => expected_old
+                    .checked_sub(*by)
+                    .ok_or(ResolvedLedgerEditReplayInvariantError::CounterUnderflow)?,
+            };
             match *tally {
                 ResolvedTurnTally::AbilityResolved {
                     source,
                     ability_index,
                 } => {
-                    state
-                        .ability_resolutions_this_turn
-                        .insert((source, ability_index), next);
+                    if next == 0 {
+                        state
+                            .ability_resolutions_this_turn
+                            .remove(&(source, ability_index));
+                    } else {
+                        state
+                            .ability_resolutions_this_turn
+                            .insert((source, ability_index), next);
+                    }
                 }
                 ResolvedTurnTally::ObjectTapped { object } => {
-                    state.object_tap_count_this_turn.insert(object, next);
+                    store_turn_tally(&mut state.object_tap_count_this_turn, object, next);
                 }
                 ResolvedTurnTally::CounterPlacement { object } => {
-                    state
-                        .object_counter_placement_count_this_turn
-                        .insert(object, next);
+                    store_turn_tally(
+                        &mut state.object_counter_placement_count_this_turn,
+                        object,
+                        next,
+                    );
                 }
                 ResolvedTurnTally::ManaSpentOnSpells { player } => {
-                    state.mana_spent_on_spells_this_turn.insert(player, next);
+                    store_turn_tally(&mut state.mana_spent_on_spells_this_turn, player, next);
                 }
                 ResolvedTurnTally::CardsDiscarded { player } => {
-                    state
-                        .cards_discarded_this_turn_by_player
-                        .insert(player, next);
+                    store_turn_tally(&mut state.cards_discarded_this_turn_by_player, player, next);
                 }
             }
         }
@@ -959,6 +1007,8 @@ pub fn apply_resolved_ledger_edit(
                     },
                 );
             }
+            // CR 120.8 + CR 608.2i: retain committed, nonzero player damage for lifetime look-backs.
+            state.record_player_damage_history(record);
             let source_id = record.source_id;
             let source_incarnation = record.source_incarnation;
             let is_combat = record.is_combat;
@@ -1242,6 +1292,37 @@ mod tests {
     use crate::types::triggers::TriggerMode;
     use crate::types::zones::Zone;
     use crate::types::CardId;
+
+    /// A retract withdraws one recorded tap and removes the entry at
+    /// zero; it refuses a tally with nothing to withdraw and leaves it
+    /// unchanged. Recording still increases the same key.
+    #[test]
+    fn retract_turn_tally_withdraws_one_and_refuses_an_empty_tally() {
+        let mut state = GameState::new_two_player(7);
+        let object = ObjectIncarnationRef::of(ObjectId(9), 4);
+        let tally = ResolvedTurnTally::ObjectTapped { object };
+        record_turn_tally(&mut state, tally).expect("first tap");
+        record_turn_tally(&mut state, tally).expect("second tap");
+        assert_eq!(state.object_tap_count_this_turn.get(&object), Some(&2));
+
+        retract_turn_tally(&mut state, tally).expect("one tap is withdrawn");
+        assert_eq!(state.object_tap_count_this_turn.get(&object), Some(&1));
+        retract_turn_tally(&mut state, tally).expect("the last tap is withdrawn");
+        assert!(
+            !state.object_tap_count_this_turn.contains_key(&object),
+            "a tally withdrawn to zero has no entry"
+        );
+
+        let before = state.object_tap_count_this_turn.clone();
+        assert_eq!(
+            retract_turn_tally(&mut state, tally),
+            Err(ResolvedLedgerEditReplayInvariantError::CounterUnderflow)
+        );
+        assert_eq!(state.object_tap_count_this_turn, before);
+
+        record_turn_tally(&mut state, tally).expect("a later tap");
+        assert_eq!(state.object_tap_count_this_turn.get(&object), Some(&1));
+    }
 
     #[test]
     fn record_spell_cast_returns_zero_based_per_caster_turn_occurrences() {

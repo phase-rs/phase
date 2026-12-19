@@ -201,7 +201,7 @@ for (const [width, height, log, seats] of [
     }));
     await expect(buttons).toHaveCount(0);
     // Passing priority once makes Undo available; Manual now lives on the bar.
-    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
     await expect(buttons).toHaveCount(1);
     await expect.poll(clickable).toEqual([true]);
     const bar = page.locator("[data-player-bar-layout]");
@@ -276,7 +276,7 @@ for (const touch of [false, true]) test.describe(`Undo without jumping (${touch 
       const panelBox = (await page.locator("[data-mobile-action-right]").boundingBox())!;
       expect(panelBox.x - (barBox.x + barBox.width)).toBeGreaterThanOrEqual(6);
       const appearance = chromeBoxes(page, 60);
-      await rail.getByRole("button", { name: "Begin Combat", exact: true }).click();
+      await rail.getByRole("button", { name: "Go to Combat", exact: true }).click();
       await expect(undo).toBeVisible();
       // In the rail where the slot is narrow, else beside the bar.
       const docked = (await host.locator("[data-undo-button]").count()) > 0;
@@ -315,7 +315,7 @@ for (const touch of [false, true]) test.describe(`Undo without jumping (${touch 
     await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
     const rail = page.locator('[data-flex-zone="actionRail"]');
     const undo = page.locator("[data-undo-button]");
-    await rail.getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await rail.getByRole("button", { name: "Go to Combat", exact: true }).click();
     await expect(rail.locator("[data-undo-button]")).toBeVisible();
     const home = (await undo.boundingBox())!;
     const railHome = (await rail.boundingBox())!;
@@ -373,7 +373,7 @@ test.describe("on a touch tablet", () => {
         return `${node.textContent?.trim() || node.getAttribute("aria-label")}: ${height >= 44 ? "ok" : `${height}px`}`;
       });
       const targets = {
-        actions: rail.getByRole("button", { name: /^(Begin Combat|Pass turn)$/ }),
+        actions: rail.getByRole("button", { name: /^(Go to Combat|End turn)$/ }),
         hand: rail.getByRole("button", { name: /hand/i }),
       };
       await expect(targets.actions).toHaveCount(2);
@@ -521,7 +521,7 @@ test.describe("the bar's controls on a touch tablet", () => {
     for (const log of ["open", "closed"] as const) {
       test(`take a finger at ${width}x${height} with the log ${log}`, async ({ page }) => {
         await load(page, width, height, log);
-        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
+        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
         const bar = page.locator("[data-player-bar-layout]");
         const side = page.locator("[data-player-hud-side-controls] button");
         await expect(side).toHaveCount(1);
@@ -571,7 +571,7 @@ test.describe("beside the plate on a portrait touch tablet", () => {
   for (const [width, height] of [[744, 1133], [820, 1180]] as const) {
     test(`Manual and Undo take a finger at ${width}x${height}`, async ({ page }) => {
       await load(page, width, height, "closed");
-      await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
+      await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
       const side = page.locator("[data-player-hud-side-controls] button");
       await expect(side).toHaveCount(1);
       await expectReach44(side);
@@ -720,7 +720,7 @@ for (const [width, height, log, touch] of [[1440, 900, "open", false], [1366, 10
     // The one-time first-run hint sits under Undo in the rail and comes and goes.
     await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
     // Measure the stable HUD once the first undoable action exposes Undo.
-    await page.getByTestId("action-column").getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await page.getByTestId("action-column").getByRole("button", { name: "Go to Combat", exact: true }).click();
     await expect(page.locator("[data-undo-button]")).toBeVisible();
     const action = page.getByTestId("action-column").locator("> :last-child");
 
@@ -819,7 +819,7 @@ for (const [width, height, log, touch] of [[1440, 900, "open", false], [1366, 10
     await page.waitForTimeout(1500);
     await expect(page.locator("[data-undo-button]")).toHaveCount(0);
     const before = await read();
-    await page.getByTestId("action-column").getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await page.getByTestId("action-column").getByRole("button", { name: "Go to Combat", exact: true }).click();
     await expect(page.locator("[data-undo-button]")).toBeVisible();
     await expect.poll(read).toEqual(before);
   });
@@ -847,7 +847,7 @@ test("Undo stays on screen when the action rail is dragged to the top", async ({
   }));
   await page.waitForTimeout(500);
   const before = await read();
-  const begin = rail.getByRole("button", { name: "Begin Combat", exact: true });
+  const begin = rail.getByRole("button", { name: "Go to Combat", exact: true });
   await begin.click();
   await expect(undo).toBeVisible();
   await expect(undo).toBeInViewport({ ratio: 1 });

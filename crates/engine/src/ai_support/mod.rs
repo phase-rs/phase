@@ -52,8 +52,9 @@ pub(crate) use candidates::power_threshold_witness;
 pub(crate) use candidates::retarget_response_exists;
 pub use candidates::{
     balanced_pile_partition, candidate_actions, candidate_actions_broad, candidate_actions_exact,
-    candidate_actions_with_probe, retarget_actions, ActionMetadata, CandidateAction, TacticalClass,
-    DISTINCT_NAME_CANDIDATE_CAP,
+    candidate_actions_with_probe, preview_announced_division_score, retarget_actions,
+    ActionMetadata, CandidateAction, TacticalClass, DISTINCT_NAME_CANDIDATE_CAP,
+    MAX_DIVISION_OFFERS, MAX_DIVISION_SHARES,
 };
 pub use combat_withdrawal::{
     activation_may_yield_combat_withdrawal, combat_withdrawal_fact_for_current_target,
@@ -141,32 +142,40 @@ pub fn validated_candidate_actions_for_semantic_owner(
     state: &GameState,
     semantic_owner: PlayerId,
 ) -> Vec<CandidateAction> {
-    let pipeline = FilterPipeline::default_pipeline();
-    let mut actions = pipeline.apply(
-        state,
-        candidates::candidate_actions_for_semantic_owner_with_probe(state, semantic_owner, None),
-    );
-    actions.sort_by(|a, b| a.action.cmp_stable(&b.action));
-    actions
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        let pipeline = FilterPipeline::default_pipeline();
+        let mut actions = pipeline.apply(
+            state,
+            candidates::candidate_actions_for_semantic_owner_with_probe(
+                state,
+                semantic_owner,
+                None,
+            ),
+        );
+        actions.sort_by(|a, b| a.action.cmp_stable(&b.action));
+        actions
+    })
 }
 
 pub fn validated_candidate_actions_with_probe(
     state: &GameState,
     probe: Option<&crate::game::casting::PriorityCastProbe>,
 ) -> Vec<CandidateAction> {
-    let pipeline = FilterPipeline::default_pipeline();
-    let candidates = {
-        let _phase = crate::game::perf_counters::LegalityClonePhaseGuard::enter(
-            crate::game::perf_counters::LegalityClonePhase::Generation,
-        );
-        candidate_actions_with_probe(state, probe)
-    };
-    let mut actions = pipeline.apply_with_probe(state, candidates, probe);
-    // Issue #4878: candidate enumeration must not depend on HashSet/HashMap
-    // iteration order leaking into AI tie-breaking downstream. Ordered via the
-    // allocation-free `GameAction::cmp_stable` total order (not `Debug` strings).
-    actions.sort_by(|a, b| a.action.cmp_stable(&b.action));
-    actions
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        let pipeline = FilterPipeline::default_pipeline();
+        let candidates = {
+            let _phase = crate::game::perf_counters::LegalityClonePhaseGuard::enter(
+                crate::game::perf_counters::LegalityClonePhase::Generation,
+            );
+            candidate_actions_with_probe(state, probe)
+        };
+        let mut actions = pipeline.apply_with_probe(state, candidates, probe);
+        // Issue #4878: candidate enumeration must not depend on HashSet/HashMap
+        // iteration order leaking into AI tie-breaking downstream. Ordered via the
+        // allocation-free `GameAction::cmp_stable` total order (not `Debug` strings).
+        actions.sort_by(|a, b| a.action.cmp_stable(&b.action));
+        actions
+    })
 }
 
 /// CR 701.23a + CR 608.2c: A `SelectCards` answering a library search is legal
@@ -1020,6 +1029,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                        ..
                     },
                 choices,
                 ..
@@ -1040,6 +1050,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX,
+                        ..
                     },
                 choices,
                 count,
@@ -1073,19 +1084,26 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 ..
             },
             GameAction::SelectCards { cards: chosen },
-        )
-        | (
+        ) => {
+            let exact = if *up_to { None } else { Some(*count) };
+            selection_mismatch(chosen, cards, exact) || (*up_to && chosen.len() > *count)
+        }
+        (
             WaitingFor::DiscardChoice {
                 player: _,
                 cards,
                 count,
                 up_to,
+                min_count,
                 ..
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
+            // An "up to" choice spans `min_count..=count` (0 for "any number", CR 107.1c; 1 for "one or more").
             let exact = if *up_to { None } else { Some(*count) };
-            selection_mismatch(chosen, cards, exact) || (*up_to && chosen.len() > *count)
+            selection_mismatch(chosen, cards, exact)
+                || (*up_to && chosen.len() > *count)
+                || (*up_to && chosen.len() < *min_count)
         }
         // Turtle Team-Up: like DiscardChoice, plus the contribution floor
         // (Krang's minimum) when `up_to`.
@@ -1176,12 +1194,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                     Some(1)
                 },
             ) || min_total_power.is_some_and(|threshold| {
-                chosen
-                    .iter()
-                    .filter_map(|id| state.objects.get(id))
-                    .map(|object| object.power.unwrap_or(0))
-                    .sum::<i32>()
-                    < threshold
+                crate::game::sacrifice::selected_total_power(state, chosen) < threshold
             })
         }
         (
@@ -2627,6 +2640,15 @@ fn with_flat_legal_actions<R>(
     state: &GameState,
     finish: fn(&GameState, Vec<GameAction>) -> R,
 ) -> R {
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        with_flat_legal_actions_inner(state, finish)
+    })
+}
+
+fn with_flat_legal_actions_inner<R>(
+    state: &GameState,
+    finish: fn(&GameState, Vec<GameAction>) -> R,
+) -> R {
     // CR 601.2h + CR 608.2c: enumerate against the replayed payment shadow so
     // the live choice remains actionable while canonical resources stay staged.
     let payment_projected;
@@ -3066,7 +3088,14 @@ fn collect_activation_block_reasons_for_object(
 /// hand stays private; graveyard and exile sources can authorize another seat.
 ///
 /// Bounded by [`MAX_ACTIVATION_BLOCK_TOTAL`]. Returns a map, never a `Result`.
+/// Runs in one shared untap-witness search budget/memo scope so a display
+/// refresh cannot repeat the bounded BFS per ability outside the legal-action
+/// snapshot's scope.
 pub fn activation_block_reasons(state: &GameState) -> HashMap<ObjectId, Vec<AbilityBlockEntry>> {
+    crate::game::casting::with_untap_witness_search_scope(|| activation_block_reasons_inner(state))
+}
+
+fn activation_block_reasons_inner(state: &GameState) -> HashMap<ObjectId, Vec<AbilityBlockEntry>> {
     // CR 117.1b: only actionable at priority.
     let WaitingFor::Priority { player } = &state.waiting_for else {
         return HashMap::new();
@@ -5327,6 +5356,62 @@ mod tests {
         }
     }
 
+    /// An up-to `DiscardChoice` over two cards with floor `min_count`.
+    fn up_to_discard_prompt(min_count: usize, cards: Vec<ObjectId>) -> WaitingFor {
+        WaitingFor::DiscardChoice {
+            player: PlayerId(0),
+            count: 2,
+            cards,
+            source_id: ObjectId(100),
+            effect_kind: EffectKind::Discard,
+            up_to: true,
+            min_count,
+            unless_filter: None,
+            discard_frame: None,
+            occurrence_owner: None,
+            noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
+        }
+    }
+
+    /// A floored "discard one or more" prompt (a minimum set by the card's own
+    /// text) offers the AI only selections of at least `min_count` cards and
+    /// the cheap validity check rejects the empty answer; the floor-0 control
+    /// ("any number", CR 107.1c) keeps the empty selection.
+    #[test]
+    fn floored_discard_choice_candidates_and_validity_honor_min_count() {
+        let mut state = GameState::new_two_player(42);
+        let a = create_object(&mut state, CardId(1), PlayerId(0), "A".into(), Zone::Hand);
+        let b = create_object(&mut state, CardId(2), PlayerId(0), "B".into(), Zone::Hand);
+        let selections = |state: &GameState| -> Vec<Vec<ObjectId>> {
+            candidate_actions(state)
+                .into_iter()
+                .filter_map(|candidate| match candidate.action {
+                    GameAction::SelectCards { cards } => Some(cards),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        state.waiting_for = up_to_discard_prompt(1, vec![a, b]);
+        let floored = selections(&state);
+        assert!(!floored.is_empty(), "the floored prompt has candidates");
+        assert!(
+            floored.iter().all(|cards| !cards.is_empty()),
+            "no empty selection below the floor: {floored:?}"
+        );
+        assert!(floored.iter().any(|cards| cards.len() == 2));
+        let empty = GameAction::SelectCards { cards: vec![] };
+        assert!(cheap_reject_candidate(&state, &empty));
+        assert!(!cheap_reject_candidate(
+            &state,
+            &GameAction::SelectCards { cards: vec![a] }
+        ));
+
+        state.waiting_for = up_to_discard_prompt(0, vec![a, b]);
+        assert!(selections(&state).iter().any(|cards| cards.is_empty()));
+        assert!(!cheap_reject_candidate(&state, &empty));
+    }
+
     #[test]
     fn search_guards_share_distinct_subset_and_count_boundaries() {
         let mut state = GameState::new_two_player(42);
@@ -5447,6 +5532,7 @@ mod tests {
             player: PlayerId(0),
             kind: PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::VariableX,
+                direction: crate::types::ability::TapStateChange::Tap,
             },
             choices: choices.clone(),
             count: 2,
@@ -5498,6 +5584,7 @@ mod tests {
             player: PlayerId(0),
             kind: PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::Fixed,
+                direction: crate::types::ability::TapStateChange::Tap,
             },
             choices: choices.clone(),
             count: 2,

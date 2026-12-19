@@ -39,6 +39,7 @@ use engine::game::functioning_abilities::{
     active_static_definitions, is_self_referential_prohibition,
 };
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::players::is_opponent;
 use engine::game::static_abilities::{check_static_ability, StaticCheckContext};
 use engine::types::ability::{
@@ -99,7 +100,7 @@ impl ChaliceMatch<'_> {
                 facts.mana_value
                     == self
                         .permanent
-                        .counters
+                        .counters(Reader::Outside)
                         .get(counter_type)
                         .copied()
                         .unwrap_or(0)
@@ -436,7 +437,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Artifact);
-        obj.counters.insert(charge(), charge_count);
+        obj.counters_mut(Reader::Outside)
+            .insert(charge(), charge_count);
         let trigger = TriggerDefinition::new(TriggerMode::SpellCast)
             .valid_card(TargetFilter::Typed(TypedFilter {
                 type_filters: Vec::new(),
@@ -800,7 +802,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Artifact);
-        obj.counters.insert(charge(), 2);
+        obj.counters_mut(Reader::Outside).insert(charge(), 2);
         let trigger = TriggerDefinition::new(TriggerMode::SpellCast)
             .valid_card(TargetFilter::Typed(TypedFilter {
                 type_filters: Vec::new(),

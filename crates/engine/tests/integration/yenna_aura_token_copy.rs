@@ -7,6 +7,7 @@
 //! legal host at all, not be created at all (CR 303.4g).
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::types::ability::{
     ContinuousModification, ControllerRef, Effect, PtValue, QuantityExpr, TargetFilter, TargetRef,
     TypeFilter, TypedFilter,
@@ -1069,7 +1070,10 @@ fn non_liminal_copy_prompts_and_still_seeds_entry_counters() {
     // Reach-guard for the whole fixture: the copy SOURCE really does carry the
     // CR 614.1c self-replacement that forces the non-liminal route.
     assert_eq!(
-        runner.state().objects[&aura].counters.values().sum::<u32>(),
+        runner.state().objects[&aura]
+            .counters(Reader::Outside)
+            .values()
+            .sum::<u32>(),
         0,
         "fixture: the pre-existing source was placed directly and never entered, \
          so only the TOKEN's entry can produce counters"
@@ -1098,13 +1102,13 @@ fn non_liminal_copy_prompts_and_still_seeds_entry_counters() {
     );
     assert_eq!(
         runner.state().objects[&token]
-            .counters
+            .counters(Reader::Outside)
             .values()
             .sum::<u32>(),
         4,
         "CR 614.1c: the entry counters parked behind the host choice must still be \
          seeded on resume (got {:?})",
-        runner.state().objects[&token].counters
+        runner.state().objects[&token].counters(Reader::Outside)
     );
     assert!(
         !observed.token_created_ids().is_empty(),
@@ -1180,7 +1184,10 @@ fn non_liminal_copy_reads_the_entrant_after_its_copy_exceptions() {
     // that forces the non-liminal route (it was placed directly, so it has no
     // counters of its own — only an ENTRY can produce them).
     assert_eq!(
-        runner.state().objects[&aura].counters.values().sum::<u32>(),
+        runner.state().objects[&aura]
+            .counters(Reader::Outside)
+            .values()
+            .sum::<u32>(),
         0,
         "fixture: only the token's entry can seed counters"
     );
@@ -1269,7 +1276,10 @@ fn two_non_liminal_copies_each_choose_their_own_host() {
     );
     for token in &tokens {
         assert_eq!(
-            runner.state().objects[token].counters.values().sum::<u32>(),
+            runner.state().objects[token]
+                .counters(Reader::Outside)
+                .values()
+                .sum::<u32>(),
             4,
             "CR 614.1c: every token in the batch still seeds its entry counters"
         );
@@ -1579,7 +1589,7 @@ fn chosen_host_resume_uses_the_entrant_after_its_color_exception() {
     );
     assert_eq!(
         runner.state().objects[&token]
-            .counters
+            .counters(Reader::Outside)
             .values()
             .sum::<u32>(),
         4,

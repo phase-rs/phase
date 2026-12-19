@@ -11,6 +11,7 @@
 //! `legal_actions` for the offer, `act(CancelCast)` for acceptance.
 
 use engine::ai_support::{legal_actions, legal_actions_full};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -36,7 +37,7 @@ fn pool_total(runner: &GameRunner) -> usize {
 
 fn charge_count(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("charge".to_string()))
         .copied()
         .unwrap_or(0)
@@ -429,7 +430,7 @@ fn crew_cancel_offered_exactly_once() {
         other => panic!("expected CrewVehicle, got {other:?}"),
     }
     assert!(
-        runner.state().waiting_for.allows_cancel_cast(),
+        runner.state().waiting_for.allows_cancel_cast(None),
         "CrewVehicle must allow cancel"
     );
     assert_eq!(
@@ -687,7 +688,7 @@ fn mana_color_prompt_offers_no_cancel() {
         other => panic!("expected ChooseManaColor, got {other:?}"),
     }
     assert!(
-        !runner.state().waiting_for.allows_cancel_cast(),
+        !runner.state().waiting_for.allows_cancel_cast(None),
         "ChooseManaColor must not allow cancel"
     );
     assert!(

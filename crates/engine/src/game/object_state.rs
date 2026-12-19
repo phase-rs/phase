@@ -2,6 +2,7 @@
 
 use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::types::game_state::GameState;
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::resolved_commands::{
@@ -37,7 +38,7 @@ pub fn resolve_and_apply_marked_damage(
 ) -> Result<bool, ResolvedObjectEditReplayInvariantError> {
     resolve_and_apply(state, object_id, |_, object| {
         ResolvedObjectEdit::MarkedDamage {
-            expected_old: object.damage_marked,
+            expected_old: object.damage_marked(Reader::Bookkeeping),
             new,
         }
     })
@@ -107,7 +108,16 @@ pub fn apply_resolved_object_edit(
             match status {
                 // CR 701.26a + CR 701.26b: A status transition is valid only from the
                 // captured opposite tapped state; replay never silently re-taps or re-untaps.
-                ResolvedObjectStatus::Tapped => validated_mut(state, object_id).tapped = new,
+                // CR 110.5 + CR 611.3a + CR 613.5: a tapped/untapped transition can
+                // change continuous effects that read that status, so request a
+                // guarded layer refresh when a live static reads it.
+                ResolvedObjectStatus::Tapped => {
+                    validated_mut(state, object_id).tapped = new;
+                    crate::game::layers::mark_layers_full_if_dimension_read_live(
+                        state,
+                        crate::game::layers::LayerInvalidationDimension::TappedState,
+                    );
+                }
                 // CR 701.43d: The per-turn exert record belongs to this exact current
                 // object incarnation, never a same-id object that later re-entered.
                 ResolvedObjectStatus::Exerted => {
@@ -125,15 +135,15 @@ pub fn apply_resolved_object_edit(
         }
         // CR 120.3e + CR 120.6: marked damage moves only from the captured amount.
         ResolvedObjectEdit::MarkedDamage { expected_old, new } => {
-            if object.damage_marked != expected_old {
+            if object.damage_marked(Reader::Bookkeeping) != expected_old {
                 return Err(
                     ResolvedObjectEditReplayInvariantError::MarkedDamagePreconditionMismatch {
                         expected: expected_old,
-                        found: object.damage_marked,
+                        found: object.damage_marked(Reader::Bookkeeping),
                     },
                 );
             }
-            validated_mut(state, object_id).damage_marked = new;
+            validated_mut(state, object_id).set_damage_marked(new);
         }
     }
     Ok(())

@@ -1,5 +1,6 @@
 use engine::game::engine::{apply, EngineError};
 use engine::game::mana_sources::activatable_mana_source_selections;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, AdditionalCostOrigin, ChosenAttribute, QuantityModification,
@@ -95,6 +96,7 @@ fn tap_choices(runner: &GameRunner, expected: usize) -> &[ObjectId] {
         kind:
             PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::Fixed,
+                direction: engine::types::ability::TapStateChange::Tap,
             },
         choices,
         count,
@@ -1561,10 +1563,10 @@ fn reiterating_bolt_energy_budget_and_copy_count_survive_restore() {
         }
         finish(&mut runner);
         assert_eq!(
-            runner.state().objects[&creature].damage_marked,
+            runner.state().objects[&creature].damage_marked(Reader::Outside),
             if repeats == 2 { 6 } else { 3 }
         );
-        let loyalty = &runner.state().objects[&walker].counters;
+        let loyalty = runner.state().objects[&walker].counters(Reader::Outside);
         assert_eq!(
             loyalty[&engine::types::counter::CounterType::Loyalty],
             if repeats > 0 { 3 } else { 6 }
@@ -1768,7 +1770,10 @@ fn assert_bolt_replicate_settled(
     assert_eq!(runner.state().stack.len(), 2);
     assert_spell_target(runner, copy, creature);
     finish(runner);
-    assert_eq!(runner.state().objects[&creature].damage_marked, 6);
+    assert_eq!(
+        runner.state().objects[&creature].damage_marked(Reader::Outside),
+        6
+    );
 }
 
 #[test]

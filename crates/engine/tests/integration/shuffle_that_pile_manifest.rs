@@ -19,6 +19,7 @@
 //! tracked set directly — the same data the activated ability will consume
 //! once that separate gap closes.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{AbilityDefinition, Effect, EffectKind, TargetFilter};
@@ -117,8 +118,8 @@ fn ghastly_conscription_shuffles_pile_and_manifests_graveyard_creatures() {
             obj.face_down,
             "creature {id:?} must be manifested face down"
         );
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert_eq!(obj.zone, Zone::Battlefield);
         assert_eq!(
             obj.controller, P0,

@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use indexmap::IndexMap;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -17,7 +18,7 @@ use crate::types::ability::{
     QuantityExpr, QuantityModification, QuantityRef, RedirectionLifetime,
     ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition, ReplacementMode,
     ResolvedAbility, RoundingMode, SacrificeSelection, ShieldKind, SplitDamagePortion,
-    TapStateChange, TargetFilter, TargetRef,
+    StaticDefinition, TapStateChange, TargetFilter, TargetRef,
 };
 use crate::types::actions::ReplacementAutoChoice;
 use crate::types::card_type::CoreType;
@@ -332,11 +333,12 @@ pub(crate) fn is_shield_counter_damage_replacement(rid: ReplacementId) -> bool {
     )
 }
 
+/// CR 122.1c: A permanent with a shield counter has the shield replacement and prevention effects.
 fn object_has_shield_counter(state: &GameState, object_id: ObjectId) -> bool {
     state
         .objects
         .get(&object_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Shield))
+        .and_then(|obj| obj.counters(Reader::Rule).get(&CounterType::Shield))
         .is_some_and(|count| *count > 0)
 }
 
@@ -409,7 +411,7 @@ fn object_has_finality_counter(state: &GameState, object_id: ObjectId) -> bool {
     state
         .objects
         .get(&object_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Finality))
+        .and_then(|obj| obj.counters(Reader::Rule).get(&CounterType::Finality))
         .is_some_and(|count| *count > 0)
 }
 
@@ -2599,8 +2601,22 @@ pub(crate) fn replacement_event_survives(state: &GameState, proposed: &ProposedE
         ProposedEvent::Destroy { object_id, .. }
         | ProposedEvent::Tap { object_id, .. }
         | ProposedEvent::Untap { object_id, .. }
-        | ProposedEvent::TurnFaceUp { object_id, .. }
-        | ProposedEvent::Explore { object_id, .. } => permanent_survives(*object_id),
+        | ProposedEvent::TurnFaceUp { object_id, .. } => permanent_survives(*object_id),
+        // CR 701.44c + CR 800.4a: a departed explorer still explores, so
+        // survival is its last controller's presence, as for connive
+        // (CR 701.50b); a current explorer must still be on the battlefield.
+        ProposedEvent::Explore { explorer, .. } => {
+            if super::effects::explore::explorer_departed(state, *explorer) {
+                super::ability_utils::incarnation_controller(
+                    state,
+                    explorer.object_id,
+                    explorer.incarnation,
+                )
+                .is_some_and(alive)
+            } else {
+                permanent_survives(explorer.object_id)
+            }
+        }
         // CR 701.50b: a connive whose permanent has already left still resolves
         // from that object's last known information, so survival is judged on
         // the captured subject's controller, not on a live battlefield object.
@@ -2689,6 +2705,305 @@ fn replacement_order_choice_player(
     } else {
         let next = super::players::next_player_in_turn_order(state, affected);
         super::players::is_alive(state, next).then_some(next)
+    }
+}
+
+/// CR 614.17d: only a proven move carries a destination. A prohibition
+/// observed before payment warns the payer without predicting the final move.
+pub(super) enum EntryBranch<T> {
+    Proven(T),
+    /// The dry run reached a battlefield move and admission failed.
+    Refused,
+    /// The dry run was inconclusive, but entry is currently prohibited.
+    BlockedBeforePayment,
+    Unknown,
+}
+
+/// CR 614.12: facts established for this specific entry proposal, before delivery.
+pub(super) enum EntryPayment {
+    /// CR 119.4 + CR 118.11: paying life loses that much, but an effect can change
+    /// the loss, so the cost and the totals are separate.
+    Life {
+        amount: i32,
+        totals: Option<(i32, i32)>,
+        paid: Option<EtbTapState>,
+        declined: Option<EtbTapState>,
+    },
+    /// CR 701.9a: a chosen land card from hand, with independently proven destinations.
+    DiscardLand {
+        paid: EntryBranch<Zone>,
+        declined: Option<Zone>,
+    },
+}
+
+/// CR 119.4 + CR 118.11: only project an ordinary, unmodified individual loss.
+fn entry_life_totals(state: &GameState, payer: PlayerId, amount: i32) -> Option<(i32, i32)> {
+    let cost = u32::try_from(amount).ok()?;
+    if !super::players::is_alive(state, payer)
+        || super::topology::has_shared_life(state, payer)
+        || super::derived_views::unbounded_life_seats(state).any(|seat| seat == payer)
+        || super::horde::player_has_no_life_total(state, payer)
+        || state.has_active_post_replacement_drain()
+        || state.pending_deferred_life_cost_resume.is_some()
+        || super::effects::life::ingress_window_has_failed(state)
+        || state.replacement_quantity_overflow.is_some()
+        || !super::life_costs::can_pay_life_cost(state, payer, cost)
+    {
+        return None;
+    }
+    let before = super::players::displayed_life_total(state, payer)?;
+    let loss = super::effects::life::proposed_life_loss(state, payer, cost)?;
+    if !find_applicable_replacements(state, &loss, replacement_registry()).is_empty() {
+        return None;
+    }
+    Some((before, before.checked_sub(amount)?))
+}
+
+/// CR 616.1f + CR 616.2: run the actual answer, including payment and rediscovery.
+/// A second prompt (including a discard selection) proves no final destination.
+fn entry_branch(state: &GameState, rid: ReplacementId, index: usize) -> EntryBranch<ProposedEvent> {
+    let mut probe = state.clone();
+    let ReplacementResult::Execute(
+        event @ ProposedEvent::ZoneChange {
+            object_id,
+            to,
+            enter_as_copy: None,
+            face_down_profile: None,
+            enter_transformed: false,
+            ..
+        },
+    ) = continue_replacement(&mut probe, index, &mut Vec::new())
+    else {
+        return EntryBranch::Unknown;
+    };
+    if object_id != rid.source
+        || probe.entering_or_live_object(object_id).is_none()
+        || !event.already_applied(&rid)
+        || probe.pending_replacement.is_some()
+        || probe.has_active_post_replacement_drain()
+        || probe.pending_deferred_life_cost_resume.is_some()
+        || probe.pending_discard_for_cost.is_some()
+        || probe.replacement_quantity_overflow.is_some()
+        || super::effects::life::ingress_window_has_failed(&probe)
+        || !find_applicable_replacements(&probe, &event, replacement_registry()).is_empty()
+    {
+        return EntryBranch::Unknown;
+    }
+    // CR 614.17d: Finishing replacements does not guarantee admission.
+    if to == Zone::Battlefield && !super::zones::can_enter_battlefield(&probe, object_id, false) {
+        return EntryBranch::Refused;
+    }
+    EntryBranch::Proven(event)
+}
+
+/// CR 614.12a: classify only the unpaid self-entry decision. Compare against
+/// the plain definitions so additional costs, conditions, riders and future
+/// executable fields cannot silently inherit these labels.
+pub(super) fn entry_payment(
+    state: &GameState,
+    source: ObjectId,
+    player: PlayerId,
+) -> Option<EntryPayment> {
+    use crate::types::ability::{
+        AbilityKind, CardSelectionMode, DiscardSelfScope, LibraryInstructionActor,
+        LibraryShuffleMode, TypedFilter,
+    };
+    let WaitingFor::ReplacementChoice {
+        player: actor,
+        kind: ReplacementChoiceKind::OptionalBranch,
+        candidate_count: 2,
+        candidates,
+        remember_identity: None,
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    if *actor != player || candidates.len() != 2 || candidates.iter().any(|c| c.source_id != source)
+    {
+        return None;
+    }
+    let pending = state.pending_replacement.as_ref()?;
+    let [rid] = pending.candidates.as_slice() else {
+        return None;
+    };
+    let ProposedEvent::ZoneChange {
+        object_id,
+        from,
+        to: Zone::Battlefield,
+        enter_as_copy: None,
+        enter_transformed: false,
+        face_down_profile: None,
+        with_entry_effect: None,
+        co_entrants: None,
+        enter_with_choices: None,
+        enter_with_grants: None,
+        ..
+    } = &pending.proposed
+    else {
+        return None;
+    };
+    let entrant = state.objects.get(&source)?;
+    if *object_id != source
+        || rid.source != source
+        || entrant.zone != *from
+        || entrant.face_down
+        || entrant.is_copy
+        || entrant.layer1_copy_effect.is_some()
+        || entrant.base_name_origin.is_some()
+        || entrant.copied_from_zone.is_some()
+        || state.liminal_entries.contains_key(&source)
+        || parked_entry_payment_is_copy_surface(pending)
+        || !pending.is_optional
+        || pending.may_cost_paid
+        || pending.may_cost_remaining.is_some()
+        || !pending.search_found_candidates.is_empty()
+        || pending.token_substitute.is_some()
+        || pending.proposed.already_applied(rid)
+        || !pending_candidates_are_current(state, pending)
+    {
+        return None;
+    }
+    let payer = pending_replacement_cost_payer(state, pending)?;
+    let definition = replacement_definition_for_id(state, *rid)?;
+    let ReplacementMode::MayCost {
+        cost,
+        decline: Some(decline),
+    } = &definition.mode
+    else {
+        return None;
+    };
+    if payer != player || !cost.is_payable_for_replacement(state, payer, source) {
+        return None;
+    }
+    let mut plain = ReplacementDefinition::new(ReplacementEvent::Moved)
+        .valid_card(TargetFilter::SelfRef)
+        .destination_zone(Zone::Battlefield);
+    plain.description.clone_from(&definition.description);
+    let mut branch = AbilityDefinition::new(AbilityKind::Spell, decline.effect.as_ref().clone());
+    branch.description.clone_from(&decline.description);
+    plain.mode = ReplacementMode::MayCost {
+        cost: cost.clone(),
+        decline: Some(Box::new(branch)),
+    };
+    if *definition != plain {
+        return None;
+    }
+
+    // CR 614.12: an ordinary discovery pass cannot reconstruct a staged board.
+    let singleton = pending.ordering_peers.is_empty()
+        && !prompt_belongs_to_a_payment(state)
+        && state.active_pre_entry_battlefield_snapshot().is_none()
+        && state
+            .active_batch_delivery()
+            .is_none_or(|owner| owner.staged.is_none())
+        && state.staged_population_parent.is_none()
+        && !state.has_active_post_replacement_drain()
+        && state.replacement_quantity_overflow.is_none()
+        && !super::effects::life::ingress_window_has_failed(state)
+        && state.pending_liminal_entry_resume.is_none()
+        && state.liminal_entries.is_empty()
+        && pending.depth.saturating_add(1) < replacement_depth_limit(&pending.proposed)
+        && battlefield_entry_current_tapped(&pending.proposed).is_some()
+        && find_applicable_replacements(state, &pending.proposed, replacement_registry()) == [*rid];
+    let prove = |index| {
+        if singleton {
+            entry_branch(state, *rid, index)
+        } else {
+            EntryBranch::Unknown
+        }
+    };
+    match cost {
+        AbilityCost::PayLife {
+            amount: QuantityExpr::Fixed { value },
+        } if *value > 0
+            && matches!(
+                enter_tapped_commute_class(&decline.effect),
+                Some(CommuteClass::EnterTapped)
+            ) =>
+        {
+            let tap = |index| {
+                let EntryBranch::Proven(
+                    event @ ProposedEvent::ZoneChange {
+                        to: Zone::Battlefield,
+                        ..
+                    },
+                ) = prove(index)
+                else {
+                    return None;
+                };
+                // CR 110.5b: the ordinary entry default is untapped.
+                Some(if battlefield_entry_current_tapped(&event)? {
+                    EtbTapState::Tapped
+                } else {
+                    EtbTapState::Untapped
+                })
+            };
+            Some(EntryPayment::Life {
+                amount: *value,
+                totals: entry_life_totals(state, payer, *value),
+                paid: tap(0),
+                declined: tap(1),
+            })
+        }
+        AbilityCost::Discard {
+            count: QuantityExpr::Fixed { value: 1 },
+            selection: CardSelectionMode::Chosen,
+            self_scope: DiscardSelfScope::FromHand,
+            filter: Some(TargetFilter::Typed(filter)),
+        } if *filter == TypedFilter::land() => {
+            let Effect::ChangeZone {
+                origin: None,
+                destination: Zone::Graveyard,
+                target: TargetFilter::SelfRef,
+                actor: LibraryInstructionActor::Controller,
+                library_shuffle: LibraryShuffleMode::PerObject,
+                owner_library: false,
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters,
+                conditional_enter_with_counters,
+                face_down_profile: None,
+                enters_modified_if: None,
+            } = decline.effect.as_ref()
+            else {
+                return None;
+            };
+            if !enter_with_counters.is_empty() || !conditional_enter_with_counters.is_empty() {
+                return None;
+            }
+            let paid = match prove(0) {
+                EntryBranch::Proven(ProposedEvent::ZoneChange {
+                    to: Zone::Battlefield,
+                    ..
+                }) => EntryBranch::Proven(Zone::Battlefield),
+                EntryBranch::Refused => EntryBranch::Refused,
+                // CR 614.17d: while discard selection is pending, the source
+                // is still in its origin zone for zone-based prohibitions.
+                EntryBranch::Unknown
+                    if !super::zones::can_enter_battlefield(state, source, false) =>
+                {
+                    EntryBranch::BlockedBeforePayment
+                }
+                EntryBranch::BlockedBeforePayment => EntryBranch::BlockedBeforePayment,
+                EntryBranch::Proven(_) | EntryBranch::Unknown => EntryBranch::Unknown,
+            };
+            let declined = match prove(1) {
+                EntryBranch::Proven(ProposedEvent::ZoneChange {
+                    to: Zone::Graveyard,
+                    ..
+                }) => Some(Zone::Graveyard),
+                EntryBranch::Proven(_)
+                | EntryBranch::Refused
+                | EntryBranch::BlockedBeforePayment
+                | EntryBranch::Unknown => None,
+            };
+            Some(EntryPayment::DiscardLand { paid, declined })
+        }
+        _ => None,
     }
 }
 
@@ -4000,7 +4315,7 @@ fn modified_damage_amount(
             let source_power = state
                 .objects
                 .get(&rid.source)
-                .and_then(|obj| obj.power)
+                .and_then(|obj| obj.power(Reader::Ability))
                 .unwrap_or(0)
                 .max(0) as u32;
             amount.max(u64::from(source_power))
@@ -5177,7 +5492,7 @@ fn apply_shield_counter_replacement(
             // CR 122.1c + CR 510.2 + CR 615.12: the single shield effect owes
             // one counter removal for the recipient across the simultaneous
             // batch. Record the application with zero prevented damage.
-            if is_prevention_disabled(state, &event) {
+            if is_prevention_disabled(state, &event, None) {
                 if let Some(tally) = state.combat_prevention_tally.as_mut() {
                     tally
                         .entry((applied_key, target))
@@ -5303,7 +5618,7 @@ fn apply_finality_counter_replacement(
             && state.objects.get(&rid.source).is_some_and(|obj| {
                 obj.zone == Zone::Battlefield
                     && obj
-                        .counters
+                        .counters(Reader::Rule)
                         .get(&CounterType::Finality)
                         .is_some_and(|count| *count > 0)
             })
@@ -5811,14 +6126,22 @@ fn explore_matcher(event: &ProposedEvent, _source: ObjectId, _state: &GameState)
 /// explore/action links address the exploring object.
 fn stamp_explore_chain(
     ability: &mut ResolvedAbility,
-    explorer: ObjectId,
+    explorer: ObjectIncarnationRef,
     applied: &HashSet<AppliedReplacementKey>,
 ) {
     ability.replacement_applied = applied.clone();
     if !matches!(&ability.effect, Effect::Scry { .. })
         && !super::ability_utils::node_has_stack_target_declaration(ability)
     {
-        ability.set_unpinned_targets(vec![TargetRef::Object(explorer)]);
+        ability.set_unpinned_targets(vec![TargetRef::Object(explorer.object_id)]);
+        // CR 701.44c + CR 400.7: the explorer is a resolution-produced
+        // population, so its exact incarnation travels in the keyed-pin
+        // authority (`target_incarnations`, the shape
+        // `effects::carry_departed_event_explorer_pin` writes). The nested
+        // explore binds this pin, so an explorer that left the battlefield
+        // still explores through its last known information instead of a
+        // later object at the same id.
+        ability.target_incarnations = vec![explorer];
     }
     for (_, child) in ability.child_links_mut() {
         stamp_explore_chain(child, explorer, applied);
@@ -5831,19 +6154,19 @@ fn explore_applier(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> ApplyResult {
-    let ProposedEvent::Explore { object_id, applied } = event else {
+    let ProposedEvent::Explore { explorer, applied } = event else {
         return ApplyResult::Modified(event);
     };
 
     let Some(source) = state.objects.get(&rid.source) else {
-        return ApplyResult::Modified(ProposedEvent::Explore { object_id, applied });
+        return ApplyResult::Modified(ProposedEvent::Explore { explorer, applied });
     };
     let Some(execute) = source
         .replacement_definitions
         .get_by_rid(rid)
         .and_then(|def| def.execute.clone())
     else {
-        return ApplyResult::Modified(ProposedEvent::Explore { object_id, applied });
+        return ApplyResult::Modified(ProposedEvent::Explore { explorer, applied });
     };
 
     let controller = source.controller;
@@ -5861,7 +6184,7 @@ fn explore_applier(
     // explore excludes THIS replacement (no self-loop) while other doublers still
     // apply (CR 616.1f).
     let mut chain = build_resolved_from_def(&execute, rid.source, controller);
-    stamp_explore_chain(&mut chain, object_id, &applied);
+    stamp_explore_chain(&mut chain, explorer, &applied);
     let _ = crate::game::effects::resolve_ability_chain(state, &chain, events, 1);
 
     ApplyResult::Prevented
@@ -6206,21 +6529,16 @@ fn proliferate_matcher(event: &ProposedEvent, _source: ObjectId, _state: &GameSt
 }
 
 fn proliferate_applier(
-    event: ProposedEvent,
+    mut event: ProposedEvent,
     rid: ReplacementId,
     state: &mut GameState,
     _events: &mut Vec<GameEvent>,
 ) -> ApplyResult {
-    let ProposedEvent::Proliferate {
-        player_id,
-        count,
-        applied,
-    } = event
-    else {
+    let ProposedEvent::Proliferate { count, .. } = &mut event else {
         return ApplyResult::Modified(event);
     };
 
-    let new_count = state
+    *count = state
         .objects
         .get(&rid.source)
         .and_then(|source| source.replacement_definitions.get_by_rid(rid))
@@ -6229,17 +6547,13 @@ fn proliferate_applier(
             Effect::Proliferate if execute.sub_ability.is_none() => execute
                 .repeat_for
                 .as_ref()
-                .and_then(|qty| resolve_event_replacement_quantity(qty, count)),
+                .and_then(|qty| resolve_event_replacement_quantity(qty, *count)),
             _ => None,
         })
         .map(|resolved| resolved.max(0) as u32)
-        .unwrap_or(count);
+        .unwrap_or(*count);
 
-    ApplyResult::Modified(ProposedEvent::Proliferate {
-        player_id,
-        count: new_count,
-        applied,
-    })
+    ApplyResult::Modified(event)
 }
 
 /// Why a replacement quantity expression has no value in its `QuantityRange`.
@@ -7567,7 +7881,7 @@ fn joint_damage_amount(state: &GameState, event: &ProposedEvent, rid: Replacemen
     matches!(event, ProposedEvent::Damage { amount: 1.., .. })
         && stored_replacement_definition(state, rid).is_some_and(|def| {
             joint_damage_definition(def)
-                && (!prevention_leaves_damage_unchanged(state, event, def)
+                && (!prevention_leaves_damage_unchanged(state, event, def, None)
                     || has_unpreventable_prevention_rider(state, event, rid, def))
         })
 }
@@ -7592,7 +7906,7 @@ fn batch_prevention_capacity(
         && !def.is_consumed
         && matches!(def.mode, ReplacementMode::Mandatory)
         && def.damage_modification.is_none()
-        && !prevention_leaves_damage_unchanged(state, event, def)
+        && !prevention_leaves_damage_unchanged(state, event, def, None)
         && !shield_has_per_event_execute_followup(state, rid)
         && !shield_rider_reflects_per_event(state, rid))
     .then_some(n)
@@ -8428,7 +8742,12 @@ impl DamageOffer<'_> {
         if self.operation.destination.is_some() {
             return None;
         }
-        if prevention_leaves_damage_unchanged(state, &damage_proposal(self.members[0].leg), def) {
+        if prevention_leaves_damage_unchanged(
+            state,
+            &damage_proposal(self.members[0].leg),
+            def,
+            None,
+        ) {
             return Some(vec![0; self.members.len()]);
         }
         let incoming = self.incoming();
@@ -10588,7 +10907,7 @@ fn replacement_spends_shared_capacity(
 ) -> bool {
     stored_replacement_definition(state, rid).is_some_and(|definition| {
         replacement_definition_spends_shared_capacity(definition)
-            && !prevention_leaves_damage_unchanged(state, proposed, definition)
+            && !prevention_leaves_damage_unchanged(state, proposed, definition, None)
     })
 }
 
@@ -10648,6 +10967,24 @@ fn damage_prevention_disabled(
     target: &TargetRef,
     is_combat: bool,
 ) -> bool {
+    damage_prevention_disabled_with_statics(
+        state,
+        source,
+        source_incarnation,
+        target,
+        is_combat,
+        None,
+    )
+}
+
+fn damage_prevention_disabled_with_statics(
+    state: &GameState,
+    source: ObjectId,
+    source_incarnation: Option<u64>,
+    target: &TargetRef,
+    is_combat: bool,
+    prepared: Option<&[DamageStatic<'_>]>,
+) -> bool {
     use crate::types::ability::{GameRestriction, RestrictionScope};
 
     state
@@ -10666,8 +11003,11 @@ fn damage_prevention_disabled(
             GameRestriction::ProhibitActivity { .. }
             | GameRestriction::CantEnterBattlefieldFrom { .. } => false,
         })
-        || (static_kind_present(state, StaticModeKind::DamagePreventionDisabled)
-            && game_active_statics(state).any(|(host, definition)| {
+        || any_damage_static(
+            state,
+            prepared,
+            StaticModeKind::DamagePreventionDisabled,
+            |(host, definition)| {
                 let StaticMode::DamagePreventionDisabled { combat_scope } = &definition.mode else {
                     return false;
                 };
@@ -10693,10 +11033,45 @@ fn damage_prevention_disabled(
                             None => matches_target_filter(state, source, filter, &context),
                         }
                     })
-            }))
+            },
+        )
 }
 
-fn is_prevention_disabled(state: &GameState, proposed: &ProposedEvent) -> bool {
+/// CR 702.16e + CR 615.12: check whether protection prevents pending damage
+/// from the bound dealer. An unknown dealer supplies no protection match.
+pub fn protection_prevents_stack_damage(
+    state: &GameState,
+    source: Option<ObjectId>,
+    recipient: &GameObject,
+) -> bool {
+    protection_prevents_stack_damage_with_statics(state, source, recipient, None)
+}
+
+pub(crate) fn protection_prevents_stack_damage_with_statics(
+    state: &GameState,
+    source: Option<ObjectId>,
+    recipient: &GameObject,
+    statics: Option<&[DamageStatic<'_>]>,
+) -> bool {
+    source
+        .and_then(|id| state.objects.get(&id))
+        .is_some_and(|source| {
+            !damage_prevention_disabled_with_statics(
+                state,
+                source.id,
+                None,
+                &TargetRef::Object(recipient.id),
+                false,
+                statics,
+            ) && crate::game::keywords::protection_prevents_from(state, recipient, source)
+        })
+}
+
+fn is_prevention_disabled(
+    state: &GameState,
+    proposed: &ProposedEvent,
+    damage_statics: Option<&[DamageStatic<'_>]>,
+) -> bool {
     let ProposedEvent::Damage {
         source_id,
         source_incarnation,
@@ -10707,7 +11082,14 @@ fn is_prevention_disabled(state: &GameState, proposed: &ProposedEvent) -> bool {
     else {
         return false;
     };
-    damage_prevention_disabled(state, *source_id, *source_incarnation, target, *is_combat)
+    damage_prevention_disabled_with_statics(
+        state,
+        *source_id,
+        *source_incarnation,
+        target,
+        *is_combat,
+        damage_statics,
+    )
 }
 
 /// CR 615.12: the proportional, mandatory self-removal class reads the damage
@@ -11000,8 +11382,10 @@ fn prevention_leaves_damage_unchanged(
     state: &GameState,
     event: &ProposedEvent,
     definition: &ReplacementDefinition,
+    damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> bool {
-    is_damage_prevention_replacement(definition) && is_prevention_disabled(state, event)
+    is_damage_prevention_replacement(definition)
+        && is_prevention_disabled(state, event, damage_statics)
 }
 
 /// CR 615.12: only prevention with additional work changes the outcome of
@@ -11408,8 +11792,9 @@ pub(crate) fn copy_entrant_has_own_entry_roll(
 }
 
 /// CR 400.7 + CR 614.1d: determine whether a replacement's `valid_card`
-/// predicate matches the event subject. Connive carries its own exact snapshot;
-/// all other events retain their established live or entry-snapshot paths.
+/// predicate matches the event subject. Connive and a departed Explore carry an
+/// exact snapshot; all other events retain their established live or
+/// entry-snapshot paths.
 fn replacement_valid_card_matches(
     repl_def: &ReplacementDefinition,
     event: &ProposedEvent,
@@ -11449,6 +11834,18 @@ fn replacement_valid_card_matches(
     let ctx = &repl_def.valid_card_context(state, source_id, controller);
     if let ProposedEvent::Connive { subject, .. } = event {
         return matches_target_filter_on_event_snapshot(state, subject, filter, ctx);
+    }
+    // CR 701.44c + CR 614.1a: a departed explorer is matched by its last known
+    // information, never by a new object at the same id; with no departure
+    // record there is nothing to match, so the replacement fails closed.
+    if let ProposedEvent::Explore { explorer, .. } = event {
+        if super::effects::explore::explorer_departed(state, *explorer) {
+            return state
+                .capture_departed_event_object_snapshot(*explorer)
+                .is_some_and(|snapshot| {
+                    matches_target_filter_on_event_snapshot(state, &snapshot, filter, ctx)
+                });
+        }
     }
     if repl_def.event == ReplacementEvent::ChangeZone
         || (matches!(
@@ -12609,6 +13006,7 @@ fn object_replacement_candidate_applies_on_entry_board(
     rid: ReplacementId,
     entry_board: Option<&GameState>,
     spent_by_event: &[ReplacementId],
+    damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> bool {
     let liminal_obj = liminal_entry_ref(event)
         .filter(|entry_ref| *entry_ref == rid.source)
@@ -12998,7 +13396,7 @@ fn object_replacement_candidate_applies_on_entry_board(
     {
         return false;
     }
-    if prevention_leaves_damage_unchanged(state, event, repl_def)
+    if prevention_leaves_damage_unchanged(state, event, repl_def, damage_statics)
         && !has_unpreventable_prevention_rider(state, event, rid, repl_def)
     {
         return false;
@@ -13616,7 +14014,7 @@ fn legacy_object_replacement_candidates(
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
 ) -> Vec<ReplacementId> {
-    legacy_object_replacement_candidates_on_entry_board(state, event, registry, None, &[])
+    legacy_object_replacement_candidates_on_entry_board(state, event, registry, None, &[], None)
 }
 
 /// CR 614.5 + CR 707.5: a staged copy that exposes its acquired replacements keeps the
@@ -13677,6 +14075,7 @@ fn liminal_entry_replacement_candidates<'a>(
     registry: &'a IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     entry_board: Option<&'a GameState>,
     spent_by_event: &'a [ReplacementId],
+    damage_statics: Option<&'a [DamageStatic<'a>]>,
 ) -> impl Iterator<Item = ReplacementId> + 'a {
     liminal_entry_ref(event)
         .and_then(|source| {
@@ -13700,6 +14099,7 @@ fn liminal_entry_replacement_candidates<'a>(
                 rid,
                 entry_board,
                 spent_by_event,
+                damage_statics,
             )
         })
 }
@@ -13710,6 +14110,7 @@ fn legacy_object_replacement_candidates_on_entry_board(
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     entry_board: Option<&GameState>,
     spent_by_event: &[ReplacementId],
+    damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
     let mut candidates: Vec<_> = super::functioning_abilities::active_replacements(state)
         .filter_map(|(index, obj, _)| {
@@ -13730,6 +14131,7 @@ fn legacy_object_replacement_candidates_on_entry_board(
                 rid,
                 entry_board,
                 spent_by_event,
+                damage_statics,
             )
             .then_some(rid)
         })
@@ -13740,6 +14142,7 @@ fn legacy_object_replacement_candidates_on_entry_board(
         registry,
         entry_board,
         spent_by_event,
+        damage_statics,
     ));
     candidates
 }
@@ -13762,6 +14165,7 @@ fn indexed_object_replacement_candidates_from_index(
         registry,
         None,
         &[],
+        None,
     )
 }
 
@@ -13771,6 +14175,7 @@ fn indexed_object_replacement_candidates_from_index_on_entry_board(
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     entry_board: Option<&GameState>,
     spent_by_event: &[ReplacementId],
+    damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
     let mut entries: Vec<ReplacementIndexEntry> = replacement_event_keys_for_event(event)
         .iter()
@@ -13796,6 +14201,7 @@ fn indexed_object_replacement_candidates_from_index_on_entry_board(
                 entry.id,
                 entry_board,
                 spent_by_event,
+                damage_statics,
             )
             .then_some(entry.id)
         })
@@ -13807,6 +14213,7 @@ fn indexed_object_replacement_candidates_from_index_on_entry_board(
         registry,
         entry_board,
         spent_by_event,
+        damage_statics,
     ));
 
     candidates
@@ -13818,7 +14225,7 @@ fn indexed_object_replacement_candidates(
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
 ) -> Vec<ReplacementId> {
-    indexed_object_replacement_candidates_on_entry_board(state, event, registry, None, &[])
+    indexed_object_replacement_candidates_on_entry_board(state, event, registry, None, &[], None)
 }
 
 fn indexed_object_replacement_candidates_on_entry_board(
@@ -13827,6 +14234,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     entry_board: Option<&GameState>,
     spent_by_event: &[ReplacementId],
+    damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
     #[cfg(test)]
     INDEXED_OBJECT_REPLACEMENT_CANDIDATE_CONSULTS.with(|consults| {
@@ -13839,6 +14247,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
         registry,
         entry_board,
         spent_by_event,
+        damage_statics,
     );
 
     #[cfg(all(debug_assertions, not(test)))]
@@ -13849,6 +14258,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
             registry,
             entry_board,
             spent_by_event,
+            damage_statics,
         );
         debug_assert_eq!(
             candidates, legacy,
@@ -13862,6 +14272,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
             registry,
             entry_board,
             spent_by_event,
+            damage_statics,
         );
         assert_eq!(
             candidates, legacy,
@@ -13878,6 +14289,7 @@ fn object_replacement_candidates_on_entry_board(
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     entry_board: Option<&GameState>,
     spent_by_event: &[ReplacementId],
+    damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
     if state.replacement_index.pipeline_active
         && state.replacement_index.initialized
@@ -13889,19 +14301,25 @@ fn object_replacement_candidates_on_entry_board(
             registry,
             entry_board,
             spent_by_event,
+            damage_statics,
         )
     } else {
+        // Count fallback discovery separately from debug index parity audits.
+        #[cfg(any(test, feature = "test-support"))]
+        count_replacement_work(|work| work.legacy_object_scans += 1);
         legacy_object_replacement_candidates_on_entry_board(
             state,
             event,
             registry,
             entry_board,
             spent_by_event,
+            damage_statics,
         )
     }
 }
 
 fn rebuild_replacement_index(state: &mut GameState) {
+    state.replacement_index.preview_root = None;
     count_replacement_work(|work| work.index_rebuilds += 1);
     let mut by_event: im::HashMap<ReplacementEvent, im::Vector<ReplacementIndexEntry>> =
         im::HashMap::new();
@@ -13925,9 +14343,40 @@ fn rebuild_replacement_index(state: &mut GameState) {
     state.replacement_index.by_event = by_event;
 }
 
+/// CR 614.1: projecting a spell can change zones and layers. Reuse discovery
+/// only if the projection retained every input of `active_replacements`.
+pub(crate) fn prepare_division_preview_index(state: &mut GameState, prepared: &GameState) {
+    if state.objects.ptr_eq(&prepared.objects) {
+        debug_assert!(prepared.replacement_index.initialized && !prepared.replacement_index.dirty);
+        state.replacement_index.by_event = prepared.replacement_index.by_event.clone();
+    } else {
+        rebuild_replacement_index(state);
+    }
+}
+
+pub(crate) fn division_preview_copy(prepared: &GameState) -> Box<GameState> {
+    use crate::types::game_state::PreviewObjectRoot;
+
+    let mut copy = Box::new(prepared.clone());
+    copy.replacement_index.by_event = prepared.replacement_index.by_event.clone();
+    copy.replacement_index.preview_root =
+        Some(Box::new(PreviewObjectRoot(prepared.objects.clone())));
+    copy
+}
+
 fn prepare_replacement_index_for_pipeline(state: &mut GameState) {
-    state.replacement_index.dirty = true;
-    rebuild_replacement_index(state);
+    if state
+        .replacement_index
+        .preview_root
+        .take()
+        .is_some_and(|root| root.0.ptr_eq(&state.objects))
+    {
+        count_replacement_work(|work| work.preview_index_reuses += 1);
+        state.replacement_index.initialized = true;
+        state.replacement_index.dirty = false;
+    } else {
+        rebuild_replacement_index(state);
+    }
     state.replacement_index.pipeline_active = true;
 }
 
@@ -14124,9 +14573,14 @@ fn find_applicable_replacements_on_entry_board(
         let spent = one_shots_spent_by_compound(state, &views);
         let mut union = Vec::new();
         for view in &views {
-            for rid in
-                find_applicable_replacements_for_batch(state, view, registry, entry_board, &spent)
-            {
+            for rid in find_applicable_replacements_for_batch(
+                state,
+                view,
+                registry,
+                entry_board,
+                &spent,
+                None,
+            ) {
                 if !union.contains(&rid) {
                     union.push(rid);
                 }
@@ -14134,7 +14588,7 @@ fn find_applicable_replacements_on_entry_board(
         }
         return union;
     }
-    find_applicable_replacements_for_batch(state, event, registry, entry_board, &[])
+    find_applicable_replacements_for_batch(state, event, registry, entry_board, &[], None)
 }
 
 /// The applicable replacements for one event that is not a compound token
@@ -14148,6 +14602,7 @@ fn find_applicable_replacements_for_batch(
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     entry_board: Option<&GameState>,
     spent_by_event: &[ReplacementId],
+    damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
     // CR 614.17c: "If an event can't happen, it can only be replaced by a
     // self-replacement effect (see rule 614.15). Other replacement and/or
@@ -14218,6 +14673,7 @@ fn find_applicable_replacements_for_batch(
         source_id,
         source_name,
         source_incarnation,
+        is_combat,
         ..
     } = event
     {
@@ -14226,7 +14682,16 @@ fn find_applicable_replacements_for_batch(
         // virtual protection candidates, mirroring the definition-matcher
         // `is_prevention_disabled` suppression (no riders are lost: protection
         // carries no riders).
-        if *amount > 0 && !is_prevention_disabled(state, event) {
+        if *amount > 0
+            && !damage_prevention_disabled_with_statics(
+                state,
+                *source_id,
+                *source_incarnation,
+                target,
+                *is_combat,
+                damage_statics,
+            )
+        {
             let applicable = match target {
                 TargetRef::Object(object_id) => {
                     match state.objects.get(object_id) {
@@ -14606,6 +15071,7 @@ fn find_applicable_replacements_for_batch(
         registry,
         entry_board,
         spent_by_event,
+        damage_statics,
     ));
 
     // CR 614.1a + CR 615.3: Also scan game-state-level (floating) replacements
@@ -14740,7 +15206,7 @@ fn find_applicable_replacements_for_batch(
                             continue;
                         }
                     }
-                    if prevention_leaves_damage_unchanged(state, event, repl_def)
+                    if prevention_leaves_damage_unchanged(state, event, repl_def, damage_statics)
                         && !has_unpreventable_prevention_rider(state, event, rid, repl_def)
                     {
                         continue;
@@ -15336,6 +15802,16 @@ pub(crate) fn event_is_accounted(event: &ProposedEvent) -> bool {
 /// recompute blocking, and one `destroy_stagings` per admitted destruction owner.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReplacementWork {
+    /// Nonzero first-strike assignments checked for a possible change before simulation.
+    pub first_step_discoveries: u64,
+    /// Speculative first-strike resolutions, including those that pause.
+    pub first_step_previews: u64,
+    /// Initial pipeline entries served by an unchanged preview board's index.
+    pub preview_index_reuses: u64,
+    /// Game-wide active-static iterations, including those outside the pipeline.
+    pub static_walks: u64,
+    /// Whole-board replacement discovery outside an indexed pipeline.
+    pub legacy_object_scans: u64,
     pub pipeline_entries: u64,
     pub index_rebuilds: u64,
     pub blocking_refreshes: u64,
@@ -15626,8 +16102,7 @@ fn extract_etb_counters_from_effect(
                     // replacement, as it would exist on the battlefield; for a floating
                     // rider, the installing ability's controller latched as
                     // `source_controller`).
-                    crate::game::quantity::resolve_quantity_with_ctx(state, other, controller, ctx)
-                        .max(0) as u32
+                    crate::game::quantity::resolve_amount_with_ctx(state, other, controller, ctx)
                 }
             };
             vec![(counter_type.clone(), n)]
@@ -16533,8 +17008,15 @@ fn actor_view_admits_candidate(
     offered
         .applied_set_mut()
         .remove(&AppliedReplacementKey::for_event(view, rid));
-    find_applicable_replacements_for_batch(state, &offered, replacement_registry(), None, spent)
-        .contains(&rid)
+    find_applicable_replacements_for_batch(
+        state,
+        &offered,
+        replacement_registry(),
+        None,
+        spent,
+        None,
+    )
+    .contains(&rid)
 }
 
 /// The live input a rule-derived candidate's applier needs, in
@@ -16758,8 +17240,9 @@ fn apply_replacement_with(
         })
         .and_then(|ability| discard_library_placement(&proposed, Some(ability)))
         .cloned();
-    let unpreventable_prevention = repl_def_ref
-        .is_some_and(|definition| prevention_leaves_damage_unchanged(state, &proposed, definition));
+    let unpreventable_prevention = repl_def_ref.is_some_and(|definition| {
+        prevention_leaves_damage_unchanged(state, &proposed, definition, None)
+    });
     let grouped_prevention = collecting_damage(state)
         && matches!(proposed, ProposedEvent::Damage { .. })
         && repl_def_ref.is_some_and(optional_damage_prevention);
@@ -17839,7 +18322,7 @@ fn token_batch_admits(
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     spent: &[ReplacementId],
 ) -> bool {
-    find_applicable_replacements_for_batch(state, view, registry, None, spent).contains(&rid)
+    find_applicable_replacements_for_batch(state, view, registry, None, spent, None).contains(&rid)
 }
 
 /// CR 614.5 + CR 608.2f: the consume-on-apply replacements this compound token
@@ -19907,6 +20390,7 @@ impl CounterPlacementProhibitions {
                         *rid,
                         None,
                         &[],
+                        None,
                     )
                 })
         };
@@ -21802,6 +22286,121 @@ pub fn replace_event(
     replace_event_on_entry_board(state, proposed, events, None)
 }
 
+pub(crate) type DamageStatic<'a> = (&'a GameObject, &'a StaticDefinition);
+
+/// CR 120.4b + CR 120.4c: only independent forecasts on the unchanged
+/// board can share discovery. The predicate still reads each proposed hit.
+pub(crate) fn any_damage_static(
+    state: &GameState,
+    prepared: Option<&[DamageStatic<'_>]>,
+    kind: StaticModeKind,
+    matches: impl FnMut(DamageStatic<'_>) -> bool,
+) -> bool {
+    static_kind_present(state, kind)
+        && match prepared {
+            Some(candidates) => candidates.iter().copied().any(matches),
+            None => game_active_statics(state).any(matches),
+        }
+}
+
+/// The immutable starting board for independent damage probes. A replacement
+/// index belongs to one board and is intentionally reset by GameState::clone.
+/// Only this owner can seed a probe from its own pristine snapshot.
+pub(crate) struct PreparedDamageReplacements<'a> {
+    original: &'a GameState,
+    snapshot: Option<Box<GameState>>,
+    statics: std::cell::OnceCell<Vec<DamageStatic<'a>>>,
+}
+
+impl<'a> PreparedDamageReplacements<'a> {
+    pub(crate) fn original(&self) -> &'a GameState {
+        self.original
+    }
+
+    pub(crate) fn new(original: &'a GameState) -> Self {
+        Self {
+            original,
+            snapshot: None,
+            statics: Default::default(),
+        }
+    }
+
+    pub(crate) fn damage_statics(&self) -> &[DamageStatic<'a>] {
+        self.statics.get_or_init(|| {
+            let modes = [
+                StaticModeKind::DamagePreventionDisabled,
+                StaticModeKind::DamageAsThoughSourceHad,
+            ];
+            if !modes
+                .iter()
+                .any(|&mode| static_kind_present(self.original, mode))
+            {
+                return Vec::new();
+            }
+            game_active_statics(self.original)
+                .filter(|(_, definition)| modes.contains(&definition.mode.kind()))
+                .collect()
+        })
+    }
+
+    pub(crate) fn damage_has_replacement(&self, proposed: &ProposedEvent) -> bool {
+        self.resolution_has_replacement(self.board(), proposed)
+    }
+
+    pub(crate) fn prepare(&mut self) -> &GameState {
+        self.snapshot.get_or_insert_with(|| {
+            let mut snapshot = Box::new(self.original.clone());
+            snapshot.replacement_auto_choice_tail = None;
+            prepare_replacement_index_for_pipeline(&mut snapshot);
+            snapshot
+        })
+    }
+
+    pub(crate) fn board(&self) -> &GameState {
+        self.snapshot.as_deref().unwrap_or(self.original)
+    }
+
+    /// Only for a resolution or probe copy with the original object population.
+    pub(crate) fn seed_index(&self, probe: &mut GameState) {
+        debug_assert!(self.snapshot.is_some());
+        probe.replacement_index.by_event = self.board().replacement_index.by_event.clone();
+        probe.replacement_index.initialized = true;
+        probe.replacement_index.dirty = false;
+        probe.replacement_index.pipeline_active = true;
+    }
+
+    pub(crate) fn resolution_has_replacement(
+        &self,
+        board: &GameState,
+        event: &ProposedEvent,
+    ) -> bool {
+        debug_assert!(matches!(event, ProposedEvent::Damage { .. }));
+        !find_applicable_replacements_for_batch(
+            board,
+            event,
+            replacement_registry(),
+            None,
+            &[],
+            Some(self.damage_statics()),
+        )
+        .is_empty()
+    }
+
+    /// CR 120.4b + CR 616.1f: share initial discovery only. Each application
+    /// invalidates the probe's own index and rechecks the modified event.
+    pub(crate) fn probe(
+        &mut self,
+        proposed: ProposedEvent,
+        events: &mut Vec<GameEvent>,
+    ) -> ReplacementResult {
+        debug_assert!(matches!(proposed, ProposedEvent::Damage { .. }));
+        let snapshot = self.prepare();
+        let mut probe = snapshot.clone();
+        self.seed_index(&mut probe);
+        run_prepared_replacement_pipeline(&mut probe, proposed, events, None)
+    }
+}
+
 pub(crate) fn replace_event_on_entry_board(
     state: &mut GameState,
     proposed: ProposedEvent,
@@ -21815,16 +22414,32 @@ pub(crate) fn replace_event_on_entry_board(
     }
     // A newly proposed (possibly nested) event cannot inherit another event's tail.
     state.replacement_auto_choice_tail = None;
-    let registry = replacement_registry();
     // CR 614.12: stage the back-face projection of a transformed battlefield
     // entry before the pipeline runs, and release it once the pipeline
     // settles — a pause (`NeedsChoice`) keeps it resident for
     // `continue_replacement` to resume.
     let staged = stage_transformed_entry_projection(state, &proposed);
     prepare_replacement_index_for_pipeline(state);
-    let result = pipeline_loop(state, proposed, 0, registry, events, entry_board);
-    clear_replacement_index_pipeline(state);
+    let result = run_prepared_replacement_pipeline(state, proposed, events, entry_board);
     release_transformed_entry_projection(state, staged, &result);
+    result
+}
+
+fn run_prepared_replacement_pipeline(
+    state: &mut GameState,
+    proposed: ProposedEvent,
+    events: &mut Vec<GameEvent>,
+    entry_board: Option<&GameState>,
+) -> ReplacementResult {
+    let result = pipeline_loop(
+        state,
+        proposed,
+        0,
+        replacement_registry(),
+        events,
+        entry_board,
+    );
+    clear_replacement_index_pipeline(state);
     result
 }
 
@@ -24427,7 +25042,7 @@ fn continue_replacement_impl(
             (ReplacementBranch::Execute, _) if grouped_prevention => {}
             (ReplacementBranch::Execute, post)
                 if stored_replacement_definition(state, rid).is_some_and(|definition| {
-                    prevention_leaves_damage_unchanged(state, &proposed, definition)
+                    prevention_leaves_damage_unchanged(state, &proposed, definition, None)
                 }) =>
             {
                 let continuation = stored_replacement_definition(state, rid)
@@ -25345,7 +25960,9 @@ mod tests {
                 "Shielded Bear".into(),
                 Zone::Battlefield,
             );
-            target.counters.insert(CounterType::Shield, 1);
+            target
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Shield, 1);
             state.objects.insert(object_id, target);
             state.battlefield.push_back(object_id);
             let proposed = if destroy {
@@ -25374,7 +25991,9 @@ mod tests {
                 if destroy { "destroy" } else { "damage" }
             );
             assert_eq!(
-                state.objects[&object_id].counters.get(&CounterType::Shield),
+                state.objects[&object_id]
+                    .counters(Reader::Outside)
+                    .get(&CounterType::Shield),
                 None
             );
             assert_eq!(
@@ -25431,15 +26050,15 @@ mod tests {
         for (id, power, toughness) in [(shielded, 2, 2), (attacker_a, 3, 3), (attacker_b, 3, 3)] {
             let object = state.objects.get_mut(&id).unwrap();
             object.card_types.core_types.push(CoreType::Creature);
-            object.power = Some(power);
-            object.toughness = Some(toughness);
+            object.set_power(Some(power));
+            object.set_toughness(Some(toughness));
             object.entered_battlefield_turn = Some(1);
         }
         state
             .objects
             .get_mut(&shielded)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         let assignments = vec![
             (
@@ -25462,9 +26081,11 @@ mod tests {
         else {
             panic!("the simultaneous damage batch must complete");
         };
-        assert_eq!(state.objects[&shielded].damage_marked, 0);
+        assert_eq!(state.objects[&shielded].damage_marked(Reader::Outside), 0);
         assert_eq!(
-            state.objects[&shielded].counters.get(&CounterType::Shield),
+            state.objects[&shielded]
+                .counters(Reader::Outside)
+                .get(&CounterType::Shield),
             None
         );
         assert_eq!(
@@ -26152,7 +26773,7 @@ mod tests {
             .objects
             .get_mut(&ObjectId(10))
             .expect("test object exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         rebuild_replacement_index(&mut state);
         let registry = replacement_registry();
@@ -26952,7 +27573,7 @@ mod tests {
             ),
             (
                 ProposedEvent::Explore {
-                    object_id: ObjectId(1),
+                    explorer: ObjectIncarnationRef::of(ObjectId(1), 0),
                     applied: HashSet::new(),
                 },
                 vec![ReplacementEvent::Explore],
@@ -26967,11 +27588,7 @@ mod tests {
                 vec![ReplacementEvent::Connive],
             ),
             (
-                ProposedEvent::Proliferate {
-                    player_id: PlayerId(0),
-                    count: 1,
-                    applied: HashSet::new(),
-                },
+                ProposedEvent::proliferate(PlayerId(0), ObjectId(1), 1),
                 vec![ReplacementEvent::Proliferate],
             ),
             (
@@ -28195,7 +28812,9 @@ mod tests {
             "Shielded Bear".to_string(),
             Zone::Battlefield,
         );
-        target.counters.insert(CounterType::Shield, 1);
+        target
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Shield, 1);
         state.objects.insert(ObjectId(30), target);
         state.battlefield.push_back(ObjectId(30));
 
@@ -28232,7 +28851,9 @@ mod tests {
             "Shielded Bear".to_string(),
             Zone::Battlefield,
         );
-        target.counters.insert(CounterType::Shield, 1);
+        target
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Shield, 1);
         target.replacement_definitions =
             vec![ReplacementDefinition::new(ReplacementEvent::Destroy)
                 .valid_card(TargetFilter::SelfRef)
@@ -28271,7 +28892,9 @@ mod tests {
             "Shielded Bear".to_string(),
             Zone::Battlefield,
         );
-        target.counters.insert(CounterType::Shield, 1);
+        target
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Shield, 1);
         state.objects.insert(ObjectId(30), target);
         state.battlefield.push_back(ObjectId(30));
         state
@@ -28303,7 +28926,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&ObjectId(30)]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Shield),
             None
         );
@@ -30066,7 +30689,8 @@ mod tests {
         let mut reordered = vec![make_repl(ReplacementEvent::Moved)];
         reordered.extend(obj.replacement_definitions.iter_all().cloned());
         obj.replacement_definitions = reordered.into();
-        obj.counters.insert(CounterType::Plus1Plus1, 1);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 1);
 
         let event = ProposedEvent::Damage {
             source_id: ObjectId(11),
@@ -32257,7 +32881,7 @@ mod tests {
             .objects
             .get_mut(&finality_id)
             .expect("finality permanent exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Finality, 1);
         let mut events = Vec::new();
 
@@ -32326,7 +32950,7 @@ mod tests {
             .objects
             .get_mut(&finality_id)
             .expect("test card exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Finality, 1);
         let mut stale_events = Vec::new();
         let unchanged = apply_finality_counter_replacement(
@@ -32351,7 +32975,7 @@ mod tests {
                 .objects
                 .get_mut(&finality_id)
                 .expect("test card exists")
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Finality, 1);
             let mut events = Vec::new();
             let ReplacementResult::Execute(ProposedEvent::ZoneChange { to, .. }) = replace_event(
@@ -32514,7 +33138,7 @@ mod tests {
             .objects
             .get_mut(&finality_id)
             .expect("finality permanent exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Finality, 1);
         let mut competing_source = GameObject::new(
             redirect_source,
@@ -32763,6 +33387,82 @@ mod tests {
         ];
         for key in &expected {
             assert!(registry.contains_key(key), "registry missing key: {}", key);
+        }
+    }
+
+    /// CR 615.12: both hosted and floating shields are inert under Torment
+    /// when neither has an additional effect. Reuse discovery for both stores.
+    #[test]
+    fn prepared_damage_discovery_shares_statics_across_prevention_stores() {
+        use crate::types::game_state::WaitingFor;
+        use crate::types::phase::Phase;
+
+        for unpreventable in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let source = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+            let recipient = scenario
+                .add_creature_from_oracle(
+                    P1,
+                    "Dawn Elemental",
+                    3,
+                    3,
+                    "Flying\nPrevent all damage that would be dealt to this creature.",
+                )
+                .id();
+            scenario.add_basic_land(P1, ManaColor::White);
+            let captain = scenario
+                .add_creature_from_oracle(
+                    P1, "Knight-Captain of Eos", 2, 2,
+                    "When this creature enters, create two 1/1 white Soldier creature tokens.\n{W}, Sacrifice a Soldier: Prevent all combat damage that would be dealt this turn.",
+                )
+                .with_subtypes(vec!["Human", "Knight"])
+                .id();
+            let soldier = scenario
+                .add_creature(P1, "Soldier", 1, 1)
+                .with_subtypes(vec!["Soldier"])
+                .with_color(vec![ManaColor::White])
+                .id();
+            if unpreventable {
+                scenario.add_enchantment_from_oracle(
+                    P0, "Everlasting Torment",
+                    "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+                );
+            }
+            let mut runner = scenario.build();
+            runner
+                .pass_holding_team()
+                .expect("pass to the Captain's controller");
+            let outcome = runner.activate(captain, 0).pay_with(&[soldier]).resolve();
+            outcome.assert_zone(&[soldier], Zone::Graveyard);
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(state.pending_damage_replacements.len(), 1);
+            assert_eq!(
+                state.pending_damage_replacements[0].source_object,
+                Some(captain)
+            );
+            let proposed = ProposedEvent::Damage {
+                source_id: source,
+                target: TargetRef::Object(recipient),
+                amount: 2,
+                is_combat: true,
+                source_name: None,
+                source_incarnation: Some(state.objects[&source].incarnation),
+                applied: HashSet::new(),
+            };
+            let candidates = find_applicable_replacements(state, &proposed, replacement_registry());
+            assert_eq!(candidates.len(), if unpreventable { 0 } else { 2 });
+            let mut prepared = PreparedDamageReplacements::new(state);
+            prepared.prepare();
+            let (_, work) = measure_replacement_work(|| {
+                for _ in 0..8 {
+                    assert_eq!(prepared.damage_has_replacement(&proposed), !unpreventable);
+                }
+            });
+            assert_eq!(work.static_walks, u64::from(unpreventable), "{work:?}");
+            assert_eq!(work.legacy_object_scans, 0, "{work:?}");
         }
     }
 
@@ -35814,7 +36514,11 @@ mod tests {
 
         // Hawkeye = ObjectId(10), controlled by P0, power 2.
         let mut state = test_state_with_damage_repl(ObjectId(10), PlayerId(0), vec![repl]);
-        state.objects.get_mut(&ObjectId(10)).unwrap().power = Some(2);
+        state
+            .objects
+            .get_mut(&ObjectId(10))
+            .unwrap()
+            .set_power(Some(2));
 
         // A noncombat damage source P0 controls (ObjectId(50)).
         let mut src = GameObject::new(
@@ -35824,7 +36528,7 @@ mod tests {
             "Ping".to_string(),
             Zone::Battlefield,
         );
-        src.power = Some(1);
+        src.set_power(Some(1));
         state.objects.insert(ObjectId(50), src);
         state.battlefield.push_back(ObjectId(50));
 
@@ -35848,7 +36552,11 @@ mod tests {
         }
 
         // Raise Hawkeye's power to 4 → the next event re-reads it live: 3 + 4 = 7.
-        state.objects.get_mut(&ObjectId(10)).unwrap().power = Some(4);
+        state
+            .objects
+            .get_mut(&ObjectId(10))
+            .unwrap()
+            .set_power(Some(4));
         match replace_event(&mut state, noncombat_to_opp(), &mut events) {
             ReplacementResult::Execute(ProposedEvent::Damage { amount, .. }) => {
                 assert_eq!(amount, 7, "live re-read: 3 + Hawkeye power(4)")
@@ -36823,8 +37531,8 @@ mod tests {
             obj.card_types
                 .core_types
                 .push(crate::types::card_type::CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
 
             let shield = ReplacementDefinition::new(ReplacementEvent::Destroy)
                 .valid_card(TargetFilter::SelfRef)
@@ -36848,8 +37556,8 @@ mod tests {
             obj.card_types
                 .core_types
                 .push(crate::types::card_type::CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
         let umbra = crate::game::zones::create_object(
             state,
@@ -36883,7 +37591,7 @@ mod tests {
         let (creature, umbra) = create_creature_with_umbra(&mut state, PlayerId(0));
         {
             let obj = state.objects.get_mut(&creature).unwrap();
-            obj.damage_marked = 5;
+            obj.set_damage_marked(5);
             obj.dealt_deathtouch_damage = true;
             obj.tapped = false;
         }
@@ -36903,7 +37611,7 @@ mod tests {
         // regeneration (CR 701.19b) — is NOT tapped.
         assert!(state.battlefield.contains(&creature));
         let obj = state.objects.get(&creature).unwrap();
-        assert_eq!(obj.damage_marked, 0);
+        assert_eq!(obj.damage_marked(Reader::Outside), 0);
         assert!(!obj.dealt_deathtouch_damage);
         assert!(
             !obj.tapped,
@@ -37135,7 +37843,7 @@ mod tests {
         assert!(state.battlefield.contains(&bear_id));
         // CR 701.19: Damage removed and tapped
         let obj = state.objects.get(&bear_id).unwrap();
-        assert_eq!(obj.damage_marked, 0);
+        assert_eq!(obj.damage_marked(Reader::Outside), 0);
         assert!(obj.tapped);
         // Shield consumed
         assert!(obj.replacement_definitions[0].is_consumed);
@@ -37153,7 +37861,7 @@ mod tests {
         // Mark damage including deathtouch
         {
             let obj = state.objects.get_mut(&bear_id).unwrap();
-            obj.damage_marked = 3;
+            obj.set_damage_marked(3);
             obj.dealt_deathtouch_damage = true;
         }
 
@@ -37167,7 +37875,7 @@ mod tests {
         replace_event(&mut state, proposed, &mut events);
 
         let obj = state.objects.get(&bear_id).unwrap();
-        assert_eq!(obj.damage_marked, 0);
+        assert_eq!(obj.damage_marked(Reader::Outside), 0);
         assert!(!obj.dealt_deathtouch_damage);
     }
 
@@ -37708,7 +38416,11 @@ mod tests {
         let repl = damage_repl(DamageModification::SetToSourcePower);
         let mut state = test_state_with_damage_repl(ObjectId(10), PlayerId(0), vec![repl]);
         // Set replacement source's power to 4
-        state.objects.get_mut(&ObjectId(10)).unwrap().power = Some(4);
+        state
+            .objects
+            .get_mut(&ObjectId(10))
+            .unwrap()
+            .set_power(Some(4));
         let mut events = Vec::new();
         let rid = ReplacementId {
             source: ObjectId(10),
@@ -37728,7 +38440,11 @@ mod tests {
     fn damage_applier_set_to_source_power_no_change_when_greater() {
         let repl = damage_repl(DamageModification::SetToSourcePower);
         let mut state = test_state_with_damage_repl(ObjectId(10), PlayerId(0), vec![repl]);
-        state.objects.get_mut(&ObjectId(10)).unwrap().power = Some(4);
+        state
+            .objects
+            .get_mut(&ObjectId(10))
+            .unwrap()
+            .set_power(Some(4));
         let mut events = Vec::new();
         let rid = ReplacementId {
             source: ObjectId(10),
@@ -38815,6 +39531,76 @@ mod tests {
         );
     }
 
+    /// CR 701.44c + CR 400.7 + CR 614.5: `stamp_explore_chain` pins every
+    /// explore link of a parsed explore replacement's execute chain to the
+    /// exploring incarnation (beside its unpinned target), so a nested explore
+    /// binds that exact incarnation even after the explorer left the
+    /// battlefield. Twists and Turns' scry prelude stays unstamped.
+    #[test]
+    fn stamp_explore_chain_pins_explorer_on_explore_links() {
+        use crate::parser::oracle_replacement::parse_replacement_line;
+
+        fn walk(ability: &ResolvedAbility, out: &mut Vec<ResolvedAbility>) {
+            out.push(ability.clone());
+            for (_, child) in ability.child_links() {
+                walk(child, out);
+            }
+        }
+
+        let explorer = ObjectIncarnationRef::of(ObjectId(7), 3);
+        for (text, name, explores, scries) in [
+            (
+                "If a creature you control would explore, instead it explores, then it explores again.",
+                "Topography Tracker",
+                2,
+                0,
+            ),
+            (
+                "If a creature you control would explore, instead you scry 1, then that creature explores.",
+                "Twists and Turns",
+                1,
+                1,
+            ),
+        ] {
+            let definition = parse_replacement_line(text, name).expect("replacement parses");
+            let execute = definition.execute.as_deref().expect("an execute chain");
+            let mut chain = build_resolved_from_def(execute, ObjectId(50), PlayerId(0));
+            stamp_explore_chain(&mut chain, explorer, &HashSet::new());
+
+            let mut links = Vec::new();
+            walk(&chain, &mut links);
+            let explore_links: Vec<_> = links
+                .iter()
+                .filter(|link| matches!(link.effect, Effect::Explore))
+                .collect();
+            assert_eq!(explore_links.len(), explores, "{name}: explore links");
+            for link in explore_links {
+                assert_eq!(
+                    link.targets,
+                    vec![TargetRef::Object(explorer.object_id)],
+                    "{name}: an explore link targets the explorer"
+                );
+                assert_eq!(
+                    link.target_incarnations,
+                    vec![explorer],
+                    "{name}: an explore link pins the exploring incarnation"
+                );
+            }
+            let scry_links: Vec<_> = links
+                .iter()
+                .filter(|link| matches!(link.effect, Effect::Scry { .. }))
+                .collect();
+            assert_eq!(scry_links.len(), scries, "{name}: scry links");
+            for link in scry_links {
+                assert!(
+                    link.target_incarnations.is_empty()
+                        && !link.targets.contains(&TargetRef::Object(explorer.object_id)),
+                    "{name}: the scry prelude is not stamped"
+                );
+            }
+        }
+    }
+
     /// CR 616.1: Elspeth, Storm Slayer's token doubler and Divine Visitation's
     /// creature-token substitution commute (double-then-substitute and
     /// substitute-then-double both yield the same batch). The prompt is
@@ -38892,9 +39678,9 @@ mod tests {
             2,
             "1 soldier doubled and substituted → 2 Angels"
         );
-        assert!(tokens
-            .iter()
-            .all(|t| t.power == Some(4) && t.toughness == Some(4)));
+        assert!(tokens.iter().all(
+            |t| t.power(Reader::Outside) == Some(4) && t.toughness(Reader::Outside) == Some(4)
+        ));
     }
 
     /// CR 614.1a + CR 614.5 + CR 608.2d: Optional interactive token
@@ -39014,8 +39800,8 @@ mod tests {
         let tokens: Vec<_> = state.objects.values().filter(|obj| obj.is_token).collect();
         assert_eq!(tokens.len(), 1);
         assert_eq!(tokens[0].name, "Cat");
-        assert_eq!(tokens[0].power, Some(2));
-        assert_eq!(tokens[0].toughness, Some(2));
+        assert_eq!(tokens[0].power(Reader::Outside), Some(2));
+        assert_eq!(tokens[0].toughness(Reader::Outside), Some(2));
     }
 
     /// CR 614.6 + the Jinnie Fay ruling ("Anything else specified in the
@@ -42747,13 +43533,13 @@ mod tests {
 
         // Discriminator: Swans deals 2 to the attacker and it MUST land.
         assert_eq!(
-            runner.state().objects[&attacker].damage_marked,
+            runner.state().objects[&attacker].damage_marked(Reader::Outside),
             2,
             "Swans' own combat damage must not be prevented by its self-shield"
         );
         // Reach-guard: the attacker's 2 damage TO Swans is still prevented.
         assert_eq!(
-            runner.state().objects[&swans].damage_marked,
+            runner.state().objects[&swans].damage_marked(Reader::Outside),
             0,
             "damage dealt TO Swans must still be prevented"
         );
@@ -43255,7 +44041,7 @@ mod auto_choice_identity_tests {
 
     fn counters(state: &GameState, bear: ObjectId) -> u32 {
         state.objects[&bear]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -43339,7 +44125,10 @@ mod auto_choice_identity_tests {
                 })
                 .unwrap();
             runner.advance_until_stack_empty();
-            assert_eq!(runner.state().objects[&bear].damage_marked, 0);
+            assert_eq!(
+                runner.state().objects[&bear].damage_marked(Reader::Outside),
+                0
+            );
             assert_eq!(counters(runner.state(), bear), 3);
             assert_eq!(runner.state().replacement_auto_choices.len(), 1);
 
@@ -43396,7 +44185,10 @@ mod auto_choice_identity_tests {
                 "the remembered order replays: {:?}",
                 runner.state().waiting_for
             );
-            assert_eq!(runner.state().objects[&bear].damage_marked, 0);
+            assert_eq!(
+                runner.state().objects[&bear].damage_marked(Reader::Outside),
+                0
+            );
             assert_eq!(counters(runner.state(), bear), 6);
         }
     }

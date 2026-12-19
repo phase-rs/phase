@@ -1,4 +1,5 @@
 use engine::game::combat::{has_cant_be_blocked_static, AttackTarget};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -40,7 +41,13 @@ fn dimir_keyrune_unblockable_animation_expires_after_cleanup() {
     assert!(outcome.state().stack.is_empty());
     let animated = &runner.state().objects[&keyrune];
     assert!(animated.card_types.core_types.contains(&CoreType::Creature));
-    assert_eq!((animated.power, animated.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            animated.power(Reader::Outside),
+            animated.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
 
     runner.advance_to_combat();
     runner

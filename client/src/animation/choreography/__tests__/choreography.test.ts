@@ -86,6 +86,8 @@ function recordingClassic(
     spawnDeathClone: () => calls.push("deathClone"),
     spawnReveal: () => calls.push("reveal"),
     spawnCastArc: (_from, _to, _snapshot, mode) => calls.push(`castArc:${mode}`),
+    spawnHandDraw: () => calls.push("handDraw"),
+    measureDrawHand: () => new Map(),
     spawnMillReveal: () => calls.push("millReveal"),
     spawnRippleReveal: () => calls.push("rippleReveal"),
     spawnMeldForge: () => calls.push("meldForge"),
@@ -403,7 +405,420 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("reuses the measured destination and public back when WebGL declines the viewer's draw", () => {
+  const card = buildGameObject({
+    id: X, name: "Llanowar Elves", owner: 0, zone: "Hand", display_visible_to_viewer: false,
+  });
+  seed(gameState({ ...card, zone: "Library" }), gameState(card));
+  const effect = { ...effectFor({ type: "ZoneChanged", data: { from: "Library", to: "Hand", object_id: X } }), drawSound: true as const };
+  const to = { x: 300, y: 40, w: 52, h: 73, angleDeg: 183 };
+  const spawnHandDraw = vi.fn();
+  const layer = layerFor("decline");
+  presentEffect(effect, {
+    stepEffects: [effect],
+    owningStepMs: 450,
+    snapshotSeq: 8,
+    pace: 1,
+    vfxQuality: "full",
+    reduceMotion: false,
+    classic: { ...recordingClassic([]), measureDrawHand: () => new Map([[X, to]]), spawnHandDraw },
+    cardVfx: createCardVfxPresenter(() => layer.handle),
+  });
+  expect(layer.specs).toHaveLength(1);
+  expect(spawnHandDraw).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    objectId: X, ownerId: 0, snapshotSeq: 8, from: null, to, snapshot: null, delayMs: 0,
+  }));
+});
+
+it("flies only the viewer's own draw, not an opponent's disclosed draw", () => {
+  useGameStore.setState({ gameMode: "local" });
+  const ownCard = buildGameObject({
+    id: X, name: "Llanowar Elves", owner: 0, zone: "Library", display_visible_to_viewer: true,
+  });
+  const opponentCard = buildGameObject({
+    id: Y, name: "Grizzly Bears", owner: 1, zone: "Library", display_visible_to_viewer: true,
+  });
+  seed(
+    gameState(ownCard, opponentCard),
+    gameState({ ...ownCard, zone: "Hand" }, { ...opponentCard, zone: "Hand" }),
+  );
+  const to = { x: 300, y: 40, w: 52, h: 73, angleDeg: 0 };
+  const measureDrawHand = vi.fn(() => new Map([[X, to], [Y, to]]));
+  const spawnHandDraw = vi.fn();
+  const layer = layerFor("decline");
+  const classic = { ...recordingClassic([]), measureDrawHand, spawnHandDraw };
+  const contextFor = (stepEffects: StepEffect[]): ChoreographyContext => ({
+    stepEffects, owningStepMs: 450, snapshotSeq: 8, pace: 1, vfxQuality: "full", reduceMotion: false,
+    classic,
+    cardVfx: createCardVfxPresenter(() => layer.handle),
+  });
+  const ownMove = { ...effectFor({ type: "ZoneChanged", data: { object_id: X, from: "Library", to: "Hand" } }), drawSound: true as const };
+  const ownMarker = effectFor({ type: "CardDrawn", data: { object_id: X, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } });
+  const opponentMove = { ...effectFor({ type: "ZoneChanged", data: { object_id: Y, from: "Library", to: "Hand" } }), drawSound: true as const };
+  const opponentMarker = effectFor({ type: "CardDrawn", data: { object_id: Y, player_id: 1, nth_in_turn: 1, nth_in_step: 1 } });
+
+  const opponentEffects = [opponentMove, opponentMarker];
+  expect(presentEffect(opponentMove, contextFor(opponentEffects))).toBe(false);
+  expect(measureDrawHand).not.toHaveBeenCalled();
+  expect(spawnHandDraw).not.toHaveBeenCalled();
+  expect(layer.specs).toHaveLength(0);
+
+  const ownEffects = [ownMove, ownMarker];
+  expect(presentEffect(ownMove, contextFor(ownEffects))).toBe(true);
+  expect(measureDrawHand).toHaveBeenCalledExactlyOnceWith(0);
+  expect(spawnHandDraw).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ objectId: X, ownerId: 0 }));
+  expect(layer.specs).toHaveLength(1);
+});
+
+it("flies Opt's drawn card but not Demonic Tutor's library-to-hand search", () => {
+  useGameStore.setState({ gameMode: "local" });
+  const tutorCard = buildGameObject({
+    id: X, name: "Llanowar Elves", owner: 0, zone: "Library", display_visible_to_viewer: false,
+  });
+  const optCard = buildGameObject({
+    id: Y, name: "Forest", owner: 0, zone: "Library", display_visible_to_viewer: false,
+  });
+  const pre = gameState(tutorCard, optCard);
+  const post = gameState({ ...tutorCard, zone: "Hand" }, { ...optCard, zone: "Hand" });
+  seed(pre, post);
+  const to = { x: 300, y: 40, w: 52, h: 73, angleDeg: 0 };
+  const measureDrawHand = vi.fn(() => new Map([[Y, to]]));
+  const spawnHandDraw = vi.fn();
+  const layer = layerFor("decline");
+  const contextFor = (stepEffects: StepEffect[]): ChoreographyContext => ({
+    stepEffects, owningStepMs: 450, snapshotSeq: 8, pace: 1, vfxQuality: "full", reduceMotion: false,
+    classic: { ...recordingClassic([]), measureDrawHand, spawnHandDraw },
+    cardVfx: createCardVfxPresenter(() => layer.handle),
+  });
+
+  // Demonic Tutor ("Search your library for a card, put that card into your hand, then shuffle.") fetches Llanowar Elves.
+  // No CardDrawn: the move is an ordinary card flight, not a draw.
+  const [tutorStep] = normalizeEvents([
+    { type: "ZoneChanged", data: { object_id: X, from: "Library", to: "Hand" } },
+  ], { preEventState: pre, postEventState: post });
+  const tutorMove = tutorStep.effects[0];
+  expect(tutorMove.drawFlight).toBeUndefined();
+  expect(presentEffect(tutorMove, contextFor([tutorMove]))).toBe(true);
+  expect(measureDrawHand).not.toHaveBeenCalled();
+  expect(spawnHandDraw).not.toHaveBeenCalled();
+  expect(layer.specs).toHaveLength(1);
+  expect(layer.specs[0].kind).toBe("flight");
+  expect(layer.specs[0]).not.toHaveProperty("draw");
+
+  // Opt ("Scry 1. Draw a card.") draws a Forest; its move carries the paired draw treatment.
+  const [optStep] = normalizeEvents([
+    { type: "ZoneChanged", data: { object_id: Y, from: "Library", to: "Hand" } },
+    { type: "CardDrawn", data: { object_id: Y, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } },
+  ], { preEventState: pre, postEventState: post });
+  const optMove = optStep.effects[0];
+  expect(optMove.drawSound).toBe(true);
+  expect(presentEffect(optMove, contextFor([optMove]))).toBe(true);
+  expect(measureDrawHand).toHaveBeenCalledExactlyOnceWith(0);
+  expect(spawnHandDraw).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ objectId: Y, ownerId: 0 }));
+  expect(layer.specs).toHaveLength(2);
+  expect(layer.specs[1]).toMatchObject({
+    kind: "flight",
+    draw: expect.objectContaining({ timing: expect.objectContaining({ slotIndex: 0 }) }),
+  });
+});
+
 describe("event choreographies under both presenters", () => {
+  it("explodes once per battlefield summary when several members are sacrificed", () => {
+    const tiles = [[X, Y], [TOKEN]].map((ids) => {
+      const summary = document.createElement("span");
+      summary.dataset.zoneSummary = "";
+      const tile = document.createElement("button");
+      tile.dataset.groupedIds = ids.join(" ");
+      Object.defineProperty(tile, "offsetWidth", { value: 63 });
+      tile.getBoundingClientRect = rect;
+      summary.append(tile);
+      document.body.append(summary);
+      return summary;
+    });
+    try {
+      const calls: string[] = [];
+      const stepEffects = [X, TOKEN, Y].map((id) => effectFor({
+        type: "PermanentSacrificed", data: { object_id: id, player_id: 0 },
+      }));
+      const context: ChoreographyContext = {
+        stepEffects, owningStepMs: 400, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+        classic: { ...recordingClassic(calls), snapshotRect: () => undefined, registryRect: () => undefined },
+        cardVfx: createCardVfxPresenter(() => null),
+      };
+      for (const effect of stepEffects) presentEffect(effect, context);
+      expect(calls).toEqual(["particles.explosion", "particles.explosion"]);
+    } finally {
+      for (const tile of tiles) tile.remove();
+    }
+  });
+
+  it.each([1, 399])("presents one death for a collapsed loss of %i without veiling the survivor", (count) => {
+    const members = Array.from({ length: count }, (_, i) => ({
+      ...boardObject(100 + i), name: "Bear", is_token: true, display_source: "Token" as const,
+    }));
+    const survivor = { ...members[0], id: Y };
+    seed(gameState(...members, survivor), gameState(survivor));
+    const pile = boardObjectElement();
+    pile.dataset.permanentCard = String(Y);
+    pile.dataset.groupedIds = [Y, ...members.map((m) => m.id)].join(" ");
+    Object.defineProperty(pile, "offsetWidth", { value: 63 });
+    document.body.append(pile);
+    const queuePendingDeath = vi.fn();
+    const calls: string[] = [];
+    try {
+      const stepEffects = members.map(({ id }) => effectFor({
+        type: "CreatureDestroyed", data: { object_id: id, source_id: null },
+      }));
+      const context: ChoreographyContext = {
+        stepEffects, owningStepMs: 400, snapshotSeq: 1, pace: 1,
+        vfxQuality: "full", reduceMotion: false,
+        classic: {
+          ...recordingClassic(calls),
+          snapshotRect: () => undefined,
+          registryRect: () => undefined,
+          queuePendingDeath,
+        },
+        cardVfx: createCardVfxPresenter(() => layerFor("decline").handle),
+      };
+      for (const effect of stepEffects) presentEffect(effect, context);
+      expect(calls).toEqual(["particles.explosion"]);
+      expect(queuePendingDeath).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        snapshot: expect.objectContaining({ cardName: "Bear", isToken: true, objectId: members[0].id }),
+        position: { x: 10, y: 20, width: 63, height: 88 },
+      }));
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(Y)).toBe(false);
+    } finally {
+      pile.remove();
+    }
+  });
+
+  it.each([["member", Y], ["representative", X]] as const)("plays a regrouped %s's death at the pile, not at its captured slot", (_role, shown) => {
+    const member = { ...boardObject(X), name: "Bear", is_token: true, display_source: "Token" as const };
+    const survivor = { ...member, id: Y };
+    seed(gameState(member, survivor), gameState(survivor));
+    // The card had its own slot when the update began; its pile has closed since.
+    const oldSlot = new DOMRect(400, 20, 63, 88);
+    const pile = boardObjectElement();
+    pile.dataset.permanentCard = String(shown);
+    pile.dataset.groupedIds = `${shown} ${shown === X ? Y : X}`;
+    Object.defineProperty(pile, "offsetWidth", { value: 63 });
+    document.body.append(pile);
+    const queuePendingDeath = vi.fn();
+    const explosion = vi.fn();
+    const recorded = recordingClassic([]);
+    try {
+      const effect = effectFor({ type: "CreatureDestroyed", data: { object_id: X, source_id: null } });
+      presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 400, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+        classic: {
+          ...recorded,
+          particles: { ...recorded.particles, explosion },
+          snapshotRect: () => oldSlot,
+          queuePendingDeath,
+        },
+        cardVfx: createCardVfxPresenter(() => layerFor("decline").handle),
+      });
+      expect(explosion).toHaveBeenCalledOnce();
+      expect(explosion.mock.calls[0].slice(0, 2)).toEqual([41.5, 64]);
+      expect(queuePendingDeath).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        snapshot: expect.objectContaining({ objectId: X }),
+        position: { x: 10, y: 20, width: 63, height: 88 },
+      }));
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(Y)).toBe(false);
+    } finally {
+      pile.remove();
+    }
+  });
+
+  it("draws no death over neighbouring UI for a pile scrolled out of its split board", () => {
+    const member = { ...boardObject(X), name: "Bear", is_token: true, display_source: "Token" as const };
+    const survivor = { ...member, id: Y };
+    seed(gameState(member, survivor), gameState(survivor));
+    // The card showed in its own slot at combat; the viewer has since scrolled its pile out.
+    const oldSlot = new DOMRect(10, 20, 63, 88);
+    const scrollport = document.createElement("div");
+    scrollport.setAttribute("data-split-seats", "");
+    scrollport.getBoundingClientRect = () => new DOMRect(0, 0, 300, 600);
+    const pile = boardObjectElement();
+    pile.dataset.permanentCard = String(Y);
+    pile.dataset.groupedIds = `${Y} ${X}`;
+    pile.getBoundingClientRect = () => new DOMRect(400, 20, 63, 88);
+    Object.defineProperty(pile, "offsetWidth", { value: 63 });
+    scrollport.append(pile);
+    document.body.append(scrollport);
+    const queuePendingDeath = vi.fn();
+    const explosion = vi.fn();
+    const calls: string[] = [];
+    const recorded = recordingClassic(calls);
+    try {
+      const effect = effectFor({ type: "CreatureDestroyed", data: { object_id: X, source_id: null } });
+      presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 400, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+        classic: {
+          ...recorded,
+          particles: { ...recorded.particles, explosion },
+          snapshotRect: () => oldSlot,
+          queuePendingDeath,
+        },
+        cardVfx: createCardVfxPresenter(() => layerFor("decline").handle),
+      });
+      expect(explosion).not.toHaveBeenCalled();
+      expect(queuePendingDeath).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
+    } finally {
+      scrollport.remove();
+    }
+  });
+
+  it("still plays exactly one cue for a visible regrouped pile inside a split board", () => {
+    const member = { ...boardObject(X), name: "Bear", is_token: true, display_source: "Token" as const };
+    const survivor = { ...member, id: Y };
+    seed(gameState(member, survivor), gameState(survivor));
+    const oldSlot = new DOMRect(400, 20, 63, 88);
+    const scrollport = document.createElement("div");
+    scrollport.setAttribute("data-split-seats", "");
+    scrollport.getBoundingClientRect = () => new DOMRect(0, 0, 300, 600);
+    const pile = boardObjectElement();
+    pile.dataset.permanentCard = String(Y);
+    pile.dataset.groupedIds = `${Y} ${X}`;
+    Object.defineProperty(pile, "offsetWidth", { value: 63 });
+    scrollport.append(pile);
+    document.body.append(scrollport);
+    const queuePendingDeath = vi.fn();
+    const explosion = vi.fn();
+    const recorded = recordingClassic([]);
+    try {
+      const effect = effectFor({ type: "CreatureDestroyed", data: { object_id: X, source_id: null } });
+      presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 400, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+        classic: {
+          ...recorded,
+          particles: { ...recorded.particles, explosion },
+          snapshotRect: () => oldSlot,
+          queuePendingDeath,
+        },
+        cardVfx: createCardVfxPresenter(() => layerFor("decline").handle),
+      });
+      expect(explosion).toHaveBeenCalledOnce();
+      expect(explosion.mock.calls[0].slice(0, 2)).toEqual([41.5, 64]);
+      expect(queuePendingDeath).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        snapshot: expect.objectContaining({ objectId: X }),
+        position: { x: 10, y: 20, width: 63, height: 88 },
+      }));
+    } finally {
+      scrollport.remove();
+    }
+  });
+
+  it("draws no death over neighbouring UI for a summary tile scrolled out of its board", () => {
+    seed(gameState(boardObject(X)), gameState());
+    const scrollport = document.createElement("div");
+    scrollport.setAttribute("data-board-scrollport", "");
+    scrollport.getBoundingClientRect = () => new DOMRect(0, 0, 80, 80);
+    const summary = document.createElement("span");
+    summary.dataset.zoneSummary = "";
+    const tile = document.createElement("button");
+    tile.dataset.groupedIds = String(X);
+    Object.defineProperty(tile, "offsetWidth", { value: 63 });
+    tile.getBoundingClientRect = () => new DOMRect(100, 200, 80, 40);
+    summary.append(tile);
+    scrollport.append(summary);
+    document.body.append(scrollport);
+    const queuePendingDeath = vi.fn();
+    const explosion = vi.fn();
+    const calls: string[] = [];
+    const recorded = recordingClassic(calls);
+    try {
+      const effect = effectFor({ type: "CreatureDestroyed", data: { object_id: X, source_id: null } });
+      presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 400, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+        classic: {
+          ...recorded,
+          particles: { ...recorded.particles, explosion },
+          snapshotRect: () => new DOMRect(400, 20, 60, 90),
+          queuePendingDeath,
+        },
+        cardVfx: createCardVfxPresenter(() => null),
+      });
+      expect(explosion).not.toHaveBeenCalled();
+      expect(queuePendingDeath).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
+    } finally {
+      scrollport.remove();
+    }
+  });
+
+  it("plays a death in a summarised zone at the summary, at the card's own size", () => {
+    seed(gameState(boardObject(X)), gameState());
+    const summary = document.createElement("span");
+    summary.dataset.zoneSummary = "";
+    const tile = document.createElement("button");
+    tile.dataset.groupedIds = String(X);
+    Object.defineProperty(tile, "offsetWidth", { value: 63 });
+    tile.getBoundingClientRect = () => new DOMRect(100, 200, 80, 40);
+    summary.append(tile);
+    document.body.append(summary);
+    const queuePendingDeath = vi.fn();
+    const explosion = vi.fn();
+    const recorded = recordingClassic([]);
+    try {
+      const effect = effectFor({ type: "CreatureDestroyed", data: { object_id: X, source_id: null } });
+      presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 400, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+        classic: {
+          ...recorded,
+          particles: { ...recorded.particles, explosion },
+          snapshotRect: () => new DOMRect(400, 20, 60, 90),
+          queuePendingDeath,
+        },
+        cardVfx: createCardVfxPresenter(() => null),
+      });
+      expect(explosion).toHaveBeenCalledOnce();
+      expect(explosion.mock.calls[0].slice(0, 2)).toEqual([140, 220]);
+      expect(queuePendingDeath).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        position: { x: 110, y: 175, width: 60, height: 90 },
+      }));
+    } finally {
+      summary.remove();
+    }
+  });
+
+  it.each([true, false])("shows a newly focused dying representative once and keeps the other pile independent (first: %s)", (first) => {
+    const dying = [X, Y, TOKEN].map((id) => boardObject(id));
+    const survivor = boardObject(10);
+    seed(gameState(...dying, survivor), gameState(survivor));
+    const piles = [[X, Y], [survivor.id, TOKEN]].map((ids) => {
+      const pile = boardObjectElement();
+      pile.dataset.permanentCard = String(ids[0]);
+      pile.dataset.groupedIds = ids.join(" ");
+      Object.defineProperty(pile, "offsetWidth", { value: 63 });
+      document.body.append(pile);
+      return pile;
+    });
+    const images: number[] = [];
+    const calls: string[] = [];
+    try {
+      const stepEffects = (first ? [X, Y, TOKEN] : [Y, TOKEN, X]).map((id) => effectFor({
+        type: "CreatureDestroyed", data: { object_id: id, source_id: null },
+      }));
+      const context: ChoreographyContext = {
+        stepEffects, owningStepMs: 400, snapshotSeq: 1, pace: 1, vfxQuality: "full", reduceMotion: false,
+        classic: {
+          ...recordingClassic(calls),
+          snapshotRect: () => undefined,
+          registryRect: () => undefined,
+          queuePendingDeath: ({ snapshot }) => images.push(snapshot.objectId),
+        },
+        cardVfx: createCardVfxPresenter(() => null),
+      };
+      for (const effect of stepEffects) presentEffect(effect, context);
+      expect(images.sort((a, b) => a - b)).toEqual([X, TOKEN]);
+      expect(calls).toEqual(["particles.explosion", "particles.explosion"]);
+    } finally {
+      for (const pile of piles) pile.remove();
+    }
+  });
+
   for (const testCase of cases) {
     it(`${testCase.name}: a declining layer records the Classic calls`, () => {
       testCase.seed?.();
@@ -450,7 +865,7 @@ describe("a combat pair's returning hit", () => {
     cardElement: (objectId: number) => HTMLElement | null,
     effects: StepEffect[] = [strike(X, Y), strike(Y, X)],
   ) {
-    const [out, back] = effects;
+    const [out, back] = effects as [StepEffect, StepEffect?];
     const calls: string[] = [];
     const scheduled: { callback: () => void; delay: number }[] = [];
     const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
@@ -471,7 +886,7 @@ describe("a combat pair's returning hit", () => {
     };
     presentEffect(out, context);
     const afterSlamStart = calls.length;
-    presentEffect(back, context);
+    if (back) presentEffect(back, context);
     sfx.mockRestore();
     const floats = () => calls.slice(afterSlamStart).filter((call) => /^(landDamageHit|float):/.test(call));
     return { calls, scheduled, floats };
@@ -501,6 +916,19 @@ describe("a combat pair's returning hit", () => {
     slams.impact!();
     // The return shows its number; only the lead hit shakes the board.
     expect(floats()).toEqual(["landDamageHit:3:false", "float:-3:#ef4444"]);
+  });
+
+  it("lands a combat impact on the visible blocker when the attacker is off screen", () => {
+    const { calls } = present((id) => id === Y ? boardObjectElement() : null);
+    expect(calls).toContain("particles.slamImpact");
+    expect(calls).toContain("landDamageHit:3:false");
+    expect(calls).toContain("float:-3:#ef4444");
+  });
+
+  it("shows the full hit on a player when the attacker is off screen", () => {
+    const { calls, scheduled } = present(() => null, [slamAtPlayer]);
+    expect(scheduled).toEqual([]);
+    expect(calls).toEqual(["particles.playerDamage", "landDamageHit:3:true"]);
   });
 
   it("shows both numbers at once when no card can slam", () => {

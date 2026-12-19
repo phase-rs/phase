@@ -40,6 +40,7 @@
 //! - Lightning Bolt: "Lightning Bolt deals 3 damage to any target."
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::own_triggers_on_entry;
@@ -531,12 +532,16 @@ fn e10_a_spell_cast_transformed_is_read_back_face_up() {
         // Setup only: its as-enters choice named P1; it has its printed defense.
         let obj = runner.state_mut().objects.get_mut(&siege).unwrap();
         obj.chosen_attributes.push(ChosenAttribute::Player(P1));
-        obj.counters.insert(CounterType::Defense, 3);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Defense, 3);
     }
     {
         let state = runner.state();
         assert_eq!(state.objects[&siege].protector(), Some(P1));
-        assert_eq!(state.objects[&siege].counters[&CounterType::Defense], 3);
+        assert_eq!(
+            state.objects[&siege].counters(Reader::Outside)[&CounterType::Defense],
+            3
+        );
         assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
     }
     runner.cast(bolt).target_object(siege).commit();

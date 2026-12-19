@@ -62,6 +62,7 @@
 //!   second answer).
 
 use engine::game::effects::attach::attach_to;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::types::ability::{ChoiceType, ChosenAttribute, FilterProp, TargetFilter};
@@ -1058,12 +1059,12 @@ fn as_enters_color_chooser_still_holds_exactly_one_color() {
     // POSITIVE REACH-GUARD (b): the dependent static really applies, so the
     // choice was read back and the assertion below is not about a dead value.
     assert_eq!(
-        runner.state().objects[&blue_bear].power,
+        runner.state().objects[&blue_bear].power(Reader::Outside),
         Some(3),
         "the chosen-colour anthem must apply to the blue creature"
     );
     assert_eq!(
-        runner.state().objects[&red_bear].power,
+        runner.state().objects[&red_bear].power(Reader::Outside),
         Some(2),
         "the anthem must not apply to another colour"
     );

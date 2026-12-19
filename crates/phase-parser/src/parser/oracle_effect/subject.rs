@@ -14,14 +14,14 @@ use super::animation::{
 };
 use super::imperative;
 use super::lower::BOUNDED_TARGET_CARDINALITIES;
-use super::{resolve_it_pronoun, ParseContext};
+use super::{rebind_object_scope_amount, resolve_it_pronoun, ParseContext, SourceRefRebind};
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::DeclaredSlotRegistry;
+use crate::parser::oracle_ir::context::{DamageRecipientBinding, DeclaredSlotRegistry};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, ChooseOneOfKind, ChosenSubtypeKind, ColorChangeMode,
-    ContinuousEffectOnset, ContinuousModification, ControllerRef, CopyRecipient, Duration,
-    EachDamageRecipient, Effect, EffectScope, FilterProp, MultiTargetSpec, ObjectScope,
+    ContinuousEffectOnset, ContinuousModification, ControllerRef, CopyRecipient, DamageSource,
+    Duration, EachDamageRecipient, Effect, EffectScope, FilterProp, MultiTargetSpec, ObjectScope,
     PlayerFilter, PlayerRelation, PlayerScope, PtValue, QuantityExpr, StaticCondition,
     StaticDefinition, TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
 };
@@ -8712,7 +8712,7 @@ fn build_defender_attack_continuous_compound(
     application: &SubjectApplication,
     predicate_text: &str,
 ) -> Option<Vec<StaticDefinition>> {
-    // CR 702.3b + CR 510.1c + CR 611.2c: A resolved ability can grant one
+    // CR 702.3b + CR 510.1a + CR 101.1 + CR 611.2c: A resolved ability can grant one
     // targeted creature multiple continuous pieces at once: characteristics
     // (haste), a defender attack rule exception, and toughness-based damage
     // assignment. Split only the grammar that contains the defender exception so
@@ -9877,18 +9877,40 @@ pub(super) fn try_parse_each_source_deals_damage(
     // Delegate the predicate to the shared damage parser so the amount and the
     // recipient anaphora (`ParentTarget`, `TriggeringSource`, `Any`) resolve
     // identically to the `DealDamage` the misparse produced — no re-implementation.
-    let (mut amount, target, damage_source) =
-        match super::lower::try_parse_damage(&predicate_lower, predicate, ctx)? {
-            Effect::DealDamage {
-                amount,
-                target,
-                damage_source,
-                ..
-            } => (amount, target, damage_source),
-            _ => return None,
-        };
-    // The source set comes from the filter, never a `Target` damage source.
-    if damage_source.is_some() {
+    let previous_binding = ctx.damage_recipient_binding;
+    ctx.damage_recipient_binding = DamageRecipientBinding::PreferDeclaredSlot;
+    let parsed_damage = super::lower::try_parse_damage(&predicate_lower, predicate, ctx);
+    ctx.damage_recipient_binding = previous_binding;
+    let (mut amount, target, damage_source) = match parsed_damage? {
+        Effect::DealDamage {
+            amount,
+            target,
+            damage_source,
+            ..
+        } => (amount, target, damage_source),
+        _ => return None,
+    };
+    // CR 120.1 + CR 120.3: "itself" under a group subject names each source
+    // ("each creature deals damage to itself equal to its power" — Solar Blaze,
+    // Wave of Reckoning, The Akroan War chapter III). The shared damage parser
+    // only sees the predicate, so it lowers "itself" to the subject-bound
+    // `ParentTarget` + `DamageSource::Target` shape and reads "its power" off
+    // that target. Under an "each" subject there is no declared target: each
+    // matching object is the source of its own damage AND its recipient, and
+    // "its" is that same object, so the amount is rebound to `BatchSource`.
+    let is_self_recipient = pairwise_filters.is_none() && has_itself_recipient(&predicate_lower);
+    if is_self_recipient {
+        if target != TargetFilter::ParentTarget || damage_source != Some(DamageSource::Target) {
+            return None;
+        }
+        rebind_object_scope_amount(
+            &mut amount,
+            ObjectScope::Target,
+            ObjectScope::BatchSource,
+            SourceRefRebind::AllObjectRefs,
+        );
+    } else if damage_source.is_some() {
+        // The source set comes from the filter, never a `Target` damage source.
         return None;
     }
     // CR 120.1 + CR 608.2: a per-source amount ("deals damage equal to its
@@ -9903,7 +9925,9 @@ pub(super) fn try_parse_each_source_deals_damage(
     // pronoun) stays on the prior `None` path — fail-closed unchanged.
     if crate::types::ability::quantity_expr_contains_scope(&amount, ObjectScope::Anaphoric) {
         super::rebind_anaphoric_object_scope(&mut amount, ObjectScope::BatchSource);
-    } else if !matches!(amount, QuantityExpr::Fixed { .. }) {
+    } else if !matches!(amount, QuantityExpr::Fixed { .. })
+        && !crate::types::ability::quantity_expr_contains_scope(&amount, ObjectScope::BatchSource)
+    {
         return None;
     }
 
@@ -9911,6 +9935,8 @@ pub(super) fn try_parse_each_source_deals_damage(
     // recipient is the shared announced/context target produced above.
     let recipient = if let Some(source_filters) = pairwise_filters {
         EachDamageRecipient::OtherBatchSource { source_filters }
+    } else if is_self_recipient {
+        EachDamageRecipient::Itself
     } else if recipient_phrase.is_some_and(is_its_controller_recipient) {
         EachDamageRecipient::EachController
     } else {
@@ -9982,6 +10008,23 @@ fn is_its_controller_recipient(recipient_phrase: &str) -> bool {
     all_consuming(tag::<_, _, OracleError<'_>>("its controller"))
         .parse(recipient_phrase)
         .is_ok()
+}
+
+/// CR 120.3: the recipient of a damage predicate is "itself", in both fixed
+/// damage ("deals 2 damage to itself") and characteristic damage ("deals damage
+/// to itself equal to its power"). Pattern 2: the recipient word must be
+/// followed by end of text, a period, or the " equal to" amount tail, so
+/// "itself and each other creature" never matches.
+fn has_itself_recipient(predicate_lower: &str) -> bool {
+    let Some(recipient_phrase) = damage_recipient_phrase(predicate_lower) else {
+        return false;
+    };
+    all_consuming((
+        tag::<_, _, OracleError<'_>>("itself"),
+        opt(preceded(tag(" equal to "), rest)),
+    ))
+    .parse(recipient_phrase)
+    .is_ok()
 }
 
 /// CR 120.3: exact pairwise recipient phrase used after a two-object anaphoric
@@ -11707,8 +11750,10 @@ mod tests {
     // recipient shape, fed the full clause text via `parse_effect`.
     #[test]
     fn each_source_deals_damage_parent_target_recipient() {
-        // Missy branch[0] / Case of the Gateway Express: "that <recipient>" bound to
-        // a parent target → Shared(ParentTarget).
+        // Missy branch[0]: in a standalone clause with no chain registry, "that
+        // <recipient>" falls back to the parent target → Shared(ParentTarget).
+        // A full card whose earlier clause declares a matching slot binds that
+        // slot instead (e.g. Case of the Gateway Express's chosen creature).
         let effect = super::super::parse_effect(
             "each artifact creature you control deals 1 damage to that opponent",
         );
@@ -11811,6 +11856,26 @@ mod tests {
             "deals damage equal to its toughness to the other player"
         ));
         assert!(try_parse_each_source_deals_damage(text, &mut ParseContext::default()).is_none());
+    }
+
+    /// CR 120.3: `has_itself_recipient` accepts "itself" only as the whole recipient
+    /// phrase, optionally followed by the " equal to …" amount tail. The positive
+    /// control is the printed predicate of Solar Blaze, Wave of Reckoning and The
+    /// Akroan War III ("deals damage to itself equal to its power."); those three are
+    /// the only printings of the group self-damage shape. The compound recipient
+    /// below is synthetic (nearest printing: Solar Blaze) and pins the Pattern 2 end
+    /// anchor: dropping `all_consuming` would let "itself and …" lower to a
+    /// per-source self hit. "its controller" is Rakdos Charm's printed recipient and
+    /// pins the sibling recipient grammar.
+    #[test]
+    fn has_itself_recipient_requires_the_whole_recipient_phrase() {
+        assert!(has_itself_recipient(
+            "deals damage to itself equal to its power."
+        ));
+        assert!(!has_itself_recipient(
+            "deals 1 damage to itself and each other creature."
+        ));
+        assert!(!has_itself_recipient("deals 1 damage to its controller."));
     }
 
     #[test]
@@ -12157,12 +12222,14 @@ mod tests {
         );
     }
 
-    // CR 120.1 + CR 608.2: Moonlight Hunt — verbatim Oracle clause. The source
-    // filter carries the Wolf-or-Werewolf subtype UNION (TypeFilter::AnyOf) with
-    // controller You, the own-power amount is Ref(Power{BatchSource}), and the
-    // "that creature" recipient (the Werewolf that transformed and caused the
-    // trigger) resolves to TriggeringSource. Distinct source-filter shape from
-    // Bartz's "other Bird" and the composed-amount tests.
+    // CR 120.1 + CR 608.2: Moonlight Hunt — verbatim Oracle clause parsed as a
+    // standalone fragment (empty chain registry). The source filter carries the
+    // Wolf-or-Werewolf subtype UNION (TypeFilter::AnyOf) with controller You,
+    // the own-power amount is Ref(Power{BatchSource}), and without an earlier
+    // declared slot the "that creature" recipient falls back to TriggeringSource.
+    // On the full card, "Choose target creature you don't control" declares slot
+    // 0, which the each-source recipient binds instead. Distinct source-filter
+    // shape from Bartz's "other Bird" and the composed-amount tests.
     #[test]
     fn moonlight_hunt_union_subtype_own_power_is_each_source_deals_damage() {
         let effect = super::super::parse_effect(
@@ -12204,7 +12271,7 @@ mod tests {
         assert_eq!(
             recipient,
             EachDamageRecipient::Shared(TargetFilter::TriggeringSource),
-            "Moonlight Hunt 'that creature' recipient is TriggeringSource"
+            "standalone Moonlight Hunt fragment falls back to TriggeringSource"
         );
     }
 
