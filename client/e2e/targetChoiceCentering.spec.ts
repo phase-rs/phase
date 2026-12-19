@@ -185,7 +185,7 @@ test.describe("phone 375x812, a plate moved to just above the choices", () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true });
   test("choices under the plate keep 44px and the plate keeps its own taps", async ({ page }) => {
     await loadTargetChoice(page);
-    // Only the plate: a choice that also lies over a card grows no tap area (see the 44px test).
+    // Keep the plate and choices tappable. Other controls and cards can legitimately cap a choice.
     await leaveOnlyChoicesTappable(page, bottomHud);
     const row = page.locator(actionRow);
     const plateBox = async () => (await page.locator(bottomHud).boundingBox())!;
