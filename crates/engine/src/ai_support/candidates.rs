@@ -328,11 +328,13 @@ fn counter_move_distribution_candidates(
 }
 
 /// CR 107.1c + CR 608.2d: Coarse candidates for a `RemoveCountersChoice`
-/// prompt — the two extremal legal answers: "remove none" (empty selection) and
-/// "remove the most" (every available counter of every type, or — for a capped
-/// "remove up to N counters" prompt — the first `max_total` of them in
-/// published order). The full legal space (any per-type subset) is
-/// combinatorial, so the AI only needs enough variety to never wedge. The
+/// prompt — the two extremal legal answers: "remove none" (empty selection,
+/// offered only when the prompt's published `min_total` is zero) and "remove
+/// the most" (every available counter of every type, or — for a capped prompt
+/// — the first `max_total` of them in published order). A printed count
+/// ("remove a counter") publishes `min_total == max_total`, so its only coarse
+/// answer removes exactly that many. The full legal space (any per-type subset)
+/// is combinatorial, so the AI only needs enough variety to never wedge. The
 /// engine validates every submitted selection directly.
 // ponytail: two extremal candidates; add per-type partials if a policy ever
 // wants finer counter-shedding control.
@@ -340,6 +342,7 @@ fn counter_removal_candidates(
     player: PlayerId,
     available: &[CounterRemovalBudget],
     max_total: Option<u32>,
+    min_total: u32,
     optionality: AnswerOptionality,
 ) -> Vec<CandidateAction> {
     let make_candidate = |response| {
@@ -349,7 +352,10 @@ fn counter_removal_candidates(
             Some(player),
         )
     };
-    let mut actions = vec![make_candidate(CounterRemovalResponse::Remove(Vec::new()))];
+    let mut actions = Vec::new();
+    if min_total == 0 {
+        actions.push(make_candidate(CounterRemovalResponse::Remove(Vec::new())));
+    }
     if optionality == AnswerOptionality::Optional {
         actions.push(make_candidate(CounterRemovalResponse::Decline));
     }
@@ -526,9 +532,10 @@ pub fn candidate_actions_exact(state: &GameState) -> Vec<CandidateAction> {
             player,
             available,
             max_total,
+            min_total,
             optionality,
             ..
-        } => counter_removal_candidates(*player, available, *max_total, *optionality),
+        } => counter_removal_candidates(*player, available, *max_total, *min_total, *optionality),
         // CR 603.3b: Trigger ordering enumeration. Full n! permutations explode
         // (8! = 40320) so cap at n <= 4 (24 perms); larger groups generate only
         // identity + reverse, which is enough variety for search lookahead to

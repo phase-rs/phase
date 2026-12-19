@@ -66,11 +66,12 @@ export function RemoveCountersModal({ data }: { data: RemovalData }) {
   }), [data.available, objects]);
 
   if (assignment && removalRows) {
-    const { interactionId, maxTotal, declineChoice, rows } = assignment;
+    const { interactionId, minTotal, maxTotal, declineChoice, rows } = assignment;
     return (
       <RemovalStepper
         key={interactionId}
         rows={removalRows}
+        minTotal={minTotal}
         maxTotal={maxTotal}
         onRemove={(amounts) => {
           const assignments = rows.flatMap(({ choiceId }) => {
@@ -95,6 +96,7 @@ export function RemoveCountersModal({ data }: { data: RemovalData }) {
   return (
     <RemovalStepper
       rows={budgets}
+      minTotal={data.min_total ?? 0}
       maxTotal={data.max_total ?? undefined}
       onDecline={data.optionality === "Optional"
         ? () => dispatch({
@@ -118,11 +120,14 @@ export function RemoveCountersModal({ data }: { data: RemovalData }) {
 
 function RemovalStepper({
   rows,
+  minTotal,
   maxTotal,
   onRemove,
   onDecline,
 }: {
   rows: RemovalRow[];
+  /** The engine-published fewest counters the answer may remove. */
+  minTotal: number;
   maxTotal?: number;
   onRemove: (amounts: Record<string, number>) => Promise<unknown>;
   onDecline?: () => Promise<unknown>;
@@ -137,10 +142,13 @@ function RemovalStepper({
   const [attempt, setAttempt] = useState(0);
   const [projection, setProjection] = useState<{
     rows: typeof requestRows;
+    minTotal: typeof minTotal;
     maxTotal: typeof maxTotal;
     controls: AmountAssignmentControls | null;
   }>();
-  const controls = projection?.rows === requestRows && projection.maxTotal === maxTotal
+  const controls = projection?.rows === requestRows
+    && projection.minTotal === minTotal
+    && projection.maxTotal === maxTotal
     ? projection.controls
     : undefined;
 
@@ -160,15 +168,15 @@ function RemovalStepper({
 
   useEffect(() => {
     let active = true;
-    void getAmountAssignmentControls(requestRows, maxTotal)
+    void getAmountAssignmentControls(requestRows, maxTotal, minTotal)
       .then((controls) => {
-        if (active) setProjection({ rows: requestRows, maxTotal, controls });
+        if (active) setProjection({ rows: requestRows, minTotal, maxTotal, controls });
       })
       .catch(() => {
-        if (active) setProjection({ rows: requestRows, maxTotal, controls: null });
+        if (active) setProjection({ rows: requestRows, minTotal, maxTotal, controls: null });
       });
     return () => { active = false; };
-  }, [requestRows, maxTotal, attempt]);
+  }, [requestRows, minTotal, maxTotal, attempt]);
 
   function changeAmount(row: RemovalRow, amount: number) {
     setAmounts({ ...amounts, [row.key]: amount });

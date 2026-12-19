@@ -40538,7 +40538,7 @@ fn clear_cast_scoped_creature_type_choice(state: &mut GameState, object_id: Obje
 pub fn handle_cancel_cast(
     state: &mut GameState,
     pending: &PendingCast,
-    _events: &mut Vec<GameEvent>,
+    events: &mut Vec<GameEvent>,
 ) {
     use crate::types::game_state::ForeignLibraryLookAction;
 
@@ -40744,6 +40744,26 @@ pub fn handle_cancel_cast(
             if source.zone == Zone::Battlefield {
                 source.prepared = Some(PreparedState);
             }
+        }
+    }
+
+    // CR 601.2 + CR 733.1: Emit the cancellation once, after every restore step,
+    // to report the cast's origin before any enclosing effect resumes. Activated abilities
+    // have no card to return and emit nothing. The origin comes from
+    // `spell_cast_provenance`, the single authority for where a spell is cast
+    // from: a copy created outside the game (CR 707.13, Garth One-Eye) is only
+    // staged in exile, and "outside the game is not a zone" (CR 400.11), so it
+    // reports no zone to return to.
+    if pending.activation_ability_index.is_none() {
+        if let Some(provenance) = spell_cast_provenance(state, pending.object_id) {
+            events.push(GameEvent::SpellCastCancelled {
+                player_id: pending.ability.controller,
+                object_id: pending.object_id,
+                returned_to: match provenance {
+                    CastProvenance::Zone(zone) => Some(zone),
+                    CastProvenance::OutsideGame => None,
+                },
+            });
         }
     }
 }
