@@ -192,7 +192,10 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
         }
         const pose = from ? between(from, aimed, ease(t)) : aimed;
         if (from) {
-          const lift = Math.sin(Math.PI * t);
+          // The arc's lift is gone before the slow tail of a late commit: sin(pi t) alone still
+          // leaves a pixel or two of lift at 99% of the travel, and the card would rest above its slot.
+          const tail = clamp((t - 0.9) / 0.095);
+          const lift = Math.sin(Math.PI * t) * (1 - tail * tail * (3 - 2 * tail));
           pose.y -= lift * aimed.h * 0.24;
           pose.w *= 1 + lift * 0.14;
           pose.h *= 1 + lift * 0.14;
