@@ -108,9 +108,10 @@ for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160], [1024, 
   });
 }
 
-// Takes everything but the choices out of the hit test, so no choice has a card or control under its face.
-const leaveOnlyChoicesTappable = (page: Page) => page.addStyleTag({
-  content: `* { pointer-events: none !important; } ${actionRow} > button { pointer-events: auto !important; }`,
+// Takes everything but the choices (and `kept`) out of the hit test, so no choice has a card or control under its face.
+// The opponents' names differ on every load and decide how the choices wrap, and so which of them lie over a card.
+const leaveOnlyChoicesTappable = (page: Page, kept = `${actionRow} > button`) => page.addStyleTag({
+  content: `*:not(${actionRow} > button, ${kept}, ${kept} *) { pointer-events: none !important; }`,
 });
 
 // These fixtures check at least 44px of tappable height for choices with no card or control under their faces: the button's own ::before
@@ -183,6 +184,8 @@ test.describe("phone 375x812, a plate moved to just above the choices", () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true });
   test("choices under the plate keep 44px and the plate keeps its own taps", async ({ page }) => {
     await loadTargetChoice(page);
+    // Only the plate: a choice that also lies over a card grows no tap area (see the 44px test).
+    await leaveOnlyChoicesTappable(page, bottomHud);
     const row = page.locator(actionRow);
     const plateBox = async () => (await page.locator(bottomHud).boundingBox())!;
     // The plate moved as a layout drag moves it, but to an exact spot (at this size a drag stops at
@@ -223,8 +226,6 @@ test.describe("phone 375x812, a plate moved to just above the choices", () => {
         return {
           overPlate,
           tall,
-          // A choice whose face already lies over a card grows no tap area (see the 44px test).
-          capped: button.style.getPropertyValue("--board-choice-reach") !== "",
           hits: centre,
           // The plate's bottom edge above this choice is the plate's.
           plateEdge: !overPlate || plate.contains(document.elementFromPoint(x, face.bottom - 0.5)),
@@ -241,8 +242,7 @@ test.describe("phone 375x812, a plate moved to just above the choices", () => {
         reach: state.reach > 1,
         clear: state.gap >= state.reach - 0.5,
         overPlate: state.choices.some((choice) => choice.overPlate),
-        // Under the plate every choice keeps its 44px; elsewhere a capped one keeps its face.
-        failing: state.choices.filter((choice) => (!choice.tall && (choice.overPlate || !choice.capped)) || !choice.hits || !choice.plateEdge),
+        failing: state.choices.filter((choice) => !choice.tall || !choice.hits || !choice.plateEdge),
       };
     }).toEqual({ placed: true, reach: true, clear: true, overPlate: true, failing: [] });
   });
