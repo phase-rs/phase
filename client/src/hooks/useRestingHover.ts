@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 
 /** A pointer moving faster than this is on its way somewhere else. */
 const PASSING_PX_PER_MS = 0.5;
-/** No movement for this long means the pointer has stopped. */
-const STOPPED_MS = 30;
+/** No movement for this long (one frame) means the pointer has stopped; a slow arrival lifts at once. */
+const STOPPED_MS = 16;
 
 export interface RestingPointer { x: number; y: number }
 

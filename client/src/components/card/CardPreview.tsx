@@ -1077,7 +1077,7 @@ function CardPreviewInner({
     && !shouldReduceMotion;
 
   // A mouse hover grows the hand zoom a little faster than a touch hold does.
-  const handEnterDuration = activeMobileHandGesture ? 0.24 : 0.18;
+  const handEnterDuration = activeMobileHandGesture ? 0.24 : 0.167;
   const enterDuration = (
     shouldReduceMotion ? 0.12 : handPreview ? handEnterDuration : 0.2
   ) * animationSpeedMultiplier;
