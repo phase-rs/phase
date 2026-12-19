@@ -1,6 +1,7 @@
 import { useLayoutEffect } from "react";
 
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
+import { boardGridHeightPx } from "../utils/gridHeight.ts";
 import { screenScale } from "../utils/screenScale.ts";
 
 /** A little clear space above the resting peek, and the playable outline's width. */
@@ -8,6 +9,12 @@ const HAND_CLEAR_PX = 11;
 
 /** How much of the floor's growth over the saved band the focused opponent is given back, out of the viewer's share. */
 export const OPPONENT_SHARE_OF_EXCESS = 0.7;
+
+/** Below this window height the viewer's rows are already tight: nothing moves to the opponent. */
+const TRANSFER_MIN_WINDOW_PX = 700;
+
+/** The most the opponent takes from the viewer, as a share of the battlefield's height. */
+const TRANSFER_MAX_BATTLEFIELD_SHARE = 0.08;
 
 /** No more than this share of the screen's height, however the page is laid out. */
 const MAX_FLOOR_SHARE = 0.4;
@@ -40,7 +47,7 @@ export function useHandBandFloor(active: boolean): void {
       // The slot is where the plate is docked; the plate itself moves with the player's saved offset.
       const slot = document.querySelector<HTMLElement>("[data-player-bar-slot]");
       // The hand and the plate mount after this page does: watch each once it exists.
-      for (const node of [probe, row, slot]) {
+      for (const node of [probe, row, slot, document.querySelector<HTMLElement>('[data-flex-zone="battlefield"]')]) {
         if (node && !watched.has(node)) {
           watched.add(node);
           observer?.observe(node);
@@ -59,8 +66,14 @@ export function useHandBandFloor(active: boolean): void {
       // What the floor adds to the saved band: the viewer's own area, which has room to give, takes most of it so the
       // focused opponent's rows keep their size (GameBoard reads this).
       const saved = usePreferencesStore.getState().flexLayout.gridBands.bottom;
-      const savedPx = Math.min((saved.pct / 100) * window.innerHeight, saved.pxCap * screenScale());
-      root.style.setProperty("--hand-band-excess", `${Math.max(0, floor - savedPx)}px`);
+      const savedPx = Math.min((saved.pct / 100) * boardGridHeightPx(), saved.pxCap * screenScale());
+      const battlefield = document.querySelector<HTMLElement>('[data-flex-zone="battlefield"]')?.getBoundingClientRect().height ?? 0;
+      // The viewer's area gives it only while its rows stay usable: never on a short window, and never more than a
+      // fixed share of the battlefield (the battlefield does not change with what moves between the two seats).
+      const transfer = window.innerHeight < TRANSFER_MIN_WINDOW_PX
+        ? 0
+        : Math.min(OPPONENT_SHARE_OF_EXCESS * Math.max(0, floor - savedPx), TRANSFER_MAX_BATTLEFIELD_SHARE * battlefield);
+      root.style.setProperty("--hand-band-excess", `${Math.round(transfer)}px`);
       root.style.setProperty("--hand-plate-rise", `${Math.ceil(rise)}px`);
       root.style.setProperty("--hand-band-floor", `${floor}px`);
     }
