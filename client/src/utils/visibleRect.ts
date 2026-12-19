@@ -38,6 +38,28 @@ export function visibleRect(element: Element, rect = element.getBoundingClientRe
   return rect;
 }
 
+/** The fraction of `rect`'s area that `clip` shows; zero when nothing does. */
+export function visibleCardFraction(rect: PresentingBounds, clip: PresentingBounds): number {
+  const width = rect.right - rect.left;
+  const height = rect.bottom - rect.top;
+  if (!(width > 0) || !(height > 0)) return 0;
+  const shownWidth = Math.max(0, Math.min(rect.right, clip.right) - Math.max(rect.left, clip.left));
+  const shownHeight = Math.max(0, Math.min(rect.bottom, clip.bottom) - Math.max(rect.top, clip.top));
+  return (shownWidth * shownHeight) / (width * height);
+}
+
+const VISIBLE_CARD_MIN_PX = 40;
+const VISIBLE_CARD_MIN_FRACTION = 0.4;
+
+/** A quiet removal from hand may anchor on a card clipped by the viewport:
+ *  at least 40px wide and tall of it, and at least 40% of its area, must show. */
+export function hasVisibleCardAnchor(rect: PresentingBounds, clip: PresentingBounds): boolean {
+  const shownWidth = Math.min(rect.right, clip.right) - Math.max(rect.left, clip.left);
+  const shownHeight = Math.min(rect.bottom, clip.bottom) - Math.max(rect.top, clip.top);
+  return shownWidth >= VISIBLE_CARD_MIN_PX && shownHeight >= VISIBLE_CARD_MIN_PX
+    && visibleCardFraction(rect, clip) >= VISIBLE_CARD_MIN_FRACTION;
+}
+
 /** A full-size animated copy cannot use a card clipped by its board or scrollport. */
 export function hasUnclippedAnchor(
   element: Element,

@@ -140,7 +140,7 @@ export interface QuietFlightDrain {
 }
 
 export interface RemovalFlightLifetime extends QuietRemovalVeilOptions {
-  /** The board column's viewport box, which a quiet removal source must fit. */
+  /** The board column's viewport box, which a non-hand quiet removal source must fit. */
   bounds?: PresentingBounds;
   onLanded?: () => void;
 }

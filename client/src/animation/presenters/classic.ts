@@ -8,7 +8,7 @@
 import { audioManager } from "../../audio/AudioManager.ts";
 import { applyScreenShake } from "../../components/animation/ScreenShake.tsx";
 import { swingHome } from "../../components/animation/CardSlamAnimation.tsx";
-import { battlefieldSummary, measureDrawHand, measureUnclippedCardPose, permanentSurface, playerHudSurface, zoneSurface } from "../../components/animation/cardVfx/cardAnchors.ts";
+import { battlefieldSummary, measureDrawHand, measureQuietRemovalCardPose, permanentSurface, playerHudSurface, zoneSurface } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import type { ParticleCanvasHandle } from "../../components/animation/ParticleCanvas.tsx";
 import { currentSnapshot } from "../../hooks/useGameDispatch.ts";
@@ -195,7 +195,7 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
     const bounds = presentingBounds();
     const state = useGameStore.getState().gameState;
     const source = from === "Library" ? null : zoneSurface(from, id, owner);
-    const pose = source && measureUnclippedCardPose(source, { left: 0, top: 0 } as DOMRectReadOnly, bounds);
+    const pose = source && measureQuietRemovalCardPose(source, { left: 0, top: 0 } as DOMRectReadOnly, from, bounds);
     if (pose && pose.w > 0 && pose.h > 0) {
       const { x, y, w, h, angleDeg } = pose;
       return { x: x - w / 2, y: y - h / 2, width: w, height: h, angleDeg };

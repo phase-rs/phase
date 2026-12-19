@@ -41,7 +41,7 @@ import {
   battlefieldSummary,
   exileGhostNode,
   measureCardPose,
-  measureUnclippedCardPose,
+  measureQuietRemovalCardPose,
   ownPermanentSurface,
   permanentSurface,
   playerHudSurface,
@@ -909,7 +909,7 @@ class CardVfxController {
     if (carried && source?.isConnected && source.offsetWidth > 0 && this.canvas) {
       const origin = this.canvas.getBoundingClientRect();
       from = spec.removal
-        ? measureUnclippedCardPose(source, origin, spec.removal.bounds ?? origin)
+        ? measureQuietRemovalCardPose(source, origin, spec.route.from, spec.removal.bounds ?? origin)
         : measureCardPose(source, origin);
       if (!from && spec.removal) {
         runAll(classics);
@@ -1167,7 +1167,7 @@ class CardVfxController {
     }
     if (!source) return null;
     const pose = spec.removal
-      ? measureUnclippedCardPose(source, origin, spec.removal.bounds ?? origin)
+      ? measureQuietRemovalCardPose(source, origin, spec.route.from, spec.removal.bounds ?? origin)
       : measureCardPose(source, origin);
     if (pose && spec.route.from === "Stack") this.lastStackPose = pose;
     return pose;

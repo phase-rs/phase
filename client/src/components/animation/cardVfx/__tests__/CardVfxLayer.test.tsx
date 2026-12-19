@@ -1875,7 +1875,7 @@ describe("CardVfxLayer exile dissolve", () => {
     expect(veiled(X)).toBe(false);
   });
 
-  it("re-measures a carried quiet departure source against the board bounds", async () => {
+  it("measures a carried quiet hand departure against the viewport instead of the board bounds", async () => {
     const { present } = await readyLayer();
     canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
     const source = handCard(X);
@@ -1887,14 +1887,47 @@ describe("CardVfxLayer exile dissolve", () => {
     });
     expect(classic).not.toHaveBeenCalled();
 
-    source.getBoundingClientRect = () => new DOMRect(700, 600, CARD_W, CARD_H);
+    // Outside the board column, still wholly inside the viewport.
+    source.getBoundingClientRect = () =>
+      new DOMRect(window.innerWidth - CARD_W, window.innerHeight - CARD_H, CARD_W, CARD_H);
     const loader = faceLoader();
     expect(loader).not.toBeNull();
     await act(async () => {
       if (loader) fireEvent.load(loader);
     });
-    expect(classic).toHaveBeenCalledTimes(1);
-    expect(veiled(X)).toBe(false);
+    await frames(1);
+    expect(classic).not.toHaveBeenCalled();
+    expect(veiled(X)).toBe(true);
+    expect(flightRenders().length).toBeGreaterThan(0);
+  });
+
+  it("anchors a quiet hand removal with 40% visible at the viewport edge on the card", async () => {
+    const { present } = await readyLayer();
+    canvas().getBoundingClientRect = () => new DOMRect(0, 0, 1024, 768);
+    const source = handCard(X);
+    addFace(source);
+    Object.defineProperties(source, {
+      offsetWidth: { configurable: true, value: 100 },
+      offsetHeight: { configurable: true, value: 100 },
+    });
+    source.getBoundingClientRect = () =>
+      new DOMRect(window.innerWidth - 100, window.innerHeight - 40, 100, 100);
+    const bounds = { left: 0, top: 0, right: 600, bottom: 768 };
+    const classic = present({
+      ...spec(X, { from: "Hand", to: "Exile", ownerId: 1 }, { startFace: face(X), endFace: null }),
+      removal: { bounds },
+    });
+    expect(classic).not.toHaveBeenCalled();
+
+    const loader = faceLoader();
+    expect(loader).not.toBeNull();
+    await act(async () => {
+      if (loader) fireEvent.load(loader);
+    });
+    await frames(1);
+    expect(classic).not.toHaveBeenCalled();
+    expect(veiled(X)).toBe(true);
+    expect(flightRenders().length).toBeGreaterThan(0);
   });
 
   it("cancels a quiet dissolve at commit when its permanent returned to the battlefield", async () => {

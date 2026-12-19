@@ -361,6 +361,42 @@ it("judges a hand card by its lifted face, not by its slot", () => {
   });
 });
 
+it("anchors a quietly exiled Chrome Mox on its hand card when 40% hangs below the viewport", () => {
+  const viewportHeight = window.innerHeight;
+  const board = new DOMRect(0, 0, window.innerWidth, viewportHeight - 120);
+  const classic = presenter(false, board);
+  const card = nodeAt("data-hand-card", "", 100, viewportHeight - 72, 80, 120);
+  card.setAttribute("data-object-id", "7");
+  nodeAt("data-player-hud", "0", 500, 200);
+  nodeAt("data-exile-pile", "0", 300, 100, 80, 120);
+  expect(classic.quietRemovalPosition(7, "Hand", "exile", 0)).toEqual({
+    x: 100, y: viewportHeight - 72, width: 80, height: 120, angleDeg: 0,
+  });
+});
+
+it("falls back to the owner HUD when only 20% of a quietly exiled hand card shows", () => {
+  const viewportHeight = window.innerHeight;
+  const classic = presenter(false, new DOMRect(0, 0, window.innerWidth, viewportHeight));
+  const card = nodeAt("data-hand-card", "", 100, viewportHeight - 24, 80, 120);
+  card.setAttribute("data-object-id", "7");
+  nodeAt("data-player-hud", "0", 500, 200);
+  nodeAt("data-exile-pile", "0", 300, 100);
+  expect(classic.quietRemovalPosition(7, "Hand", "exile", 0)).toEqual({
+    x: 480, y: 174, width: 80, height: 112,
+  });
+});
+
+it("keeps a Graveyard card clipped by the board on the HUD fallback", () => {
+  const classic = presenter(false, new DOMRect(0, 0, 600, window.innerHeight));
+  const card = nodeAt("data-zone-fan-card", "Graveyard", 550, 300, 80, 120);
+  card.setAttribute("data-object-id", "7");
+  nodeAt("data-player-hud", "4", 500, 200);
+  nodeAt("data-exile-pile", "4", 300, 100);
+  expect(classic.quietRemovalPosition(7, "Graveyard", "exile", 4)).toEqual({
+    x: 480, y: 174, width: 80, height: 112,
+  });
+});
+
 it("uses the seat rather than a permanent clipped inside an otherwise visible board", () => {
   const classic = presenter(false, new DOMRect(0, 0, 1024, 768));
   const scroller = nodeAt("data-opponent-rows-scroller", "", 200, 100, 500, 150);
