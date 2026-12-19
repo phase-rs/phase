@@ -159,6 +159,13 @@ type DeckSection = "main" | "sideboard" | "commander" | "companion" | "signature
 // Mirrors the per-section name-list ceilings in lobby-broker/src/inbound_guard.rs.
 const MAX_SUPPLEMENTARY_SECTION_ENTRIES = 200;
 
+/**
+ * Most main-deck and sideboard cards an imported list may hold. The engine takes one name per
+ * copy, so a short line such as `1000000000 Plains` would hang the tab before the engine could
+ * reject it. This bounds that work; deck size rules stay with the engine.
+ */
+const MAX_IMPORTED_CARDS = 2000;
+
 const SIMPLE_DECK_LINE_PATTERN = /^\d+x?\s+.+$/;
 const COLON_SECTION_RE = /:$/;
 
@@ -758,6 +765,7 @@ export function parseMtgaDeck(content: string): ParsedDeck {
  * Auto-detect deck format and parse accordingly.
  * Detects MTGA format by checking for `(SET) NUM` pattern in card lines.
  * Falls back to .dck format parsing.
+ * Throws a `RangeError` for a list of more than `MAX_IMPORTED_CARDS` cards.
  */
 export function detectAndParseDeck(content: string): ParsedDeck {
   const lines = content.split(/\r?\n/);
@@ -776,11 +784,13 @@ export function detectAndParseDeck(content: string): ParsedDeck {
     return trimmed && !trimmed.startsWith("#") && SIMPLE_DECK_LINE_PATTERN.test(trimmed);
   });
 
-  if (isMtga || (hasNamedSections && hasSimpleDeckLines)) {
-    return parseMtgaDeck(content);
+  const deck = isMtga || (hasNamedSections && hasSimpleDeckLines)
+    ? parseMtgaDeck(content)
+    : parseDeckFile(content);
+  if (totalCards(deck.main) + totalCards(deck.sideboard) > MAX_IMPORTED_CARDS) {
+    throw new RangeError(`An imported list may contain at most ${MAX_IMPORTED_CARDS} cards.`);
   }
-
-  return parseDeckFile(content);
+  return deck;
 }
 
 function formatPrintedEntry(

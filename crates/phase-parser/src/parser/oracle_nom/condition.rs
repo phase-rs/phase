@@ -37,9 +37,9 @@ use crate::types::ability::{
     is_any_target_filter, AbilityCondition, AggregateFunction, AttachmentReferent,
     AttackedYouScope, CardTypeSetSource, CastManaObjectScope, CastManaSpentMetric,
     CommanderOwnership, Comparator, ControllerRef, CountScope, DamageChannel, DamageGroupKey,
-    DamageKindFilter, FilterProp, NumberQuality, ObjectProperty, ObjectScope, Parity, PlayerFilter,
-    PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope, QuantityExpr,
-    QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
+    DamageKindFilter, EffectOutcomeSignal, FilterProp, NumberQuality, ObjectProperty, ObjectScope,
+    Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope,
+    QuantityExpr, QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
     TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::CoreType;
@@ -138,19 +138,14 @@ pub(crate) fn parse_it_is(input: &str) -> OracleResult<'_, &str> {
     alt((recognize((tag("it"), parse_apostrophe_s)), tag("it is"))).parse(input)
 }
 
-/// Matches the copula following "it" (e.g. "it's blue", "it is blue", "it isn't blue", "it is not blue").
-/// Returns `(rest, negated: bool)`.
+/// Consumes the copula after the subject, including its trailing space.
+/// Returns whether it was negated ("isn't", "is not", or "'s not").
 pub(crate) fn parse_it_copula(input: &str) -> OracleResult<'_, bool> {
-    // Negated copulae (" isn't ", " is not ") MUST be tried before affirmative
-    // ("'s ", " is ") so " is not " is not greedily split into " is " + "not …".
     alt((
-        value(
-            true,
-            alt((recognize((tag(" "), parse_isnt, tag(" "))), tag(" is not "))),
-        ),
-        value(
-            false,
-            alt((recognize((parse_apostrophe_s, tag(" "))), tag(" is "))),
+        preceded(tag(" "), parse_copula_is_or_isnt),
+        map(
+            preceded((parse_apostrophe_s, tag(" ")), opt(tag("not "))),
+            |negation| negation.is_some(),
         ),
     ))
     .parse(input)
@@ -349,6 +344,14 @@ fn parse_single_inner_condition(input: &str) -> OracleResult<'_, StaticCondition
         // game-state condition; the effect parser lowers its typed result via
         // `static_condition_to_ability_condition`.
         parse_first_combat_phase_of_turn,
+        // Leave "if it's your <phase>" to the existing intervening-if
+        // trigger routing (All-Out Assault). Require a leading window so
+        // bare activation restrictions keep their own timing grammar.
+        delimited(
+            peek(tag("during ")),
+            parse_current_phase_condition,
+            peek(tag(",")),
+        ),
         // CR 601.2h + CR 608.2c: whole-phrase "it wasn't cast or no mana was spent
         // to cast <self>" gate. MUST precede the event-history arm's
         // `parse_was_cast_condition`, which would otherwise claim the bare "it
@@ -361,6 +364,39 @@ fn parse_single_inner_condition(input: &str) -> OracleResult<'_, StaticCondition
         parse_resolution_context_conditions,
     ))
     .parse(input)
+}
+
+/// CR 500.1 + CR 109.5 + CR 102.1: "your" step or phase requires both
+/// live phase membership and the controller's turn. In "it isn't your
+/// <phase>", negation applies to the entire conjunction.
+pub(crate) fn parse_current_phase_condition(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, copula_negated) = alt((
+        value(None, tag("during ")),
+        map(preceded(tag("it"), parse_it_copula), Some),
+    ))
+    .parse(input)?;
+    let (rest, phases) = preceded(
+        tag("your "),
+        crate::parser::oracle_effect::parse_phase_name_set,
+    )
+    .parse(rest)?;
+    let phase = StaticCondition::CurrentPhaseIs { phases };
+    let turn = StaticCondition::DuringYourTurn;
+    // Preserve the serialized operand order of both existing forms.
+    let condition = StaticCondition::And {
+        conditions: match copula_negated {
+            None => vec![turn, phase],
+            Some(_) => vec![phase, turn],
+        },
+    };
+    let condition = if copula_negated == Some(true) {
+        StaticCondition::Not {
+            condition: Box::new(condition),
+        }
+    } else {
+        condition
+    };
+    Ok((rest, condition))
 }
 
 /// CR 500.8 + CR 506.1 + CR 109.5 + CR 608.2c: the first-combat-phase
@@ -13834,6 +13870,21 @@ fn parse_negated_player_subject_verb(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+/// CR 608.2c: the past-tense negative player subject admitted only by the
+/// echoed placement connector below ("If they didn't put the card on top of
+/// their library, …" — Clash of Elements). The bare "if they didn't, …" form
+/// stays unaccepted because no printed card uses it.
+fn parse_past_negated_player_subject_verb(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            alt((tag("that player "), tag("the player "), tag("they "))),
+            alt((parse_didnt, tag("did not"))),
+        ),
+    )
+    .parse(input)
+}
+
 fn parse_negated_reflexive_connector(input: &str) -> OracleResult<'_, AbilityCondition> {
     alt((
         value(
@@ -13842,8 +13893,51 @@ fn parse_negated_reflexive_connector(input: &str) -> OracleResult<'_, AbilityCon
             },
             (tag("if "), parse_negated_player_subject_verb, tag(", ")),
         ),
+        parse_put_on_top_of_library_negated_connector,
         parse_discard_this_way_negated_connector,
     ))
+    .parse(input)
+}
+
+/// CR 608.2c + CR 614.6: the echoed negated placement form — "if [subject]
+/// didn't put [object] on top of their library, " (Clash of Elements).
+///
+/// The condition is the disjunction of (a) the optional placement was declined
+/// (`Not(OptionalEffectPerformed)`, the engine's decline-branch selector) and
+/// (b) the top move itself did not put the card in a library after its own
+/// delivery settled (`Not(EffectOutcome { PutAtLibraryPositionArrived })`).
+/// The placement's saved arrival keeps a replacement that redirects the
+/// commander to the command zone (CR 903.9b + CR 614.6) distinct from an
+/// actual top placement even when intervening instructions (the damage rider)
+/// move cards later, while the damage rider above remains tied to the
+/// accept/decline choice.
+fn parse_put_on_top_of_library_negated_connector(
+    input: &str,
+) -> OracleResult<'_, AbilityCondition> {
+    value(
+        AbilityCondition::Or {
+            conditions: vec![
+                AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::effect_performed()),
+                },
+                AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::EffectOutcome {
+                        signal: EffectOutcomeSignal::PutAtLibraryPositionArrived,
+                    }),
+                },
+            ],
+        },
+        (
+            tag("if "),
+            alt((
+                parse_negated_player_subject_verb,
+                parse_past_negated_player_subject_verb,
+            )),
+            tag(" put "),
+            take_until(" on top of their library, "),
+            tag(" on top of their library, "),
+        ),
+    )
     .parse(input)
 }
 
@@ -15215,6 +15309,42 @@ mod tests {
     #[test]
     fn reflexive_connector_rejects_non_reflexive_conditional() {
         assert!(parse_reflexive_conditional_connector("if you control a creature, ").is_err());
+    }
+
+    #[test]
+    fn echoed_negated_put_on_top_connector_reads_choice_or_destination() {
+        let (rest, condition) = parse_reflexive_conditional_connector(
+            "if they didn't put the card on top of their library, they put it on the bottom.",
+        )
+        .unwrap();
+        assert_eq!(rest, "they put it on the bottom.");
+        assert_eq!(
+            condition,
+            AbilityCondition::Or {
+                conditions: vec![
+                    AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::effect_performed()),
+                    },
+                    AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::EffectOutcome {
+                            signal: EffectOutcomeSignal::PutAtLibraryPositionArrived,
+                        }),
+                    },
+                ],
+            }
+        );
+        let (rest, uncontracted) = parse_reflexive_conditional_connector(
+            "if they did not put the card on top of their library, they put it on the bottom.",
+        )
+        .unwrap();
+        assert_eq!(rest, "they put it on the bottom.");
+        assert_eq!(uncontracted, condition);
+        // The past-tense spelling is accepted only inside the printed long form;
+        // the bare "if they didn't, …" connector is not printed on any card.
+        assert!(
+            parse_reflexive_conditional_connector("if they didn't, draw a card").is_err(),
+            "bare past-tense negative connector must stay rejected"
+        );
     }
 
     #[test]
@@ -20957,6 +21087,23 @@ mod tests {
     }
 
     #[test]
+    fn it_copula_consumes_negation_only_at_a_word_boundary() {
+        let mut parse = preceded(tag("it"), parse_it_copula);
+        for (text, rest, negated) in [
+            ("it is blue", "blue", false),
+            ("it's blue", "blue", false),
+            ("it isn't blue", "blue", true),
+            ("it's not blue", "blue", true),
+            ("it’s not blue", "blue", true),
+            ("it is not blue", "blue", true),
+            ("it's notable", "notable", false),
+        ] {
+            assert_eq!(parse.parse(text).unwrap(), (rest, negated), "{text}");
+        }
+        assert!(parse.parse("it island").is_err());
+    }
+
+    #[test]
     fn test_recipient_is_subtype_apostrophe_s() {
         let (rest, c) = parse_inner_condition("it's a Zombie").unwrap();
         assert_eq!(rest, "");
@@ -20996,6 +21143,15 @@ mod tests {
         assert_has_color(tf, ManaColor::White);
         assert!(tf.type_filters.is_empty(), "bare color has no type: {tf:?}");
         assert_no_attachment_or_presence(&c);
+
+        let negated = StaticCondition::Not {
+            condition: Box::new(c),
+        };
+        for text in ["it's not white", "that creature's not white"] {
+            let (rest, condition) = parse_inner_condition(text).unwrap();
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(condition, negated, "{text}");
+        }
     }
 
     #[test]

@@ -22,6 +22,7 @@ function cardAtPoint(container: HTMLElement, x: number, y: number) {
   let closest: { card: HTMLElement; rect: DOMRect } | null = null;
   let bestDistance = Infinity;
   for (const card of container.querySelectorAll<HTMLElement>("[data-hand-card][data-object-id]")) {
+    if (card.style.visibility === "hidden") continue;
     const rect = carryFaceRect(card);
     if (x < rect.left || x > rect.right
       || y < rect.top - VERTICAL_SCRUB_TOLERANCE_PX

@@ -2312,6 +2312,7 @@ fn legacy_static_condition(x: &StaticCondition) -> bool {
         | StaticCondition::AdditionalCostPaid
         | StaticCondition::PlayerAttackedPlayer { .. }
         | StaticCondition::CastingAsVariant { .. }
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => false,
     }
@@ -3261,7 +3262,7 @@ fn legacy_continuous_modification(m: &ContinuousModification) -> bool {
         // in the corpus; the §5.2 sweep is the arbiter if one ever hides there.
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -4004,8 +4005,14 @@ fn legacy_effect(x: &Effect) -> bool {
             target,
             card_filter,
             count,
+            choice_count,
             ..
-        } => legacy_target_filter(target) || legacy_target_filter(card_filter) || oqe(count),
+        } => {
+            legacy_target_filter(target)
+                || legacy_target_filter(card_filter)
+                || oqe(count)
+                || oqe(choice_count)
+        }
 
         // ---- Nested ability/effect bodies ----
         Effect::Vote {
@@ -4890,6 +4897,7 @@ fn walk_ability(
         context: _,
         optional_targeting: _,
         optional: _,
+        printed_clause: _,
         accepted_counter_placement: _,
         optional_player,
         optional_for: _,
@@ -5099,6 +5107,7 @@ fn walk_definition(
         granting_object: _,
         // CR 113.2c + CR 602.5c: re-donation lineage; a usage-key input, not a
         // read or write — creates no resolution-time dependency.
+        printed_clause: _,
         grant_chain: _,
     } = a;
 
@@ -7075,9 +7084,9 @@ fn rw_effect(
         }
 
         // ---- No observable WRITE kind (info / terminal / plumbing). M3: bind
-        // all fields. `RevealHand.count` is a dynamic `Option<QuantityExpr>` read
-        // (ability_scan descends it) ⇒ surfaced below; all other leaves here are
-        // concrete/announced values. ----
+        // all fields. `RevealHand.count` and `RevealHand.choice_count` are
+        // dynamic `Option<QuantityExpr>` reads (ability_scan descends both) ⇒
+        // surfaced below; all other leaves here are concrete/announced values. ----
         Effect::RevealHand {
             count,
             target: _,
@@ -7086,9 +7095,10 @@ fn rw_effect(
             choice_optional: _,
             reveal: _,
             cardinality: _,
+            choice_count,
         } => {
             let mut p = RwProfile::empty();
-            if let Some(q) = count {
+            for q in [count, choice_count].into_iter().flatten() {
                 p.merge(rw_quantity_expr(q));
             }
             (p, None)
@@ -8208,12 +8218,15 @@ fn rw_static_condition(x: &StaticCondition) -> RwProfile {
         StaticCondition::PlayerAttackedPlayer { .. } => {
             reads_player_of(StateKind::TurnStructure)
         }
-        // CR 500.8 + CR 506.1: the phase-occurrence gate reads whether the
-        // turn's first combat phase is the one in progress — the same
-        // sequencing channel `Effect::AdditionalPhase` writes (an added combat
-        // phase changes the answer), so the profile records the `TurnStructure`
-        // kind rather than staying empty.
-        StaticCondition::FirstCombatPhaseOfTurn => reads_player_of(StateKind::TurnStructure),
+        // CR 500.1: `CurrentPhaseIs` reads which phase or step is live.
+        // CR 500.8 + CR 506.1: `FirstCombatPhaseOfTurn` reads whether the
+        // turn's first combat phase is the one in progress. Both answers move
+        // with the turn's sequencing — the channel `Effect::AdditionalPhase`
+        // writes — so the profile records the `TurnStructure` kind rather than
+        // staying empty.
+        StaticCondition::CurrentPhaseIs { phases: _ } | StaticCondition::FirstCombatPhaseOfTurn => {
+            reads_player_of(StateKind::TurnStructure)
+        }
         StaticCondition::SourceMatchesFilter { filter: _ } => {
             let mut p = reads_src_of(StateKind::ObjectPt);
             p.current_pt_reads.add(PtReadScope::Source);
@@ -8718,6 +8731,38 @@ mod tests {
         assert_eq!(rw_ability_condition(&aq), rw_ability_condition(&ac));
         assert_eq!(legacy_ability_condition(&aq), legacy_ability_condition(&ac));
         assert_ne!(rw_ability_condition(&aq), RwProfile::empty());
+    }
+
+    /// CR 608.2c + CR 608.2d: a reveal choice counted from the cards discarded
+    /// this way (Last Rites) reads exactly that quantity, the same profile as a
+    /// reveal whose revealed-card count is the quantity — never read-free.
+    #[test]
+    fn reveal_hand_choice_count_reads_its_quantity() {
+        use crate::types::ability::{CardSelectionMode, ObjectSelectionCardinality, ThisWayCause};
+        let q = QuantityExpr::Ref {
+            qty: QuantityRef::FilteredTrackedSetSize {
+                filter: Box::new(TargetFilter::Typed(TypedFilter::card())),
+                caused_by: Some(ThisWayCause::Discarded),
+                destination: None,
+            },
+        };
+        let reveal =
+            |count: Option<QuantityExpr>, choice_count: Option<QuantityExpr>| Effect::RevealHand {
+                target: TargetFilter::Player,
+                card_filter: TargetFilter::Typed(TypedFilter::card()),
+                count,
+                selection: CardSelectionMode::Chosen,
+                choice_optional: false,
+                reveal: true,
+                cardinality: ObjectSelectionCardinality::SINGLE,
+                choice_count,
+            };
+        let profile = |effect: &Effect| rw_effect(effect, None, PlayerSpan::You, None).0;
+        let counted_choice = profile(&reveal(None, Some(q.clone())));
+        assert_eq!(counted_choice, rw_quantity_expr(&q));
+        assert_eq!(counted_choice, profile(&reveal(Some(q), None)));
+        assert_ne!(counted_choice, RwProfile::empty());
+        assert_eq!(profile(&reveal(None, None)), RwProfile::empty());
     }
 
     /// U-b. CR 603.2: `OpponentAttacked { EventAttackers }` reads the trigger event

@@ -55211,6 +55211,99 @@ mod auto_pass_refusal_wire_tests {
     }
 
     #[test]
+    fn entry_payment_survives_only_the_choosers_state_update() {
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+        let object_id =
+            scenario.add_real_card(P0, "Steam Vents", engine::types::zones::Zone::Hand, &db);
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&object_id].card_id;
+        runner
+            .act(GameAction::PlayLand { object_id, card_id })
+            .unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P0, .. }
+        ));
+        let (wire, derived) = sent_frame(runner.state(), P0);
+        let prompt = &wire["data"]["derived"]["choice_presentation"];
+        assert_eq!(prompt["question"]["type"], "PayLifeForEntry");
+        assert_eq!(prompt["source"]["name"], "Steam Vents");
+        assert_eq!(prompt["outcomes"][0]["label"]["life"]["after"], 18);
+        assert_eq!(
+            serde_json::to_value(derived.choice_presentation.unwrap()).unwrap(),
+            *prompt
+        );
+        let (wire, derived) = sent_frame(runner.state(), P1);
+        assert!(wire["data"]["derived"].get("choice_presentation").is_none());
+        assert!(derived.choice_presentation.is_none());
+    }
+
+    #[test]
+    fn bident_choice_survives_a_state_update_only_for_the_choosing_seat() {
+        use engine::game::combat::AttackTarget;
+        use engine::types::phase::Phase;
+        use engine::types::zones::Zone;
+
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario
+            .at_phase(Phase::PreCombatMain)
+            .with_library_top(P0, &["Island", "Forest"]);
+        scenario.add_real_card(P0, "Bident of Thassa", Zone::Battlefield, &db);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+        let mut runner = scenario.build();
+        engine::game::install_card_db(runner.state_mut(), std::sync::Arc::new(db));
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(bears, AttackTarget::Player(P1))])
+            .unwrap();
+        runner.advance_to_phase(Phase::DeclareBlockers);
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ) {
+            runner.declare_blockers(&[]).unwrap();
+        }
+        runner.combat_damage();
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.life(P1), 18);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+
+        let (wire, derived) = sent_frame(runner.state(), P0);
+        let prompt = &wire["data"]["derived"]["choice_presentation"];
+        assert_eq!(
+            serde_json::to_value(derived.choice_presentation.unwrap()).unwrap(),
+            *prompt
+        );
+        assert_eq!(prompt["rules_text"]["highlighted"], "you may draw a card.");
+        assert_eq!(prompt["question"]["type"], "DrawCards");
+        assert_eq!(prompt["outcomes"][0]["label"], prompt["question"]);
+        assert_eq!(prompt["outcomes"][1]["label"]["type"], "DontDraw");
+        assert_eq!(prompt["default_answer"]["type"], "Accept");
+        for index in [0, 1] {
+            assert_eq!(prompt["outcomes"][index]["tone"], "neutral");
+        }
+        for key in ["done_steps", "later_steps"] {
+            assert_eq!(prompt[key], serde_json::json!([]));
+        }
+        assert!(!wire.to_string().contains("printed_clause"));
+        let (wire, derived) = sent_frame(runner.state(), P1);
+        assert!(derived.choice_presentation.is_none());
+        assert!(wire["data"]["derived"].get("choice_presentation").is_none());
+        assert!(!wire.to_string().contains("printed_clause"));
+        let top = runner.state().library_of(P0)[0];
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .unwrap();
+        assert!(runner.state().players[0].hand.contains(&top));
+    }
+
+    #[test]
     fn ponder_choice_survives_a_state_update_only_for_the_choosing_seat() {
         use engine::game::derived_views::ChoiceOutcomeTone;
         use engine::types::game_state::AutoMayChoice;
@@ -55223,6 +55316,7 @@ mod auto_pass_refusal_wire_tests {
         let ponder = scenario.add_real_card(P0, "Ponder", engine::types::zones::Zone::Hand, &db);
         scenario.add_basic_land(P0, engine::types::mana::ManaColor::Blue);
         let mut runner = scenario.build();
+        engine::game::install_card_db(runner.state_mut(), std::sync::Arc::new(db));
         runner.cast(ponder).commit();
         runner.advance_until_stack_empty();
         let WaitingFor::DigChoice { cards, .. } = &runner.state().waiting_for else {
@@ -55249,6 +55343,8 @@ mod auto_pass_refusal_wire_tests {
             prompt["later_steps"],
             serde_json::json!([{"type":"Draw","player":{"type":"You"},"count":1}])
         );
+        assert_eq!(prompt["rules_text"]["highlighted"], "You may shuffle.");
+        assert!(!wire.to_string().contains("printed_clause"));
         assert_eq!(prompt["default_answer"]["type"], "Decline");
         assert_eq!(prompt["outcomes"][0]["tone"], "safe");
         assert_eq!(prompt["outcomes"][1]["tone"], "discards");
@@ -55261,6 +55357,7 @@ mod auto_pass_refusal_wire_tests {
             serde_json::to_value(&choice.later_steps).unwrap(),
             prompt["later_steps"]
         );
+        assert_eq!(choice.rules_text.unwrap().highlighted, "You may shuffle.");
         assert_eq!(choice.default_answer, Some(AutoMayChoice::Decline));
         assert_eq!(choice.outcomes[0].tone, ChoiceOutcomeTone::Safe);
         assert_eq!(choice.outcomes[1].tone, ChoiceOutcomeTone::Discards);

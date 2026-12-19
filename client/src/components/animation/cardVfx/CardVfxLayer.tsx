@@ -27,17 +27,22 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { getPlayerId } from "../../../hooks/usePlayerId.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { drawCancelled, trackFlight } from "../../../animation/presentationTail.ts";
+import { skipsDrawMotion } from "../../../animation/cardFlightTiming.ts";
+import { drawFaceWithdrawn } from "../../../animation/cardDrawFlights.ts";
 import { type AnimationImageSnapshot, ResolvedAnimationImage } from "../ResolvedAnimationImage.tsx";
-import { paintedSwing } from "../CardSlamAnimation.tsx";
+import { paintedSwing, swingSprite } from "../CardSlamAnimation.tsx";
 import {
   type Aim,
   type CardPose,
+  battlefieldSummary,
   exileGhostNode,
   measureCardPose,
   ownPermanentSurface,
   permanentSurface,
   playerHudSurface,
   resolveAim,
+  resolveDrawAim,
   sourceElement,
   zoneSurface,
 } from "./cardAnchors.ts";
@@ -351,6 +356,7 @@ class CardVfxController {
     const pending = this.takePending(objectId, token);
     if (!pending) return;
     pending.rest?.surface.dispose();
+    if (pending.spec.draw && drawCancelled(pending.spec.draw)) return;
     runAll(pending.classics);
   }
 
@@ -396,6 +402,12 @@ class CardVfxController {
 
   private presentFlight(scene: CardVfxScene, spec: CardFlightSpec, presentClassic: () => void) {
     const { objectId } = spec;
+    if (spec.draw && drawCancelled(spec.draw)) return;
+    // Classic owns clipped opponent rows and modal hands above the canvas.
+    if (spec.draw && (!spec.draw.anchors.from || spec.draw.anchors.layer !== "board")) {
+      presentClassic();
+      return;
+    }
     // A Classic presentation supersedes X's earlier landing, so it ends that
     // flight's reveal first. Dropping at the top of `presentReady` instead would
     // expose the unloaded own node while a GL flight waits for its face; on the
@@ -620,16 +632,22 @@ class CardVfxController {
   // Both surfaces are measured now, before the slam moves its creature.
   private presentBlow(scene: CardVfxScene, spec: DamageBlowSpec, classic: () => void, onImpact: () => void) {
     const { target, sourceId } = spec;
-    const targetEl = "Player" in target ? playerHudSurface(target.Player) : permanentSurface(target.Object);
+    const targetEl = "Player" in target ? playerHudSurface(target.Player)
+      : permanentSurface(target.Object) ?? battlefieldSummary(target.Object);
     if (!targetEl || !this.canvas || spec.pace <= 0) {
       classic();
       return;
     }
     const canvasRect = this.canvas.getBoundingClientRect();
     const sourceEl = sourceId === null ? null : permanentSurface(sourceId);
+    const to = measureCardPose(targetEl, canvasRect);
+    if (spec.impactPosition) {
+      to.x = spec.impactPosition.x - canvasRect.left;
+      to.y = spec.impactPosition.y - canvasRect.top;
+    }
     scene.startDamageBlow({
       from: sourceEl && measureCardPose(sourceEl, canvasRect),
-      to: measureCardPose(targetEl, canvasRect),
+      to,
       amount: spec.amount,
       tier: this.tier,
       pace: spec.pace,
@@ -646,7 +664,9 @@ class CardVfxController {
   private presentKnockback(spec: DamageKnockbackSpec, classic: () => void) {
     const { objectId, sourceId } = spec;
     const el = ownPermanentSurface(objectId);
-    if (!el || !this.canvas) {
+    // A second blocker can hit during the first swing's return. The DOM
+    // knockback already declines a busy card; never veil a moving target.
+    if (!el || !this.canvas || swingSprite(el)) {
       classic();
       return;
     }
@@ -656,8 +676,9 @@ class CardVfxController {
     const occluder =
       attacker &&
       ((origin: DOMRectReadOnly) => {
-        const surface = paintedSwing(attacker);
-        const pose = measureCardPose(surface, origin);
+        const sprite = paintedSwing(attacker);
+        const pose = measureCardPose(sprite, origin);
+        // The radius is in the card's layout pixels; a lifted copy is sized in screen pixels.
         return { pose, radius: (attackerRadius * pose.w) / (attacker.offsetWidth || pose.w) };
       });
     this.withBoardSurface(
@@ -665,6 +686,11 @@ class CardVfxController {
       spec.face,
       spec.owningStepMs,
       (scene, surface) => {
+        if (swingSprite(el)) {
+          surface.surface.dispose();
+          classic();
+          return;
+        }
         const atRest = this.veilHolds.get(objectId)?.board != null;
         const holder = this.startBoardEffect(objectId);
         scene.startDamageKnockback({
@@ -802,6 +828,11 @@ class CardVfxController {
     }
     const pending = this.takePending(objectId, token);
     if (!pending) return;
+    if (pending.spec.draw && (drawCancelled(pending.spec.draw) || skipsDrawMotion()
+        || usePreferencesStore.getState().animationSpeedMultiplier <= 0)) {
+      pending.rest?.surface.dispose();
+      return;
+    }
     if (this.state !== "ready" || !this.scene) {
       pending.rest?.surface.dispose();
       runAll(pending.classics);
@@ -835,44 +866,109 @@ class CardVfxController {
     rest: BoardSurface | null,
     classics: readonly (() => void)[],
   ) {
-    const { objectId, route, snapshotSeq, wash } = spec;
+    const { objectId, route, snapshotSeq, wash, draw } = spec;
+    if (draw && drawCancelled(draw)) {
+      front?.dispose();
+      rest?.surface.dispose();
+      return;
+    }
+    const projection = draw && { objectId, snapshotSeq, projectionEpoch: draw.projectionEpoch };
     const holder = this.nextToken++;
     const spectator = useMultiplayerStore.getState().isSpectator || useGameStore.getState().gameMode === "spectate";
     const viewer = spectator ? null : getPlayerId();
     const { showOpponentsSleeves } = usePreferencesStore.getState();
     const localImages = useGameSleeveImage.getState();
     const { gameId } = useGameStore.getState();
-    const started = scene.startCardFlight({
-      departureLocalImage: gameSleeveUrlForSeat(localImages, gameId, spec.startBack?.seat, viewer),
-      arrivalLocalImage: gameSleeveUrlForSeat(localImages, gameId, spec.endBack?.seat, viewer),
-      departureBack: spec.startBack,
-      arrivalBack: spec.endBack,
-      viewer,
-      showOpponentsSleeves,
-      objectId,
-      route,
-      from,
-      front,
-      flip: flipFor(spec),
-      pace: spec.pace,
-      delayMs: Math.max(0, presentedMs + spec.delayMs - performance.now()),
-      wash: wash && { startMs: presentedMs + wash.atMs, durationMs: wash.durationMs, look: wash.look },
-      rest,
-      tier: this.tier,
-      landingColors: spec.endColors,
-      aim: (origin) => this.aim(route, objectId, origin),
-      committed: () => committed(snapshotSeq),
-      // A pile stands in for its card before the commit moves it there, so
-      // the card's old surface stays veiled until then.
-      onRelease: () => this.releaseAfterCommit(objectId, "flight", holder, snapshotSeq),
-    });
+    let stopped = false;
+    let landed = false;
+    let releaseDraw = () => {};
+    let finishTail = () => {};
+    const finishDraw = () => {
+      if (stopped) return;
+      stopped = true;
+      draw?.signal?.removeEventListener("abort", finishDraw);
+      releaseDraw();
+      finishTail();
+    };
+    if (draw) releaseDraw = useAnimationStore.getState().holdDrawVeil(objectId);
+    let started: boolean;
+    try {
+      started = scene.startCardFlight({
+        departureLocalImage: gameSleeveUrlForSeat(localImages, gameId, spec.startBack?.seat, viewer),
+        arrivalLocalImage: gameSleeveUrlForSeat(localImages, gameId, spec.endBack?.seat, viewer),
+        departureBack: spec.startBack,
+        arrivalBack: spec.endBack,
+        viewer,
+        showOpponentsSleeves,
+        objectId,
+        route,
+        from,
+        front,
+        flip: flipFor(spec),
+        pace: spec.pace,
+        delayMs: Math.max(0, presentedMs + spec.delayMs - performance.now()),
+        wash: wash && { startMs: presentedMs + wash.atMs, durationMs: wash.durationMs, look: wash.look },
+        rest,
+        tier: this.tier,
+        landingColors: spec.endColors,
+        aim: (origin) => draw
+          ? resolveDrawAim(route, objectId, origin, committed(snapshotSeq), draw.anchors.to)
+          : this.aim(route, objectId, origin),
+        committed: () => committed(snapshotSeq),
+        // A pile stands in for its card before the commit moves it there, so
+        // the card's old surface stays veiled until then.
+        onRelease: () => {
+          if (!draw) this.releaseAfterCommit(objectId, "flight", holder, snapshotSeq);
+          else {
+            landed = true;
+            releaseDraw();
+          }
+        },
+        ...(projection && { draw: {
+          cancelled: () => stopped,
+          faceWithdrawn: () => drawFaceWithdrawn(useGameStore.getState(), projection),
+          dispose: (cancelled: boolean) => {
+            if (!cancelled || landed || stopped) {
+              finishDraw();
+              return;
+            }
+            // Context loss is reported just after the scene disposes its effects.
+            queueMicrotask(() => {
+              if (!stopped && this.state === "lost") runAll(classics);
+              finishDraw();
+            });
+          },
+        } }),
+      });
+    } catch (error) {
+      releaseDraw();
+      throw error;
+    }
     if (!started) {
+      releaseDraw();
       front?.dispose();
       rest?.surface.dispose();
       runAll(classics);
       return;
     }
-    this.hold(objectId, "flight", holder);
+    if (draw) {
+      // The scene can replace an earlier non-draw effect without calling its
+      // release; transfer its hand veil to this draw's scoped hold.
+      const previous = this.veilHolds.get(objectId)?.flight;
+      if (previous != null) {
+        this.cancelCommitWait(previous);
+        this.release(objectId, "flight", previous);
+      }
+      // A flight disposed synchronously inside startCardFlight already finished
+      // this draw and released its veil; nothing is left to track or wait for.
+      if (!stopped) {
+        if (drawCancelled(draw)) finishDraw();
+        else {
+          finishTail = trackFlight(snapshotSeq, finishDraw);
+          draw.signal?.addEventListener("abort", finishDraw, { once: true });
+        }
+      }
+    } else this.hold(objectId, "flight", holder);
   }
 
   private startBoardEffect(objectId: ObjectId) {
