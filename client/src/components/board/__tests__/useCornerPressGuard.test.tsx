@@ -92,6 +92,31 @@ describe("useCornerPressGuard", () => {
     expect(act).toHaveBeenCalledTimes(2);
   });
 
+  it("takes a press over the fading picture of the same button (only its look changed), and still drops one over another action's picture", () => {
+    const { container } = render(<Panel press="endTurn" />);
+    const layer = document.createElement("div");
+    layer.className = "corner-action-fading";
+    const picture = document.createElement("div");
+    picture.dataset.cornerWas = "endTurn";
+    picture.innerHTML = '<span data-corner-label="">endTurn</span>';
+    picture.style.opacity = "0.4";
+    picture.getBoundingClientRect = () => ({ left: 10, top: 10, right: 110, bottom: 50, width: 100, height: 40, x: 10, y: 10, toJSON: () => ({}) });
+    layer.append(picture);
+    container.firstElementChild!.append(layer);
+    const press = () => {
+      fireEvent.pointerDown(label(), { clientX: 50, clientY: 30 });
+      click();
+    };
+    press();
+    expect(act).toHaveBeenCalledExactlyOnceWith("endTurn");
+    act.mockClear();
+    // The same place, now showing a different action's picture: the press is dropped.
+    picture.dataset.cornerWas = "payOffer";
+    picture.innerHTML = '<span data-corner-label="">payOffer</span>';
+    press();
+    expect(act).not.toHaveBeenCalled();
+  });
+
   it("drops the second click of a double click that landed on another action", () => {
     const view = render(<Panel press="endTurn" />);
     down();

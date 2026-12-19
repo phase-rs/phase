@@ -16,14 +16,18 @@ const wordsHidden = (button: HTMLElement) =>
     .some((el) => el.getAnimations?.().some(hidesWords) ?? false);
 
 /** Whether a picture of an old label is still showing where the pointer went down: the press would land on words not yet shown. */
-const coveredByFading = (event: PointerEvent) => {
+const coveredByFading = (event: PointerEvent, button: HTMLElement | null) => {
   const panel = event.currentTarget as Element;
+  const shown = (el: Element) => el.querySelector("[data-corner-label]")?.textContent?.trim() ?? "";
+  const sameAsButton = (picture: HTMLElement) =>
+    button !== null && picture.dataset.cornerWas === button.dataset.cornerPress && shown(picture) === shown(button);
   const within = (box: DOMRect) =>
     event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
   return Array.from(panel.querySelectorAll<HTMLElement>(".corner-action-fading > *")).some((picture) => {
     // A picture inside the offers list shows only where the list does.
     const host = picture.parentElement?.parentElement;
-    return Number(getComputedStyle(picture).opacity) > 0 && within(picture.getBoundingClientRect())
+    // A picture of the very button under the pointer (only its look changes, as when an online game answers) hides no words.
+    return !sameAsButton(picture) && Number(getComputedStyle(picture).opacity) > 0 && within(picture.getBoundingClientRect())
       && (!host || host === panel || within(host.getBoundingClientRect()));
   });
 };
@@ -47,7 +51,7 @@ export function useCornerPressGuard() {
   return {
     onPointerDownCapture: (event: PointerEvent) => {
       const button = buttonOf(event.target);
-      down.current = { press: button?.dataset.cornerPress ?? null, early: !!button && (wordsHidden(button) || coveredByFading(event)) };
+      down.current = { press: button?.dataset.cornerPress ?? null, early: !!button && (wordsHidden(button) || coveredByFading(event, button)) };
     },
     onClickCapture: (event: MouseEvent) => {
       const button = buttonOf(event.target);

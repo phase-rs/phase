@@ -1,4 +1,5 @@
 import { type RefObject, useLayoutEffect } from "react";
+import { onlyFadingPictures } from "../components/board/cornerFading.ts";
 import { choosePlateSpot } from "./railPlateSpot.ts";
 
 /** What the action rail draws over the board. */
@@ -91,12 +92,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     // Nothing inside is watched for restyling: an animating control would re-measure every frame.
     // The corner buttons' fading pictures come and go inside it too (useCornerMotion): they are not controls, and
     // measuring the board again when one ends would land in the middle of a card's movement.
-    const fading = (node: Node) => node instanceof Element && node.matches(".corner-action-fading");
     const changed = new MutationObserver((records) => {
-      if (records.every((record) => record.type === "childList"
-        && ((record.target as Element).closest?.(".corner-action-fading") !== null
-          || [...record.addedNodes, ...record.removedNodes].every(fading)))) return;
-      schedule();
+      if (!onlyFadingPictures(records)) schedule();
     });
     const reserve = () => {
       const current = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']");

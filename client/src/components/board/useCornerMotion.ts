@@ -211,6 +211,8 @@ function pictureOf(el: HTMLElement): HTMLElement {
   if (copy instanceof HTMLButtonElement) { copy.disabled = true; copy.tabIndex = -1; copy.type = "button"; }
   copy.className = el.className.replace(/\bcorner-action-(?:primary|secondary-button|offer|turn)\b/g, "");
   copy.style.fontSize = getComputedStyle(el).fontSize;
+  // What the picture shows, so the press guard can tell it from something else (see `useCornerPressGuard`).
+  if (el.dataset.cornerPress) copy.dataset.cornerWas = el.dataset.cornerPress;
   copy.append(...Array.from(el.querySelectorAll("[data-corner-label]"), (label) => label.cloneNode(true)));
   return copy;
 }
