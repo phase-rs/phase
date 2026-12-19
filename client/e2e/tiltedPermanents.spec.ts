@@ -1086,7 +1086,7 @@ const ACCEPTED_SHRINK: Record<string, number> = {
   "p1440-3p-art_crop-1c-none-split": 0.918,
   "p1440-3p-art_crop-4c-none-split": 0.918,
   "p1440-4p-art_crop-1c-none-split": 0.918,
-  "p1440-4p-art_crop-4c-none-split": 0.918,
+  "p1440-4p-art_crop-4c-none-split": 0.83, // was 0.918: the hand's band floor (241px against main's 200px at 1440p) takes about 8% more of the viewer's row
   "p1440-3p-full_card-1c-none-split": 0.955,
   "p1440-3p-full_card-4c-none-split": 0.955,
   "p1440-3p-full_card-8c-none-split": 0.955,
