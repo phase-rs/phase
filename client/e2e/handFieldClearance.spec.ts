@@ -171,13 +171,13 @@ const SIZES = [[768, 1024, true], [1024, 768, true], [1366, 1024, true], [1024, 
 
 async function open(page: Page, seats: number, cards: number, log: boolean,
   motion: { reduced: boolean; speed: number } = { reduced: true, speed: 0 },
-  crowdedViewer = false, nudges = false) {
+  crowdedViewer = false, nudges = false, bands: { top: { pct: number; pxCap: number }; bottom: { pct: number; pxCap: number } } | null = null) {
   handCount = cards;
   await page.emulateMedia({ reducedMotion: motion.reduced ? "reduce" : "no-preference" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ choice, speed, nudges }) => {
+  await page.addInitScript(({ choice, speed, nudges, bands }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 43,
       state: {
@@ -187,9 +187,10 @@ async function open(page: Page, seats: number, cards: number, log: boolean,
         animationSpeedMultiplier: speed, battlefieldCardDisplay: "art_crop", cardPreviewMode: "side", boardBackground: "none",
         nativeEngineEnabled: false, priorityPassingMode: "FullControl", logPanelLastChoice: choice,
         masterVolume: 0, sfxVolume: 0, musicVolume: 0,
+        ...(bands ? { flexLayout: { gridBands: bands } } : {}),
       },
     }));
-  }, { choice: log ? "open" : "closed", speed: motion.speed, nudges });
+  }, { choice: log ? "open" : "closed", speed: motion.speed, nudges, bands });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(handState(seats, crowdedViewer)));
@@ -314,10 +315,11 @@ test.describe("the hand's minimum height", () => {
   });
 
   // 4K takes the minimum from the page's inline style; an upright tablet takes it from the stylesheet (the whole hand row).
-  for (const [width, height, touch] of [[3840, 2160, false], [768, 1024, true]] as const) test(`the bottom splitter follows the pointer from the edge on screen, and stops at the minimum at ${width}x${height}`, async ({ browser }) => {
+  // The docked log shortens the board's grid, so a row's percentage is taken of a shorter height: the drag must follow.
+  for (const [width, height, touch, log] of [[3840, 2160, false, false], [768, 1024, true, false], [768, 1024, true, true]] as const) test(`the bottom splitter follows the pointer from the edge on screen, and stops at the minimum at ${width}x${height}, log ${log ? "open" : "closed"}`, async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch });
     const page = await context.newPage();
-    await open(page, 2, 7, false);
+    await open(page, 2, 7, log);
     // The grid draws the larger of the scaled saved band and the hand's minimum.
     await expect.poll(() => page.evaluate(() => {
       const row = Number.parseFloat(getComputedStyle(document.querySelector<HTMLElement>('[style*="grid-template-rows"]')!).gridTemplateRows.split(" ")[2]);
@@ -346,5 +348,18 @@ test.describe("the hand's minimum height", () => {
     await drag(600);
     await expect.poll(() => battlefieldBottom(page)).toBeCloseTo(seam, 0);
     await context.close();
+  });
+});
+
+test.describe("the viewer's creatures on a short window", () => {
+  test.use({ viewport: { width: 1280, height: 600 } });
+  test("giving height to the opponent leaves the viewer's Grizzly Bears visible and tappable", async ({ page }) => {
+    // A saved bottom row of 40px and top row of 85px, as main lets a player drag them at this size.
+    await open(page, 4, 7, false, undefined, false, false, { top: { pct: 14.17, pxCap: 85 }, bottom: { pct: 6.67, pxCap: 40 } });
+    await expect.poll(() => bandFloor(page)).toBeGreaterThan(40);
+    const creature = page.getByTestId("player-area-0").locator("[data-permanent-card]").filter({ hasText: /Grizzly Bears/i }).first();
+    await expect(creature).toBeVisible();
+    const box = (await creature.boundingBox())!;
+    expect(JSON.stringify({ box: [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)] })).toBe("");
   });
 });
