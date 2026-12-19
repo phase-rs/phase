@@ -2929,3 +2929,8 @@ html[data-strip="1"] [data-density="5"] [data-plate-badges] { zoom: calc(var(--k
 html[data-strip="1"] [data-density="5"] .two-mains-life span { font-size: calc(21px * var(--k)); }
 html[data-strip="1"] [data-density="5"] .two-mains-life { min-width: calc(32px * var(--k)); }
 html[data-strip="1"] [data-density="5"] .two-mains-avatar { width: calc(22px * var(--k)); height: calc(22px * var(--k)); }
+/* Grouped levels (4, 5): the step and mode dividers and the step row's side padding give their room back. */
+html[data-strip="1"] :is([data-density="4"], [data-density="5"]) .two-mains-steps { padding-left: 0; gap: calc(4px * var(--k)); }
+html[data-strip="1"] :is([data-density="4"], [data-density="5"]) .two-mains-steps::before { display: none; }
+html[data-strip="1"] [data-density="5"] .two-mains-right:has(button)::before { display: none; }
+html[data-strip="1"] [data-density="5"] .two-mains-right:has(button) { gap: calc(4px * var(--k)); }
