@@ -237,6 +237,7 @@
 }
 
 .corner-action-offers {
+  position: relative;
   display: flex;
   flex: none;
   flex-direction: column;

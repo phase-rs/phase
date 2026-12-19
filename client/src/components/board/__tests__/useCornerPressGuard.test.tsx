@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCornerPressGuard } from "../useCornerPressGuard";
 
 const act = vi.fn();
-function Panel({ press }: { press: string }) {
+function Panel({ press, keys = false }: { press: string; keys?: boolean }) {
   return (
     <div {...useCornerPressGuard()}>
-      <button data-corner-slot="main" data-corner-press={press} onClick={() => act(press)}><span data-corner-label="">{press}</span></button>
+      <button data-corner-slot="main" data-corner-press={press} {...(keys ? { "data-corner-guard-keys": "" } : {})} onClick={() => act(press)}><span data-corner-label="">{press}</span></button>
     </div>
   );
 }
@@ -84,5 +84,16 @@ describe("useCornerPressGuard", () => {
     fading(0.1);
     click(0);
     expect(act).toHaveBeenCalledExactlyOnceWith("endTurn");
+  });
+
+  it("drops keyboard clicks on an opted-in button while its words are hidden, and takes one after the half", () => {
+    render(<Panel press="attackNone" keys />);
+    fading(0.25);
+    click(0);
+    click(0);
+    expect(act).not.toHaveBeenCalled();
+    fading(0.5);
+    click(0);
+    expect(act).toHaveBeenCalledExactlyOnceWith("attackNone");
   });
 });

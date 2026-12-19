@@ -80,7 +80,7 @@ function cornerButtonClass(
  * A button's place in the panel, the action a press on it takes and what it shows: `useCornerMotion` moves and crossfades
  * by place and face, `useCornerPressGuard` tells actions apart.
  */
-function corner(slot: "main" | "turn" | "all" | "run" | `offer-${string}`, press: string, label: string, tone: string) {
+function corner(slot: "main" | "turn" | "all" | "note" | `offer-${string}`, press: string, label: string, tone: string) {
   return { "data-corner-slot": slot, "data-corner-press": press, "data-corner-face": `${tone} ${label}` };
 }
 
@@ -410,7 +410,7 @@ export function ActionButton() {
   // Cancelling a Pass turn keeps the place of the button that armed it; the
   // Resolve All run's cancel is its own main button when nothing else is.
   const cancelAutoPassButton = isResolvingStack ? (
-    <button {...corner(showPriorityPanel ? "run" : "main", "cancelRun", t("actionButton.resolvingStack"), actionBlocked ? "dim" : "stop")}
+    <button {...corner(showPriorityPanel ? "all" : "main", "cancelRun", t("actionButton.resolvingStack"), actionBlocked ? "dim" : "stop")}
       disabled={actionBlocked}
       onClick={() => dispatchAction({ type: "CancelAutoPass" })}
       className={cornerButtonClass("stop", showPriorityPanel ? "secondary" : "primary", actionBlocked)}
@@ -420,7 +420,7 @@ export function ActionButton() {
   ) : stopPassingButton;
   const passingNote = (
     <div
-      data-corner-slot={showPriorityPanel ? "run" : "main"}
+      data-corner-slot={showPriorityPanel ? (showStackPanel ? "note" : "all") : "main"}
       data-corner-face="note"
       role="status"
       className={`corner-action-button corner-action-note ${showPriorityPanel ? CORNER_SIZE.secondary : CORNER_SIZE.primary} flex min-w-0 !flex-row items-center justify-center gap-[3.5px] rounded-lg border border-amber-300/25 bg-amber-950/40 px-1.5 text-center font-semibold [overflow-wrap:normal] leading-tight text-amber-200`}
@@ -508,6 +508,7 @@ export function ActionButton() {
               </button>
             ) : (
               <button {...corner("main", skipArmed === "attackers" ? "attackNoneConfirm" : "attackNone", String(skipArmed), "secondary")}
+                data-corner-guard-keys=""
                 disabled={actionBlocked}
                 onClick={() => handleSkipConfirm("attackers")}
                 className={cornerButtonClass("secondary", "primary", actionBlocked)}
@@ -565,6 +566,7 @@ export function ActionButton() {
             ) : (
               <>
                 <button {...corner("main", skipArmed === "blockers" ? "blockNoneConfirm" : "blockNone", String(skipArmed), "secondary")}
+                  data-corner-guard-keys=""
                   disabled={actionBlocked}
                   onClick={() => handleSkipConfirm("blockers")}
                   className={cornerButtonClass("secondary", "primary", actionBlocked)}

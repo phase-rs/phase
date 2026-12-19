@@ -36,9 +36,16 @@ export function useCornerPressGuard() {
       down.current = { press: button?.dataset.cornerPress ?? null, early: !!button && wordsHidden(button) };
     },
     onClickCapture: (event: MouseEvent) => {
-      // A keyboard or scripted click has no pointer press behind it.
-      if (event.detail === 0) return;
-      const press = buttonOf(event.target)?.dataset.cornerPress ?? null;
+      const button = buttonOf(event.target);
+      // A keyboard or scripted click has no pointer press behind it: only the combat confirmations opt in,
+      // and only while their words are still hidden.
+      if (event.detail === 0) {
+        if (!button?.hasAttribute("data-corner-guard-keys") || !wordsHidden(button)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      const press = button?.dataset.cornerPress ?? null;
       const began = down.current, previous = clicked.current;
       down.current = null;
       const dropped = (began !== null && (began.early || began.press !== press))

@@ -14,7 +14,36 @@ const objectDefaults = read("../../fixtures/adapter-contract/game_object.json");
 
 const game = (locale: string) => read(`../src/i18n/locales/${locale}/game.json`);
 
-const database = {
+type CardName = "forest" | "grizzly bears" | "calming licid" | "convulsing licid";
+type EndCost = { type: "Cost"; shards: string[]; generic: number };
+interface CardData {
+  name: string;
+  mana_cost: unknown;
+  card_type: { supertypes: string[]; core_types: string[]; subtypes: string[] };
+  power: unknown;
+  toughness: unknown;
+  loyalty?: string | null;
+  defense?: string | null;
+  oracle_text: string | null;
+  keywords?: unknown[];
+  abilities?: unknown[];
+  triggers?: unknown[];
+  static_abilities?: unknown[];
+  replacements?: unknown[];
+  color_identity?: string[];
+}
+const cFixtureLines = readFileSync(new URL("../../crates/engine/tests/fixtures/integration_cards/c.jsonl", import.meta.url), "utf8").split("\n");
+const fixtureCard = (key: string): CardData => {
+  const line = cFixtureLines.find((entry) => entry.startsWith(`{"key":${JSON.stringify(key)},`));
+  if (!line) throw new Error(`Missing card fixture: ${key}`);
+  const parsed: unknown = JSON.parse(line);
+  if (typeof parsed === "object" && parsed !== null && "card" in parsed && typeof parsed.card === "object" && parsed.card !== null) {
+    return parsed.card as CardData;
+  }
+  throw new Error(`Malformed card fixture: ${key}`);
+};
+const CARD_IDS: Record<CardName, number> = { forest: 1, "grizzly bears": 2, "calming licid": 3, "convulsing licid": 4 };
+const database: Record<CardName, CardData> = {
   forest: {
     name: "Forest", mana_cost: { type: "NoCost" }, card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Forest"] },
     power: null, toughness: null, loyalty: null, defense: null, oracle_text: "({T}: Add {G}.)",
@@ -26,20 +55,47 @@ const database = {
     power: "2", toughness: "2", loyalty: null, defense: null, oracle_text: "",
     abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
   },
+  "calming licid": fixtureCard("calming licid"),
+  "convulsing licid": fixtureCard("convulsing licid"),
 };
-
-function object(name: "forest" | "grizzly bears", id: number, owner: number, zone: "Hand" | "Battlefield" | "Library") {
+const ptNumber = (value: unknown): number | null => {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "object" && "value" in value && typeof value.value === "number") return value.value;
+  return Number(value);
+};
+/** The activated ability's continuous effect and its CR 116.2c end cost, read from the card fixture. */
+const licidParts = (card: CardData): { modifications: unknown[]; endCost: EndCost } => {
+  const ability = card.abilities?.[0];
+  if (!ability || typeof ability !== "object" || !("effect" in ability)) throw new Error(`${card.name}: missing activated ability`);
+  const effect = ability.effect;
+  if (!effect || typeof effect !== "object" || !("static_abilities" in effect) || !("end_cost" in effect)) throw new Error(`${card.name}: missing continuous effect`);
+  if (!Array.isArray(effect.static_abilities)) throw new Error(`${card.name}: missing static abilities`);
+  const first = effect.static_abilities[0];
+  if (!first || typeof first !== "object" || !("modifications" in first) || !Array.isArray(first.modifications)) throw new Error(`${card.name}: missing modifications`);
+  const cost = effect.end_cost;
+  if (!cost || typeof cost !== "object" || !("type" in cost) || cost.type !== "Cost" || !("shards" in cost) || !Array.isArray(cost.shards) || !("generic" in cost) || typeof cost.generic !== "number") {
+    throw new Error(`${card.name}: missing end cost`);
+  }
+  const shards = cost.shards.filter((shard): shard is string => typeof shard === "string");
+  if (shards.length !== cost.shards.length) throw new Error(`${card.name}: invalid end cost`);
+  return { modifications: first.modifications, endCost: { type: "Cost", shards, generic: cost.generic } };
+};
+function object(name: CardName, id: number, owner: number, zone: "Hand" | "Battlefield" | "Library") {
   const card = database[name];
-  const power = card.power === null ? null : Number(card.power);
-  const toughness = card.toughness === null ? null : Number(card.toughness);
+  const power = ptNumber(card.power);
+  const toughness = ptNumber(card.toughness);
+  const color = name === "forest" ? [] : name === "grizzly bears" ? ["Green"] : (card.color_identity ?? []);
   return {
-    ...objectDefaults, id, card_id: name === "forest" ? 1 : 2, owner, controller: owner, zone,
+    ...objectDefaults, id, card_id: CARD_IDS[name], owner, controller: owner, zone,
     name: card.name, base_name: card.name, card_types: card.card_type, base_card_types: card.card_type,
     mana_cost: card.mana_cost, base_mana_cost: card.mana_cost,
     power, base_power: power, toughness, base_toughness: toughness, loyalty: null, base_loyalty: null,
-    color: name === "forest" ? [] : ["Green"], base_color: name === "forest" ? [] : ["Green"],
-    keywords: [], base_keywords: [], abilities: [], base_abilities: [], trigger_definitions: [], base_trigger_definitions: [],
-    static_definitions: [], base_static_definitions: [], replacement_definitions: [], base_replacement_definitions: [],
+    color, base_color: color,
+    keywords: card.keywords ?? [], base_keywords: card.keywords ?? [],
+    abilities: card.abilities ?? [], base_abilities: card.abilities ?? [],
+    trigger_definitions: card.triggers ?? [], base_trigger_definitions: card.triggers ?? [],
+    static_definitions: card.static_abilities ?? [], base_static_definitions: card.static_abilities ?? [],
+    replacement_definitions: card.replacements ?? [], base_replacement_definitions: card.replacements ?? [],
     counters: {}, timestamp: 1, entered_battlefield_turn: 0,
   };
 }
@@ -359,31 +415,48 @@ test.describe("the change between button sets", () => {
     priority_passing_modes: { 0: "FullControl" },
   });
 
-  const offerState = (count: number) => {
+  const offerState = (count = 6) => {
     const base = state(4, "PreCombatMain", { populated: true, active: 1, stack: true });
-    const colors = ["White", "Red"];
-    const sources = Array.from({ length: count }, (_, i) => ({
-      ...object("grizzly bears", 150 + i, 0, "Battlefield"),
-      name: `Offer ${i + 1}`, base_name: `Offer ${i + 1}`, tapped: true,
-    }));
+    // Printed Calming and Convulsing Licids, all payable from the pool (CR 116.2c).
+    const kinds: CardName[] = count === 6
+      ? ["calming licid", "calming licid", "calming licid", "convulsing licid", "convulsing licid", "convulsing licid"]
+      : Array.from({ length: count }, (_, i) => i % 2 === 0 ? "calming licid" : "convulsing licid");
+    const pieces = kinds.map((kind, i) => {
+      const card = database[kind];
+      const { modifications, endCost } = licidParts(card);
+      const enchant = modifications.find((m): m is { keyword?: unknown } => typeof m === "object" && m !== null && "type" in m && m.type === "AddKeyword");
+      const hostId = 110 + i;
+      const licidId = 120 + i;
+      const host = { ...object("grizzly bears", hostId, 1, "Battlefield"), attachments: [licidId] };
+      // The Licid resolved its printed animation: an Aura enchantment attached to its host.
+      const licid = {
+        ...object(kind, licidId, 0, "Battlefield"),
+        card_types: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura"] },
+        attached_to: { type: "Object", data: hostId },
+        keywords: enchant?.keyword ? [enchant.keyword] : [],
+        timestamp: 2 + i,
+      };
+      const tce = {
+        id: i + 1, source_id: licidId, controller: 0, timestamp: licid.timestamp,
+        duration: "Permanent", affected: { type: "SpecificObject", id: licidId },
+        modifications, source_name: card.name,
+        end_permission: { group: i + 1, cost: endCost },
+      };
+      return { host, licid, tce, color: endCost.shards[0] };
+    });
     return {
       ...base,
-      objects: { ...base.objects, ...Object.fromEntries(sources.map((source) => [source.id, source])) },
-      battlefield: [...base.battlefield, ...sources.map((source) => source.id)],
+      // The printed Licid abilities carry entry onsets; say so, or the restore refuses the state as written by an older engine.
+      ability_onset_record: "Recorded",
+      objects: { ...base.objects, ...Object.fromEntries(pieces.flatMap(({ host, licid }) => [[host.id, host], [licid.id, licid]])) },
+      battlefield: [...base.battlefield, ...pieces.flatMap(({ host, licid }) => [host.id, licid.id])],
       players: base.players.map((player: Record<string, unknown>, seat: number) => seat === 0 ? {
         ...player,
-        mana_pool: { mana: sources.map((_, i) => ({ color: colors[i % 2], source_id: 0, pip_id: i + 1, snow: false, restrictions: [] })) },
+        mana_pool: { mana: pieces.map(({ color }, i) => ({ color, source_id: 0, pip_id: i + 1, snow: false, restrictions: [] })) },
       } : player),
-      transient_continuous_effects: sources.map((source, i) => ({
-        id: i + 1, source_id: source.id, source_name: `Offer ${i + 1}`, controller: 0,
-        timestamp: source.timestamp, duration: "UntilHostLeavesPlay",
-        affected: { type: "SpecificObject", id: source.id },
-        affected_recipient: { object_id: source.id, incarnation: 0 },
-        modifications: [],
-        end_permission: { group: i + 1, cost: { type: "Cost", generic: 0, shards: [colors[i % 2]] } },
-      })),
-      next_continuous_effect_id: count + 1,
-      next_end_effect_group_id: count + 1,
+      transient_continuous_effects: pieces.map(({ tce }) => tce),
+      next_continuous_effect_id: pieces.length + 1,
+      next_end_effect_group_id: pieces.length + 1,
     };
   };
 
@@ -492,9 +565,198 @@ test.describe("the change between button sets", () => {
     await expect.poll(() => page.evaluate(() => (window as unknown as Observation).passCompleted.includes("DeclareAttackers"))).toBe(true);
   });
 
+  const watchLabels = (page: Page) => page.evaluate(() => {
+    const seen = window as unknown as { labelOverlaps: string[]; labelFrames: number; recording: boolean };
+    Object.assign(seen, { labelOverlaps: [], labelFrames: 0, recording: true });
+    const root = document.querySelector("[data-action-button-panel]")!;
+    const shown = (el: Element) => {
+      let opacity = 1;
+      for (let at: Element | null = el; at && at !== root.parentElement; at = at.parentElement) opacity *= Number(getComputedStyle(at).opacity);
+      return opacity;
+    };
+    const frame = () => {
+      seen.labelFrames++;
+      const labels = Array.from(root.querySelectorAll("[data-corner-label]"), (el) => ({
+        text: el.textContent ?? "", box: el.getBoundingClientRect(), opacity: shown(el),
+      })).filter((label) => label.text && label.box.width && label.opacity > 0.2);
+      for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1)) {
+        if (a.text !== b.text && a.box.left < b.box.right && b.box.left < a.box.right && a.box.top < b.box.bottom && b.box.top < a.box.bottom) {
+          seen.labelOverlaps.push(`"${a.text}" ${a.opacity.toFixed(2)} over "${b.text}" ${b.opacity.toFixed(2)}`);
+        }
+      }
+      if (seen.recording) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  const stopWatchingLabels = (page: Page) => page.evaluate(() => {
+    const seen = window as unknown as { labelOverlaps: string[]; labelFrames: number; recording: boolean };
+    seen.recording = false;
+    return { overlaps: seen.labelOverlaps, frames: seen.labelFrames };
+  });
+
+  // Resolve all and Resolving Stack... are one control: the change shows one label at a time, and a press in the
+  // first half waits for the incoming words.
+  for (const direction of ["resolveAll", "resolvingStack"] as const) {
+    test(`Resolve all and Resolving Stack... swap in one place (${direction} first)`, async ({ page }) => {
+      await observeEngine(page);
+      await load(page, state(2, "PreCombatMain", { populated: true, active: 0, stack: true }), "en", true, 4);
+      const panel = page.locator("[data-action-button-panel]");
+      const resolveAll = panel.getByRole("button", { name: "Resolve all", exact: true });
+      const resolvingStack = panel.getByRole("button", { name: "Resolving Stack...", exact: true });
+      await expect(resolveAll).toBeEnabled();
+      await expect.poll(() => page.evaluate(() => {
+        const seen = window as unknown as Observation;
+        return seen.passPending === 0 && seen.passCompleted.includes("SetPriorityPassingMode");
+      })).toBe(true);
+      await page.waitForTimeout(1500);
+      if (direction === "resolvingStack") {
+        // Start from a settled Resolving Stack... beside Resolve and End turn.
+        await resolveAll.click();
+        await expect(resolvingStack).toBeVisible();
+        await expect(page.locator(".corner-action-fading")).toHaveCount(0);
+        await expect.poll(() => page.evaluate(() => (window as unknown as Observation).passCompleted.filter((action) => action === "BeginResolveAll").length)).toBe(1);
+      }
+      await watchLabels(page);
+      const from = direction === "resolveAll" ? resolveAll : resolvingStack;
+      await from.click();
+      const incoming = direction === "resolveAll" ? resolvingStack : resolveAll;
+      await expect(incoming).toBeVisible();
+      expect(await holdChange(page, 0.25)).toBeGreaterThan(0);
+      const box = (await incoming.boundingBox())!;
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const action = direction === "resolveAll" ? "CancelAutoPass" : "BeginResolveAll";
+      const completed = () => page.evaluate((name) => (window as unknown as Observation).passCompleted.filter((entry) => entry === name).length, action);
+      const before = await completed();
+      await page.mouse.click(x, y);
+      await page.waitForTimeout(300);
+      expect(await completed()).toBe(before);
+      expect(await holdChange(page, 0.75)).toBeGreaterThan(0);
+      await page.mouse.click(x, y);
+      await expect.poll(completed).toBe(before + 1);
+      await releaseChange(page);
+      await expect(page.locator(".corner-action-fading")).toHaveCount(0);
+      const { overlaps, frames } = await stopWatchingLabels(page);
+      expect(frames).toBeGreaterThan(20);
+      expect(overlaps).toEqual([]);
+    });
+  }
+
+  test("a paid offer's fading picture stays in the scrolled list and moves with its scroll", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await load(page, offerState(), "en", true, 4);
+    const panel = page.locator("[data-action-button-panel]");
+    const offers = page.locator(".corner-action-offers");
+    await expect(offers.locator("button")).toHaveCount(6);
+    await expect(panel.getByRole("button", { name: "Pass Priority", exact: true })).toBeEnabled();
+    await page.waitForTimeout(1500);
+    expect(await offers.evaluate((el) => el.scrollHeight > el.clientHeight + 1)).toBe(true);
+    const labels = await offers.locator("button").evaluateAll((buttons) => buttons.map((button) => (button.querySelector("[data-corner-label]")?.textContent ?? "").trim()));
+    const rowStep = await offers.evaluate((el) => {
+      const buttons = Array.from(el.querySelectorAll("button"));
+      return buttons[1].getBoundingClientRect().top - buttons[0].getBoundingClientRect().top;
+    });
+    expect(rowStep).toBeGreaterThan(0);
+    const listBox = (await offers.boundingBox())!;
+    const paidBox = (await offers.locator("button").nth(1).boundingBox())!;
+    expect(paidBox.y).toBeGreaterThanOrEqual(listBox.y - 1);
+    expect(paidBox.y + paidBox.height).toBeLessThanOrEqual(listBox.y + listBox.height + 1);
+    await offers.locator("button").nth(1).click();
+    await expect(offers.locator("button")).toHaveCount(5);
+    await expect(page.locator(".corner-action-fading")).not.toHaveCount(0);
+    expect(await holdChange(page, 0.5)).toBeGreaterThan(0);
+    const before = await page.evaluate(({ labels }) => {
+      const list = document.querySelector(".corner-action-offers") as HTMLElement;
+      const boxOf = (el: Element) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; };
+      const inside = (box: { left: number; top: number; right: number; bottom: number }) => {
+        const listRect = list.getBoundingClientRect();
+        return box.left >= listRect.left - 1.5 && box.right <= listRect.right + 1.5 && box.top >= listRect.top - 1.5 && box.bottom <= listRect.bottom + 1.5;
+      };
+      const pictures = Array.from(document.querySelectorAll(".corner-action-fading > *")).filter((picture) => {
+        const text = (picture.querySelector("[data-corner-label]")?.textContent ?? picture.textContent ?? "").trim();
+        return labels.some((label) => label.length > 0 && (text.includes(label) || label.includes(text)));
+      });
+      for (const picture of pictures) picture.setAttribute("data-f3-target", "");
+      return {
+        scrollTop: list.scrollTop,
+        pictures: pictures.map((picture) => {
+          const box = boxOf(picture);
+          return { text: (picture.querySelector("[data-corner-label]")?.textContent ?? "").trim(), box, inside: inside(box) };
+        }),
+      };
+    }, { labels });
+    // Half a row: far enough to see the picture move, short of carrying it past the list's top edge.
+    // The list snaps to whole rows; the half-row scroll needs snapping off to stay where it is put.
+    await offers.evaluate((el, step) => { el.style.scrollSnapType = "none"; el.scrollTop = el.scrollTop + step; }, Math.floor(rowStep / 2));
+    await page.waitForTimeout(50);
+    const after = await page.evaluate(() => {
+      const list = document.querySelector(".corner-action-offers") as HTMLElement;
+      const boxOf = (el: Element) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; };
+      const listRect = list.getBoundingClientRect();
+      return {
+        scrollTop: list.scrollTop,
+        pictures: Array.from(document.querySelectorAll(".corner-action-fading > *[data-f3-target]")).map((picture) => {
+          const box = boxOf(picture);
+          return {
+            text: (picture.querySelector("[data-corner-label]")?.textContent ?? "").trim(),
+            box,
+            inside: box.left >= listRect.left - 1.5 && box.right <= listRect.right + 1.5 && box.top >= listRect.top - 1.5 && box.bottom <= listRect.bottom + 1.5,
+          };
+        }),
+      };
+    });
+    await releaseChange(page);
+    await expect(page.locator(".corner-action-fading")).toHaveCount(0);
+    expect(before.pictures.length).toBeGreaterThan(0);
+    expect(before.pictures.length).toBe(after.pictures.length);
+    const delta = after.scrollTop - before.scrollTop;
+    expect(delta).toBeGreaterThan(0);
+    for (const [index, picture] of before.pictures.entries()) {
+      const moved = after.pictures[index];
+      expect(moved.text).toBe(picture.text);
+      expect(picture.inside, `${picture.text} before scrolling`).toBe(true);
+      expect(moved.inside, `${moved.text} after scrolling`).toBe(true);
+      expect(Math.abs((moved.box.top - picture.box.top) + delta), `${picture.text} moved with the scroll`).toBeLessThanOrEqual(1.5);
+    }
+  });
+
+  test("turning motion off during a held fade removes the fading layer, shows the current label and accepts a press", async ({ page }) => {
+    await observeEngine(page);
+    await load(page, attackerPrompt(), "en", false, 4);
+    const panel = page.locator("[data-action-button-panel]");
+    const bears = page.locator('[data-permanent-card="101"]');
+    await expect(panel.getByRole("button", { name: "Attack with None", exact: true })).toBeEnabled();
+    await page.waitForTimeout(1500);
+    await bears.click();
+    const confirm = panel.getByRole("button", { name: "Confirm Attackers (1)", exact: true });
+    await expect(confirm).toBeVisible();
+    expect(await holdChange(page, 0.25)).toBeGreaterThan(0);
+    expect(await page.locator(".corner-action-fading").count()).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await settings.getByRole("button", { name: "Pacing", exact: true }).click();
+    const speed = settings.getByRole("slider", { name: "Animation Speed", exact: true });
+    await speed.focus();
+    await speed.press("End");
+    await expect(page.locator(".corner-action-fading")).toHaveCount(0);
+    const opacity = await confirm.evaluate((button) => {
+      const root = button.closest("[data-action-button-panel]")!;
+      const label = button.querySelector("[data-corner-label]")!;
+      let value = 1;
+      for (let at: Element | null = label; at && at !== root.parentElement; at = at.parentElement) value *= Number(getComputedStyle(at).opacity);
+      return value;
+    });
+    expect(opacity).toBe(1);
+    await settings.getByRole("button", { name: "Close Settings", exact: true }).click();
+    await expect(settings).toHaveCount(0);
+    const box = (await confirm.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect.poll(() => page.evaluate(() => (window as unknown as Observation).passCompleted.includes("DeclareAttackers"))).toBe(true);
+  });
+
   test("fading offer pictures stay inside a scrolled offers list and hidden rows do not appear", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 600 });
-    await load(page, offerState(6), "en", true, 4);
+    await load(page, offerState(), "en", true, 4);
     const panel = page.locator("[data-action-button-panel]");
     const offers = page.locator(".corner-action-offers");
     await expect(offers.locator("button")).toHaveCount(6);
@@ -547,39 +809,157 @@ test.describe("the change between button sets", () => {
     expect(outside).toEqual([]);
     expect(hiddenSeen).toEqual([]);
   });
+
+  test("paying the last offer of a short list fades its picture without a scrollbar", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await load(page, offerState(3), "en", true, 4);
+    const panel = page.locator("[data-action-button-panel]");
+    const offers = page.locator(".corner-action-offers");
+    await expect(offers.locator("button")).toHaveCount(3);
+    await expect(panel.getByRole("button", { name: "Pass Priority", exact: true })).toBeEnabled();
+    await page.waitForTimeout(1500);
+    const paid = offers.locator("button").nth(2);
+    const paidText = (await paid.locator("[data-corner-label]").textContent() ?? "").trim();
+    await paid.click();
+    await expect(offers.locator("button")).toHaveCount(2);
+    await expect(page.locator(".corner-action-fading")).not.toHaveCount(0);
+    // First half of the fade: the leaving picture still shows (it is gone by 0.5).
+    expect(await holdChange(page, 0.25)).toBeGreaterThan(0);
+    expect(await offers.evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+    const measured = await page.evaluate((paidText) => {
+      const root = document.querySelector("[data-action-button-panel]")!;
+      const shown = (el: Element) => {
+        let product = 1;
+        for (let at: Element | null = el; at && at !== root.parentElement; at = at.parentElement) product *= Number(getComputedStyle(at).opacity);
+        return product;
+      };
+      const pictures = Array.from(document.querySelectorAll(".corner-action-fading > *")).filter((picture) =>
+        (picture.querySelector("[data-corner-label]")?.textContent ?? picture.textContent ?? "").trim() === paidText);
+      return pictures.map((picture) => {
+        const box = picture.getBoundingClientRect();
+        return { width: box.width, height: box.height, inList: picture.closest(".corner-action-offers") !== null, opacity: shown(picture.querySelector("[data-corner-label]") ?? picture) };
+      });
+    }, paidText);
+    expect(measured.length).toBe(1);
+    // The list no longer holds that row, so its picture fades over the panel rather than inside the shrinking list.
+    expect(measured[0].inList).toBe(false);
+    expect(measured[0].width).toBeGreaterThan(0);
+    expect(measured[0].height).toBeGreaterThan(0);
+    expect(measured[0].opacity).toBeGreaterThan(0);
+    await releaseChange(page);
+    await expect(page.locator(".corner-action-fading")).toHaveCount(0);
+  });
 });
 
 // Every language's words in the real buttons at main's corner sizes, with a mouse and on touch: each label takes two
-// lines at most, and neither row grows. The words are written into the shipped buttons, so they are measured in their font.
+// lines at most, neither row grows, the End turn arrow stays with its last word, and a label stays inside its button.
+// The buttons are rendered in each language; only the main label and Stop passing are swapped as plain text.
 for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as const) {
   test.describe(`every language in the corner buttons, ${width}x${height}`, () => {
     test.use({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
 
-    test("no label needs a third line", async ({ page }) => {
-      await load(page, state(4, "PreCombatMain", { populated: true, active: 1, stack: true }), "en", true);
-      const panel = page.locator("[data-action-button-panel]");
-      await expect(panel.getByRole("button", { name: "Resolve all", exact: true })).toBeEnabled();
-      const rows: [string, string, string, string][] = [];
-      for (const language of ["en", "de", "es", "fr", "it", "ja", "pl", "pt", "zh"]) {
+    for (const language of ["en", "de", "es", "fr", "it", "ja", "pl", "pt", "zh"]) {
+      test(`${language}: no label needs a third line`, async ({ page }) => {
         const { advance, actionButton } = game(language);
-        const main = [advance.passPriority, advance.toNextTurn, actionButton.resolve, actionButton.endTurn, ...Object.values<string>(advance.goTo)];
-        for (const left of [actionButton.endTurn, actionButton.stopPassing]) rows.push([language, main.shift() ?? advance.passPriority, left, actionButton.resolveAll]);
-        for (const name of main) rows.push([language, name, actionButton.endTurn, actionButton.resolveAll]);
-      }
-      const found = await panel.evaluate((root, rows) => {
-        const main = root.querySelector<HTMLElement>("[data-corner-slot=main]")!;
-        const [left, right] = Array.from(root.querySelectorAll<HTMLElement>(".corner-action-secondary > button"));
-        const label = (button: HTMLElement) => button.querySelector<HTMLElement>("[data-corner-label]")!;
-        const lines = (el: HTMLElement) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
-        const heights = () => [main, left, right].map((b) => Math.round(b.getBoundingClientRect().height));
-        const rest = heights();
-        return rows.map(([language, m, l, r]) => {
-          label(main).textContent = m; label(left).textContent = l; label(right).textContent = r;
-          return { language, labels: [m, l, r], lines: [main, left, right].map((b) => lines(label(b))), grew: heights().some((h, i) => h !== rest[i]) };
-        }).filter((row) => row.grew || row.lines.some((n) => n > 2));
-      }, rows);
-      expect(found).toEqual([]);
-    });
+        await load(page, state(4, "PreCombatMain", { populated: true, active: 1, stack: true }), language, true);
+        const panel = page.locator("[data-action-button-panel]");
+        await expect(panel.getByRole("button", { name: advance.passPriority, exact: true })).toBeEnabled();
+        await expect(panel.getByRole("button", { name: actionButton.endTurn, exact: true })).toBeEnabled();
+        await expect(panel.getByRole("button", { name: actionButton.resolveAll, exact: true })).toBeEnabled();
+        const mainLabels = [advance.passPriority, advance.toNextTurn, actionButton.resolve, ...Object.values<string>(advance.goTo)];
+        const problems = await panel.evaluate((panelRoot, { mainLabels, stopPassing }) => {
+          const root = panelRoot as HTMLElement;
+          const main = root.querySelector<HTMLElement>("button.corner-action-primary")!;
+          const [left, right] = Array.from(root.querySelectorAll<HTMLElement>(".corner-action-secondary > button"));
+          const label = (button: HTMLElement) => button.querySelector<HTMLElement>("[data-corner-label]")!;
+          const inspect = (el: HTMLElement, button: HTMLElement) => {
+            const b = button.getBoundingClientRect();
+            const tops: number[] = [];
+            const outside: string[] = [];
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+              const node = n as Text;
+              for (const match of (node.textContent ?? "").matchAll(/\S+/g)) {
+                const range = document.createRange();
+                range.setStart(node, match.index!);
+                range.setEnd(node, match.index! + match[0].length);
+                for (const rect of Array.from(range.getClientRects()).filter((r) => r.width > 0)) {
+                  tops.push(rect.top);
+                  if (rect.left < b.left - 0.5 || rect.right > b.right + 0.5 || rect.top < b.top - 0.5 || rect.bottom > b.bottom + 0.5) outside.push(match[0]);
+                }
+              }
+            }
+            const rows: number[] = [];
+            for (const top of tops.sort((a, b) => a - b)) if (!rows.length || top - rows[rows.length - 1] > 5) rows.push(top);
+            return { lines: rows.length, outside };
+          };
+          const inside = (button: HTMLElement, el: Element) => {
+            const b = button.getBoundingClientRect(), r = el.getBoundingClientRect();
+            return r.left >= b.left - 0.5 && r.right <= b.right + 0.5 && r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5;
+          };
+          const secondary = root.querySelector<HTMLElement>(".corner-action-secondary")!;
+          const heights = () => [main, left, right, secondary, root].map((el) => Math.round(el.getBoundingClientRect().height));
+          const rest = heights();
+          const problems: string[] = [];
+          const measure = (name: string, checkArrow: boolean) => {
+            for (const [part, button] of [["main", main], ["left", left], ["right", right]] as const) {
+              const el = label(button);
+              const text = inspect(el, button);
+              if (text.lines > 2) problems.push(`${name}: ${part} needs ${text.lines} lines`);
+              if (text.outside.length > 0) problems.push(`${name}: ${part} words outside its button: ${text.outside.join(" ")}`);
+              if (!inside(button, el)) problems.push(`${name}: ${part} label is outside its button`);
+            }
+            const now = heights();
+            if (now.some((h, i) => h !== rest[i])) problems.push(`${name}: a row grew (${rest.join(",")} -> ${now.join(",")})`);
+            if (!checkArrow) return;
+            const turnLabel = label(left);
+            const svg = turnLabel.querySelector("svg");
+            const wordRects: DOMRect[] = [];
+            const walker = document.createTreeWalker(turnLabel, NodeFilter.SHOW_TEXT);
+            for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+              const node = n as Text;
+              for (const match of (node.textContent ?? "").matchAll(/\S+/g)) {
+                const range = document.createRange();
+                range.setStart(node, match.index!);
+                range.setEnd(node, match.index! + match[0].length);
+                const rect = range.getBoundingClientRect();
+                if (rect.width > 0) wordRects.push(rect);
+              }
+            }
+            const lastWord = wordRects[wordRects.length - 1];
+            if (!svg || !lastWord) {
+              problems.push(`${name}: End turn arrow or last word missing`);
+            } else {
+              const arrow = svg.getBoundingClientRect();
+              const lineHeight = parseFloat(getComputedStyle(turnLabel).lineHeight);
+              if (Math.abs(arrow.top - lastWord.top) > lineHeight / 2) problems.push(`${name}: End turn arrow is not on the last word's line`);
+              if (!inside(left, svg)) problems.push(`${name}: End turn arrow is outside its button`);
+            }
+          };
+          measure("rendered", true);
+          const mainLabel = label(main);
+          for (const text of mainLabels) {
+            mainLabel.textContent = text;
+            measure(`main "${text}"`, true);
+          }
+          mainLabel.textContent = mainLabels[0];
+          const leftLabel = label(left);
+          const textNodes: Text[] = [];
+          const walker = document.createTreeWalker(leftLabel, NodeFilter.SHOW_TEXT);
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) textNodes.push(n as Text);
+          if (textNodes.length === 0) {
+            problems.push("the End turn label has no text to swap");
+          } else {
+            // Keep the End turn markup (the nowrap span and arrow); swap only its plain text nodes.
+            textNodes[0].data = stopPassing;
+            for (const node of textNodes.slice(1)) node.data = "";
+            measure(`left "${stopPassing}"`, false);
+          }
+          return problems;
+        }, { mainLabels, stopPassing: actionButton.stopPassing });
+        expect(problems).toEqual([]);
+      });
+    }
   });
 }
 

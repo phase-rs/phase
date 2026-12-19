@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import type { GameState, PassDestination, StackRunPause, WaitingFor } from "../../../adapter/types";
 import { canSubmitBlockDraft } from "../../../game/choiceDraft";
 import { dispatchAction, dispatchResolveAll } from "../../../game/dispatch.ts";
+import { useAnimationStore } from "../../../stores/animationStore";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerDraftStore } from "../../../stores/multiplayerDraftStore";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
@@ -202,6 +203,64 @@ describe("ActionButton", () => {
     press("Tap Again: Block with None", 2);
     expect(dispatchAction).not.toHaveBeenCalled();
     press("Tap Again: Block with None", 1);
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [] } });
+  });
+
+  it("drops keyboard presses on Attack with None while its confirmation is still fading in", () => {
+    const waitingFor = attackerPrompt();
+    useGameStore.setState({ gameState: { ...createGameState(waitingFor), phase: "DeclareAttackers", active_player: 0 }, waitingFor, legalActions: [] });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    vi.mocked(dispatchAction).mockClear();
+    render(<ActionButton />);
+    const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }), { detail: 0 });
+    const fade = (progress: number) => {
+      const label = screen.getByRole("button", { name: "Tap Again: Attack with None" })
+        .querySelector<HTMLElement>("[data-corner-label]")!;
+      Object.assign(label, { getAnimations: () => [{
+        playState: "running",
+        effect: {
+          getComputedTiming: () => ({ progress }),
+          getKeyframes: () => [{ opacity: 0 }, { opacity: 0, offset: 0.5 }, { opacity: 1 }],
+        },
+      }] });
+    };
+    press("Attack with None");
+    expect(screen.getByRole("button", { name: "Tap Again: Attack with None" })).toBeInTheDocument();
+    fade(0.25);
+    press("Tap Again: Attack with None");
+    press("Tap Again: Attack with None");
+    expect(dispatchAction).not.toHaveBeenCalled();
+    fade(0.5);
+    press("Tap Again: Attack with None");
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareAttackers", data: { attacks: [] } });
+  });
+
+  it("drops keyboard presses on Block with None while its confirmation is still fading in", () => {
+    const waitingFor = blockerPrompt();
+    useGameStore.setState({ gameState: { ...createGameState(waitingFor), phase: "DeclareBlockers", active_player: 1 }, waitingFor, legalActions: [] });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    vi.mocked(dispatchAction).mockClear();
+    render(<ActionButton />);
+    const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }), { detail: 0 });
+    const fade = (progress: number) => {
+      const label = screen.getByRole("button", { name: "Tap Again: Block with None" })
+        .querySelector<HTMLElement>("[data-corner-label]")!;
+      Object.assign(label, { getAnimations: () => [{
+        playState: "running",
+        effect: {
+          getComputedTiming: () => ({ progress }),
+          getKeyframes: () => [{ opacity: 0 }, { opacity: 0, offset: 0.5 }, { opacity: 1 }],
+        },
+      }] });
+    };
+    press("Block with None");
+    expect(screen.getByRole("button", { name: "Tap Again: Block with None" })).toBeInTheDocument();
+    fade(0.25);
+    press("Tap Again: Block with None");
+    press("Tap Again: Block with None");
+    expect(dispatchAction).not.toHaveBeenCalled();
+    fade(0.5);
+    press("Tap Again: Block with None");
     expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [] } });
   });
 
@@ -1126,6 +1185,96 @@ describe("ActionButton", () => {
       expect(resolve).toBeEnabled();
       fireEvent.click(resolve);
       expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" });
+    });
+  });
+
+  describe("turning corner motion off", () => {
+    function fakeAnimations() {
+      const created: { cancel: Mock }[] = [];
+      const animate = vi.spyOn(Element.prototype, "animate").mockImplementation(() => {
+        const cancel = vi.fn();
+        created.push({ cancel });
+        return {
+          playState: "running",
+          cancel,
+          finished: new Promise<Animation>(() => {}),
+          effect: {
+            getComputedTiming: () => ({ progress: 0.75 }),
+            getKeyframes: () => [{ opacity: 0 }, { opacity: 1 }],
+          },
+        } as unknown as Animation;
+      });
+      return { animate, created };
+    }
+
+    it("cancels running entries and reveals when speed turns off without a button change", () => {
+      const speed = usePreferencesStore.getState().animationSpeedMultiplier;
+      const pace = useAnimationStore.getState().pace;
+      const { animate, created } = fakeAnimations();
+      try {
+        useAnimationStore.setState({ pace: null });
+        usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+        const waitingFor = priorityPrompt();
+        const base = createGameState(waitingFor);
+        useGameStore.setState({
+          gameState: { ...base, phase: "PreCombatMain", active_player: 0, auto_pass: {}, stack: [] },
+          waitingFor,
+          legalActions: [],
+        });
+        render(<ActionButton />);
+        created.length = 0;
+        act(() => {
+          useGameStore.setState((state) => ({
+            gameState: { ...state.gameState!, stack: [spellStackEntry()] },
+          }));
+        });
+        expect(created.length).toBeGreaterThan(0);
+        expect(created.every(({ cancel }) => cancel.mock.calls.length === 0)).toBe(true);
+        act(() => {
+          usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+        });
+        expect(created.every(({ cancel }) => cancel.mock.calls.length > 0)).toBe(true);
+      } finally {
+        animate.mockRestore();
+        usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+        useAnimationStore.setState({ pace });
+      }
+    });
+
+    it("drops fading pictures and stops their motion when speed turns off without a button change", () => {
+      const speed = usePreferencesStore.getState().animationSpeedMultiplier;
+      const pace = useAnimationStore.getState().pace;
+      const { animate, created } = fakeAnimations();
+      try {
+        useAnimationStore.setState({ pace: null });
+        usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+        const waitingFor = priorityPrompt();
+        const base = createGameState(waitingFor);
+        useGameStore.setState({
+          gameState: { ...base, phase: "PreCombatMain", active_player: 0, auto_pass: {}, stack: [spellStackEntry()] },
+          waitingFor,
+          legalActions: [],
+        });
+        render(<ActionButton />);
+        created.length = 0;
+        act(() => {
+          useGameStore.setState((state) => ({
+            gameState: { ...state.gameState!, stack: [] },
+          }));
+        });
+        expect(created.length).toBeGreaterThan(0);
+        expect(document.querySelector(".corner-action-fading")).not.toBeNull();
+        expect(created.every(({ cancel }) => cancel.mock.calls.length === 0)).toBe(true);
+        act(() => {
+          usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+        });
+        expect(document.querySelector(".corner-action-fading")).toBeNull();
+        expect(created.every(({ cancel }) => cancel.mock.calls.length > 0)).toBe(true);
+      } finally {
+        animate.mockRestore();
+        usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+        useAnimationStore.setState({ pace });
+      }
     });
   });
 });
