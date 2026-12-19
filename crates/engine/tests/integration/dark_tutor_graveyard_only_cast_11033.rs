@@ -20,9 +20,12 @@
 //! atomic record (inlined): it is not in the integration fixture.
 
 use engine::database::card_db::CardDatabase;
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{CastingPermission, CastingRestriction, Effect, TargetFilter};
+use engine::types::ability::{
+    CastingPermission, CastingRestriction, ContinuousModification, Effect, FilterProp,
+    StaticDefinition, TargetFilter, TypedFilter,
+};
 use engine::types::actions::GameAction;
 use engine::types::game_state::CastingVariant;
 use engine::types::game_state::{CastOfferKind, CastPaymentMode, StackEntryKind, WaitingFor};
@@ -138,12 +141,12 @@ fn add_mana(r: &mut GameRunner, mana: &[ManaType]) {
 /// Pass priority until the stack resolves or a prompt interrupts it.
 fn pass_until_prompt_or_empty(r: &mut GameRunner) {
     for _ in 0..8 {
-        match r.state().waiting_for {
-            WaitingFor::Priority { .. } if !r.state().stack.is_empty() => {
-                r.act(GameAction::PassPriority).expect("pass priority");
-            }
-            _ => return,
+        let passing = matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+            && !r.state().stack.is_empty();
+        if !passing {
+            return;
         }
+        r.act(GameAction::PassPriority).expect("pass priority");
     }
     panic!("the stack must resolve or prompt");
 }
@@ -246,9 +249,17 @@ fn dark_tutor_casts_from_graveyard_then_hela_from_exile() {
         vec![adventure_face.clone()],
         "only the Dark Tutor face is castable from the graveyard"
     );
-    let mut forged = GameRunner::from_state(r.state().clone());
+    // Fund Hela's full cost on a clone so the refusal below is the zone rule,
+    // not an unaffordable cost.
+    let mut funded = GameRunner::from_state(r.state().clone());
+    add_mana(&mut funded, HELA_MANA);
+    assert_eq!(
+        engine::ai_support::legal_actions(funded.state()),
+        vec![adventure_face.clone()],
+        "with Hela affordable, only Dark Tutor is offered from the graveyard"
+    );
     assert!(
-        forged
+        funded
             .act(GameAction::ChooseAdventureFace { creature: true })
             .is_err(),
         "Hela can't be cast from the graveyard"
@@ -291,20 +302,73 @@ fn dark_tutor_casts_from_graveyard_then_hela_from_exile() {
         "the searched card left the library"
     );
 
-    // CR 715.3d: "Then exile it." — the resolved Adventure is exiled, and its
-    // owner may cast Hela from exile.
+    // "Then exile it." — the resolved spell is exiled. Vengeance has no
+    // Comprehensive Rules entry and the card states no follow-on cast, so Hela
+    // can't be cast from exile.
     let exiled = &r.state().objects[&hela];
     assert_eq!(exiled.zone, Zone::Exile);
     assert_eq!(exiled.name, HELA);
-    assert!(exiled
+    assert!(!exiled
         .casting_permissions
         .contains(&CastingPermission::AdventureCreature));
     add_mana(&mut r, HELA_MANA);
-    assert!(offered(&r, hela), "Hela is castable from exile");
-    r.act(cast_action(&r, hela)).expect("cast Hela from exile");
-    assert_eq!(r.stack_names(), vec![HELA.to_string()]);
-    pass_until_prompt_or_empty(&mut r);
-    assert_eq!(r.state().objects[&hela].zone, Zone::Battlefield);
+    assert!(!offered(&r, hela), "Hela is not castable from exile");
+    assert!(
+        r.act(cast_action(&r, hela)).is_err(),
+        "a funded cast of Hela from exile is refused"
+    );
+    assert_eq!(r.state().objects[&hela].zone, Zone::Exile);
+}
+
+/// CR 113.6 + CR 604.1: Yixlid Jailer ("Cards in graveyards lose all
+/// abilities.") strips the face's own graveyard permission: the cast is neither
+/// offered nor accepted, and removing the Jailer reopens it.
+#[test]
+fn yixlid_jailer_stops_the_graveyard_cast() {
+    let (mut r, hela) = board(Zone::Graveyard, DARK_TUTOR_MANA);
+    assert!(offered(&r, hela), "reach: castable without the Jailer");
+
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let jailer = s
+        .add_creature(P1, "Yixlid Jailer", 2, 1)
+        .with_static_definition(
+            StaticDefinition::continuous()
+                .affected(TargetFilter::Typed(TypedFilter::card().properties(vec![
+                    FilterProp::InZone {
+                        zone: Zone::Graveyard,
+                    },
+                ])))
+                .modifications(vec![ContinuousModification::RemoveAllAbilities]),
+        )
+        .id();
+    let jail_state = {
+        let mut state = r.state().clone();
+        let donor = s.build();
+        let mut obj = donor.state().objects[&jailer].clone();
+        obj.id = ObjectId(9_000);
+        state.battlefield.push_back(obj.id);
+        state.objects.insert(obj.id, obj);
+        state
+    };
+    let mut jailed = GameRunner::from_state(jail_state);
+    assert!(
+        !offered(&jailed, hela),
+        "the cast is not offered under Jailer"
+    );
+    assert!(
+        jailed.act(cast_action(&jailed, hela)).is_err()
+            || !matches!(
+                jailed.state().waiting_for,
+                WaitingFor::CastOffer {
+                    kind: CastOfferKind::Adventure { .. },
+                    ..
+                }
+            ),
+        "the cast is not accepted under Jailer"
+    );
+    assert_eq!(jailed.state().objects[&hela].zone, Zone::Graveyard);
+    let _ = &mut r;
 }
 
 /// CR 601.3: without its cost, the graveyard cast is not offered — the offer is

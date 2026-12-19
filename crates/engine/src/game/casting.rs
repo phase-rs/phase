@@ -4565,10 +4565,12 @@ pub(crate) fn castable_from_current_zone(
         // during-resolution free-cast (Memory Plunder) may drive a cast on a card
         // still in its real origin zone — the one disjunct carrying no zone test.
         || (has_during_resolution_alt_cost_permission(state, obj, player) && normal_cost_route())
-        // CR 715.3a + CR 601.3: an object grant, or the Adventure face's own
-        // permission, authorizes the Adventure proposal from the graveyard.
+        // CR 715.3a + CR 601.3: this object grant authorizes the Adventure
+        // proposal from the grantee's graveyard. The Adventure face's own
+        // permission is admitted below, as the swapped-in face's graveyard
+        // static (`graveyard_permission_source`).
         || (variant_override == Some(CastingVariant::Adventure)
-            && graveyard_adventure_cast_permitted(state, obj, player))
+            && graveyard_adventure_permission_index(state, obj, player).is_some())
         // CR 109.5: the would-be caster of a hand-origin alternative-cost grant is the player
         // the permission NAMES, not the card's owner, so the grant cannot ride the owner/hand
         // route below — an opponent-owned card in hand is refused before cost selection ever
@@ -5432,47 +5434,38 @@ fn adventure_face_own_graveyard_permission(
         // evaluated for the Adventure cast; no functioning gate applies to them
         // until the face is in use.
         && obj.back_face.as_ref().is_some_and(|face| {
-            face.static_definitions
-                .iter_all()
-                .any(is_own_unconditional_graveyard_cast_permission)
+            face.static_definitions.iter_all().any(|definition| {
+                definition
+                    .own_unlimited_cast_permission_zones()
+                    .is_some_and(|(zones, _)| zones.contains(&Zone::Graveyard))
+            })
         })
+        // CR 113.6 + CR 604.1: the permission is the card's own ability, so an
+        // effect removing graveyard cards' abilities stops it.
+        && !graveyard_abilities_removed(state, obj)
 }
 
-/// CR 601.3 + CR 113.6b: a card's own unconditional, unlimited, rider-free
-/// permission to cast it from its owner's graveyard. Destructured without `..`
-/// so a new permission rider must be classified here before it compiles.
-fn is_own_unconditional_graveyard_cast_permission(definition: &StaticDefinition) -> bool {
-    let StaticMode::GraveyardCastPermission {
-        frequency,
-        play_mode,
-        graveyard_destination_replacement,
-        extra_cost,
-        enters_with_counter,
-        enter_tapped,
-        required_cast_keyword,
-        pool,
-        cast_limit,
-        mana_spend_permission,
-        enters_modifications,
-    } = &definition.mode
-    else {
-        return false;
-    };
-    *frequency == CastFrequency::Unlimited
-        && *play_mode == CardPlayMode::Cast
-        && graveyard_destination_replacement.is_none()
-        && extra_cost.is_none()
-        && enters_with_counter.is_none()
-        && enter_tapped.is_unspecified()
-        && required_cast_keyword.is_none()
-        && *pool == crate::types::statics::GraveyardPermissionPool::OwnGraveyard
-        && cast_limit.is_unlimited()
-        && mana_spend_permission.is_none()
-        && enters_modifications.is_empty()
-        && definition.affected == Some(TargetFilter::SelfRef)
-        && definition.condition.is_none()
-        && definition.per_player_condition.is_none()
-        && definition.active_zones.contains(&Zone::Graveyard)
+/// CR 113.6 + CR 604.1: whether a functioning effect strips the abilities of
+/// the card `obj` in the graveyard (Yixlid Jailer: "Cards in graveyards lose
+/// all abilities."), so an ability of the card's own can't authorize a cast.
+fn graveyard_abilities_removed(state: &GameState, obj: &GameObject) -> bool {
+    obj.zone == Zone::Graveyard
+        && super::functioning_abilities::battlefield_active_statics(state).any(
+            |(source, definition)| {
+                matches!(definition.mode, StaticMode::Continuous)
+                    && definition
+                        .modifications
+                        .contains(&ContinuousModification::RemoveAllAbilities)
+                    && definition.affected.as_ref().is_some_and(|filter| {
+                        super::filter::matches_target_filter(
+                            state,
+                            obj.id,
+                            filter,
+                            &super::filter::FilterContext::from_source(state, source.id),
+                        )
+                    })
+            },
+        )
 }
 
 /// CR 601.3 + CR 715.3a: Select the standing permission for this object's
@@ -7322,6 +7315,9 @@ fn graveyard_permission_sources(
             };
             source_belongs_to_player.then_some(obj)
         })
+        // CR 113.6 + CR 604.1: a graveyard card's own permission is an ability
+        // of that card, which an ability-removing effect (Yixlid Jailer) strips.
+        .filter(|obj| !graveyard_abilities_removed(state, obj))
         .flat_map(|obj| {
             let source_id = obj.id;
             // CR 109.5: a graveyard-resident permission is cast by its would-be
