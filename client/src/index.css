@@ -1295,7 +1295,7 @@ select.select-dark option {
   --hand-card-viewport-cap: calc(22dvh / 1.4 * var(--card-size-scale));
   /* How much of a resting card stands above the bar; the rest runs behind it.
      Two thirds of its height on desktop, the amount the approved v2 frames show; half on an upright screen. */
-  --hand-card-peek: calc(var(--hand-card-h) * 0.67);
+  --hand-card-peek: calc(var(--hand-card-h) * 0.55);
 }
 
 @media (orientation: portrait) {
