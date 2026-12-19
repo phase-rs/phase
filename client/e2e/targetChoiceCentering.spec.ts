@@ -108,13 +108,13 @@ for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160], [1024, 
   });
 }
 
-// A phone taps each choice across at least 44px: the button's own ::before
+// These fixtures check at least 44px of tappable height for choices clear of the action rail: the button's own ::before
 // grows its tap area upward when the button itself is shorter (just below it
 // lie the hand and the plate, which paint over the choices).
 for (const [width, height] of [[375, 812], [812, 375]] as const) {
   test.describe(`phone ${width}x${height}`, () => {
     test.use({ viewport: { width, height }, hasTouch: true });
-    test("every player choice is tapped across 44px", async ({ page }) => {
+    test("player choices clear of the action rail have at least 44px of tappable height", async ({ page }) => {
       await loadTargetChoice(page);
       // Read once the row has settled: a choice still fading in can be under the prompt for a frame.
       // The shared reach measurement: an unbroken span through the centre, inside the border.

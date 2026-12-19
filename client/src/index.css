@@ -920,7 +920,7 @@ select.select-dark option {
   --corner-zoom: min(var(--corner-scale, 1), var(--corner-grow-cap, 99));
 }
 
-/* A phone taps each choice across at least 44px, at any fit. */
+/* Touch-phone choices get at least 44px of tappable height unless their faces overlap an action-rail control. */
 [data-board-choice-actions] > button {
   @variant touch-phone {
     position: relative;

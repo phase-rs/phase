@@ -147,7 +147,7 @@ function useBoardChoiceAnchor(
     let right = -1;
     let clearance = -1;
     let nudge = 0;
-    // How far the choices' tap areas reach past their faces (a touch phone grows them to 44px from
+    // How far the choices' tap areas reach past their faces (an uncapped touch-phone area grows to 44px from
     // the padding box, index.css), worked out again only when a choice changes size or the choices
     // change. Wrapped lines keep that much between them (at least main's 1rem), so no choice's tap
     // area reaches over a choice in the line above or below (Cancel reaches down).
@@ -194,10 +194,10 @@ function useBoardChoiceAnchor(
         if (prompt) prompt.style.right = `${nextRight}px`;
       }
       if (nextClearance !== clearance) actions.style.setProperty("--board-choice-plate-clearance", `${nextClearance}px`);
-      // A phone grows each choice's tap area upward to 44px (index.css), so the row is placed with
+      // An uncapped phone choice grows its tap area upward to 44px (index.css), so the row is placed with
       // that reach counted. Where the plate, a control or a card sits within the reach above the row
       // (and not lower), the row moves down by the overlap (a few px at most), so it keeps every tap
-      // on its own face and each choice keeps its 44px. The action rail's controls, which the row's
+      // on its own face and the uncapped choice keeps its 44px. The action rail's controls, which the row's
       // own faces already lie over beside a phone on its side, cannot be cleared that way: the
       // choices over them grow no tap area, as on main, rather than take what is left of their taps.
       // Looked at again when the row or the plate moves or resizes, and a few times a second for
