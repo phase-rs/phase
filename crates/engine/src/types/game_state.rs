@@ -26425,6 +26425,101 @@ impl GameState {
         Ok(())
     }
 
+    /// A legacy event has only a storage id, which may already name a
+    /// different permanent. Check live continuations, never historical logs.
+    fn refuse_unbound_crew_or_saddle_events(&mut self) -> Result<(), PersistedRestoreError> {
+        fn missing(event: &GameEvent, observed: &mut Vec<ObjectId>) -> bool {
+            match event {
+                GameEvent::VehicleCrewed {
+                    vehicle_id: id,
+                    source,
+                    ..
+                }
+                | GameEvent::Saddled {
+                    mount_id: id,
+                    source,
+                    ..
+                } => source.is_none_or(|pin| {
+                    pin.incarnation == super::identifiers::LEGACY_INCARNATION
+                        || id.is_some_and(|id| id != pin.object_id)
+                }),
+                GameEvent::AbilityTriggered {
+                    stack_entry,
+                    causes,
+                    ..
+                } => {
+                    observed.extend(*stack_entry);
+                    causes.iter().any(|cause| missing(cause, observed))
+                }
+                _ => false,
+            }
+        }
+        let mut invalid = false;
+        let mut observed = Vec::new();
+        self.for_each_trigger_event_carrier(&mut |event| invalid |= missing(event, &mut observed));
+
+        // A prompt can hold its own copy independently of the pending trigger.
+        for prompt in std::iter::once(&mut self.waiting_for)
+            .chain(
+                self.pending_trigger_order
+                    .iter_mut()
+                    .filter_map(|order| order.resume_after_ordering.as_deref_mut()),
+            )
+            .chain(
+                self.payment_transaction
+                    .iter_mut()
+                    .map(|tx| &mut tx.base_waiting_for),
+            )
+        {
+            prompt.for_each_prompt_trigger_event_mut(&mut |event| {
+                invalid |= missing(event, &mut observed)
+            });
+        }
+        let suspended = visit_suspended_chains(self, &mut |_, event| {
+            let mut check = |event: &GameEvent| missing(event, &mut observed);
+            invalid |= match event {
+                SuspendedChainEvent::Bound(event) => event.is_some_and(check),
+                SuspendedChainEvent::Captured(event, events)
+                | SuspendedChainEvent::Unplaced(event, events) => {
+                    event.is_some_and(&mut check) || events.iter().any(check)
+                }
+                SuspendedChainEvent::Context(context) => {
+                    context.event.as_ref().is_some_and(&mut check)
+                        || context.events.iter().any(check)
+                }
+                SuspendedChainEvent::Ambient
+                | SuspendedChainEvent::AmbientEventOnly
+                | SuspendedChainEvent::Announcement => false,
+            };
+            Ok(())
+        });
+        // CR 608.2h + CR 707.10: an observer can still copy a countered
+        // trigger. Only the records named by active events can matter.
+        let mut visited = HashSet::new();
+        while let Some(id) = observed.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            if let Some(StackEntry {
+                kind:
+                    StackEntryKind::TriggeredAbility {
+                        trigger_event: Some(event),
+                        ..
+                    },
+                ..
+            }) = self.departed_triggered_abilities.get(&id)
+            {
+                invalid |= missing(event, &mut observed);
+            }
+        }
+        if invalid || suspended.is_err() {
+            return Err(PersistedRestoreError::UnsupportedStackObject(
+                "active Crew or Saddle event is missing its recipient evidence",
+            ));
+        }
+        Ok(())
+    }
+
     /// Validate entries that can still resolve. Historical stack entries in the
     /// rules journal may still contain bare keyword-action ids.
     fn refuse_unresolvable_persisted_stack(&self) -> Result<(), PersistedRestoreError> {
@@ -26520,11 +26615,7 @@ impl GameState {
             // CR 702.184a + CR 400.7 + CR 702.26b: resuming the placement
             // must still put counters on the original, phased-in permanent.
             if placement.object_id() != Some(source.object_id)
-                || !source.is_current(self)
-                || !crate::game::targeting::is_phased_in_battlefield_permanent(
-                    self,
-                    source.object_id,
-                )
+                || crate::game::targeting::phased_in_permanent_for_pin(self, *source).is_none()
             {
                 return Err(PersistedRestoreError::UnsupportedStackObject(
                     "pending Station counter placement does not match the original permanent",
@@ -27882,15 +27973,24 @@ impl PersistedGameState {
             .map_err(PersistedRestoreError::UnsupportedFormat)?;
         // Check pending work before terminal-rest recovery can consume it.
         state.refuse_unresolvable_persisted_stack()?;
+        state.refuse_unbound_crew_or_saddle_events()?;
         state.refuse_unbound_announced_this_ability()?;
         state.refuse_unreadable_granted_ability_donor()?;
         refuse_incomplete_departed_attachment_copies(&state)?;
         refuse_unbindable_replacement_explore(&state)?;
         if let Some(checkpoint) = state
             .payment_transaction
-            .as_deref()
-            .and_then(|transaction| transaction.recovered.as_deref())
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
         {
+            checkpoint
+                .state
+                .refuse_unbound_crew_or_saddle_events()
+                .map_err(|error| {
+                    PersistedRestoreError::InvalidPaymentTransaction(format!(
+                        "recovery checkpoint: {error}"
+                    ))
+                })?;
             refuse_incomplete_departed_attachment_copies(&checkpoint.state)?;
             refuse_unbindable_replacement_explore(&checkpoint.state)?;
             checkpoint.state.refuse_unbound_announced_this_ability()?;
@@ -52608,6 +52708,8 @@ impl GameState {
                     attacker,
                     attacker_incarnation: Some(incarnation),
                 } => f(*attacker, incarnation),
+                GameEvent::VehicleCrewed { source: Some(pin), .. }
+                | GameEvent::Saddled { source: Some(pin), .. } => f(pin.object_id, &mut pin.incarnation),
                 // Exhaustive on purpose: a new event that names an incarnation must
                 // decide here whether loop normalization renumbers it.
                 GameEvent::PermanentTapped {
@@ -52694,9 +52796,9 @@ impl GameState {
                 | GameEvent::CombatTaxPaid { .. }
                 | GameEvent::CombatTaxDeclined { .. }
                 | GameEvent::BecomesTarget { .. }
-                | GameEvent::VehicleCrewed { .. }
+                | GameEvent::VehicleCrewed { source: None, .. }
                 | GameEvent::Stationed { .. }
-                | GameEvent::Saddled { .. }
+                | GameEvent::Saddled { source: None, .. }
                 | GameEvent::ReplacementApplied { .. }
                 | GameEvent::Transformed { .. }
                 | GameEvent::Flipped { .. }
@@ -76040,6 +76142,129 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             })),
         }));
         state
+    }
+
+    #[test]
+    fn persisted_payer_events_require_source_in_live_continuations() {
+        let missing = PersistedRestoreError::UnsupportedStackObject(
+            "active Crew or Saddle event is missing its recipient evidence",
+        );
+        let source = ObjectId(1);
+        for event in [
+            GameEvent::VehicleCrewed {
+                vehicle_id: Some(source),
+                source: None,
+                creatures: vec![ObjectId(2)],
+            },
+            GameEvent::Saddled {
+                mount_id: Some(source),
+                source: None,
+                creatures: vec![ObjectId(2)],
+            },
+        ] {
+            let mut base = GameState::new_two_player(7);
+            base.next_object_id = 4;
+            let mut recovery = with_recovered_payment_board(base.clone());
+            let tx = recovery.payment_transaction.as_deref_mut().unwrap();
+            tx.recovered
+                .as_deref_mut()
+                .unwrap()
+                .state
+                .current_trigger_event = Some(event.clone());
+            assert_eq!(
+                PersistedGameState::capture(recovery)
+                    .into_game_state()
+                    .unwrap_err(),
+                PersistedRestoreError::InvalidPaymentTransaction(format!(
+                    "recovery checkpoint: {missing}"
+                ))
+            );
+
+            let mut observed = base.clone();
+            observed.next_object_id = 31;
+            observed.waiting_for = WaitingFor::Priority {
+                player: PlayerId(0),
+            };
+            let mut entry = departed_trigger(3, 0);
+            let StackEntryKind::TriggeredAbility { trigger_event, .. } = &mut entry.kind else {
+                unreachable!()
+            };
+            *trigger_event = Some(event.clone());
+            observed
+                .departed_triggered_abilities
+                .insert(entry.id, entry);
+            PersistedGameState::capture(observed.clone())
+                .into_game_state()
+                .expect("unreferenced historical record");
+            observed.current_trigger_event = Some(GameEvent::AbilityTriggered {
+                stack_entry: Some(ObjectId(3)),
+                source_id: ObjectId(30),
+                controller: PlayerId(0),
+                origin: crate::types::events::TriggeredAbilityOrigin::SourceAbility,
+                causes: vec![],
+            });
+            assert_eq!(
+                PersistedGameState::capture(observed)
+                    .into_game_state()
+                    .unwrap_err(),
+                missing
+            );
+
+            let mut prompt = base.clone();
+            prompt.waiting_for = WaitingFor::ChooseObjectsSelection {
+                player: PlayerId(0),
+                eligible: vec![TargetRef::Object(source)],
+                min: 1,
+                max: Some(1),
+                trigger_event: Some(event.clone()),
+            };
+            assert_eq!(
+                PersistedGameState::capture(prompt)
+                    .into_game_state()
+                    .unwrap_err(),
+                missing
+            );
+
+            let mut pending = base.clone();
+            pending.pending_trigger = Some(Box::new(ordinary_pending_trigger(
+                source,
+                pending.turn_number,
+            )));
+            pending.pending_trigger_firing = Some(TriggerFiring::Ordinary);
+            pending.pending_trigger_event_batch.push(event.clone());
+            assert_eq!(
+                PersistedGameState::capture(pending)
+                    .into_game_state()
+                    .unwrap_err(),
+                missing
+            );
+
+            let mut staged = base.clone();
+            staged.push_repeat_for(PendingRepeatIteration {
+                ability: Box::new(draw_one(source)),
+                tracked_members: vec![ObjectId(2)],
+                iterated_counter_kinds: vec![],
+                next_iteration: 1,
+                total_iterations: 1,
+                order_fixed: None,
+                staged_copies: Some(vec![StagedSpellCopy {
+                    entry: keyword_entries(ObjectIncarnationRef::of(source, 1))[0].clone(),
+                    original_id: ObjectId(2),
+                    object: None,
+                    copied_trigger_firing: None,
+                    trigger_event_batch: Some(vec![event.clone()]),
+                }]),
+                spell_copy_sources: vec![],
+                spell_copy_base_counts: None,
+                created_tokens: None,
+            });
+            assert_eq!(
+                PersistedGameState::capture(staged)
+                    .into_game_state()
+                    .unwrap_err(),
+                missing
+            );
+        }
     }
 
     #[test]

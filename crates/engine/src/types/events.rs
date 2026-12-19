@@ -2138,7 +2138,12 @@ pub enum GameEvent {
     /// CR 702.122b + CR 702.122e: the crew ability resolved. The creatures
     /// paid the cost even if the original Vehicle is no longer present.
     VehicleCrewed {
+        /// Present only on success. Payer triggers use the separate source pin.
         vehicle_id: Option<ObjectId>,
+        /// CR 400.7 + CR 702.26d: the Vehicle whose crew ability was activated.
+        /// Only historical events may lack this evidence.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<ObjectIncarnationRef>,
         creatures: Vec<ObjectId>,
     },
     /// CR 702.184a: A Spacecraft's station ability resolved.
@@ -2155,7 +2160,12 @@ pub enum GameEvent {
     /// CR 702.171b + CR 702.171c: only a present permanent can become saddled.
     /// The payer list survives its absence. An effect-granted saddle has no payers.
     Saddled {
+        /// Present only on success. Payer triggers use the separate source pin.
         mount_id: Option<ObjectId>,
+        /// CR 400.7 + CR 702.26d: the Mount that was saddled or whose saddle ability was activated.
+        /// Only historical events may lack this evidence.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<ObjectIncarnationRef>,
         creatures: Vec<ObjectId>,
     },
     ReplacementApplied {
@@ -2716,6 +2726,25 @@ pub enum GameEvent {
 }
 
 impl GameEvent {
+    /// CR 702.122b + CR 702.171c: the object the paying creatures referred to,
+    /// independent of whether the ability affected it when it resolved.
+    pub(crate) fn crew_or_saddle_source(&self) -> Option<ObjectIncarnationRef> {
+        match self {
+            Self::VehicleCrewed { source, .. } | Self::Saddled { source, .. } => *source,
+            _ => None,
+        }
+    }
+
+    /// CR 400.7 + CR 702.26b + CR 702.26d: the original permanent can phase
+    /// back in before a payer trigger resolves. A new incarnation never qualifies.
+    pub(crate) fn crew_or_saddle_recipient(
+        &self,
+        state: &super::game_state::GameState,
+    ) -> Option<ObjectId> {
+        let source = self.crew_or_saddle_source()?;
+        crate::game::targeting::phased_in_permanent_for_pin(state, source).map(|object| object.id)
+    }
+
     /// Widen operands before subtraction: every difference of i32 readings is exact.
     pub(crate) fn power_toughness_change(
         object_id: ObjectId,

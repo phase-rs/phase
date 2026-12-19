@@ -4764,9 +4764,7 @@ fn resolve_keyword_action(
     events: &mut Vec<GameEvent>,
 ) -> Option<StackResolutionOutcome> {
     let source_controller = |source: ObjectIncarnationRef| {
-        let object = state.objects.get(&source.object_id)?;
-        (object.is_phased_in_permanent() && ObjectIncarnationRef::from_object(object) == source)
-            .then_some(object.controller)
+        targeting::phased_in_permanent_for_pin(state, source).map(|object| object.controller)
     };
     match action {
         // CR 608.2b + CR 702.6a + CR 400.7: equip's one target is the creature chosen
@@ -4840,6 +4838,7 @@ fn resolve_keyword_action(
             // CR 702.122b: losing the Vehicle does not undo the crew payment.
             events.push(GameEvent::VehicleCrewed {
                 vehicle_id: controller.map(|_| vehicle_id),
+                source: Some(source),
                 creatures: paid_creature_ids,
             });
             events.push(GameEvent::EffectResolved {
@@ -4864,6 +4863,7 @@ fn resolve_keyword_action(
                 // CR 702.171c: the creatures still paid the saddle cost.
                 events.push(GameEvent::Saddled {
                     mount_id: None,
+                    source: Some(source),
                     creatures: paid_creature_ids,
                 });
             }

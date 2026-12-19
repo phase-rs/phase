@@ -19198,6 +19198,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::Stationed);
         let event = GameEvent::VehicleCrewed {
             vehicle_id: Some(ObjectId(42)),
+            source: Some(ObjectIncarnationRef::of(ObjectId(42), 1)),
             creatures: vec![ObjectId(7)],
         };
         // Crew events don't trigger station listeners.
@@ -19251,6 +19252,7 @@ mod tests {
 
         let event = GameEvent::VehicleCrewed {
             vehicle_id: Some(ObjectId(999)),
+            source: Some(ObjectIncarnationRef::of(ObjectId(999), 1)),
             creatures: vec![ace],
         };
         assert!(match_crews(
@@ -19291,6 +19293,7 @@ mod tests {
 
         let event = GameEvent::VehicleCrewed {
             vehicle_id: Some(ObjectId(999)),
+            source: Some(ObjectIncarnationRef::of(ObjectId(999), 1)),
             creatures: vec![other_legendary],
         };
         // source_id = tiana (trigger owner); actor = other_legendary (not source).
@@ -19330,6 +19333,7 @@ mod tests {
 
         let event = GameEvent::VehicleCrewed {
             vehicle_id: Some(ObjectId(999)),
+            source: Some(ObjectIncarnationRef::of(ObjectId(999), 1)),
             creatures: vec![bear],
         };
         assert!(!match_crews(
@@ -19358,10 +19362,12 @@ mod tests {
         for id in [Some(source), None] {
             let crew = GameEvent::VehicleCrewed {
                 vehicle_id: id,
+                source: Some(ObjectIncarnationRef::of(source, 1)),
                 creatures: vec![vaulter],
             };
             let saddle = GameEvent::Saddled {
                 mount_id: id,
+                source: Some(ObjectIncarnationRef::of(source, 1)),
                 creatures: vec![vaulter],
             };
             assert!(match_saddles_or_crews(&crew, &trigger, &actor, &state));
@@ -20419,6 +20425,7 @@ mod tests {
 
         let event = GameEvent::VehicleCrewed {
             vehicle_id: Some(ObjectId(999)),
+            source: Some(ObjectIncarnationRef::of(ObjectId(999), 1)),
             creatures: vec![source],
         };
         assert!(match_crews(
@@ -20430,6 +20437,7 @@ mod tests {
 
         let wrong_event = GameEvent::VehicleCrewed {
             vehicle_id: Some(ObjectId(999)),
+            source: Some(ObjectIncarnationRef::of(ObjectId(999), 1)),
             creatures: vec![ObjectId(7)],
         };
         assert!(!match_crews(

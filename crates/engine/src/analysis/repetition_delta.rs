@@ -7153,9 +7153,11 @@ impl AdvanceOperands for GameEvent {
             }
             Self::VehicleCrewed {
                 vehicle_id,
+                source,
                 creatures,
             } => {
                 vehicle_id.operands(f);
+                source.operands(f);
                 creatures.operands(f);
             }
             Self::Stationed {
@@ -7169,9 +7171,11 @@ impl AdvanceOperands for GameEvent {
             }
             Self::Saddled {
                 mount_id,
+                source,
                 creatures,
             } => {
                 mount_id.operands(f);
+                source.operands(f);
                 creatures.operands(f);
             }
             Self::CardsRevealed {

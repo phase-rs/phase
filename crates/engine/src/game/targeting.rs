@@ -1520,9 +1520,12 @@ pub(crate) enum ReferentRead {
 }
 
 /// The incarnation a trigger `event` itself records for object `id`: the
-/// zone-change authority's arrival, a damage dealer's or tapped object's stamp.
+/// zone-change authority's arrival, a Crew or Saddle source, a damage dealer's or tapped object's stamp.
 /// `None` when the event records nothing for `id`.
 pub(crate) fn event_recorded_pin(event: &GameEvent, id: ObjectId) -> Option<ObjectIncarnationRef> {
+    if let Some(pin) = event.crew_or_saddle_source() {
+        return (pin.object_id == id).then_some(pin);
+    }
     match super::triggers::zone_change_parent_target_pin(event) {
         Some(arrival) if arrival.object_id == id => Some(arrival),
         Some(_) | None => event_context_incarnation(&TargetFilter::TriggeringSource, event, id),
@@ -1554,6 +1557,14 @@ pub(crate) fn event_referent_is_findable(
     event: &GameEvent,
     id: ObjectId,
 ) -> bool {
+    // CR 400.7 + CR 608.2k: no later seed or implicit self binding can
+    // supersede the Vehicle or Mount named by the payment.
+    if event
+        .crew_or_saddle_source()
+        .is_some_and(|pin| pin.object_id == id)
+    {
+        return event.crew_or_saddle_recipient(state) == Some(id);
+    }
     // An id with no object is no new incarnation either; the caller's own
     // existence check decides it, as before.
     let Some(obj) = state.objects.get(&id) else {
@@ -1625,11 +1636,9 @@ pub(crate) fn resolve_event_referent(
         TargetFilter::ParentTarget | TargetFilter::TriggeringSource
     ) && matches!(
         event,
-        GameEvent::VehicleCrewed {
-            vehicle_id: None,
-            ..
-        } | GameEvent::Saddled { mount_id: None, .. }
-    ) {
+        GameEvent::VehicleCrewed { .. } | GameEvent::Saddled { .. }
+    ) && event.crew_or_saddle_recipient(state).is_none()
+    {
         return EventReferentBinding::Unfindable;
     }
     match resolve_event_context_target_for_event_or_state(
@@ -1760,6 +1769,17 @@ fn event_referent_objects(
         })
         .filter(|id| seen.insert(*id))
         .collect()
+}
+
+/// CR 400.7 + CR 702.26b: an effect can act on its original permanent
+/// only while that same incarnation is phased in on the battlefield.
+pub(crate) fn phased_in_permanent_for_pin(
+    state: &GameState,
+    pin: ObjectIncarnationRef,
+) -> Option<&crate::game::game_object::GameObject> {
+    state.objects.get(&pin.object_id).filter(|object| {
+        object.is_phased_in_permanent() && ObjectIncarnationRef::from_object(object) == pin
+    })
 }
 
 /// CR 110.1 + CR 702.26b: only a phased-in permanent on the battlefield can be
@@ -3470,8 +3490,9 @@ pub(crate) fn resolve_event_context_target_for_event_or_state(
                     }
                     // CR 608.2k: "that Vehicle" or "that Mount" names only the
                     // permanent the creature crewed or saddled.
-                    GameEvent::VehicleCrewed { vehicle_id: id, .. }
-                    | GameEvent::Saddled { mount_id: id, .. } => return id.map(TargetRef::Object),
+                    GameEvent::VehicleCrewed { .. } | GameEvent::Saddled { .. } => {
+                        return event.crew_or_saddle_recipient(state).map(TargetRef::Object);
+                    }
                     // CR 603.2 + CR 608.2c: "that [creature/permanent]" on a zone-change
                     // trigger (Captain America, Team Leader's "that Hero") is the entering
                     // object when it is not the trigger source itself (Abigale's "that

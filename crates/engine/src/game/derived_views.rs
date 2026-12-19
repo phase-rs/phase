@@ -4950,10 +4950,12 @@ fn trigger_event_display_with_record(
         GameEvent::VehicleCrewed {
             vehicle_id: id,
             creatures,
+            ..
         }
         | GameEvent::Saddled {
             mount_id: id,
             creatures,
+            ..
         } => {
             let action = match (event, id) {
                 (GameEvent::VehicleCrewed { .. }, Some(_)) => "A vehicle was crewed",

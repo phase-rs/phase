@@ -12,12 +12,13 @@
 //! the cost). An effect-granted saddle has no such creatures, so `saddled_by`
 //! is unchanged and the `Saddled` event carries an empty creature list.
 
+use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::zones::Zone;
 
 /// CR 702.171b + CR 702.171c: retain this turn's riders and grant the
@@ -35,6 +36,7 @@ pub fn mark_saddled(
     if mount.zone != Zone::Battlefield {
         return;
     }
+    let source = Some(ObjectIncarnationRef::from_object(mount));
     // CR 702.171c: record the creatures that saddled this permanent (deduped,
     // accumulated across same-turn saddles). Empty for effect-granted saddles.
     for creature_id in &saddling_creatures {
@@ -48,6 +50,7 @@ pub fn mark_saddled(
         if !saddling_creatures.is_empty() {
             events.push(GameEvent::Saddled {
                 mount_id: None,
+                source,
                 creatures: saddling_creatures,
             });
         }
@@ -58,6 +61,7 @@ pub fn mark_saddled(
         mount.is_saddled = true;
         events.push(GameEvent::Saddled {
             mount_id: Some(mount_id),
+            source,
             creatures: saddling_creatures,
         });
     }
@@ -190,7 +194,7 @@ mod tests {
         // CR 702.171c: an effect-granted saddle records no saddling creatures.
         assert!(state.objects[&mount].saddled_by.is_empty());
         assert!(events.iter().any(
-            |e| matches!(e, GameEvent::Saddled { mount_id, creatures } if *mount_id == Some(mount) && creatures.is_empty())
+            |e| matches!(e, GameEvent::Saddled { mount_id, creatures, .. } if *mount_id == Some(mount) && creatures.is_empty())
         ));
     }
 
