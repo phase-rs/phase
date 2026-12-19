@@ -583,6 +583,7 @@ mod you_attack_head_tails;
 mod you_have_been_caught_stealing_any_damage;
 mod yuna_grand_summoner;
 mod yunas_whistle;
+mod zabaz_modular_trigger_counter_replacement;
 mod zero_life_mid_cast_payment;
 mod zero_moved_this_way_count;
 mod zhulodok_double_cascade;

@@ -9530,6 +9530,7 @@ pub(super) fn apply_etb_counters(
                         // CR 614.16: entering-with-counters placements are
                         // replacement-driven entry modifications.
                         cause: CounterCause::ReplacementOrPrevention,
+                        ability_tag: None,
                     }
                 })
                 .collect();
@@ -10673,6 +10674,7 @@ mod tests {
                 // Emulated effect placement under test (untagged def:
                 // unobservable, but semantically an effect event).
                 cause: CounterCause::ResolvingEffect,
+                ability_tag: None,
             },
             count: 2,
             applied: std::collections::HashSet::new(),
