@@ -591,7 +591,7 @@ export function PlayerBar({
             {step.phase != null && hasTile ? <PhaseCurrentTile phase={step.phase} /> : null}
           </div>
         ) : (
-          <div ref={tilesRef} className="flex shrink-0 items-center gap-1.5">
+          <div ref={tilesRef} className="two-mains-steps flex shrink-0 items-center gap-1.5">
             {stepChip}
             <TwoMainsTrack grouped={stripMode && density >= STRIP_GROUPED_DENSITY} />
           </div>

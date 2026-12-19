@@ -2902,3 +2902,22 @@ select.select-dark option {
   html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-left [data-hud-target] { padding: calc(2px * var(--k)) calc(6px * var(--k)) calc(2px * var(--k)) calc(2px * var(--k)); gap: calc(5px * var(--k)); }
   html[data-strip="1"] :is([data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-left [data-hud-target] { padding: calc(1px * var(--k)) calc(4px * var(--k)) calc(1px * var(--k)) calc(1px * var(--k)); gap: calc(4px * var(--k)); }
 }
+
+/* Strip dividers: a hairline between the life, mana, badge, step and mode groups. Each is drawn by the group
+   that follows it, so it exists only when that group has content (an empty group shows no stray line). */
+html[data-strip="1"] .two-mains-left [data-glide="mana"]:not(:empty)::before,
+html[data-strip="1"] .two-mains-left [data-glide="mana"]:not(:empty) + [data-plate-badges]:not(:empty)::before,
+html[data-strip="1"] .two-mains-left [data-plate-badges]:not(:empty):first-child::before,
+html[data-strip="1"] .two-mains-steps::before,
+html[data-strip="1"] .two-mains-right:has(button)::before {
+  content: ""; flex: none; align-self: center; width: 1px; height: calc(18px * var(--k));
+  background: linear-gradient(to bottom, transparent, rgba(255, 255, 255, 0.22) 20%, rgba(255, 255, 255, 0.22) 80%, transparent);
+}
+html[data-strip="1"] .two-mains-left [data-glide="mana"]:not(:empty)::before { margin-right: calc(6px * var(--k)); }
+html[data-strip="1"] .two-mains-left [data-plate-badges]:not(:empty)::before { margin-right: calc(4px * var(--k)); }
+html[data-strip="1"] .two-mains-steps { padding-left: calc(10px * var(--k)); gap: calc(6px * var(--k)); }
+html[data-strip="1"] .two-mains-steps::before { margin-right: calc(4px * var(--k)); }
+html[data-strip="1"] .two-mains-right:has(button) { display: flex; align-items: center; gap: calc(8px * var(--k)); }
+/* Not at the tightest fit: the pips and badges are already as small as they go. */
+html[data-strip="1"] [data-density="5"] .two-mains-left [data-glide="mana"]::before,
+html[data-strip="1"] [data-density="5"] .two-mains-left [data-plate-badges]::before { display: none; }
