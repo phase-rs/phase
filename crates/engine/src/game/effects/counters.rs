@@ -3934,34 +3934,24 @@ pub fn resolve_remove(
 
     // CR 608.2d: A finite untyped single removal ("remove a counter from target
     // permanent", Thrull Parasite) gives the controller the choice of which counter
-    // to remove when the target has multiple counter types. Route through the
-    // interactive path.
-    if counter_type.is_none()
-        && scope == CounterRemovalScope::Single
-        && raw_count > 0
-        && targets.len() == 1
-    {
-        let obj_id = targets[0];
-        let counter_kinds: Vec<_> = state
-            .objects
-            .get(&obj_id)
-            .map(|obj| {
-                obj.counters(Reader::Ability)
-                    .iter()
-                    .filter(|(_, &v)| v > 0)
-                    .map(|(ct, _)| ct.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        if counter_kinds.len() > 1 {
-            return resolve_remove_interactive(
-                state,
-                ability,
-                scope,
-                None,
-                Some(raw_count as u32),
-                events,
-            );
+    // to remove when the target has more than one kind that can be removed. The
+    // prompt lists the same removable kinds this check counts.
+    if counter_type.is_none() && scope == CounterRemovalScope::Single && raw_count > 0 {
+        if let [target] = targets.as_slice() {
+            let budgets = counter_removal_budgets(state, [*target], &CounterMatch::Any);
+            if budgets
+                .first()
+                .is_some_and(|budget| budget.counters.len() > 1)
+            {
+                return resolve_remove_interactive(
+                    state,
+                    ability,
+                    scope,
+                    None,
+                    Some(raw_count as u32),
+                    events,
+                );
+            }
         }
     }
 
@@ -3988,16 +3978,16 @@ pub fn resolve_remove(
             }
         } else {
             // Remove all counter types. count == -1 means remove all of each type;
-            // positive count means remove up to that many total (player's choice — for now, remove
-            // proportionally starting from the first type).
+            // a positive count removes that many in total. A single target with
+            // more than one removable kind asked its controller above (CR 608.2d),
+            // so a finite single removal reaching here has at most one kind to take.
+            // CR 122.1 + CR 101.2: only counters that can be removed are walked.
             let mut counters: Vec<(CounterType, u32)> = state
                 .objects
                 .get(&obj_id)
                 .map(|obj| {
-                    obj.counters(Reader::Ability)
-                        .iter()
-                        .filter(|(_, &v)| v > 0)
-                        .map(|(ct, &v)| (ct.clone(), v))
+                    removable_counter_entries(state, obj, &CounterMatch::Any)
+                        .map(|(ct, v)| (ct.clone(), v))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -4235,6 +4225,7 @@ fn resolve_remove_interactive(
     let result_producer = counter_removal_producer(state, ability)?;
 
     let optional = removal_owns_optional_choice(ability);
+    let min_total = counter_removal_min_total(ability, optional, max_total);
     if !optional && (available.is_empty() || max_total == Some(0)) {
         publish_counter_removal_total(state, 0, result_producer);
         events.push(GameEvent::EffectResolved {
@@ -4249,6 +4240,7 @@ fn resolve_remove_interactive(
         player: ability.controller,
         available,
         max_total,
+        min_total,
         optionality: if optional {
             crate::game::play_trace::AnswerOptionality::Optional
         } else {
@@ -4258,6 +4250,57 @@ fn resolve_remove_interactive(
         pending_effect: Box::new(ability.clone()),
     });
     Ok(())
+}
+
+/// CR 608.2d: The fewest counters a removal prompt's answer may remove. A printed
+/// count ("remove a counter", "remove two counters") is removed in full, up to the
+/// counters available (`max_total` is already capped there); only an "up to N" or
+/// "any number" count, or a removal the player may elect not to perform, lets the
+/// player remove fewer, down to none. The prompt publishes this value, and the
+/// validator, the interaction projection and the AI candidates read it from there.
+fn counter_removal_min_total(
+    ability: &ResolvedAbility,
+    optional: bool,
+    max_total: Option<u32>,
+) -> u32 {
+    let player_chooses_count = matches!(
+        &ability.effect,
+        Effect::RemoveCounter { count, .. } if count.peel_up_to().1
+    );
+    if optional || player_chooses_count {
+        0
+    } else {
+        max_total.unwrap_or(0)
+    }
+}
+
+/// CR 608.2d: The total a removal prompt's answer must fall within: at least
+/// `min_total` (the prompt's published minimum) and, when capped, at most
+/// `max_total`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CounterRemovalBounds {
+    pub(crate) min_total: u32,
+    pub(crate) max_total: Option<u32>,
+}
+
+impl CounterRemovalBounds {
+    fn check(self, total: u32) -> Result<(), EffectError> {
+        if self.max_total.is_some_and(|cap| total > cap) {
+            return Err(EffectError::InvalidParam(
+                "counter removal request exceeds the most counters the effect may remove".into(),
+            ));
+        }
+        // CR 608.2d: "The player can't choose an option that's illegal or
+        // impossible" — a printed count must be removed in full (`min_total`,
+        // published on the prompt by `counter_removal_min_total`).
+        if total < self.min_total {
+            return Err(EffectError::InvalidParam(format!(
+                "counter removal must remove at least {} counter(s)",
+                self.min_total
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Validate cost and effect distributions against the same per-object, per-type budget.
@@ -4305,7 +4348,7 @@ pub(crate) fn validate_and_queue_counter_removal(
     state: &mut GameState,
     response: &CounterRemovalResponse,
     available: &[CounterRemovalBudget],
-    max_total: Option<u32>,
+    bounds: CounterRemovalBounds,
     optionality: AnswerOptionality,
     pending_effect: &ResolvedAbility,
     result_producer: Option<(ReturnResultOccurrenceId, ReturnResultId)>,
@@ -4320,31 +4363,7 @@ pub(crate) fn validate_and_queue_counter_removal(
         (CounterRemovalResponse::Remove(rows), _) => rows.as_slice(),
     };
     let total = validate_counter_selection(available, selections)?;
-    if max_total.is_some_and(|cap| total > cap) {
-        return Err(EffectError::InvalidParam(
-            "counter removal request exceeds the most counters the effect may remove".into(),
-        ));
-    }
-
-    // CR 608.2d: For a non-UpTo removal with a capped total (fixed or dynamic count),
-    // the player must choose exactly max_total counters (the effect's resolved count,
-    // capped at availability). They cannot choose fewer. Only UpTo counts and uncapped
-    // "remove any number" (max_total == None) allow choosing fewer.
-    let is_up_to = matches!(
-        &pending_effect.effect,
-        Effect::RemoveCounter {
-            count: QuantityExpr::UpTo { .. },
-            ..
-        }
-    );
-    if optionality == AnswerOptionality::Mandatory && !is_up_to && max_total.is_some() {
-        let required = max_total.unwrap();
-        if total != required {
-            return Err(EffectError::InvalidParam(
-                format!("counter removal must remove exactly {required} counter(s)").into(),
-            ));
-        }
-    }
+    bounds.check(total)?;
 
     // CR 118.12: The elected payment is independent of the settled counter total.
     if optionality == AnswerOptionality::Optional && pending_effect.sub_ability.is_some() {
@@ -4554,6 +4573,7 @@ mod tests {
             player: PlayerId(0),
             available: budgets.clone(),
             max_total: Some(3),
+            min_total: 0,
             optionality: Default::default(),
             result_producer: None,
             pending_effect: Box::new(ability),
@@ -8209,6 +8229,7 @@ mod tests {
                 counters: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
             }],
             max_total: None,
+            min_total: 0,
             optionality: Default::default(),
             result_producer: None,
             pending_effect: Box::new(make_counter_ability(
@@ -8495,6 +8516,7 @@ mod tests {
                 counters: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
             }],
             max_total: None,
+            min_total: 0,
             optionality: Default::default(),
             result_producer: None,
             pending_effect: Box::new(make_counter_ability(
@@ -8612,6 +8634,7 @@ mod tests {
                 counters: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
             }],
             max_total: None,
+            min_total: 0,
             optionality: Default::default(),
             result_producer: None,
             pending_effect: Box::new(make_counter_ability(
