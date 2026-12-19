@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "Rootweaver Druid search split controller overrides (primary_enters_under/rest_enters_under)"
+  "reason": "Split search piles carry bound controllers and per-pile tapped state (ResolvedSearchSplit in SearchChoice and found-card pauses; SearchPartitionChoice and SearchPartitionPrimaryDelivered gain rest_enter_tapped and player-id controllers)"
 }

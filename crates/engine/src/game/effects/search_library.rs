@@ -7,15 +7,16 @@ use crate::game::object_reads::Reader;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::static_abilities::prohibition_scope_matches_player;
 use crate::types::ability::{
-    Effect, EffectError, EffectKind, LibraryPosition, ParentTargetMissingReason, QuantityExpr,
-    ResolvedAbility, SearchOrderingHint, SearchSelectionConstraint, SharedQuality,
-    SharedQualityRelation, SubAbilityLink, TargetFilter, TargetRef,
+    ControllerRef, Effect, EffectError, EffectKind, LibraryPosition, ParentTargetMissingReason,
+    QuantityExpr, ResolvedAbility, SearchDestinationSplit, SearchOrderingHint,
+    SearchSelectionConstraint, SharedQuality, SharedQualityRelation, SubAbilityLink, TargetFilter,
+    TargetRef,
 };
 use crate::types::card_type::is_land_subtype;
 use crate::types::events::{GameEvent, PlayerActionKind};
 use crate::types::game_state::{
     ActiveLibrarySearch, ActiveSearchDecisionAuthority, ActiveSearchDecisionControl, GameState,
-    WaitingFor,
+    ResolvedSearchSplit, WaitingFor,
 };
 use crate::types::identifiers::ObjectIncarnationRef;
 use crate::types::player::PlayerId;
@@ -415,7 +416,7 @@ pub(crate) struct PreparedEffectiveSearch {
     pub allows_partial_find: bool,
     pub constraint: SearchSelectionConstraint,
     pub ordering_hint: SearchOrderingHint,
-    pub split: Option<crate::types::ability::SearchDestinationSplit>,
+    pub split: Option<crate::types::game_state::ResolvedSearchSplit>,
     pub active_search: Option<ActiveLibrarySearch>,
     pub hidden_event: Option<GameEvent>,
     pub decision: ActiveSearchDecisionControl,
@@ -681,13 +682,65 @@ fn search_participants(
         Some(filter) if searcher_is_library_owner(filter) => searched_zone_owner,
         _ => ability.controller,
     };
-    let cause_controller = ability
-        .context
-        .resolving_controller
-        .unwrap_or(ability.controller);
+    let cause_controller = resolving_ability_controller(ability);
     let library_prohibited = source_zones.contains(&Zone::Library)
         && is_library_search_prohibited(state, searcher, searched_zone_owner, cause_controller);
     Some((searcher, searched_zone_owner, library_prohibited))
+}
+
+/// CR 109.5: The controller of the resolving spell or ability. A per-player
+/// instruction ("each opponent may search their library") rebinds the acting
+/// controller to the participant; the controller it captured stays the
+/// ability's, so "you" in the instruction still names that player.
+fn resolving_ability_controller(ability: &ResolvedAbility) -> PlayerId {
+    ability
+        .context
+        .resolving_controller
+        .unwrap_or(ability.controller)
+}
+
+/// CR 701.23a + CR 608.2c + CR 110.2a: Bind a split destination's players
+/// against the search's own ability, once, as the search is prepared.
+///
+/// CR 109.5 + CR 603.3a: "under your control" names the resolving ability's
+/// controller — not the participant searching under a per-player rebind, and
+/// not whoever controls the source by now (a stolen or departed Rootweaver
+/// Druid's trigger is still its original controller's). "Under their control"
+/// (`ControllerRef::ScopedPlayer`) names the participant this search is bound
+/// to. The bound seats then ride the `SearchChoice` and every later stage
+/// unchanged (see [`ResolvedSearchSplit`]).
+fn resolve_search_split(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    split: &SearchDestinationSplit,
+) -> Result<ResolvedSearchSplit, EffectError> {
+    let you = resolving_ability_controller(ability);
+    let bind = |pile: &str, controller: Option<&ControllerRef>| match controller {
+        None => Ok(None),
+        Some(controller) => crate::game::filter::controller_ref_player(
+            state,
+            ability.source_id,
+            Some(you),
+            Some(ability),
+            controller,
+        )
+        .map(Some)
+        .ok_or_else(|| {
+            EffectError::InvalidParam(format!(
+                "CR 110.2a: SearchLibrary.split {pile} controller {controller:?} \
+                 names no player in this context"
+            ))
+        }),
+    };
+    Ok(ResolvedSearchSplit {
+        primary_destination: split.primary_destination,
+        primary_count: split.primary_count,
+        primary_enter_tapped: split.primary_enter_tapped,
+        primary_enters_under: bind("primary", split.primary_enters_under.as_ref())?,
+        rest_destination: split.rest_destination,
+        rest_enter_tapped: split.rest_enter_tapped,
+        rest_enters_under: bind("rest", split.rest_enters_under.as_ref())?,
+    })
 }
 
 pub(super) fn optional_search_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
@@ -846,7 +899,10 @@ pub(crate) fn prepare_effective_search(
         up_to,
         allows_partial_find: allows_hidden_zone_partial_find(&filter, &effective_zones),
         constraint,
-        split,
+        split: split
+            .as_ref()
+            .map(|split| resolve_search_split(state, ability, split))
+            .transpose()?,
         active_search,
         hidden_event,
         ordering_hint: search_ordering_hint(state, ability, count),
@@ -1040,6 +1096,7 @@ mod tests {
                 primary_enters_under: None,
                 rest_destination: Zone::Hand,
                 rest_enters_under: None,
+                rest_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             });
             assert_eq!(split.is_some(), split_destination);
             if let Some(split) = split {
@@ -1098,6 +1155,68 @@ mod tests {
             ObjectId(100),
             PlayerId(0),
         )
+    }
+
+    /// CR 109.5 + CR 110.2a + CR 603.3a: a per-opponent split search binds
+    /// "under your control" to the resolving ability's controller and "under
+    /// their control" to the participant — not to the participant now acting
+    /// for the ability, and not to whoever controls the source by now. Each
+    /// pile keeps its own tapped state (CR 110.5b). Unnamed piles stay `None`.
+    #[test]
+    fn split_binds_you_to_the_abilitys_controller_and_their_to_the_participant() {
+        use crate::types::format::FormatConfig;
+        use crate::types::zones::EtbTapState;
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        let source = create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(0),
+            "Split search source".to_string(),
+            Zone::Battlefield,
+        );
+        let mut template = make_search_ability(TargetFilter::Any, 3);
+        template.source_id = source;
+        let split = SearchDestinationSplit {
+            primary_destination: Zone::Battlefield,
+            primary_count: 1,
+            primary_enter_tapped: EtbTapState::Tapped,
+            primary_enters_under: Some(ControllerRef::You),
+            rest_destination: Zone::Battlefield,
+            rest_enters_under: Some(ControllerRef::ScopedPlayer),
+            rest_enter_tapped: EtbTapState::Tapped,
+        };
+        // The source changes hands before the ability resolves (CR 603.3a:
+        // the trigger stays its original controller's).
+        for source_controller in [PlayerId(0), PlayerId(2)] {
+            let object = state.objects.get_mut(&source).expect("source exists");
+            object.controller = source_controller;
+            object.base_controller = Some(source_controller);
+            for participant in [PlayerId(1), PlayerId(2)] {
+                let bound =
+                    crate::game::effects::bind_scoped_seat(&template, PlayerId(0), participant);
+                assert_eq!(bound.controller, participant, "the participant acts");
+                let resolved =
+                    resolve_search_split(&state, &bound, &split).expect("both piles name a player");
+                assert_eq!(
+                    (resolved.primary_enters_under, resolved.rest_enters_under),
+                    (Some(PlayerId(0)), Some(participant)),
+                    "participant {participant:?}, source controlled by {source_controller:?}"
+                );
+                assert!(resolved.primary_enter_tapped.is_tapped());
+                assert!(resolved.rest_enter_tapped.is_tapped());
+            }
+        }
+        let unnamed = SearchDestinationSplit {
+            primary_enters_under: None,
+            rest_destination: Zone::Hand,
+            rest_enters_under: None,
+            rest_enter_tapped: EtbTapState::Unspecified,
+            ..split
+        };
+        let resolved = resolve_search_split(&state, &template, &unnamed).unwrap();
+        assert_eq!(resolved.primary_enters_under, None);
+        assert_eq!(resolved.rest_enters_under, None);
+        assert!(!resolved.rest_enter_tapped.is_tapped());
     }
 
     fn make_search_ability_up_to(filter: TargetFilter, count: i32) -> ResolvedAbility {

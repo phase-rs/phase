@@ -145,11 +145,6 @@ impl FrameVec {
         self.frames.last_mut()
     }
 
-    /// Reverse iteration from the top of the stack down.
-    pub(super) fn iter_rev(&self) -> std::iter::Rev<std::slice::Iter<'_, ResolutionFrame>> {
-        self.frames.iter().rev()
-    }
-
     pub(super) fn push(&mut self, frame: ResolutionFrame) {
         self.frames.push(frame);
     }

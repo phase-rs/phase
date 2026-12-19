@@ -2042,13 +2042,17 @@ export type SearchSelectionConstraint =
   | { type: "TotalManaValue"; comparator: string; value: number }
   | { type: "MatchEachFilter"; filters: TargetFilter[] };
 
-// CR 701.23a + CR 608.2c: Cultivate-class split destination metadata mirrored
-// from Rust `SearchDestinationSplit`.
+// CR 701.23a + CR 608.2c: Split-destination search metadata mirrored from Rust
+// `ResolvedSearchSplit`. CR 110.2a: `*_enters_under` is the player each pile
+// enters under, already bound by the engine; absent when the text names none.
 export type SearchDestinationSplit = {
   primary_destination: Zone;
   primary_count: number;
   primary_enter_tapped: boolean;
+  primary_enters_under?: PlayerId | null;
   rest_destination: Zone;
+  rest_enter_tapped?: boolean;
+  rest_enters_under?: PlayerId | null;
 };
 
 // CR 107.1a/b: the engine-published contract for a choice whose answer the
@@ -3459,7 +3463,7 @@ export type WaitingFor =
   | { type: "SurveilChoice"; data: { player: PlayerId; cards: ObjectId[] } }
   | { type: "RevealChoice"; data: { player: PlayerId; cards: ObjectId[]; filter: unknown; optional?: boolean; decline_runs_continuation?: boolean; cardinality?: ObjectSelectionCardinality; pending_mana_ability?: unknown } }
   | { type: "SearchChoice"; data: { player: PlayerId; cards: ObjectId[]; count: number; reveal?: boolean; up_to?: boolean; allows_partial_find?: boolean; constraint?: SearchSelectionConstraint; ordering_hint?: SearchOrderingHint; split?: SearchDestinationSplit | null } }
-  | { type: "SearchPartitionChoice"; data: { player: PlayerId; cards: ObjectId[]; primary_destination: Zone; primary_count: number; primary_enter_tapped: boolean; rest_destination: Zone; source_id: ObjectId } }
+  | { type: "SearchPartitionChoice"; data: { player: PlayerId; cards: ObjectId[]; primary_destination: Zone; primary_count: number; primary_enter_tapped: boolean; primary_enters_under?: PlayerId | null; rest_destination: Zone; rest_enter_tapped?: boolean; rest_enters_under?: PlayerId | null; source_id: ObjectId } }
   | { type: "OutsideGameChoice"; data: { player: PlayerId; source_id: ObjectId; choices: OutsideGameChoiceEntry[]; count: number; reveal?: boolean; up_to?: boolean; destination: Zone } }
   | { type: "ChooseOneOfBranch"; data: { player: PlayerId; controller: PlayerId; source_id: ObjectId; branches: unknown[]; branch_descriptions?: string[]; parent_targets?: TargetRef[]; parent_target_pins?: (ObjectIncarnationRef | null)[]; context?: unknown; remaining_players?: PlayerId[] } }
   | { type: "TriggerTargetSelection"; data: { player: PlayerId; trigger_controller?: PlayerId; trigger_event?: GameEvent; trigger_events?: GameEvent[]; target_slots: TargetSelectionSlot[]; mode_labels?: (string | null)[]; target_constraints?: TargetSelectionConstraint[]; selection: TargetSelectionProgress; source_id?: ObjectId; description?: string } }

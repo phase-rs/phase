@@ -749,6 +749,7 @@ fn scheming_symmetry_admission_rejects_riders_and_other_search_shapes() {
                 primary_enters_under: None,
                 rest_destination: Zone::Hand,
                 rest_enters_under: None,
+                rest_enter_tapped: Default::default(),
             });
         }),
         ("shuffle condition", 1, |search| {

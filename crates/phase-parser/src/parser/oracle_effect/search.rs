@@ -2815,122 +2815,93 @@ struct RawSearchDestinationSplit {
     primary_control_possessor: Option<ControlClausePossessor>,
     rest_destination: Zone,
     rest_control_possessor: Option<ControlClausePossessor>,
+    rest_enter_tapped: crate::types::zones::EtbTapState,
 }
 
-/// Parse the destination zone from search Oracle text.
-/// Looks for "put it into your hand", "put it onto the battlefield", etc.
-/// Optional counted-card reference between a split count and its destination,
-/// e.g. "one **of those cards** onto the battlefield" (Rootweaver Druid).
-/// Cultivate's shorter "one onto ..." form is preserved because this is optional.
-fn parse_of_those_cards_reference(input: &str) -> Result<(&str, ()), nom::Err<OracleError<'_>>> {
-    value(
-        (),
-        alt((
-            tag::<_, _, OracleError<'_>>(" of those cards"),
-            tag(" of those"),
-        )),
-    )
+/// CR 608.2c: The count of a split-destination's primary pile. Either a bare
+/// number ("put **one** onto the battlefield", Cultivate) or a counted group
+/// naming the found cards ("put **one of those cards** onto the battlefield",
+/// Rootweaver Druid; "put **one of them** onto the battlefield", Flourishing
+/// Bloom-Kin). The counted group is read by the shared
+/// `parse_counted_group_anaphor` + `counted_group_noun` pair, so this grammar
+/// and the counted-group exile can't drift apart.
+fn parse_split_primary_count(input: &str) -> OracleResult<'_, u32> {
+    alt((
+        terminated(
+            super::imperative::parse_counted_group_anaphor,
+            opt(super::counted_group_noun),
+        ),
+        nom_primitives::parse_number,
+    ))
     .parse(input)
 }
 
-/// CR 701.23a + CR 608.2c: Parse the tail of a cultivate-class split-destination
-/// clause — the portion AFTER the leading "put " — into a
-/// [`RawSearchDestinationSplit`]. Expects e.g. "one onto the battlefield tapped and
-/// the other into your hand". The primary destination is the battlefield (the
-/// only primary in the A/B/C cluster); the count is the literal integer in
-/// "put N"; `primary_enter_tapped` reflects the optional "tapped" modifier; the
-/// rest zone is parsed from the "...and the rest/other into <zone>" tail.
+/// CR 110.2a + CR 110.5b: One partition's destination. A battlefield
+/// destination may carry its own "tapped" and "under <possessor> control"
+/// riders ("onto the battlefield tapped under your control"); any other zone is
+/// read by the shared [`parse_choice_partition_destination`] ("into your hand",
+/// "into their graveyard", ...).
+fn parse_split_partition_destination(
+    input: &str,
+) -> OracleResult<
+    '_,
+    (
+        Zone,
+        crate::types::zones::EtbTapState,
+        Option<ControlClausePossessor>,
+    ),
+> {
+    alt((
+        map(
+            preceded(
+                alt((tag(" onto the battlefield"), tag(" to the battlefield"))),
+                (opt(tag(" tapped")), opt(parse_leading_control_clause)),
+            ),
+            |(tapped, control)| {
+                (
+                    Zone::Battlefield,
+                    crate::types::zones::EtbTapState::from_legacy_bool(tapped.is_some()),
+                    control,
+                )
+            },
+        ),
+        map(parse_choice_partition_destination, |zone| {
+            (zone, crate::types::zones::EtbTapState::Unspecified, None)
+        }),
+    ))
+    .parse(input)
+}
+
+/// CR 701.23a + CR 608.2c: Parse the tail of a split-destination clause — the
+/// portion AFTER the leading "put " — into a [`RawSearchDestinationSplit`].
+/// Covers the cultivate class ("one onto the battlefield tapped and the other
+/// into your hand"), the zone-pair class ("one into your hand and the rest into
+/// your graveyard", Final Parting) and the per-pile controller class ("one of
+/// those cards onto the battlefield tapped under your control and the rest onto
+/// the battlefield tapped under their control", Rootweaver Druid). Each pile
+/// keeps its own tapped state and control possessor; the count is the primary
+/// pile's size.
 ///
 /// All-nom; consumes via `scan_preceded`, which strips the leading "put ".
 fn parse_search_split_destination_raw(input: &str) -> OracleResult<'_, RawSearchDestinationSplit> {
-    let (input, primary_count) = nom_primitives::parse_number(input)?;
-    // Optional counted-card reference: "one **of those cards** onto ..." (Rootweaver Druid).
-    // Cultivate's shorter "one onto ..." form is preserved because this is optional.
-    let (input, _) = opt(parse_of_those_cards_reference).parse(input)?;
-    // Primary is always the battlefield for the A/B/C split cluster.
-    let (input, _) =
-        alt((tag(" onto the battlefield"), tag(" to the battlefield"))).parse(input)?;
-    let (input, tapped) = opt(tag(" tapped")).parse(input)?;
-    // Parse optional control clause for primary destination
-    let (input, primary_control) = opt(parse_leading_control_clause).parse(input)?;
+    let (input, primary_count) = parse_split_primary_count(input)?;
+    let (input, (primary_destination, primary_enter_tapped, primary_control_possessor)) =
+        parse_split_partition_destination(input)?;
     let (input, _) = tag(" and ").parse(input)?;
     let (input, _) = opt(tag("put ")).parse(input)?;
     let (input, _) = parse_rest_cards_reference(input)?;
-    // Parse rest destination with optional control clause (for battlefield destinations)
-    let (input, (rest_destination, rest_control)) =
-        parse_choice_partition_destination_with_control(input)?;
-    Ok((
-        input,
-        RawSearchDestinationSplit {
-            primary_destination: Zone::Battlefield,
-            primary_count,
-            primary_enter_tapped: crate::types::zones::EtbTapState::from_legacy_bool(
-                tapped.is_some(),
-            ),
-            primary_control_possessor: primary_control,
-            rest_destination,
-            rest_control_possessor: rest_control,
-        },
-    ))
-}
-
-/// Parse a destination zone with an optional control clause, used for the rest partition.
-/// Handles both battlefield ("onto the battlefield [tapped] [under ... control]") and
-/// non-battlefield ("into your hand", "into their graveyard", etc.) destinations.
-fn parse_choice_partition_destination_with_control(
-    input: &str,
-) -> OracleResult<'_, (Zone, Option<ControlClausePossessor>)> {
-    // Try battlefield destinations first
-    let battlefield_tags: (&str, &str) = (" onto the battlefield", " to the battlefield");
-    alt((
-        value((), tag(battlefield_tags.0)),
-        value((), tag(battlefield_tags.1)),
-    ))
-    .parse(input)
-    .map(|(input, _)| input)
-    .and_then(|input| {
-        let (input, _tapped) = opt(tag(" tapped")).parse(input)?;
-        let (input, control) = opt(parse_leading_control_clause).parse(input)?;
-        Ok((input, (Zone::Battlefield, control)))
-    })
-    .or_else(|_| {
-        // Fall back to non-battlefield destinations
-        let (input, zone) = parse_choice_partition_destination(input)?;
-        Ok((input, (zone, None)))
-    })
-}
-
-fn parse_zone_pair_search_split_raw(input: &str) -> OracleResult<'_, RawSearchDestinationSplit> {
-    let (input, primary_count) = nom_primitives::parse_number(input)?;
-    // Optional counted-card reference: "one **of those cards** into ..." (Rootweaver Druid class).
-    let (input, _) = opt(parse_of_those_cards_reference).parse(input)?;
-    // Parse primary destination with optional control clause
-    let (input, (primary_destination, primary_control)) =
-        parse_choice_partition_destination_with_control(input)?;
-    // Parse optional tapped for primary (only relevant for battlefield)
-    let (input, primary_tapped) = if primary_destination == Zone::Battlefield {
-        let (input, tapped) = opt(tag(" tapped")).parse(input)?;
-        (input, tapped)
-    } else {
-        (input, None)
-    };
-    let (input, _) = tag(" and ").parse(input)?;
-    let (input, _) = opt(tag("put ")).parse(input)?;
-    let (input, _) = parse_rest_cards_reference(input)?;
-    // Parse rest destination with optional control clause
-    let (input, (rest_destination, rest_control)) =
-        parse_choice_partition_destination_with_control(input)?;
+    let (input, (rest_destination, rest_enter_tapped, rest_control_possessor)) =
+        parse_split_partition_destination(input)?;
     Ok((
         input,
         RawSearchDestinationSplit {
             primary_destination,
             primary_count,
-            primary_enter_tapped: crate::types::zones::EtbTapState::from_legacy_bool(
-                primary_tapped.is_some(),
-            ),
-            primary_control_possessor: primary_control,
+            primary_enter_tapped,
+            primary_control_possessor,
             rest_destination,
-            rest_control_possessor: rest_control,
+            rest_control_possessor,
+            rest_enter_tapped,
         },
     ))
 }
@@ -2954,6 +2925,7 @@ fn bind_search_split_destination(
         primary_enters_under,
         rest_destination: raw.rest_destination,
         rest_enters_under,
+        rest_enter_tapped: raw.rest_enter_tapped,
     }
 }
 
@@ -2962,15 +2934,17 @@ fn bind_search_split_destination(
 /// when the cultivate-class grammar matches, else `None` so the caller falls
 /// back to single-zone destination handling.
 fn detect_search_split_destination_raw(lower: &str) -> Option<RawSearchDestinationSplit> {
-    scan_preceded(lower, "put ", parse_search_split_destination_raw)
-        .or_else(|| scan_preceded(lower, "put ", parse_zone_pair_search_split_raw))
-        .map(|(split, _)| split)
+    scan_preceded(lower, "put ", parse_search_split_destination_raw).map(|(split, _)| split)
 }
 
 /// Whether `lower` is a standalone put-destination clause already handled by a
-/// preceding `SearchLibrary { split: Some(_) }` effect (Final Parting class).
+/// preceding `SearchLibrary { split: Some(_) }` effect. The search already
+/// partitions its found cards, so the restated put clause adds no instruction:
+/// Final Parting's "Put one into your hand and the other into your graveyard",
+/// and the battlefield-first form of Peregrination and Nissa's Pilgrimage
+/// ("and put one onto the battlefield tapped and the other into your hand").
 pub(super) fn is_zone_pair_search_split_clause(lower: &str) -> bool {
-    scan_preceded(lower, "put ", parse_zone_pair_search_split_raw).is_some()
+    scan_preceded(lower, "put ", parse_search_split_destination_raw).is_some()
 }
 
 /// CR 701.23a + CR 608.2c: a search puts its card where the first destination phrase in
@@ -3021,7 +2995,8 @@ pub(super) fn parse_stated_search_destination(lower: &str) -> Option<Zone> {
 mod tests {
     use super::*;
     use crate::types::ability::{
-        AttachmentReferent, Comparator, Effect, QuantityRef, SharedQuality, SharedQualityRelation,
+        AbilityDefinition, AttachmentReferent, Comparator, Effect, QuantityRef, SharedQuality,
+        SharedQualityRelation,
     };
     use crate::types::keywords::{Keyword, KeywordKind};
     use crate::types::mana::{ManaColor, ManaCost};
@@ -6431,34 +6406,213 @@ mod tests {
         );
     }
 
+    /// CR 701.23a + CR 608.2c + CR 110.2a + CR 110.5b: the one split grammar
+    /// reads the primary count (a number or a counted group), and each pile's
+    /// destination with its own tapped state and control possessor.
     #[test]
-    fn rootweaver_druid_split_accepts_of_those_cards() {
-        // "put one of those cards onto the battlefield tapped under your control
-        // and the rest onto the battlefield tapped under their control."
-        let fragment =
-            "put one of those cards onto the battlefield tapped under your control and the rest onto the battlefield tapped under their control";
-        let raw = detect_search_split_destination_raw(fragment)
-            .expect("Rootweaver Druid split destination should be detected");
-        assert_eq!(raw.primary_count, 1);
-        assert_eq!(raw.primary_destination, Zone::Battlefield);
-        assert_eq!(
-            raw.primary_control_possessor,
-            Some(ControlClausePossessor::You)
-        );
-        assert_eq!(
-            raw.rest_control_possessor,
-            Some(ControlClausePossessor::TheirAnaphor)
-        );
-        assert_eq!(raw.rest_destination, Zone::Battlefield);
-
-        // bind produces the controller overrides: primary under "you" (the
-        // resolving ability's controller), rest under the scoped opponent.
-        let mut ctx = ParseContext {
-            relative_player_scope: Some(ControllerRef::ScopedPlayer),
-            ..Default::default()
+    fn split_grammar_reads_count_and_each_piles_riders() {
+        use crate::types::zones::EtbTapState;
+        type Pile = (Zone, bool, Option<ControlClausePossessor>);
+        let cases: [(&str, u32, Pile, Pile); 7] = [
+            // Cultivate.
+            (
+                "put one onto the battlefield tapped and the other into your hand",
+                1,
+                (Zone::Battlefield, true, None),
+                (Zone::Hand, false, None),
+            ),
+            // Three-card class: the literal count is the primary pile's size.
+            (
+                "put two onto the battlefield tapped and the other into your hand",
+                2,
+                (Zone::Battlefield, true, None),
+                (Zone::Hand, false, None),
+            ),
+            // Final Parting: neither pile is the battlefield.
+            (
+                "put one into your hand and the other into your graveyard",
+                1,
+                (Zone::Hand, false, None),
+                (Zone::Graveyard, false, None),
+            ),
+            // Flourishing Bloom-Kin: a counted group without a noun.
+            (
+                "put one of them onto the battlefield tapped and the other into your hand",
+                1,
+                (Zone::Battlefield, true, None),
+                (Zone::Hand, false, None),
+            ),
+            // Rootweaver Druid: a counted group with its noun, and both piles
+            // onto the battlefield tapped under different players.
+            (
+                "put one of those cards onto the battlefield tapped under your control and the rest onto the battlefield tapped under their control",
+                1,
+                (
+                    Zone::Battlefield,
+                    true,
+                    Some(ControlClausePossessor::You),
+                ),
+                (
+                    Zone::Battlefield,
+                    true,
+                    Some(ControlClausePossessor::TheirAnaphor),
+                ),
+            ),
+            // Each pile's "tapped" is its own: an untapped rest stays untapped.
+            (
+                "put one onto the battlefield tapped under your control and the rest onto the battlefield under their control",
+                1,
+                (
+                    Zone::Battlefield,
+                    true,
+                    Some(ControlClausePossessor::You),
+                ),
+                (
+                    Zone::Battlefield,
+                    false,
+                    Some(ControlClausePossessor::TheirAnaphor),
+                ),
+            ),
+            // ... and an untapped primary stays untapped beside a tapped rest.
+            (
+                "put one onto the battlefield and the rest onto the battlefield tapped",
+                1,
+                (Zone::Battlefield, false, None),
+                (Zone::Battlefield, true, None),
+            ),
+        ];
+        let tap = |tapped: bool| {
+            if tapped {
+                EtbTapState::from_legacy_bool(true)
+            } else {
+                EtbTapState::Unspecified
+            }
         };
-        let split = bind_search_split_destination(raw, &mut ctx);
+        for (text, count, primary, rest) in cases {
+            let raw = detect_search_split_destination_raw(text)
+                .unwrap_or_else(|| panic!("split must parse: {text}"));
+            assert_eq!(raw.primary_count, count, "{text}");
+            assert_eq!(
+                (
+                    raw.primary_destination,
+                    raw.primary_enter_tapped,
+                    raw.primary_control_possessor
+                ),
+                (primary.0, tap(primary.1), primary.2),
+                "primary pile of {text}"
+            );
+            assert_eq!(
+                (
+                    raw.rest_destination,
+                    raw.rest_enter_tapped,
+                    raw.rest_control_possessor
+                ),
+                (rest.0, tap(rest.1), rest.2),
+                "rest pile of {text}"
+            );
+        }
+    }
+
+    fn chain_nodes(root: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+        std::iter::successors(Some(root), |node| node.sub_ability.as_deref()).collect()
+    }
+
+    fn split_of(nodes: &[&AbilityDefinition]) -> SearchDestinationSplit {
+        nodes
+            .iter()
+            .find_map(|node| match node.effect.as_ref() {
+                Effect::SearchLibrary { split, .. } => split.clone(),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected a split search in {nodes:#?}"))
+    }
+
+    fn assert_no_restated_battlefield_move(name: &str, nodes: &[&AbilityDefinition]) {
+        assert!(
+            !nodes.iter().any(|node| matches!(
+                node.effect.as_ref(),
+                Effect::ChangeZone {
+                    destination: Zone::Battlefield,
+                    ..
+                } | Effect::Unimplemented { .. }
+            )),
+            "{name}: the split search already places the found cards; the restated \
+             put clause must not add a second move: {nodes:#?}"
+        );
+    }
+
+    /// CR 109.5 + CR 110.2a + CR 110.5b: Rootweaver Druid's printed trigger
+    /// carries both piles' controllers and both piles' tapped state.
+    #[test]
+    fn rootweaver_druid_trigger_binds_each_piles_controller_and_tapped_state() {
+        let parsed = crate::parser::parse_oracle_text(
+            "When this creature enters, each opponent may search their library for up to three basic land cards. They each put one of those cards onto the battlefield tapped under your control and the rest onto the battlefield tapped under their control. Then each player who searched their library this way shuffles.",
+            "Rootweaver Druid",
+            &[],
+            &["Creature".to_string()],
+            &["Elf".to_string(), "Druid".to_string()],
+        );
+        let execute = parsed.triggers[0]
+            .execute
+            .as_deref()
+            .expect("Rootweaver Druid's enters trigger");
+        let nodes = chain_nodes(execute);
+        let split = split_of(&nodes);
+        assert_eq!(split.primary_count, 1);
+        assert_eq!(split.primary_destination, Zone::Battlefield);
+        assert!(split.primary_enter_tapped.is_tapped());
         assert_eq!(split.primary_enters_under, Some(ControllerRef::You));
+        assert_eq!(split.rest_destination, Zone::Battlefield);
+        assert!(split.rest_enter_tapped.is_tapped());
         assert_eq!(split.rest_enters_under, Some(ControllerRef::ScopedPlayer));
+        assert_no_restated_battlefield_move("Rootweaver Druid", &nodes);
+    }
+
+    /// CR 701.23a + CR 608.2c: the battlefield-first split restated after its
+    /// search ("..., and put one onto the battlefield tapped and the other into
+    /// your hand") is the search's own partition, not a second move.
+    #[test]
+    fn restated_battlefield_first_split_is_the_searchs_partition() {
+        let cases: [(&str, &str, &str, bool); 3] = [
+            (
+                "Peregrination",
+                "Sorcery",
+                "Search your library for up to two basic land cards, reveal those cards, and put one onto the battlefield tapped and the other into your hand. Shuffle, then scry 1. (Look at the top card of your library. You may put that card on the bottom.)",
+                false,
+            ),
+            (
+                "Nissa's Pilgrimage",
+                "Sorcery",
+                "Search your library for up to two basic Forest cards, reveal those cards, and put one onto the battlefield tapped and the rest into your hand. Then shuffle.\nSpell mastery — If there are two or more instant and/or sorcery cards in your graveyard, search your library for up to three basic Forest cards instead of two.",
+                false,
+            ),
+            (
+                "Flourishing Bloom-Kin",
+                "Creature",
+                "This creature gets +1/+1 for each Forest you control.\nDisguise {4}{G}\nWhen this creature is turned face up, search your library for up to two Forest cards and reveal them. Put one of them onto the battlefield tapped and the other into your hand, then shuffle.",
+                true,
+            ),
+        ];
+        for (name, card_type, oracle, triggered) in cases {
+            let parsed =
+                crate::parser::parse_oracle_text(oracle, name, &[], &[card_type.to_string()], &[]);
+            let root = if triggered {
+                parsed.triggers[0]
+                    .execute
+                    .as_deref()
+                    .unwrap_or_else(|| panic!("{name}: trigger body"))
+            } else {
+                &parsed.abilities[0]
+            };
+            let nodes = chain_nodes(root);
+            let split = split_of(&nodes);
+            assert_eq!(split.primary_count, 1, "{name}");
+            assert_eq!(split.primary_destination, Zone::Battlefield, "{name}");
+            assert!(split.primary_enter_tapped.is_tapped(), "{name}");
+            assert_eq!(split.rest_destination, Zone::Hand, "{name}");
+            assert_eq!(split.primary_enters_under, None, "{name}");
+            assert_eq!(split.rest_enters_under, None, "{name}");
+            assert_no_restated_battlefield_move(name, &nodes);
+        }
     }
 }

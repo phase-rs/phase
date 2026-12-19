@@ -5560,42 +5560,6 @@ impl ResolutionStack {
         self.frames.iter()
     }
 
-    /// Find the last ability on the stack (from the top down).
-    pub(crate) fn last_ability(&self) -> Option<&ResolvedAbility> {
-        self.frames.iter_rev().find_map(|frame| match frame {
-            ResolutionFrame::AbilityContinuation(acf) => Some(&*acf.pending.chain),
-            ResolutionFrame::UnlessCompletion(_) => None,
-            ResolutionFrame::RepeatFor(_) => None,
-            ResolutionFrame::RepeatUntil(_) => None,
-            ResolutionFrame::RepeatedOptionalPayment(_) => None,
-            ResolutionFrame::ChangeZone(_) => None,
-            ResolutionFrame::BatchDelivery(_) => None,
-            ResolutionFrame::CounterMoves(_) => None,
-            ResolutionFrame::CounterRemovals(_) => None,
-            ResolutionFrame::CounterAdditions(_) => None,
-            ResolutionFrame::CopyToken(_) => None,
-            ResolutionFrame::DebugCardEntries(_) => None,
-            ResolutionFrame::EachPlayerCopyChosen(_) => None,
-            ResolutionFrame::ChooseOneOf(_) => None,
-            ResolutionFrame::VoteBallot(_) => None,
-            ResolutionFrame::PerPlayerZoneChoice(_) => None,
-            ResolutionFrame::PerCategoryZoneChoice(_) => None,
-            ResolutionFrame::OptionalEffect(_) => None,
-            ResolutionFrame::CoinFlip(_) => None,
-            ResolutionFrame::DieRoll(_) => None,
-            ResolutionFrame::Proliferate(_) => None,
-            ResolutionFrame::MultiDraw(_) => None,
-            ResolutionFrame::Discard(_) => None,
-            ResolutionFrame::ConniveReentry(_) => None,
-            ResolutionFrame::LifeTotalAssignment(_) => None,
-            ResolutionFrame::SpellResolution(_) => None,
-            ResolutionFrame::MutateMerge(_) => None,
-            ResolutionFrame::CipherEncode(_) => None,
-            ResolutionFrame::EntryAttackSeat(_) => None,
-            ResolutionFrame::PostReplacement(_) => None,
-        })
-    }
-
     /// CR 104.4b + CR 400.7: preserve pending choice membership when
     /// canonicalizing the object incarnations of a suspended resolution.
     pub(crate) fn for_each_choice_result_pin_mut(

@@ -198,6 +198,7 @@ pub(crate) fn place_on_library_bottom(
         Some(source_id),
         completion,
         None,
+        crate::types::zones::EtbTapState::Unspecified,
         events,
     )
 }
