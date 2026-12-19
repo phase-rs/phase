@@ -155,7 +155,8 @@ use super::oracle_static::{
     parse_flashback_trailing_self_spell_cost_reduction, parse_spells_alternative_cost,
     parse_static_line, parse_static_line_multi, try_parse_exclusive_own_cast_permission,
     try_parse_graveyard_keyword_grant_clause, try_parse_graveyard_keyword_grant_static,
-    try_parse_top_of_library_cast_permission, GrantedCastKeywordKind,
+    try_parse_parenthesized_own_cast_zone_rule, try_parse_top_of_library_cast_permission,
+    GrantedCastKeywordKind,
 };
 use super::oracle_target::LinkedExileReturnHost;
 use super::oracle_trigger::{
@@ -7442,6 +7443,22 @@ fn parse_normalized_oracle_ir(
             } else {
                 lines[i].trim()
             };
+        // CR 601.3 + CR 113.6f: "(Cast only from your graveyard. Then exile it.)"
+        // (Dark Tutor) is a face's only statement of its own cast-zone rule — its
+        // spell type has no Comprehensive Rules entry — so it is read before
+        // `strip_reminder_text` erases it. It lowers like Haakon's exclusive
+        // permission below: the face's own permission plus its zone restriction.
+        if let Some((permission, restriction)) =
+            try_parse_parenthesized_own_cast_zone_rule(dispatch_line)
+        {
+            emitter.static_ir_at(
+                item_line,
+                StaticIr::from_definition(dispatch_line, permission),
+            );
+            emitter.casting_restriction_at(item_line, restriction);
+            i += 1;
+            continue;
+        }
         let line = strip_reminder_text(dispatch_line);
         let ability_cant_be_copied = x_annotation_marks_ability_uncopyable(&line);
         let min_x_value = x_annotation_min_value(&line);
