@@ -4906,8 +4906,8 @@ pub(super) fn match_explored(
 /// The phasing is read live on the snapshot's exact incarnation. `match_explored`
 /// reads it in the action that published the explore, when nothing can have
 /// changed it. The "that many" count (`count_matching_trigger_event_subjects`)
-/// may read it later, at the trigger's resolution; no printed card reaches that
-/// count for an explore, and a permanent phases in only during an untap step.
+/// may read it later, at the trigger's resolution. No printed explore trigger
+/// uses that count.
 fn explorer_observable(
     state: &GameState,
     explorer: &crate::types::events::EventObjectSnapshot,
