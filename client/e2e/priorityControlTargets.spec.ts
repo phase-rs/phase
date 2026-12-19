@@ -327,7 +327,7 @@ test("the bar and the priority controls stay mounted while the inline stops give
   const chip = await loadControl(page, 2, "closed", "BeginCombat");
   const bar = page.locator("[data-player-bar-layout]");
   const stops = bar.getByTestId("bar-phase-tiles").getByRole("button").filter({ visible: true });
-  const pass = page.getByRole("button", { name: "Pass turn", exact: true });
+  const pass = page.getByRole("button", { name: "End turn", exact: true });
   for (const node of [bar, chip, pass]) await node.evaluate((element) => element.setAttribute("data-same-node", ""));
   for (const [width, inline] of [[1920, true], [1024, false], [1920, true]] as const) {
     await page.setViewportSize({ width, height: 1080 });
