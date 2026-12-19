@@ -3770,9 +3770,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         primary_destination,
         primary_count,
         primary_enter_tapped,
-        ref primary_enters_under,
+        primary_enters_under,
         rest_destination,
-        ref rest_enters_under,
+        rest_enters_under,
         rest_enter_tapped,
         source_id,
     } = state.waiting_for
@@ -3784,9 +3784,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 primary_destination,
                 primary_count,
                 primary_enter_tapped,
-                primary_enters_under: primary_enters_under.clone(),
+                primary_enters_under,
                 rest_destination,
-                rest_enters_under: rest_enters_under.clone(),
+                rest_enters_under,
                 rest_enter_tapped,
                 source_id,
             };

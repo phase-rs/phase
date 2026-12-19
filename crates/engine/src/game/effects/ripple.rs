@@ -197,8 +197,7 @@ pub(crate) fn place_on_library_bottom(
         Zone::Library,
         Some(source_id),
         completion,
-        None,
-        crate::types::zones::EtbTapState::Unspecified,
+        crate::game::engine_resolution_choices::RestPileEntry::default(),
         events,
     )
 }

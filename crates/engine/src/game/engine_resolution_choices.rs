@@ -2687,10 +2687,20 @@ pub(crate) fn route_rest_partition(
         rest_zone,
         source_id,
         None,
-        None,
-        crate::types::zones::EtbTapState::Unspecified,
+        RestPileEntry::default(),
         events,
     )
+}
+
+/// CR 110.2a + CR 110.5b: How a rest pile's cards enter the battlefield — the
+/// player they enter under (`None` = the player putting them there) and
+/// whether they enter tapped. Only a split search's rest pile names either
+/// ("the rest onto the battlefield tapped under their control"); every other
+/// rest pile uses the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RestPileEntry {
+    pub(crate) enters_under: Option<crate::types::player::PlayerId>,
+    pub(crate) enter_tapped: crate::types::zones::EtbTapState,
 }
 
 pub(crate) fn route_rest_partition_then(
@@ -2699,8 +2709,7 @@ pub(crate) fn route_rest_partition_then(
     rest_zone: Zone,
     source_id: Option<ObjectId>,
     completion: Option<crate::types::game_state::BatchCompletion>,
-    rest_enters_under: Option<crate::types::player::PlayerId>,
-    rest_enter_tapped: crate::types::zones::EtbTapState,
+    entry: RestPileEntry,
     events: &mut Vec<GameEvent>,
 ) -> crate::game::zone_pipeline::BatchMoveResult {
     let requests = rest_ids
@@ -2711,8 +2720,8 @@ pub(crate) fn route_rest_partition_then(
                 rest_zone,
                 source_id.unwrap_or(obj_id),
             );
-            request.mods.controller_override = rest_enters_under;
-            request.mods.enter_tapped = rest_enter_tapped;
+            request.mods.controller_override = entry.enters_under;
+            request.mods.enter_tapped = entry.enter_tapped;
             if rest_zone == Zone::Library {
                 request.at_library_position(LibraryPosition::Bottom)
             } else {
@@ -6613,8 +6622,7 @@ pub(super) fn handle_resolution_choice(
                         rest_destination,
                         dig_source_id,
                         Some(completion),
-                        None,
-                        crate::types::zones::EtbTapState::Unspecified,
+                        RestPileEntry::default(),
                         events,
                     ) {
                         crate::game::zone_pipeline::BatchMoveResult::Done
@@ -13146,8 +13154,7 @@ pub(crate) fn run_batch_completion(
                     rest_destination,
                     source_id,
                     Some(completion),
-                    None,
-                    crate::types::zones::EtbTapState::Unspecified,
+                    RestPileEntry::default(),
                     events,
                 );
             }
@@ -13191,8 +13198,7 @@ pub(crate) fn run_batch_completion(
                     rest_destination,
                     source_id,
                     Some(cleanup),
-                    None,
-                    crate::types::zones::EtbTapState::Unspecified,
+                    RestPileEntry::default(),
                     events,
                 );
             } else if routes_rest {
@@ -13613,8 +13619,10 @@ pub(crate) fn run_batch_completion(
             rest_destination,
             Some(source_id),
             Some(BatchCompletion::LibrarySearchDeliverySettled { resume }),
-            rest_enters_under,
-            rest_enter_tapped,
+            RestPileEntry {
+                enters_under: rest_enters_under,
+                enter_tapped: rest_enter_tapped,
+            },
             events,
         ),
         BatchCompletion::SearchFoundZoneDelivery { object_id, grant } => {
