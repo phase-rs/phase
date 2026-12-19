@@ -171,26 +171,27 @@ const SIZES = [[768, 1024, true], [1024, 768, true], [1366, 1024, true], [1024, 
 
 async function open(page: Page, seats: number, cards: number, log: boolean,
   motion: { reduced: boolean; speed: number } = { reduced: true, speed: 0 },
-  crowdedViewer = false, nudges = false, bands: { top: { pct: number; pxCap: number }; bottom: { pct: number; pxCap: number } } | null = null) {
+  crowdedViewer = false, nudges = false, bands: { top: { pct: number; pxCap: number }; bottom: { pct: number; pxCap: number } } | null = null,
+  cardDisplay: "art_crop" | "full_card" = "art_crop") {
   handCount = cards;
   await page.emulateMedia({ reducedMotion: motion.reduced ? "reduce" : "no-preference" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ choice, speed, nudges, bands }) => {
+  await page.addInitScript(({ choice, speed, nudges, bands, cardDisplay }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 43,
       state: {
         language: "en", cardSize: "medium", multiplayerBoardLayout: "focused", multiplayerSplitLayoutNudgeDismissed: true,
         // A new player sees the rail's first-run hints; the default legs run as a player who dismissed them.
         dismissedFlowHelpNudge: !nudges, dismissedSandboxToolsNudge: !nudges, dismissedReportCardNudge: !nudges,
-        animationSpeedMultiplier: speed, battlefieldCardDisplay: "art_crop", cardPreviewMode: "side", boardBackground: "none",
+        animationSpeedMultiplier: speed, battlefieldCardDisplay: cardDisplay, cardPreviewMode: "side", boardBackground: "none",
         nativeEngineEnabled: false, priorityPassingMode: "FullControl", logPanelLastChoice: choice,
         masterVolume: 0, sfxVolume: 0, musicVolume: 0,
         ...(bands ? { flexLayout: { gridBands: bands } } : {}),
       },
     }));
-  }, { choice: log ? "open" : "closed", speed: motion.speed, nudges, bands });
+  }, { choice: log ? "open" : "closed", speed: motion.speed, nudges, bands, cardDisplay });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(handState(seats, crowdedViewer)));
@@ -273,6 +274,8 @@ for (const [width, height, touch] of SIZES) {
 }
 
 // The hand's minimum height (--hand-band-floor) is worked out from where the plate is docked and from a hand that shows a card.
+/** The least height the viewer's Grizzly Bears keep on the short window (measured with the transfer limited). */
+const MIN_CREATURE_HEIGHT = 50;
 const bandFloor = (page: Page) => page.evaluate(() => Number.parseFloat(document.documentElement.style.getPropertyValue("--hand-band-floor")) || 0);
 const battlefieldBottom = (page: Page) => page.evaluate(() => { const box = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect(); return box.bottom; });
 
@@ -316,10 +319,17 @@ test.describe("the hand's minimum height", () => {
 
   // 4K takes the minimum from the page's inline style; an upright tablet takes it from the stylesheet (the whole hand row).
   // The docked log shortens the board's grid, so a row's percentage is taken of a shorter height: the drag must follow.
-  for (const [width, height, touch, log] of [[3840, 2160, false, false], [768, 1024, true, false], [768, 1024, true, true]] as const) test(`the bottom splitter follows the pointer from the edge on screen, and stops at the minimum at ${width}x${height}, log ${log ? "open" : "closed"}`, async ({ browser }) => {
+  for (const [width, height, touch, log, banner] of [[3840, 2160, false, false, false], [768, 1024, true, false, false], [768, 1024, true, true, false], [768, 1024, true, true, true]] as const) test(`the bottom splitter follows the pointer from the edge on screen, and stops at the minimum at ${width}x${height}, log ${log ? "open" : "closed"}${banner ? ", connection banner showing" : ""}`, async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch });
     const page = await context.newPage();
     await open(page, 2, 7, log);
+    if (banner) {
+      // While the game reconnects the board grid is padded 56px at the top (its rows' percentages do not count it).
+      await page.evaluate(() => {
+        (document.querySelector("[data-board-grid]") as HTMLElement).style.paddingTop = "56px";
+        window.dispatchEvent(new Event("resize"));
+      });
+    }
     // The grid draws the larger of the scaled saved band and the hand's minimum.
     await expect.poll(() => page.evaluate(() => {
       const row = Number.parseFloat(getComputedStyle(document.querySelector<HTMLElement>('[style*="grid-template-rows"]')!).gridTemplateRows.split(" ")[2]);
@@ -353,16 +363,33 @@ test.describe("the hand's minimum height", () => {
 
 test.describe("the viewer's creatures on a short window", () => {
   test.use({ viewport: { width: 1280, height: 600 } });
-  test("giving height to the opponent leaves the viewer's Grizzly Bears visible and tappable", async ({ page }) => {
-    // A saved bottom row of 40px and top row of 85px, as main lets a player drag them at this size.
-    await open(page, 4, 7, false, undefined, false, false, { top: { pct: 14.17, pxCap: 85 }, bottom: { pct: 6.67, pxCap: 40 } });
+  test("giving height to the opponent leaves the viewer's own Grizzly Bears visible and tappable (full cards)", async ({ page }) => {
+    // A saved bottom row of 40px and top row of 85px, as main lets a player drag them at this size; Medium full cards.
+    await open(page, 4, 7, false, undefined, false, false, { top: { pct: 14.17, pxCap: 85 }, bottom: { pct: 6.67, pxCap: 40 } }, "full_card");
     await expect.poll(() => bandFloor(page)).toBeGreaterThan(40);
+    // Below 700px of window height nothing moves from the viewer to the opponent.
+    expect(await page.evaluate(() => document.documentElement.style.getPropertyValue("--hand-band-excess"))).toBe("0px");
     const creature = page.getByTestId("player-area-0").locator("[data-permanent-card]").filter({ hasText: /Grizzly Bears/i }).first();
     await expect(creature).toBeVisible();
+    const id = await creature.getAttribute("data-permanent-card");
     const box = (await creature.boundingBox())!;
-    // Main-sized rows give it about 44px here once the opponent takes more than its share; it keeps a tappable 50px.
-    expect(box.height, `creature box ${Math.round(box.width)}x${Math.round(box.height)}`).toBeGreaterThanOrEqual(50);
-    const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-permanent-card]")?.textContent ?? "", [box.x + box.width / 2, box.y + box.height / 2]);
-    expect(hit).toMatch(/Grizzly Bears/i);
+    expect(box.height, `creature box ${Math.round(box.width)}x${Math.round(box.height)}`).toBeGreaterThanOrEqual(MIN_CREATURE_HEIGHT);
+    const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-permanent-card]")?.getAttribute("data-permanent-card") ?? "", [box.x + box.width / 2, box.y + box.height / 2]);
+    expect(hit).toBe(id);
+  });
+});
+
+test.describe("what the opponent takes from the viewer's area is limited", () => {
+  test.use({ viewport: { width: 1920, height: 1080 } });
+  test("a low saved bottom row gives the opponent no more than 8% of the battlefield", async ({ page }) => {
+    // 70% of the floor's growth over a 30px row is about 108px, more than 8% of the battlefield (about 66px).
+    await open(page, 4, 7, false, undefined, false, false, { top: { pct: 12, pxCap: 100 }, bottom: { pct: 2.8, pxCap: 30 } });
+    await expect.poll(() => bandFloor(page)).toBeGreaterThan(100);
+    const { given, battlefield } = await page.evaluate(() => ({
+      given: Number.parseFloat(document.documentElement.style.getPropertyValue("--hand-band-excess")),
+      battlefield: document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect().height,
+    }));
+    expect(given).toBeGreaterThan(0);
+    expect(given).toBeLessThanOrEqual(0.08 * battlefield + 1);
   });
 });
