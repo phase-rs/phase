@@ -20,6 +20,12 @@ export function useHandBandFloor(active: boolean): void {
   useLayoutEffect(() => {
     if (!active) return;
     const root = document.documentElement;
+    // The bar's designed rise (the bar plus its gap), the same token the page positions the bar with: unlike the
+    // bar's drawn box it does not change when the log narrows the bar. Zero below the width that token applies at.
+    const designRise = document.createElement("div");
+    designRise.setAttribute("aria-hidden", "true");
+    designRise.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;width:0;height:var(--player-bar-clearance, 0px)";
+    document.body.appendChild(designRise);
     const watched = new Set<Element>();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => measure());
     function measure() {
@@ -39,7 +45,8 @@ export function useHandBandFloor(active: boolean): void {
         root.style.removeProperty("--hand-plate-rise");
         return;
       }
-      const rise = Math.max(0, row.getBoundingClientRect().bottom - slot.getBoundingClientRect().top);
+      const designed = designRise.getBoundingClientRect().height;
+      const rise = designed > 0 ? designed : Math.max(0, row.getBoundingClientRect().bottom - slot.getBoundingClientRect().top);
       const peek = probe.getBoundingClientRect().height;
       root.style.setProperty("--hand-plate-rise", `${Math.ceil(rise)}px`);
       root.style.setProperty("--hand-band-floor", `${Math.ceil(Math.min(rise + peek + HAND_CLEAR_PX, window.innerHeight * MAX_FLOOR_SHARE))}px`);
@@ -51,6 +58,7 @@ export function useHandBandFloor(active: boolean): void {
     window.addEventListener("resize", measure);
     return () => {
       observer?.disconnect();
+      designRise.remove();
       mounts.disconnect();
       window.removeEventListener("resize", measure);
       root.style.removeProperty("--hand-band-floor");
