@@ -41,6 +41,11 @@ fn divination_draws_reach_the_opponent_as_counts_and_the_caster_in_full() {
                 .any(|event| matches!(event, GameEvent::CardDrawn { .. }))
         })
         .expect("both players passing resolves Divination and draws");
+    assert_eq!(
+        cast.state().players[0].hand.len(),
+        2,
+        "Divination was the caster's only card, so both cards in hand were drawn"
+    );
 
     let raw_draws: Vec<_> = resolution
         .iter()
