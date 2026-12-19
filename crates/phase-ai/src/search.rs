@@ -28443,25 +28443,26 @@ one on the bottom of your library.";
 
     /// CR 608.2d: "Remove a counter" (printed Thrull Parasite) publishes a
     /// minimum of one, so the fallback cannot submit an empty removal the
-    /// reducer rejects: it removes one counter. A "remove up to one counter"
-    /// prompt still offers removing none.
+    /// reducer rejects: it removes one counter. "Remove up to X counters"
+    /// (printed Hex Parasite, X = 1) still offers removing none.
     #[test]
     fn counter_removal_fallback_honours_the_published_minimum() {
-        use engine::types::game_state::CounterRemovalResponse;
+        use engine::types::game_state::{CounterRemovalResponse, ShardChoice};
 
         let fixture = CardDatabase::from_integration_fixture_cached().unwrap();
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let parasite = scenario.add_real_card(P0, "Thrull Parasite", Zone::Battlefield, &fixture);
-        let up_to = scenario
-            .add_creature_from_oracle(
-                P0,
-                "Up-To Remover",
-                1,
-                1,
-                "{T}: Remove up to one counter from target nonland permanent.",
-            )
-            .id();
+        let hex = scenario.add_real_card(P0, "Hex Parasite", Zone::Battlefield, &fixture);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(
+                ManaType::Colorless,
+                ObjectId(0),
+                false,
+                vec![],
+            )],
+        );
         let victim = scenario.add_creature(P1, "Their Bear", 3, 3).id();
         scenario.with_counter(victim, CounterType::Plus1Plus1, 2);
         scenario.with_counter(victim, CounterType::Generic("shield".into()), 1);
@@ -28499,12 +28500,37 @@ one on the bottom of your library.";
             .expect("the reducer accepts the fallback");
         assert_eq!(counters_left(&runner), 2, "exactly one counter is removed");
 
-        runner.activate(up_to, 0).target_object(victim).resolve();
+        // {X}{B/P}: the colorless mana pays X = 1 and 2 life pays {B/P}.
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: hex,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("activate Hex Parasite");
+        for _ in 0..16 {
+            let action = match &runner.state().waiting_for {
+                WaitingFor::RemoveCountersChoice { .. } => break,
+                WaitingFor::ChooseXValue { .. } => GameAction::ChooseX { value: 1 },
+                WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(victim)),
+                },
+                WaitingFor::PhyrexianPayment { shards, .. } => GameAction::SubmitPhyrexianChoices {
+                    choices: vec![ShardChoice::PayLife; shards.len()],
+                },
+                WaitingFor::ManaPayment { .. } | WaitingFor::Priority { .. } => {
+                    GameAction::PassPriority
+                }
+                other => panic!("unexpected prompt activating Hex Parasite: {other:?}"),
+            };
+            runner.act(action).expect("drive Hex Parasite's activation");
+        }
         assert!(matches!(
             runner.state().waiting_for,
             WaitingFor::RemoveCountersChoice {
                 player: P0,
                 min_total: 0,
+                max_total: Some(1),
                 ..
             }
         ));
