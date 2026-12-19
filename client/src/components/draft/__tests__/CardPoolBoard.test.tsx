@@ -1383,6 +1383,7 @@ describe("card pool board primitives", () => {
             workspaceChanges(rebuilt);
             setWorkspace(rebuilt);
             setLayout(next);
+            return Promise.resolve(true);
           }}
           onPreferencesChange={setLayout}
         />
@@ -2285,7 +2286,30 @@ describe("card pool board primitives", () => {
     expect(columnHeader({})).toMatchObject({ manaValue: 3, presentation: { text: "3" } });
   });
 
-  it("announces_the_final_column_removed_from_a_header_control", () => {
+  it.each([true, false])("moves down after the last visible neighbour with hidden tail %s", (hidden) => {
+    const ids = hidden ? ["a", "b", "c"] : ["a", "b"];
+    const changed = vi.fn();
+    render(<CardPoolBoard zone="deck" deckOnlyIds={NO_DECK_ONLY_IDS} pool={ids.map((id) => card(id))}
+      poolGroups={groups(ids)} workspace={placedState(ids)} preferences={{ ...preferences, rows: "one" }}
+      visiblePoolIds={hidden ? new Set(["a", "b"]) : undefined} cardPreviewMode="none" cardPreviewHoverDelayMs={0}
+      onWorkspaceChange={changed} onPreferencesChange={vi.fn()} />);
+    fireEvent.keyDown(screen.getByRole("button", { name: "Inspect a" }), { key: "ArrowDown", ctrlKey: true });
+    expect(changed).toHaveBeenCalledOnce();
+    expect(changed.mock.calls[0][0].placements).toMatchObject({ b: { order: 0 }, a: { order: 1 } });
+    if (hidden) expect(changed.mock.calls[0][0].placements.c.order).toBe(2);
+  });
+
+  it("sizes both the column remove target and its clipping header for touch", () => {
+    render(<CardPoolBoard zone="deck" deckOnlyIds={NO_DECK_ONLY_IDS} pool={[card("first")]}
+      poolGroups={groups(["first"])} workspace={placedState(["first"])} preferences={preferences}
+      cardPreviewMode="none" cardPreviewHoverDelayMs={0} onWorkspaceChange={vi.fn()} onPreferencesChange={vi.fn()} />);
+    const remove = screen.getByRole("button", { name: "Remove column 1" });
+    expect(remove).toHaveClass("max-[1200px]:min-h-11", "max-[1200px]:min-w-11");
+    expect(remove.closest("header")).toHaveClass("max-[1200px]:min-h-11");
+  });
+
+  it("announces_the_final_column_removed_from_a_header_control", async () => {
+    const arrange = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const pool = [card("first")];
     const poolGroups = groups(["first"]);
 
@@ -2304,14 +2328,19 @@ describe("card pool board primitives", () => {
           cardPreviewHoverDelayMs={0}
           onWorkspaceChange={setState}
           onPreferencesChange={setLayout}
+          onResort={arrange}
         />
       );
     }
 
     const { container } = render(<Harness />);
-    fireEvent.click(screen.getByRole("button", { name: "Remove column 3" }));
-    expect(container.querySelector('[aria-atomic="true"]')).toHaveTextContent(
+    const remove = screen.getByRole("button", { name: "Remove column 3" });
+    fireEvent.click(remove);
+    await waitFor(() => expect(arrange).toHaveBeenCalledOnce());
+    expect(container.querySelector('[aria-atomic="true"]')).toBeEmptyDOMElement();
+    fireEvent.click(remove);
+    await waitFor(() => expect(container.querySelector('[aria-atomic="true"]')).toHaveTextContent(
       "Removed column 5 and rebuilt the board.",
-    );
+    ));
   });
 });

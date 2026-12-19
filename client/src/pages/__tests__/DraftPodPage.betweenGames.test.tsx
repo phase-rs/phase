@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DraftPodPage } from "../DraftPodPage";
 import { DraftAdapter } from "../../adapter/draft-adapter";
-import { projectPoolListingFake } from "../../test/helpers/draftWorkspaceEngineFake";
+import { analyzeWorkspaceDeckFake, projectPoolListingFake } from "../../test/helpers/draftWorkspaceEngineFake";
 import { DraftWorkspace } from "../../components/draft/workspace/DraftWorkspace";
 import { NO_DECK_ONLY_IDS } from "../../components/draft/workspace/workspacePlacement";
 import type { WorkspaceDeckBuilderController } from "../../components/draft/LimitedDeckBuilder";
@@ -201,6 +201,11 @@ describe("DraftPodPage betweenGames", () => {
         pool={controller.view.pool}
         poolGroups={controller.view.pool_groups}
         workspace={controller.workspace}
+        deckAnalysis={await analyzeWorkspaceDeckFake({
+          physical_deck: [controller.view.pool[0]],
+          virtual_deck: [{ instance_id: "drafted", name: "Island", zone: "deck" }],
+          authorized_addition_names: [],
+        })}
         preferences={controller.preferences}
         responsiveContext="builder"
         fixedPool

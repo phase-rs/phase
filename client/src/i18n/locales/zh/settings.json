@@ -567,6 +567,7 @@
     }
   },
   "deckBuilder": {
+    "saveFailed": "无法保存布局。仍使用之前的选择。",
     "title": "套牌构筑",
     "wideLayout": "桌面与平板布局",
     "phoneLayout": "手机布局",

@@ -567,6 +567,7 @@
     }
   },
   "deckBuilder": {
+    "saveFailed": "Nie udało się zapisać układu. Poprzedni wybór pozostaje aktywny.",
     "title": "Budowanie talii",
     "wideLayout": "Układ na komputer i tablet",
     "phoneLayout": "Układ na telefon",

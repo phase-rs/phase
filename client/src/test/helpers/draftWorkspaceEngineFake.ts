@@ -204,12 +204,12 @@ function deckSections(
     const rows = new Map<string, DraftWorkspaceDeckSection["rows"][number]>();
     for (const { id, name, card } of deck) {
       if (sectionKind(card) !== kind) continue;
-      const row = rows.get(name) ?? {
+      const row: DraftWorkspaceDeckSection["rows"][number] = rows.get(name) ?? {
         name,
         instance_ids: [],
         count: 0,
         mana_value: card === null ? null : card.mana_value ?? 0,
-        basic_land: card !== null && isBasicLand(card),
+        land_kind: card && isLand(card) ? isBasicLand(card) ? "basic" : "nonbasic" : null,
       };
       row.instance_ids.push(id);
       row.count += 1;

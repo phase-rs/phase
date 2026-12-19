@@ -50,6 +50,8 @@ const SOURCE_ZONE: Readonly<Record<OrderingSource, DraftZone>> = {
 };
 
 interface OrderingInput extends WorkspaceOrderingSnapshot {
+  stacksLayout: boolean;
+  waitingForSpells: boolean;
   virtualSpells?: readonly DraftCardInstance[];
   deckGroups?: DraftPoolGroups;
   preferences: DraftWorkspacePreferences;
@@ -129,6 +131,8 @@ function zoneChanged(before: OrderingInput, after: OrderingInput, zone: DraftZon
 export function usePoolOrdering(input: OrderingInput) {
   const live = useRef(input);
   const mounted = useRef(false);
+  const stacksGeneration = useRef(0);
+  const [pending, setPending] = useState<Partial<Record<OrderingSource, DraftBoardOrdering>>>({});
   const revisions = useRef<Record<DraftZone, number>>({ deck: 0, sideboard: 0 });
   // A newer explicit sort supersedes initialization even if the Deck
   // also changed before the initial projection arrived.
@@ -145,6 +149,7 @@ export function usePoolOrdering(input: OrderingInput) {
   const requestedProjections = useRef(new Map<string, readonly DraftCardInstance[]>());
 
   const update = (next: OrderingInput) => {
+    if (live.current.stacksLayout !== next.stacksLayout) stacksGeneration.current += 1;
     for (const zone of ["deck", "sideboard"] as const) {
       if (live.current.pool !== next.pool || live.current.groups !== next.groups
         || live.current.view !== next.view || live.current.locked !== next.locked
@@ -155,6 +160,7 @@ export function usePoolOrdering(input: OrderingInput) {
     }
     for (const source of live.current.sources) {
       if (!next.sources.has(source)) {
+        setPending((known) => ({ ...known, [source]: undefined }));
         sourceGenerations.current.set(source, (sourceGenerations.current.get(source) ?? 0) + 1);
       }
     }
@@ -209,9 +215,30 @@ export function usePoolOrdering(input: OrderingInput) {
     requested: Partial<DraftBoardPreferences>,
     initializeStacks?: { retry: () => void },
   ): Promise<boolean> {
+    if (initializeStacks || requested.sort === undefined || requested.order === undefined) {
+      return arrange(source, requested, initializeStacks);
+    }
+    // Show the latest requested axes only in the controls. A second choice
+    // composes with them even if the first projection is still in flight.
+    const pair = { sort: requested.sort, order: requested.order };
+    setPending((known) => ({ ...known, [source]: pair }));
+    try {
+      return await arrange(source, requested);
+    } finally {
+      setPending((known) => known[source] === pair ? { ...known, [source]: undefined } : known);
+    }
+  }
+
+  async function arrange(
+    source: OrderingSource,
+    requested: Partial<DraftBoardPreferences>,
+    initializeStacks?: { retry: () => void },
+  ): Promise<boolean> {
     const before = live.current;
     const zone = SOURCE_ZONE[source];
     if (!before.sources.has(source) || before.locked || before.dragZones.has(zone)) return false;
+    if (zone === "deck" && before.waitingForSpells) return false;
+    const activation = stacksGeneration.current;
     const revision = ++revisions.current[zone];
     lastSort.current[zone] = revision;
     const generation = sourceGenerations.current.get(source) ?? 0;
@@ -223,15 +250,22 @@ export function usePoolOrdering(input: OrderingInput) {
     const request = arrangementRequest(zonePreferences);
     // A compact list renders every copy by group, so it projects the whole pool.
     const wholePool = before.view === "compact";
-    const arrangementPool = !wholePool && zone === "deck" && before.virtualSpells?.length
+    const arrangementPool = zone === "deck" && before.virtualSpells?.length
       ? [...before.pool, ...before.virtualSpells] : before.pool;
     let projection: PoolListingProjection | undefined;
+    let physicalProjection: PoolListingProjection | undefined;
     try {
-      const listing = wholePool ? before.pool : arrangementPool.filter(
+      // Compact lists cache a physical-only projection. The persistent
+      // Deck arrangement must also include the engine's virtual spells.
+      const listing = wholePool && arrangementPool === before.pool ? before.pool : arrangementPool.filter(
         (card) => before.workspace.placements[card.instance_id]?.zone === zone,
       );
       projection = await requestArrangement(listing, request);
       if (projection === undefined) return false;
+      if (wholePool) {
+        physicalProjection = listing === before.pool ? projection : await requestArrangement(before.pool, request);
+        if (!physicalProjection) return false;
+      }
     } catch {
       return false;
     }
@@ -240,7 +274,9 @@ export function usePoolOrdering(input: OrderingInput) {
     const current = live.current;
     if (!mounted.current || lastSort.current[zone] !== revision || !current.sources.has(source)
       || generation !== (sourceGenerations.current.get(source) ?? 0)) return false;
-    if (current.locked || revision !== revisions.current[zone]) {
+    if (initializeStacks && activation !== stacksGeneration.current) return false;
+    if (current.locked || revision !== revisions.current[zone]
+      || (zone === "deck" && (current.waitingForSpells || before.virtualSpells !== current.virtualSpells))) {
       initializeStacks?.retry();
       return false;
     }
@@ -271,9 +307,9 @@ export function usePoolOrdering(input: OrderingInput) {
     if (latest.onWorkspaceChange(nextWorkspace, snapshot?.baseline) === false) return false;
     update({ ...latest, workspace: nextWorkspace, preferences: nextPreferences });
     latest.onPreferencesChange(nextPreferences);
-    if (wholePool) {
+    if (physicalProjection) {
       const key = requestKey(request);
-      const known = projection;
+      const known = physicalProjection;
       requestedProjections.current.set(key, before.pool);
       setPoolProjections((projections) => ({ ...projections, [key]: { pool: before.pool, projection: known } }));
     }
@@ -288,6 +324,7 @@ export function usePoolOrdering(input: OrderingInput) {
 
   return {
     resortZone,
+    pending,
     compactProjection,
     publishWorkspace(next: DraftWorkspaceState) {
       const latest = live.current;

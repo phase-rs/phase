@@ -1258,7 +1258,7 @@ function WorkspaceDeckBuilder({
   const virtualBasics = deckVirtualBasics.filter(({ instanceId }) => basicLandIds.has(instanceId));
   const basicLandCount = displayedAnalysis?.basic_land_count ?? 0;
   const landRows = displayedAnalysis?.sections.find((section) => section.kind === "lands")?.rows ?? [];
-  const phoneBasicCounts = new Map(landRows.filter((row) => row.basic_land).map((row) => [row.name, row.count]));
+  const phoneBasicCounts = new Map(landRows.filter((row) => row.land_kind === "basic").map((row) => [row.name, row.count]));
   // One stepper per basic: adds an authorized copy, and removes an added copy
   // before returning a drafted one to the Pool.
   const basicLandRow = (name: string, controller: LocalDeckBuilderController) => (
@@ -1342,7 +1342,7 @@ function WorkspaceDeckBuilder({
   }));
   // The Stacks rail's other lands: the engine's land rows that are not basics,
   // which have their own steppers.
-  const otherLandRows = landRows.filter((row) => !row.basic_land);
+  const otherLandRows = landRows.filter((row) => row.land_kind === "nonbasic");
   // Focus for a copy moved into the Deck by keyboard where no board shows it: a
   // closed Drawer's toggle at once; otherwise, once the engine has listed this
   // workspace, the row that holds the copy, else (a basic in the Stacks rail)

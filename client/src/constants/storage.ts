@@ -110,6 +110,8 @@ export const LLM_ENDPOINTS_KEY = "phase-llm-endpoints";
 
 /** localStorage key for personal draft workspace preferences. */
 export const DRAFT_WORKSPACE_PREFERENCES_KEY = "phase-draft-workspace-preferences";
+/** Local rollback copy of fields also included in the main workspace backup. */
+export const DRAFT_LAYOUT_RECOVERY_KEY = DRAFT_WORKSPACE_PREFERENCES_KEY + ":layout";
 
 /**
  * localStorage key for a per-device counter bumped by `bumpProfileReplacementGeneration`,
@@ -156,6 +158,7 @@ export function isUserOwnedStorageKey(key: string): boolean {
   return (
     key === PREFERENCES_KEY ||
     key === DRAFT_WORKSPACE_PREFERENCES_KEY ||
+    key === DRAFT_LAYOUT_RECOVERY_KEY ||
     key === DECK_METADATA_KEY ||
     key === DECK_FOLDERS_KEY ||
     key === ACTIVE_DECK_KEY ||

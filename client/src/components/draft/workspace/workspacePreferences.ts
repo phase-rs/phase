@@ -1,4 +1,4 @@
-import { DRAFT_WORKSPACE_PREFERENCES_KEY } from "../../../constants/storage";
+import { DRAFT_LAYOUT_RECOVERY_KEY, DRAFT_WORKSPACE_PREFERENCES_KEY } from "../../../constants/storage";
 import type { CardPreviewMode } from "../../../stores/preferencesStore";
 import { DRAFT_WORKSPACE_COLUMN_MAX, DRAFT_WORKSPACE_COLUMN_MIN } from "./types";
 
@@ -343,7 +343,7 @@ export function repairDraftWorkspacePreferences(value: unknown): DraftWorkspaceP
   if (value.schemaVersion !== 3 && value.schemaVersion !== DRAFT_WORKSPACE_PREFERENCES_SCHEMA_VERSION) {
     return createDefaultDraftWorkspacePreferences();
   }
-  const legacyBoards = value.schemaVersion === 3;
+  const legacyBoards = value.schemaVersion === 3 && value.layoutVersion !== DRAFT_WORKSPACE_PREFERENCES_SCHEMA_VERSION;
 
   return {
     schemaVersion: DRAFT_WORKSPACE_PREFERENCES_SCHEMA_VERSION,
@@ -368,12 +368,34 @@ export function repairDraftWorkspacePreferences(value: unknown): DraftWorkspaceP
   };
 }
 
+// Keep the shared record readable by the v3 client. Its writer strips
+// unknown fields, so retain just those fields separately for rollback.
+// A self-contained extended record (including a restored backup) wins.
+function readStoredPreferences(raw: string): DraftWorkspacePreferences {
+  const value: unknown = JSON.parse(raw);
+  const legacy = repairDraftWorkspacePreferences(value);
+  if (!isRecord(value) || value.schemaVersion !== 3 || value.layoutVersion !== undefined) return legacy;
+  try {
+    const extra: unknown = JSON.parse(localStorage.getItem(DRAFT_LAYOUT_RECOVERY_KEY) ?? "null");
+    if (isRecord(extra)) return repairDraftWorkspacePreferences({
+      ...legacy,
+      builderLayout: extra.builderLayout,
+      phoneBuilderLayout: extra.phoneBuilderLayout,
+      deck: { ...legacy.deck, order: extra.deckOrder },
+      sideboard: { ...legacy.sideboard, order: extra.sideboardOrder },
+    });
+  } catch {
+    // A malformed recovery record cannot discard the shared preferences.
+  }
+  return legacy;
+}
+
 export function loadDraftWorkspacePreferences(): DraftWorkspacePreferences {
   try {
     const raw = localStorage.getItem(DRAFT_WORKSPACE_PREFERENCES_KEY);
     return raw === null
       ? createDefaultDraftWorkspacePreferences()
-      : repairDraftWorkspacePreferences(JSON.parse(raw));
+      : readStoredPreferences(raw);
   } catch {
     return createDefaultDraftWorkspacePreferences();
   }
@@ -383,10 +405,20 @@ export function saveDraftWorkspacePreferences(
   value: DraftWorkspacePreferences,
 ): "saved" | "storage-unavailable" {
   try {
+    const next = repairDraftWorkspacePreferences(value);
     localStorage.setItem(
       DRAFT_WORKSPACE_PREFERENCES_KEY,
-      JSON.stringify(repairDraftWorkspacePreferences(value)),
+      JSON.stringify({ ...next, schemaVersion: 3, layoutVersion: next.schemaVersion }),
     );
+    try {
+      localStorage.setItem(DRAFT_LAYOUT_RECOVERY_KEY, JSON.stringify({
+        builderLayout: next.builderLayout, phoneBuilderLayout: next.phoneBuilderLayout,
+        deckOrder: next.deck.order, sideboardOrder: next.sideboard.order,
+      }));
+    } catch {
+      // The full record was saved. Avoid recovering an older layout after rollback.
+      localStorage.removeItem(DRAFT_LAYOUT_RECOVERY_KEY);
+    }
     return "saved";
   } catch {
     return "storage-unavailable";
@@ -402,11 +434,11 @@ const builderLayoutListeners = new Set<(choices: DraftBuilderLayoutChoices) => v
  * Saves layout choices made outside the builder (the Settings popup's Deck
  * builder section) into the same stored preferences the builder reads, and
  * tells every mounted workspace, so its owner adopts them instead of later
- * saving its older copy over them. Returns the choices now saved.
+ * saving its older copy over them. Returns the choices now saved, or null on failure.
  */
-export function saveDraftBuilderLayoutChoices(patch: Partial<DraftBuilderLayoutChoices>): DraftBuilderLayoutChoices {
+export function saveDraftBuilderLayoutChoices(patch: Partial<DraftBuilderLayoutChoices>): DraftBuilderLayoutChoices | null {
   const next = repairDraftWorkspacePreferences({ ...loadDraftWorkspacePreferences(), ...patch });
-  saveDraftWorkspacePreferences(next);
+  if (saveDraftWorkspacePreferences(next) !== "saved") return null;
   const choices = { builderLayout: next.builderLayout, phoneBuilderLayout: next.phoneBuilderLayout };
   for (const listener of builderLayoutListeners) listener(choices);
   return choices;

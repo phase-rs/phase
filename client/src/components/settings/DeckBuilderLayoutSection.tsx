@@ -23,10 +23,18 @@ function savedChoices(): DraftBuilderLayoutChoices {
 export function DeckBuilderLayoutSection() {
   const { t } = useTranslation("settings");
   const [choices, setChoices] = useState(savedChoices);
-  useEffect(() => subscribeDraftBuilderLayoutChoices(setChoices), []);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => subscribeDraftBuilderLayoutChoices((saved) => {
+    setChoices(saved);
+    setFailed(false);
+  }), []);
+  const save = (patch: Partial<DraftBuilderLayoutChoices>) => {
+    setFailed(saveDraftBuilderLayoutChoices(patch) === null);
+  };
 
   return (
     <>
+      {failed && <p role="alert" className="text-sm text-amber-300">{t("deckBuilder.saveFailed")}</p>}
       <LayoutChoice
         legend={t("deckBuilder.wideLayout")}
         name="deck-builder-layout"
@@ -36,7 +44,7 @@ export function DeckBuilderLayoutSection() {
           description: t(`deckBuilder.layouts.${layout}.description`),
         }))}
         value={choices.builderLayout}
-        onChange={(builderLayout) => setChoices(saveDraftBuilderLayoutChoices({ builderLayout }))}
+        onChange={(builderLayout) => save({ builderLayout })}
       />
       <LayoutChoice
         legend={t("deckBuilder.phoneLayout")}
@@ -47,7 +55,7 @@ export function DeckBuilderLayoutSection() {
           description: t(`deckBuilder.phoneLayouts.${layout}.description`),
         }))}
         value={choices.phoneBuilderLayout}
-        onChange={(phoneBuilderLayout) => setChoices(saveDraftBuilderLayoutChoices({ phoneBuilderLayout }))}
+        onChange={(phoneBuilderLayout) => save({ phoneBuilderLayout })}
       />
     </>
   );

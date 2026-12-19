@@ -30,7 +30,7 @@ import {
 } from "./workspacePlacement";
 import type { DraftWorkspaceState, DraftZone } from "./types";
 import { resolveBoardOrdering } from "./workspacePreferences";
-import type { DraftBoardPreferences, DraftCardPreviewMode } from "./workspacePreferences";
+import type { DraftBoardOrdering, DraftBoardPreferences, DraftCardPreviewMode } from "./workspacePreferences";
 import type {
   DraftWorkspaceDragController,
   WorkspaceDragPreviewImage,
@@ -72,6 +72,8 @@ export interface CardPoolBoardProps extends BoardMoveProps {
   poolGroups: DraftPoolGroups;
   workspace: DraftWorkspaceState;
   preferences: DraftBoardPreferences;
+  pendingOrdering?: DraftBoardOrdering;
+  arrangementPending?: boolean;
   cardPreviewMode: DraftCardPreviewMode;
   cardPreviewHoverDelayMs: number;
   oppositeZonePreferences?: DraftBoardPreferences;
@@ -148,7 +150,7 @@ export interface CardPoolBoardProps extends BoardMoveProps {
    * count; the preferences are saved together with the layout it accepts.
    * Absent = the board offers no such change.
    */
-  onResort?(next: Partial<DraftBoardPreferences>): void;
+  onResort?(next: Partial<DraftBoardPreferences>): Promise<boolean>;
   /** Told which card the pointer or focus is on, as an inspector shows it; null when it leaves. */
   onCardHover?(card: InspectedCardInfo | null): void;
   onWorkspaceChange(next: DraftWorkspaceState): void | boolean;
@@ -245,6 +247,8 @@ export function CardPoolBoard({
   preferences,
   cardPreviewMode,
   cardPreviewHoverDelayMs,
+  pendingOrdering,
+  arrangementPending = false,
   oppositeZonePreferences = preferences,
   dropState,
   interactionLocked = false,
@@ -535,19 +539,19 @@ export function CardPoolBoard({
     }));
   };
 
-  const handlePreferencesChange = (next: DraftBoardPreferences) => {
+  const handlePreferencesChange = async (next: DraftBoardPreferences, focusColumn?: number) => {
     if (interactionLocked) return;
-    if (next.columnCount < resolvedPreferences.columnCount) {
-      setAnnouncement(t("workspace.announcement.columnRemoved", {
-        column: resolvedPreferences.columnCount,
-      }));
-    }
     // A new grouping, order or column count lays the zone out again through
     // the engine, keeping the selected order.
     if (next.sort !== resolvedPreferences.sort
       || next.order !== resolvedPreferences.order
       || next.columnCount !== resolvedPreferences.columnCount) {
-      onResort?.(next);
+      if (await onResort?.(next) && next.columnCount < resolvedPreferences.columnCount) {
+        pendingHeaderFocus.current = focusColumn ?? null;
+        setAnnouncement(t("workspace.announcement.columnRemoved", {
+          column: resolvedPreferences.columnCount,
+        }));
+      }
       return;
     }
     onPreferencesChange(next);
@@ -559,12 +563,11 @@ export function CardPoolBoard({
   const removeColumn = (column: number) => {
     if (interactionLocked) return;
     if (resolvedPreferences.columnCount <= 2) return;
-    pendingHeaderFocus.current = column;
     const next = {
       ...resolvedPreferences,
       columnCount: resolvedPreferences.columnCount - 1,
     };
-    handlePreferencesChange(next);
+    void handlePreferencesChange(next, column);
   };
 
   const handleCardKeyDown = (
@@ -594,12 +597,17 @@ export function CardPoolBoard({
       else if (event.key === towardDeck && zone === "sideboard") moveTarget = across("deck");
     } else if (event.ctrlKey) {
       if (event.key === "ArrowUp" && location.index > 0) {
-        moveTarget = { zone, column: location.column, beforeInstanceId: stack[location.index - 1].instanceId };
+        moveTarget = { zone, column: location.column, row: location.row, beforeInstanceId: stack[location.index - 1].instanceId };
       } else if (event.key === "ArrowDown" && location.index < stack.length - 1) {
+        const neighbour = stack[location.index + 1];
+        const full = model.columns[location.column].rows[location.row].cards;
+        const following = full[full.indexOf(neighbour) + 1];
         moveTarget = {
           zone,
           column: location.column,
-          beforeInstanceId: stack[location.index + 2]?.instanceId ?? null,
+          row: location.row,
+          beforeInstanceId: following?.instanceId ?? null,
+          append: following ? undefined : true,
         };
       } else if (event.key === "ArrowLeft" && location.column > 0) {
         moveTarget = { zone, column: location.column - 1, beforeInstanceId: null };
@@ -668,7 +676,7 @@ export function CardPoolBoard({
       column={column}
       sort={model.effectiveSort}
       showHeader={showHeaders}
-      canRemove={model.columnCount > 2}
+      canRemove={!arrangementPending && model.columnCount > 2}
       interactionLocked={interactionLocked}
       dragController={dragController}
       touchDragEnabled={touchDragEnabled}
@@ -717,7 +725,7 @@ export function CardPoolBoard({
             column={column}
             sort={model.effectiveSort}
             strip
-            canRemove={model.columnCount > 2}
+            canRemove={!arrangementPending && model.columnCount > 2}
             interactionLocked={interactionLocked}
             registerHeader={(columnNumber) => (element) => {
               if (element === null) headerRefs.current.delete(columnNumber);
@@ -796,6 +804,8 @@ export function CardPoolBoard({
         deckControls={deckControls}
         trailingControls={trailingControls}
         preferences={resolvedPreferences}
+        pendingOrdering={pendingOrdering}
+        arrangementPending={arrangementPending}
         capabilities={poolGroups.workspace_capabilities}
         minusRef={minusRef}
         onChange={handlePreferencesChange}

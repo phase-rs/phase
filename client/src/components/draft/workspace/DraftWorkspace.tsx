@@ -108,17 +108,19 @@ function useListingProjection(
   filter: PoolFilter,
   enabled: boolean,
   grouping: PoolGroupingKey = "color",
-): PoolListingProjection | undefined {
+): PoolListingProjection | undefined | null {
   const key = JSON.stringify([grouping, listing.map((card) => [card.instance_id, card.name])]);
   const listingRef = useRef(listing);
-  const [answer, setAnswer] = useState<{ key: string; filter: PoolFilter; projection: PoolListingProjection }>();
+  const [answer, setAnswer] = useState<{ key: string; filter: PoolFilter; projection: PoolListingProjection | null }>();
   useLayoutEffect(() => { listingRef.current = listing; });
   useLayoutEffect(() => {
     if (!enabled) return;
     let current = true;
     projectPoolListing(listingRef.current, { grouping, order: null, filter }).then((projection) => {
       if (current) setAnswer({ key, filter, projection });
-    }).catch(() => {});
+    }).catch(() => {
+      if (current) setAnswer({ key, filter, projection: null });
+    });
     return () => { current = false; };
   }, [enabled, filter, grouping, key]);
   return answer?.key === key && answer.filter === filter ? answer.projection : undefined;
@@ -494,7 +496,7 @@ export function DraftWorkspace({
     preferences.phoneDeckVisualColumnCaps,
     preferences.tabletDeckVisualColumnCaps,
   );
-  const visualColumnCapDescriptor: VisualColumnCapDescriptor | undefined = visualColumnCap === undefined
+  const visualColumnCapDescriptor: VisualColumnCapDescriptor | undefined = stacksLayout || visualColumnCap === undefined
     ? undefined
     : {
       value: visualColumnCap,
@@ -724,7 +726,7 @@ export function DraftWorkspace({
   // A result belongs to the exact pool and filter that produced it: while a newer
   // request is pending or after it failed, the unfiltered pool shows.
   const visiblePoolIds = useMemo(
-    () => filterActive && filteredPool !== undefined
+    () => filterActive && filteredPool != null
       ? new Set(filteredPool.groups.flatMap((group) => group.instance_ids))
       : undefined,
     [filteredPool, filterActive],
@@ -758,8 +760,12 @@ export function DraftWorkspace({
       },
     };
   }, [deckAnalysis, poolGroups]);
-  const { resortZone, compactProjection, publishWorkspace, publishPreferences } = usePoolOrdering({
-    virtualSpells: deckAnalysis?.virtual_spells,
+  const waitingForSpells = responsiveContext === "builder" && workspace.virtualBasics.length > 0
+    && (deckLandIdsPending || !deckAnalysis);
+  const { resortZone, pending, compactProjection, publishWorkspace, publishPreferences } = usePoolOrdering({
+    stacksLayout,
+    waitingForSpells,
+    virtualSpells: !waitingForSpells && workspace.virtualBasics.length ? deckAnalysis?.virtual_spells : undefined,
     deckGroups,
     sources: orderingSources,
     pool,
@@ -785,20 +791,20 @@ export function DraftWorkspace({
       className={menuButtonClass({
         tone: "neutral",
         size: "xs",
-        className: `shrink-0 ${filterOpen && filterTarget === target ? "bg-jade/15 text-jade-text" : ""}`,
+        className: `shrink-0 max-[1200px]:min-h-11 max-[1200px]:min-w-11 ${filterOpen && filterTarget === target ? "bg-jade/15 text-jade-text" : ""}`,
       })}
     >
       {t("workspace.filters.label")}
       {filterCount > 0 && <span className="ml-1 rounded-full bg-jade/15 px-1.5 text-jade-text">{filterCount}</span>}
     </button>
   );
-  const filterCounts = editableBuilder ? filteredPoolZone : filteredPool;
+  const filterCounts = filterActive && !filteredPool ? undefined : editableBuilder ? filteredPoolZone : filteredPool;
   const renderPoolFilters = (target: OrderingSource | "list:all", orientation: "row" | "column") => (
     <PoolFilters
       orientation={orientation}
       options={filterOptions}
       filter={poolFilter}
-      counts={filterCounts}
+      counts={filterCounts ?? undefined}
       disabled={interactionLocked}
       onChange={setPoolFilter}
       onReset={() => {
@@ -904,7 +910,6 @@ export function DraftWorkspace({
   // projection. Inside Stacks the player's own Sort choices stand.
   const stacksSettled = useRef(false);
   const [stacksRetry, setStacksRetry] = useState(0);
-  const waitingForSpells = deckLandIdsPending && workspace.virtualBasics.length > 0;
   const resortZoneRef = useRef(resortZone);
   useLayoutEffect(() => { resortZoneRef.current = resortZone; });
   const deckDragged = dragZones.has("deck");
@@ -955,7 +960,7 @@ export function DraftWorkspace({
       aria-label={t("workspace.builderLayout.settings")}
       title={t("workspace.builderLayout.settings")}
       onClick={onOpenLayoutSettings}
-      className={`${phoneLayout || tabletLayout ? "h-10 w-10" : "h-8 w-8"} inline-flex shrink-0 items-center justify-center rounded-[6px] border border-hairline bg-slate-950/72 text-fg-muted transition-colors hover:border-hairline-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-jade/30`}
+      className={`${phoneLayout || tabletLayout ? "h-11 w-11" : "h-8 w-8"} inline-flex shrink-0 items-center justify-center rounded-[6px] border border-hairline bg-slate-950/72 text-fg-muted transition-colors hover:border-hairline-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-jade/30`}
     >
       <SettingsIcon className="h-4 w-4" />
     </button>
@@ -1053,13 +1058,15 @@ export function DraftWorkspace({
           cardPreviewHoverDelayMs={0}
           oppositeZonePreferences={preferences.sideboard}
           visiblePoolIds={editableBuilder ? undefined : visiblePoolIds}
-          hiddenInstanceIds={stacksLayout ? deckLandIds : undefined}
+          hiddenInstanceIds={stacksLayout ? deckLandIds ?? new Set<string>() : undefined}
           virtualSpells={virtualSpells}
           virtualGroups={virtualGroups?.groups}
-          stackCounts={stacksLayout ? new Map(deckAnalysis?.stack_counts) : undefined}
+          stackCounts={stacksLayout && deckAnalysis && !deckLandIdsPending ? new Map(deckAnalysis.stack_counts) : undefined}
           maxColumnWidthPx={stacksLayout ? STACKS_DECK_COLUMN_MAX_WIDTH_PX : undefined}
           density={stacksLayout ? "dense" : "comfortable"}
-          onResort={(next) => { void resortZone("board:deck", next); }}
+          pendingOrdering={pending["board:deck"]}
+          arrangementPending={waitingForSpells}
+          onResort={(next) => resortZone("board:deck", next)}
           onWorkspaceChange={portraitBuilder ? publishEditableBoardChange : publishWorkspace}
           onPreferencesChange={(next) => setBoardPreferences("deck", next)}
           interactionLocked={interactionLocked}
@@ -1116,11 +1123,11 @@ export function DraftWorkspace({
                 workspace: normalized,
                 preferences: boardPreferences,
                 filter,
-                ordering: preferences[compactListZone],
+                ordering: pending[orderingSource("list", compactListZone)] ?? preferences[compactListZone],
                 projection: compactProjection(compactListZone),
                 visiblePoolIds,
                 interactionLocked,
-                onResort: filter === "combined"
+                onResort: filter === "combined" || (filter === "deck" && waitingForSpells)
                   ? undefined
                   : (next) => { void resortZone(orderingSource("list", filter), next); },
                 onFilterChange: setFilter,
@@ -1162,11 +1169,11 @@ export function DraftWorkspace({
                 workspace: normalized,
                 preferences: boardPreferences,
                 filter,
-                ordering: preferences[compactListZone],
+                ordering: pending[orderingSource("list", compactListZone)] ?? preferences[compactListZone],
                 projection: compactProjection(compactListZone),
                 visiblePoolIds,
                 interactionLocked,
-                onResort: filter === "combined"
+                onResort: filter === "combined" || (filter === "deck" && waitingForSpells)
                   ? undefined
                   : (next) => { void resortZone(orderingSource("list", filter), next); },
                 onFilterChange: setFilter,
@@ -1238,7 +1245,8 @@ export function DraftWorkspace({
         onCardHover={inspectorLayout ? onCardHover : undefined}
         cardPreviewHoverDelayMs={0}
         visiblePoolIds={visiblePoolIds}
-        onResort={(next) => { void resortZone("board:sideboard", next); }}
+        pendingOrdering={pending["board:sideboard"]}
+        onResort={(next) => resortZone("board:sideboard", next)}
         onWorkspaceChange={portraitBuilder ? publishEditableBoardChange : publishWorkspace}
         onPreferencesChange={(next) => setBoardPreferences("sideboard", next)}
         interactionLocked={interactionLocked}
@@ -1454,7 +1462,7 @@ export function DraftWorkspace({
               if (interactionLocked || preferences.phoneBuilderLayout === layout) return;
               publishPreferences({ ...preferences, phoneBuilderLayout: layout });
             }}
-            className={`min-h-10 rounded-[6px] px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${preferences.phoneBuilderLayout === layout ? "bg-jade/15 text-jade-text ring-1 ring-jade/35" : "text-fg-muted hover:bg-white/[0.06] hover:text-fg"}`}
+            className={`min-h-11 min-w-11 rounded-[6px] px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${preferences.phoneBuilderLayout === layout ? "bg-jade/15 text-jade-text ring-1 ring-jade/35" : "text-fg-muted hover:bg-white/[0.06] hover:text-fg"}`}
           >
             {t(`workspace.phoneLayout.${layout}`)}
           </button>
@@ -1503,7 +1511,8 @@ export function DraftWorkspace({
           cardPreviewMode={cardPreviewMode}
           cardPreviewHoverDelayMs={0}
           visiblePoolIds={visiblePoolIds}
-          onResort={(next) => { void resortZone("board:sideboard", next); }}
+          pendingOrdering={pending["board:sideboard"]}
+          onResort={(next) => resortZone("board:sideboard", next)}
           onWorkspaceChange={publishWorkspace}
           onPreferencesChange={(next) => setBoardPreferences("sideboard", next)}
           interactionLocked={interactionLocked}
@@ -1534,11 +1543,11 @@ export function DraftWorkspace({
           preferences: boardPreferences,
           filter: compactZone,
           // Each tab shows its own zone's grouping and order; filters belong to the Pool.
-          ordering: preferences[compactZone],
+          ordering: pending[orderingSource("list", compactZone)] ?? preferences[compactZone],
           projection: compactProjection(compactZone),
           visiblePoolIds: compactZone === "sideboard" ? visiblePoolIds : undefined,
           interactionLocked,
-          onResort: (next) => { void resortZone(orderingSource("list", compactZone), next); },
+          onResort: compactZone === "deck" && waitingForSpells ? undefined : (next) => { void resortZone(orderingSource("list", compactZone), next); },
           onFilterChange: (next) => { if (next !== "combined") setCompactZone(next); },
           onWorkspaceChange: publishWorkspace,
           compactPrimaryControls: compactZone === "sideboard" ? filterControl("list:sideboard") : undefined,
@@ -1580,6 +1589,9 @@ export function DraftWorkspace({
           : { inset: "52px 9px 112px", padding: responsiveContext === "draft" ? 4 : 7 }
         : undefined}
     >
+      {filterActive && filteredPool === null && (
+        <div role="alert" className="shrink-0 px-3 py-1 text-sm text-amber-300">{t("limitedDeck.filterUnavailable")}</div>
+      )}
       {!editableBuilder && poolFiltersPanel}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
         {interactionLocked ? t("workspace.locked") : dragController?.announcement ?? ""}
@@ -1686,7 +1698,8 @@ export function DraftWorkspace({
             cardPreviewHoverDelayMs={0}
             oppositeZonePreferences={preferences.deck}
             visiblePoolIds={visiblePoolIds}
-            onResort={(next) => { void resortZone("board:sideboard", next); }}
+            pendingOrdering={pending["board:sideboard"]}
+            onResort={(next) => resortZone("board:sideboard", next)}
             onWorkspaceChange={publishWorkspace}
             onPreferencesChange={(next) => setBoardPreferences("sideboard", next)}
             interactionLocked={interactionLocked}

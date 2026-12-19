@@ -567,6 +567,7 @@
     }
   },
   "deckBuilder": {
+    "saveFailed": "レイアウトを保存できませんでした。以前の選択が維持されます。",
     "title": "デッキ構築",
     "wideLayout": "デスクトップとタブレットの配置",
     "phoneLayout": "スマートフォンの配置",

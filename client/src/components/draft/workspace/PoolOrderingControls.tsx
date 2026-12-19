@@ -51,7 +51,7 @@ export function PoolOrderingControls({
         onChange({ sort: order, order: sort });
         close?.();
       }}
-      className={menuButtonClass({ tone: "neutral", size: "xs" })}
+      className={menuButtonClass({ tone: "neutral", size: "xs", className: "max-[1200px]:min-h-11 max-[1200px]:min-w-11" })}
     >
       <span aria-hidden="true">⇄</span>
     </button>
@@ -70,7 +70,7 @@ export function PoolOrderingControls({
               type="button"
               disabled={disabled || !allowed(key)}
               aria-pressed={current === key}
-              className={`${popoverMenuItemClass} ${current === key ? "bg-jade/15 text-jade-text" : ""}`}
+              className={`${popoverMenuItemClass} max-[1200px]:min-h-11 max-[1200px]:min-w-11 ${current === key ? "bg-jade/15 text-jade-text" : ""}`}
               onClick={() => { select(key); close?.(); }}
             >
               {t(`workspace.sort.${key}`)}
@@ -118,7 +118,7 @@ export function PoolOrderingControls({
           items={groups.map((key) => ({ value: key, label: t(`workspace.sort.${key}`) }))}
           menuLayout="dropdown"
           restoreFocusOnSelect
-          className="min-h-9"
+          className="min-h-9 max-[1200px]:min-h-11"
           disabled={disabled}
           onSelect={(key) => changeGroup(key as DraftBoardSort)}
         />
@@ -135,7 +135,7 @@ export function PoolOrderingControls({
           }))}
           menuLayout="dropdown"
           restoreFocusOnSelect
-          className="min-h-9"
+          className="min-h-9 max-[1200px]:min-h-11"
           disabled={disabled}
           onSelect={(key) => changeOrder(key as DraftBoardOrder)}
         />

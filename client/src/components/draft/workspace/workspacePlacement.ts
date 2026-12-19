@@ -463,6 +463,8 @@ export interface WorkspaceMoveTarget {
   column: number;
   row?: number;
   beforeInstanceId: string | null;
+  /** A bare drop on the source stack stays put. Keyboard reorder can explicitly append. */
+  append?: true;
 }
 
 export interface ResolvedWorkspaceDestination {
@@ -519,7 +521,7 @@ export type WorkspaceHeaderDescriptor =
 export interface WorkspaceHeaderModel {
   key: string;
   descriptors: readonly WorkspaceHeaderDescriptor[];
-  count: number;
+  count: number | undefined;
 }
 
 export interface WorkspaceCardImageModel {
@@ -1110,6 +1112,7 @@ export function moveWorkspaceInstance(
   const source = state.placements[instanceId];
   if (
     target.beforeInstanceId === null
+    && !target.append
     && source.zone === destination.zone
     && source.column === destination.column
     && source.row === destination.row
@@ -1386,7 +1389,7 @@ export function buildCardPoolBoardModel(
       header: {
         key: `${zone}:column:${column}:header`,
         descriptors,
-        count,
+        count: stacks && !stacks.counts ? undefined : count,
       },
       rows,
       drop: dropPresentation(columnActive, "workspace.drop.column"),

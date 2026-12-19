@@ -604,6 +604,14 @@ pub enum DraftWorkspaceDeckSectionKind {
     Unresolved,
 }
 
+/// CR 205.4c: the classification of a resolved land in the Deck listing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftWorkspaceLandKind {
+    Basic,
+    Nonbasic,
+}
+
 /// Every copy of one name in one section of the Deck.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftWorkspaceDeckRow {
@@ -615,8 +623,8 @@ pub struct DraftWorkspaceDeckRow {
     /// CR 202.3d + CR 709.4b + CR 712.8a: the whole card's off-stack mana
     /// value; `None` for an unresolved row.
     pub mana_value: Option<u32>,
-    /// CR 205.4c: a land with the Basic supertype.
-    pub basic_land: bool,
+    /// Absent for spells and unresolved cards.
+    pub land_kind: Option<DraftWorkspaceLandKind>,
 }
 
 /// One section of the Deck's listing: its rows in order and its copy count.
@@ -902,7 +910,15 @@ fn deck_sections<'a>(
                 instance_ids: Vec::new(),
                 count: 0,
                 mana_value: card.map(|card| card.mana_value),
-                basic_land: card.is_some_and(ResolvedCard::is_basic_land),
+                land_kind: card
+                    .filter(|_| kind == DraftWorkspaceDeckSectionKind::Lands)
+                    .map(|card| {
+                        if card.is_basic_land() {
+                            DraftWorkspaceLandKind::Basic
+                        } else {
+                            DraftWorkspaceLandKind::Nonbasic
+                        }
+                    }),
             });
         row.instance_ids.push(instance_id.to_string());
         row.count += 1;
@@ -1891,10 +1907,16 @@ mod tests {
         assert_eq!(
             lands
                 .iter()
-                .map(|row| (row.basic_land, row.mana_value))
+                .map(|row| (row.land_kind, row.mana_value))
                 .collect::<Vec<_>>(),
-            [(false, Some(0)), (true, Some(0)), (false, Some(0))]
+            [
+                (Some(DraftWorkspaceLandKind::Nonbasic), Some(0)),
+                (Some(DraftWorkspaceLandKind::Basic), Some(0)),
+                (Some(DraftWorkspaceLandKind::Nonbasic), Some(0))
+            ]
         );
+        assert_eq!(analysis.sections[1].rows[1].land_kind, None);
+        assert_eq!(analysis.sections[3].rows[0].land_kind, None);
         assert_eq!(analysis.sections[1].rows[1].mana_value, Some(4));
         assert_eq!(analysis.sections[3].rows[0].mana_value, None);
         // The lands any layout shows among its lands, multi-type lands included.

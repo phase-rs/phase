@@ -356,6 +356,7 @@ function StatefulWorkspace({
   onOpenLayoutSettings,
   deckLandIds,
   deckAnalysis,
+  deckLandIdsPending,
 }: {
   cards: readonly DraftCardInstance[];
   initialWorkspace: DraftWorkspaceState;
@@ -379,6 +380,7 @@ function StatefulWorkspace({
   onOpenLayoutSettings?: () => void;
   deckLandIds?: ReadonlySet<string>;
   deckAnalysis?: DraftWorkspaceDeckAnalysis;
+  deckLandIdsPending?: boolean;
 }) {
   const [workspace, setWorkspace] = useState(initialWorkspace);
   const [defaultGroups] = useState(() => groups(cards));
@@ -404,6 +406,7 @@ function StatefulWorkspace({
       onOpenLayoutSettings={onOpenLayoutSettings}
       deckLandIds={deckLandIds}
       deckAnalysis={deckAnalysis}
+      deckLandIdsPending={deckLandIdsPending}
       onWorkspaceChange={(next) => {
         workspaceChanges(next);
         setWorkspace(next);
@@ -3127,6 +3130,35 @@ describe("explicit workspace ordering and filters", () => {
     return { ...rendered, deck, sideboard, workspaceChanges, preferenceChanges };
   }
 
+  it("composes overlapping grouping and order choices before publishing either", async () => {
+    const first = heldProjection();
+    const second = heldProjection();
+    const project = vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
+      .mockImplementationOnce(first.answer).mockImplementationOnce(second.answer);
+    const { deck, preferenceChanges } = setup();
+    fireEvent.click(deck.getByRole("button", { name: "Group by" }));
+    fireEvent.click(screen.getByRole("option", { name: "Type" }));
+    fireEvent.click(deck.getByRole("button", { name: "Then order by" }));
+    fireEvent.click(screen.getByRole("option", { name: "Name" }));
+    expect(preferenceChanges).not.toHaveBeenCalled();
+    expect(project).toHaveBeenLastCalledWith(cards.slice(0, 2), expect.objectContaining({ grouping: "type", order: "name" }));
+    await act(async () => second.resolve(["a", "b"]));
+    await act(async () => first.resolve(["b", "a"]));
+    expect(preferenceChanges).toHaveBeenCalledOnce();
+    expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ sort: "type", order: "name" });
+  });
+
+  it("sizes filter controls for touch", () => {
+    const { deck } = setup();
+    const trigger = deck.getByRole("button", { name: "Filters" });
+    fireEvent.click(trigger);
+    const panel = screen.getByRole("group", { name: "Filters" });
+    const controls = panel.querySelectorAll("input,select,button");
+    expect(controls.length).toBeGreaterThan(3);
+    for (const control of controls) expect(control).toHaveClass("max-[1200px]:min-h-11", "max-[1200px]:min-w-11");
+    expect(trigger).toHaveClass("max-[1200px]:min-h-11");
+  });
+
   it("commits a same-key re-sort and Reset from defaults", async () => {
     const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake({ order: ["b", "a"] }));
     const { deck, preferenceChanges, workspaceChanges } = setup();
@@ -3340,6 +3372,9 @@ describe("explicit workspace ordering and filters", () => {
     expectUnfiltered();
     await act(async () => { replacement.reject(new Error("filter unavailable")); });
     expectUnfiltered();
+    expect(screen.getByRole("alert")).toHaveTextContent("Filters are unavailable right now");
+    fireEvent.change(search, { target: { value: "Alpha" } });
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("ignores stale filter projections and keeps an edited placement", async () => {
@@ -3523,6 +3558,53 @@ describe("Pool-first compact order and phone tabs", () => {
   const listedNames = (container: HTMLElement) => [
     ...container.querySelectorAll<HTMLElement>("[data-instance-id] > button:first-child"),
   ].map((button) => button.textContent);
+
+  const virtualWorkspace = state({ ...initial.placements, v: { zone: "deck", row: 0, column: 0, order: 1 } },
+    [{ instanceId: "v", name: "Shock" }]);
+  const virtualAnalysis = async () => ({
+    ...await analyzeWorkspaceDeckFake({ physical_deck: [cards[2]], virtual_deck: [], authorized_addition_names: [] }),
+    virtual_spells: [card("v", "Shock")],
+  });
+
+  it("blocks manual Deck sorts during analysis and rejects a replaced virtual snapshot", async () => {
+    const held = heldProjection();
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(held.answer);
+    const workspaceChanges = vi.fn();
+    const show = (analysis: DraftWorkspaceDeckAnalysis, pending: boolean) => (
+      <StatefulWorkspace cards={cards} initialWorkspace={virtualWorkspace} initialPreferences={preferences()}
+        workspaceChanges={workspaceChanges} responsiveLayout="desktop" responsiveContext="builder"
+        deckAnalysis={analysis} deckLandIdsPending={pending} />
+    );
+    const analysis = await virtualAnalysis();
+    const { container, rerender } = render(show(analysis, true));
+    const deck = within(container.querySelector<HTMLElement>('[data-zone="deck"]')!);
+    expect(deck.getByRole("button", { name: "Group by" })).toBeDisabled();
+    expect(within(container.querySelector<HTMLElement>('[data-zone="sideboard"]')!)
+      .getByRole("button", { name: "Group by" })).toBeEnabled();
+    rerender(show(analysis, false));
+    fireEvent.click(deck.getByRole("button", { name: "Then order by" }));
+    fireEvent.click(screen.getByRole("option", { name: "Name" }));
+    expect(order).toHaveBeenCalledWith([cards[2], ...analysis.virtual_spells], ordered("name"));
+    rerender(show(await virtualAnalysis(), false));
+    await act(async () => held.resolve(["v", "d"]));
+    expect(workspaceChanges).not.toHaveBeenCalled();
+  });
+
+  it("arranges compact Deck virtual spells separately from the physical list", async () => {
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(descending);
+    const analysis = await virtualAnalysis();
+    const changes = vi.fn();
+    const { container } = render(<StatefulWorkspace cards={cards} initialWorkspace={virtualWorkspace}
+      initialPreferences={preferences()} responsiveLayout="phone-portrait" poolFirst responsiveContext="builder"
+      workspaceChanges={changes} deckAnalysis={analysis} />);
+    fireEvent.click(container.querySelector<HTMLElement>('[data-pool-tab="deck"]')!);
+    fireEvent.click(screen.getByRole("button", { name: "Group by" }));
+    const menu = within(screen.getByRole("dialog", { name: "Group by" }));
+    fireEvent.click(menu.getByRole("button", { name: "Name" }));
+    await waitFor(() => expect(changes).toHaveBeenCalledOnce());
+    expect(order).toHaveBeenCalledWith([cards[2], ...analysis.virtual_spells], ordered("name"));
+    expect(order).toHaveBeenCalledWith(cards, ordered("name"));
+  });
 
   it("renders a desktop re-sort's order after switching to the phone list, without a new layout", async () => {
     const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(descending);
@@ -3906,6 +3988,8 @@ describe("ordering requests belong to the controls that launched them", () => {
     let resort!: ReturnType<typeof usePoolOrdering>["resortZone"];
     function HookHarness({ sources }: { sources: ReadonlySet<OrderingSource> }) {
       resort = usePoolOrdering({
+        stacksLayout: false,
+        waitingForSpells: false,
         pool: cards,
         groups: poolGroups,
         workspace: initial,
@@ -4431,6 +4515,51 @@ describe("builder Stacks layout", () => {
       }
     });
 
+  it("revokes an old Stacks activation even when the Deck board stays mounted", async () => {
+    const first = heldProjection();
+    const second = heldProjection();
+    vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
+      .mockImplementationOnce(first.answer).mockImplementationOnce(second.answer);
+    const { workspaceChanges } = renderStacks();
+    chooseBuilderLayout("Stacks");
+    chooseBuilderLayout("Deck rail");
+    await act(async () => first.resolve(["creature", "spell", "land"]));
+    expect(workspaceChanges).not.toHaveBeenCalled();
+    chooseBuilderLayout("Stacks");
+    await act(async () => second.resolve(["creature", "spell", "land"]));
+    expect(workspaceChanges).toHaveBeenCalledOnce();
+  });
+
+  it("omits the ignored tablet cap in Stacks", () => {
+    const { container } = renderStacks("tablet-landscape", { ...preferences(), builderLayout: "stacks" });
+    const deck = within(container.querySelector<HTMLElement>('[data-zone="deck"]')!);
+    fireEvent.click(deck.getByRole("button", { name: "Sort" }));
+    expect(screen.getByRole("dialog", { name: "Sort" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Increase max columns per row" })).toBeNull();
+  });
+
+  it("withholds Stacks counts while a previous analysis is displayed", async () => {
+    const analysis = await analyzeWorkspaceDeckFake({
+      physical_deck: [creature, spell, land], virtual_deck: [], authorized_addition_names: [],
+      deck_columns: { creature: 2, spell: 2, land: 0 },
+    });
+    const { container } = render(<StatefulWorkspace cards={cards} initialWorkspace={initialWorkspace}
+      initialPreferences={{ ...preferences(), builderLayout: "stacks" }} poolFirst responsiveContext="builder"
+      responsiveLayout="desktop" deckLandIds={deckLandIds} deckAnalysis={analysis} deckLandIdsPending />);
+    expect(container.querySelector('[data-zone="deck"] header')).toBeInTheDocument();
+    expect(container.querySelector('[data-zone="deck"] [data-card-count]')).toBeNull();
+  });
+
+  it("sizes sort options and Swap for touch", () => {
+    const { container } = renderStacks("tablet-landscape", { ...preferences(), builderLayout: "stacks" });
+    const deck = within(container.querySelector<HTMLElement>('[data-zone="deck"]')!);
+    fireEvent.click(deck.getByRole("button", { name: "Sort" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Sort" }));
+    for (const name of ["Name", "Swap grouping and order"]) {
+      expect(dialog.getByRole("button", { name })).toHaveClass("max-[1200px]:min-h-11", "max-[1200px]:min-w-11");
+    }
+  });
+
   it("retries Stacks after a Deck edit invalidates its deferred projection", async () => {
     const held = heldProjection();
     const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
@@ -4752,7 +4881,11 @@ describe("builder layouts chosen in Settings", () => {
       onOpenLayoutSettings={onOpenLayoutSettings}
     />);
     const choice = container.querySelector<HTMLElement>(selector)!;
-    fireEvent.click(within(choice).getByRole("button", { name: "Layout settings" }));
+    const settings = within(choice).getByRole("button", { name: "Layout settings" });
+    if (responsiveLayout !== "desktop") expect(settings).toHaveClass("h-11", "w-11");
+    if (responsiveLayout === "phone-portrait") expect(within(choice).getByRole("button", { name: "Drawer" }))
+      .toHaveClass("min-h-11", "min-w-11");
+    fireEvent.click(settings);
     expect(onOpenLayoutSettings).toHaveBeenCalledOnce();
   });
 

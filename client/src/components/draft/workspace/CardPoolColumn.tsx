@@ -162,7 +162,7 @@ export function CardPoolColumnHeader({
     style: "long",
     type: "conjunction",
   }).format(labels);
-  const headerName = t("workspace.headers.accessible", {
+  const headerName = column.header.count === undefined ? labelList : t("workspace.headers.accessible", {
     column: column.column + 1,
     labels: labelList,
     count: column.header.count,
@@ -182,10 +182,10 @@ export function CardPoolColumnHeader({
     <header
       ref={registerHeader(column.column)}
       tabIndex={-1}
-      className={`relative z-10 row-start-1 flex items-center gap-1 overflow-hidden whitespace-nowrap rounded-t-[7px] border-b border-hairline bg-white/[0.045] text-fg-muted ${compact ? "h-7 min-h-7 px-1 text-[10px]" : "h-8 min-h-8 px-2 text-xs"}`}
+      className={`relative z-10 row-start-1 flex max-[1200px]:min-h-11 items-center gap-1 overflow-hidden whitespace-nowrap rounded-t-[7px] border-b border-hairline bg-white/[0.045] text-fg-muted ${compact ? "h-7 min-h-7 px-1 text-[10px]" : "h-8 min-h-8 px-2 text-xs"}`}
       aria-label={headerName}
     >
-      <span data-card-count aria-hidden="true" className={`shrink-0 font-mono tabular-nums text-fg ${compact ? "text-xs" : "text-sm"}`}>{column.header.count}</span>
+      {column.header.count !== undefined && <span data-card-count aria-hidden="true" className={`shrink-0 font-mono tabular-nums text-fg ${compact ? "text-xs" : "text-sm"}`}>{column.header.count}</span>}
       {visualDescriptor !== null && (
         <span
           data-sort-designation
@@ -206,7 +206,7 @@ export function CardPoolColumnHeader({
         title={t("workspace.columns.removeHeader", { column: column.column + 1 })}
         onClick={() => onRemoveColumn(column.column)}
         aria-label={t("workspace.columns.removeHeader", { column: column.column + 1 })}
-        className={`${strip ? "" : "ml-auto "}h-6 w-6 shrink-0 rounded-[6px] text-base text-fg-meta transition-colors hover:bg-white/[0.07] hover:text-rose disabled:cursor-not-allowed disabled:opacity-35`}
+        className={`${strip ? "" : "ml-auto "}h-6 w-6 max-[1200px]:min-h-11 max-[1200px]:min-w-11 shrink-0 rounded-[6px] text-base text-fg-meta transition-colors hover:bg-white/[0.07] hover:text-rose disabled:cursor-not-allowed disabled:opacity-35`}
       >
         −
       </button>

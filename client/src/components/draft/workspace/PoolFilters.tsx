@@ -37,7 +37,7 @@ export function PoolSearchInput({ filter, disabled, onChange, className = "" }: 
   const { t } = useTranslation("draft");
   return (
     <input
-      className={`min-h-8 rounded-md border border-hairline bg-slate-950/72 px-2 text-sm text-fg ${className}`}
+      className={`min-h-8 max-[1200px]:min-h-11 max-[1200px]:min-w-11 rounded-md border border-hairline bg-slate-950/72 px-2 text-sm text-fg ${className}`}
       type="search"
       aria-label={t("workspace.filters.search")}
       placeholder={t("workspace.filters.search")}
@@ -77,7 +77,7 @@ export function PoolFilterChips({ options, filter, axis, disabled, onChange }: {
             className={menuButtonClass({
               tone: "neutral",
               size: "xs",
-              className: selected ? "bg-jade/15 text-jade-text ring-1 ring-jade/35" : "",
+              className: `max-[1200px]:min-h-11 max-[1200px]:min-w-11 ${selected ? "bg-jade/15 text-jade-text ring-1 ring-jade/35" : ""}`,
             })}
           >
             {t(POOL_GROUP_LABEL_KEYS[kind])}
@@ -99,7 +99,7 @@ export function PoolFilters({
     ...filter,
     mana_value: lower === 0 && upper === 7 ? null : { min: lower, max: upper === 7 ? null : upper },
   });
-  const inputClass = "min-h-8 rounded-md border border-hairline bg-slate-950/72 px-2 text-sm text-fg";
+  const inputClass = "min-h-8 max-[1200px]:min-h-11 max-[1200px]:min-w-11 rounded-md border border-hairline bg-slate-950/72 px-2 text-sm text-fg";
   const manaValueOptions = MANA_VALUES.map((value) => (
     <option key={value} value={value}>
       {value === 7 ? t("workspace.filters.sevenPlus") : value}
@@ -156,7 +156,7 @@ export function PoolFilters({
       <output className="text-xs text-fg-muted" aria-live="polite">
         {counts !== undefined && t("workspace.filters.showing", { shown: counts.matching, total: counts.total })}
       </output>
-      <button type="button" disabled={disabled} onClick={onReset} className={menuButtonClass({ tone: "neutral", size: "xs" })}>
+      <button type="button" disabled={disabled} onClick={onReset} className={menuButtonClass({ tone: "neutral", size: "xs", className: "max-[1200px]:min-h-11 max-[1200px]:min-w-11" })}>
         {t("workspace.filters.reset")}
       </button>
     </div>

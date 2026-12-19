@@ -1130,6 +1130,7 @@ describe("LimitedDeckBuilder", () => {
     expect(within(section("Noncreature spells")).getByRole("button", { name: "Move Shock to Pool" })).toBeInTheDocument();
     expect(within(section("Lands")).getByRole("button", { name: "Move Evolving Wilds to Pool" })).toBeInTheDocument();
     const plains = within(section("Lands")).getByRole("button", { name: "Remove Plains" });
+    expect(plains).toHaveClass("max-[1200px]:min-h-11");
     expect(plains.querySelector("[data-deck-text-row-count]")).toHaveTextContent("2");
     // The rail: its Layout choice and the Deck's controls above, the list in the
     // middle, and the curve, counts and Submit pinned below it.

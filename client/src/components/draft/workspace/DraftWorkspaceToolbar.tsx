@@ -19,6 +19,8 @@ interface DraftWorkspaceToolbarProps {
   deckControls?: ReactNode;
   trailingControls?: ReactNode;
   preferences: DraftBoardPreferences;
+  pendingOrdering?: DraftBoardOrdering;
+  arrangementPending?: boolean;
   capabilities: DraftWorkspaceCapabilities;
   minusRef?: Ref<HTMLButtonElement>;
   interactionLocked?: boolean;
@@ -48,6 +50,8 @@ export function DraftWorkspaceToolbar({
   deckControls,
   trailingControls,
   preferences,
+  pendingOrdering,
+  arrangementPending = false,
   capabilities,
   minusRef,
   interactionLocked = false,
@@ -70,9 +74,9 @@ export function DraftWorkspaceToolbar({
   const layoutLabel = layoutControlsLabel ?? t("workspace.layout.label");
   const orderingControls = (presentation: "select" | "popover" | "buttons", close?: () => void) => (
     <PoolOrderingControls
-      value={preferences}
+      value={pendingOrdering ?? preferences}
       hasRarity={capabilities.rarity_group_order !== null}
-      disabled={interactionLocked || onResort === undefined}
+      disabled={interactionLocked || arrangementPending || onResort === undefined}
       presentation={presentation}
       onChange={(next) => {
         onResort?.(next);
@@ -91,7 +95,7 @@ export function DraftWorkspaceToolbar({
         <button
           key={rows}
           type="button"
-          disabled={interactionLocked}
+          disabled={interactionLocked || arrangementPending}
           aria-pressed={preferences.rows === rows}
           onClick={() => setRows(rows)}
           className={`min-h-9 rounded-[6px] px-3 text-sm font-medium transition-colors ${preferences.rows === rows ? "bg-jade/15 text-jade-text ring-1 ring-jade/35" : "text-fg-muted hover:bg-white/[0.06] hover:text-fg"}`}
@@ -118,7 +122,7 @@ export function DraftWorkspaceToolbar({
       <button
         ref={minusRef}
         type="button"
-        disabled={interactionLocked || preferences.columnCount <= DRAFT_WORKSPACE_COLUMN_MIN}
+        disabled={interactionLocked || arrangementPending || preferences.columnCount <= DRAFT_WORKSPACE_COLUMN_MIN}
         onClick={() => onChange({ ...preferences, columnCount: preferences.columnCount - 1 })}
         aria-label={t("workspace.columns.removeFinal")}
         title={t("workspace.columns.removeFinal")}
@@ -131,7 +135,7 @@ export function DraftWorkspaceToolbar({
       </output>
       <button
         type="button"
-        disabled={interactionLocked || preferences.columnCount >= DRAFT_WORKSPACE_COLUMN_MAX}
+        disabled={interactionLocked || arrangementPending || preferences.columnCount >= DRAFT_WORKSPACE_COLUMN_MAX}
         onClick={() => onChange({ ...preferences, columnCount: preferences.columnCount + 1 })}
         aria-label={t("workspace.columns.add")}
         title={t("workspace.columns.add")}
@@ -146,7 +150,7 @@ export function DraftWorkspaceToolbar({
       <button
         ref={minusRef}
         type="button"
-        disabled={interactionLocked || preferences.columnCount <= DRAFT_WORKSPACE_COLUMN_MIN}
+        disabled={interactionLocked || arrangementPending || preferences.columnCount <= DRAFT_WORKSPACE_COLUMN_MIN}
         onClick={() => onChange({ ...preferences, columnCount: preferences.columnCount - 1 })}
         aria-label={t("workspace.columns.removeFinal")}
         className="h-8 w-8 rounded-[6px] border border-hairline text-lg text-fg-muted disabled:cursor-not-allowed disabled:opacity-35"
@@ -158,7 +162,7 @@ export function DraftWorkspaceToolbar({
       </output>
       <button
         type="button"
-        disabled={interactionLocked || preferences.columnCount >= DRAFT_WORKSPACE_COLUMN_MAX}
+        disabled={interactionLocked || arrangementPending || preferences.columnCount >= DRAFT_WORKSPACE_COLUMN_MAX}
         onClick={() => onChange({ ...preferences, columnCount: preferences.columnCount + 1 })}
         aria-label={t("workspace.columns.add")}
         className="h-8 w-8 rounded-[6px] border border-hairline text-lg text-fg-muted disabled:cursor-not-allowed disabled:opacity-35"

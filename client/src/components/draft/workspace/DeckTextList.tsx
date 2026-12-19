@@ -55,7 +55,7 @@ export function DeckTextList({
       ? null
       : <p data-deck-text-list-empty className="px-1 text-xs text-fg-muted">{emptyLabel}</p>;
   }
-  const rowClass = `flex w-full items-center gap-2 overflow-hidden rounded-[6px] border border-hairline bg-black/24 text-left text-fg ${columns === 2 ? "min-h-7 text-xs" : "min-h-8 text-sm"}`;
+  const rowClass = `max-[1200px]:min-h-11 flex w-full items-center gap-2 overflow-hidden rounded-[6px] border border-hairline bg-black/24 text-left text-fg ${columns === 2 ? "min-h-7 text-xs" : "min-h-8 text-sm"}`;
   const cardFace = (row: DeckTextListRow) => (
     <>
       <span aria-hidden="true" className={`w-1.5 self-stretch ${row.colorClass}`} />

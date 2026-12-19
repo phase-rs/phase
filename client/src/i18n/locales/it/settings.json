@@ -567,6 +567,7 @@
     }
   },
   "deckBuilder": {
+    "saveFailed": "Impossibile salvare la disposizione. Resta selezionata la scelta precedente.",
     "title": "Costruttore di mazzi",
     "wideLayout": "Layout desktop e tablet",
     "phoneLayout": "Layout telefono",

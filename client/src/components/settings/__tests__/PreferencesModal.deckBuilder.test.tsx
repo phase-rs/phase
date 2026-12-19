@@ -27,6 +27,23 @@ describe("PreferencesModal Deck builder section", () => {
 
   const section = () => screen.getByText("Deck builder").closest("section")!;
 
+  it("keeps the saved layout and alerts without publishing a rejected write", () => {
+    render(<PreferencesModal onClose={vi.fn()} initialTab="visual" />);
+    const heard = vi.fn();
+    const unsubscribe = subscribeDraftBuilderLayoutChoices(heard);
+    const write = vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new Error("quota"); });
+    try {
+      fireEvent.click(within(section()).getByRole("radio", { name: "Stacks" }));
+      expect(write).toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+      unsubscribe();
+    }
+    expect(heard).not.toHaveBeenCalled();
+    expect(within(section()).getByRole("radio", { name: "Deck rail" })).toBeChecked();
+    expect(within(section()).getByRole("alert")).toHaveTextContent("Could not save the layout");
+  });
+
   it("offers every wide layout and both phone layouts, each with a line of description", () => {
     render(<PreferencesModal onClose={vi.fn()} initialTab="visual" />);
     const wide = within(section()).getByRole("group", { name: "Desktop and tablet layout" });
