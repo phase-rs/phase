@@ -308,7 +308,7 @@ test.describe("the hand's minimum height", () => {
     expect(handTop).toBeGreaterThanOrEqual((await battlefieldBottom(page)) - 0.5);
   });
 
-  test("an empty hand reserves nothing, and a card brings the minimum back", async ({ page }) => {
+  test("an empty hand reserves nothing", async ({ page }) => {
     await open(page, 2, 0, false);
     await expect.poll(() => bandFloor(page)).toBe(0);
   });
