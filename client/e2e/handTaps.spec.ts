@@ -366,7 +366,7 @@ test.describe("the hand's own gestures, iPad portrait", () => {
         return [];
       }));
     // A control can be disabled or relabelled for a moment after the board loads: read once all four that act are there.
-    const acting = [/^Priority control/, /^Manual$/, /^View full hand/, /^Pass turn$/];
+    const acting = [/^Priority control/, /^Manual$/, /^View full hand/, /^End turn$/];
     let shared = await readShared();
     await expect.poll(async () => {
       shared = await readShared();
@@ -377,7 +377,7 @@ test.describe("the hand's own gestures, iPad portrait", () => {
 
     // And they act: a real tap at the shared point of each control opens or switches what it should.
     const at = (pattern: RegExp) => shared.find((entry) => pattern.test(entry.name))!;
-    const mode = at(/^Priority control/), manual = at(/^Manual$/), drawer = at(/^View full hand/), pass = at(/^Pass turn$/);
+    const mode = at(/^Priority control/), manual = at(/^Manual$/), drawer = at(/^View full hand/), pass = at(/^End turn$/);
     const modeChip = page.getByRole("button", { name: /^Priority control/ });
     await page.touchscreen.tap(mode.x, mode.y);
     await expect(modeChip).toHaveAttribute("aria-expanded", "true");
@@ -388,7 +388,7 @@ test.describe("the hand's own gestures, iPad portrait", () => {
     await page.touchscreen.tap(manual.x, manual.y);
     await expect.poll(() => manualButton.getAttribute("aria-pressed")).not.toBe(before);
     await page.touchscreen.tap(pass.x, pass.y);
-    await expect(page.getByRole("button", { name: "Pass turn", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "End turn", exact: true })).toHaveCount(0);
     await page.touchscreen.tap(drawer.x, drawer.y);
     await expect(page.getByText("Hand (12)", { exact: true })).toBeVisible();
   });

@@ -70,6 +70,8 @@
    corner. Rows have one height per kind, so the panel is as tall as its rows
    and the same row count is always the same size. Labels wrap only at spaces. */
 .corner-action-panel {
+  /* The fading pictures of the last buttons are placed against the panel (useCornerMotion). */
+  position: relative;
   --corner-gap: 4px;
   --corner-pad: 6px;
   --corner-primary-height: 44px;
@@ -222,7 +224,20 @@
   }
 }
 
+/* A press belongs to the button, never to the words that are fading on it. */
+.corner-action-label {
+  pointer-events: none;
+}
+
+/* Pictures of the last buttons, fading out over the new ones (useCornerMotion). */
+.corner-action-fading {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 .corner-action-offers {
+  position: relative;
   display: flex;
   flex: none;
   flex-direction: column;
@@ -254,11 +269,7 @@
   min-width: 0;
 }
 
-.corner-action-hint {
-  display: none;
-}
-
-/* Tall desktop rails are wide enough for the hint line and roomier rows. */
+/* Tall desktop rails are wide enough for roomier rows. */
 @container corner-actions (min-width: 270px) {
   .corner-action-panel {
     --corner-gap: 4.5px;
@@ -270,9 +281,6 @@
       --corner-secondary-height: 44px;
       --corner-offer-height: 44px;
     }
-  }
-  .corner-action-hint {
-    display: block;
   }
 }
 

@@ -2940,7 +2940,7 @@ for (const table of ["two seats", "three-seat free-for-all", "two-headed giant, 
       const resolvingStack = page.getByRole("button", { name: "Resolving Stack...", exact: true });
       const resolve = page.getByRole("button", { name: "Resolve", exact: true });
 
-      await page.getByRole("button", { name: /^Resolve All/ }).click();
+      await page.getByRole("button", { name: /^Resolve all/ }).click();
       for (const remaining of [3, 2, 1]) {
         // The run waits on this player's own pass: both controls are offered.
         await expect(page.locator("[data-stack-entry]")).toHaveCount(remaining);

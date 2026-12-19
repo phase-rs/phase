@@ -220,6 +220,8 @@ import { CONFIRM_ACTIVATION_GUARD_MS, PLAYER_ID } from "../constants/game";
 import { useAnimationStore } from "../stores/animationStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
+import { skipsDrawMotion } from "../animation/cardFlightTiming.ts";
+import { MULLIGAN_REVIEW_OVERLAP } from "../components/hand/handFanPresentation.ts";
 import {
   FORMAT_DEFAULTS,
   getOpponentDisplayName,
@@ -3213,6 +3215,7 @@ function MulliganPanel({
     <>
     <div
       className="fixed inset-0 z-50 overflow-x-hidden overflow-y-auto pl-[calc(0.5rem_+_env(safe-area-inset-left,0px))] pr-[calc(0.5rem_+_env(safe-area-inset-right,0px))] py-2 lg:pl-[calc(1rem*var(--mulligan-panel-scale)_+_env(safe-area-inset-left,0px))] lg:pr-[calc(1rem*var(--mulligan-panel-scale)_+_env(safe-area-inset-right,0px))] lg:py-[calc(1.5rem*var(--mulligan-panel-scale))]"
+      data-mulligan-panel={peeked ? "peeked" : "open"}
       style={{
         pointerEvents: peeked ? "none" : undefined,
         "--mulligan-panel-scale": scale === "screen" ? "var(--screen-scale)" : 1,
@@ -3295,22 +3298,32 @@ function MulliganDecisionPrompt({
   const objects = useGameStore((s) => s.gameState?.objects);
   const legalActions = useGameStore((s) => s.legalActions);
   const hoverProps = useInspectHoverProps(undefined, "pointerHover");
+  const drawVeils = useAnimationStore((s) => s.drawVeils);
+  const instant = usePreferencesStore((s) => s.animationSpeedMultiplier <= 0) || skipsDrawMotion();
   // Key the completion to the dealt hand, so redraws lock immediately even
   // when this prompt stays mounted (free reveals and Serum Powder included).
-  // Buttons show once the last card lands, or at once for an empty hand.
-  const [dealtHand, setDealtHand] = useState<string | null>(null);
+  // Buttons show once every card has landed, or at once for an empty hand.
   // Keyed by occurrence (id + incarnation, CR 400.7): a card that left and came
   // back under the same id is a new card and deals again.
   const handKey = player?.hand.map((id) => `${id}:${objects?.[id]?.incarnation ?? 0}`).join(",") ?? "";
   // Each new hand key remounts the cards and replays the deal, so a completion
   // recorded for an earlier generation of the same key (A → B → A) is dropped.
   const [dealGeneration, setDealGeneration] = useState(handKey);
+  // A card arrives by its own entrance, or by the draw flight that stands in for it.
+  const [arrived, setArrived] = useState<{ hand: string; ids: ReadonlySet<ObjectId> }>({ hand: handKey, ids: new Set() });
+  const arrive = (ids: readonly ObjectId[]) => setArrived((previous) => previous.hand === handKey
+    ? { hand: handKey, ids: new Set([...previous.ids, ...ids]) }
+    : previous);
   if (dealGeneration !== handKey) {
     setDealGeneration(handKey);
-    setDealtHand(null);
+    setArrived({ hand: handKey, ids: new Set() });
   }
-  const buttonsVisible = (dealGeneration === handKey && dealtHand === handKey)
-    || (player?.hand.length ?? 0) === 0;
+  const dealt = player?.hand.filter((id) => objects?.[id]) ?? [];
+  const flying = dealt.filter((id) => drawVeils.has(id));
+  if (arrived.hand === handKey && flying.some((id) => !arrived.ids.has(id))) arrive(flying);
+  const buttonsVisible = flying.length === 0 && (
+    instant || (arrived.hand === handKey && dealt.every((id) => arrived.ids.has(id)))
+  );
 
   // Engine rule (CR 103.5 + 103.5c): bottom_count_on_keep = mulligan_count - (free_first ? 1 : 0).
   // The *next* mulligan is "free" iff applying that formula at mulligan_count + 1 yields 0.
@@ -3467,18 +3480,20 @@ function MulliganDecisionPrompt({
           } as React.CSSProperties
         }
       >
-        <div className="w-full overflow-x-auto">
-          <div className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
+        <div className="relative w-full overflow-x-auto">
+          <div data-draw-review-hand={playerId} className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
             {handObjects.map((obj, index) => (
               <motion.div
                 // Keyed to the deal too: a redraw that keeps a card (even the
                 // last one) re-deals it, so its completion unlocks this hand.
                 key={`${handKey}:${obj.id}`}
+                data-draw-hand-card={obj.id}
                 className="cursor-pointer flex-shrink-0 rounded-[18px] transition-shadow duration-200 hover:z-50 hover:shadow-[0_0_24px_rgba(56,189,248,0.22)]"
                 style={{
-                  marginLeft: index === 0 ? 0 : "clamp(-26px, -3vw, -16px)",
+                  marginLeft: index === 0 ? 0 : MULLIGAN_REVIEW_OVERLAP,
+                  visibility: drawVeils.has(obj.id) ? "hidden" : undefined,
                 }}
-                initial={{ opacity: 0, y: 80, scale: 0.8 }}
+                initial={instant || drawVeils.has(obj.id) ? false : { opacity: 0, y: 80, scale: 0.8 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 transition={{
                   delay: 0.1 + index * 0.08,
@@ -3487,7 +3502,8 @@ function MulliganDecisionPrompt({
                 }}
                 whileHover={buttonsVisible ? { scale: 1.06, y: -12 } : undefined}
                 onAnimationComplete={() => {
-                  if (index === handObjects.length - 1) setDealtHand(handKey);
+                  // The entrances are staggered, so the last one completes the deal.
+                  arrive(index === handObjects.length - 1 ? handObjects.map(({ id }) => id) : [obj.id]);
                 }}
                 {...(buttonsVisible ? hoverProps(obj.id) : {})}
               >

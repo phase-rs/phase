@@ -759,6 +759,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       data-player-hand
       data-tap-through={stripTapThrough ? "" : undefined}
       data-slim-player-hand={slimBar || undefined}
+      data-draw-hand={playerId}
       className={`relative flex items-end justify-center overflow-visible px-4 ${slimBar ? "pt-1" : "py-1"} ${
         isCompactHeight ? "min-h-[40px]" : "min-h-[calc(var(--card-h)*0.7)]"
       } ${isMobile || slimBar ? "touch-none" : ""} ${interactionDisabled ? "pointer-events-none [--tap-through-events:none]" : slimBar && !stripTapThrough ? "[pointer-events:var(--tap-through-events,auto)]" : ""}`}
@@ -1192,7 +1193,7 @@ const HandCard = memo(function HandCard({
     (s) =>
       s.mobileHandGesture?.objectId === objectId && s.mobileHandGesture.phase !== "preview",
   );
-  const flightHidden = useFlightVeil(objectId);
+  const flightHidden = useFlightVeil(objectId, "hand");
 
   // Slide-apart displacement: derive this card's signed x offset from the shared
   // insertion signal. useTransform updates imperatively when the MotionValues
@@ -1564,6 +1565,7 @@ const HandCard = memo(function HandCard({
         ref={nudgeRef}
         // The refusal edge and the selection/play affordance can coexist: a
         // click on an unplayable card both shakes it (rose) and selects it.
+        data-draw-hand-card={objectId}
         className={`relative ${radiusClass} ${glowClass} ${!slimBar && isSelected && !choosing && !gesture.refusing ? "ring-2 ring-cyan-400" : ""} ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
         style={{ x: displaceX, boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : "" }}
       >

@@ -9489,6 +9489,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
 
         // Non-canonical permutation [c, a, b] — not an enumerated candidate.

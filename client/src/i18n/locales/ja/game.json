@@ -256,12 +256,10 @@
     "resolveAll": "すべて解決",
     "resolveAllTooltip": "スタックが解決される間、優先権をパスし続けます。必須の選択や停止で中断されることがあります。",
     "priorityTooltip": "優先権をパスします。スタックが空なら、現在の優先権ウィンドウを進めます。ショートカット: Space。",
-    "pass": "ターンをパス",
-    "stopPassing": "自動パス停止",
-    "passHint": "優先権をパス",
-    "spaceKey": "Space",
-    "passToEndTooltip": "選択、停止、フルコントロールで中断されない限り、終了ステップまで自動的にパスします。ショートカット: Enter。",
-    "autoPassing": "終了ステップまで自動パス中…",
+    "endTurn": "ターンを終了",
+    "stopPassing": "パスを停止",
+    "passToEndTooltip": "選択、停止、フルコントロールで中断されない限り、このターンが終わるまで優先権をパスし続けます。他のプレイヤーが呪文を唱えるかマナ能力以外の能力を起動すると優先権を得ます。「停止を減らす」では対応できる場合のみです。ショートカット: Enter。",
+    "passing": "パス中…",
     "resolvingStack": "スタック解決中…"
   },
   "cardReport": {
@@ -2892,7 +2890,21 @@
   "advance": {
     "resolve": "解決",
     "passPriority": "優先権をパス",
-    "toNextTurn": "次のターン"
+    "toNextTurn": "次のターンへ",
+    "goTo": {
+      "Untap": "アンタップへ",
+      "Upkeep": "アップキープへ",
+      "Draw": "ドローへ",
+      "PreCombatMain": "メイン1へ",
+      "BeginCombat": "戦闘へ",
+      "DeclareAttackers": "攻撃指定へ",
+      "DeclareBlockers": "ブロック指定へ",
+      "CombatDamage": "ダメージへ",
+      "EndCombat": "戦闘終了へ",
+      "PostCombatMain": "メイン2へ",
+      "End": "終了ステップへ",
+      "Cleanup": "クリンナップへ"
+    }
   },
   "outsideGame": {
     "fromExile": "追放領域から",

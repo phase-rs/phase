@@ -2908,7 +2908,7 @@ for (const view of cornerViews) {
       ]));
     const expectSize = (m: Awaited<ReturnType<typeof measureCornerPanel>>, offers: number) => {
       const shown = Math.min(offers, view.offerRows);
-      // A 152px portrait rail stacks Pass turn over Resolve All, one more secondary row.
+      // A 152px portrait rail stacks End turn over Resolve all, one more secondary row.
       const stacked = view.portrait && (m.rows.find((row) => row.kind === "secondary")?.buttons.length ?? 0) > 1 ? view.secondary + view.gap : 0;
       const grow = view.grow ?? 1;
       const width = m.panel!.w / grow;
@@ -2942,17 +2942,17 @@ for (const view of cornerViews) {
       return measureCornerPanel(page);
     };
 
-    test("empty-stack window: Begin Combat over Pass turn, the fixed two-row size", async ({ page }) => {
+    test("empty-stack window: Go to Combat over End turn, the fixed two-row size", async ({ page }) => {
       const m = await load(page, { scene: "tapped" });
       expect(m.rows.map((row) => row.kind)).toEqual(["primary", "secondary"]);
       expectSize(m, 0);
       expectCleanPanel(m, { touch: view.touch });
     });
 
-    test("spell window with two offers: offers, Resolve, then Pass turn and Resolve All", async ({ page }) => {
+    test("spell window with two offers: offers, Resolve, then End turn and Resolve all", async ({ page }) => {
       const m = await load(page, { scene: "stack-creature", licidCount: 2 });
       expect(m.rows.map((row) => row.kind)).toEqual(["offers", "primary", "secondary"]);
-      expect(m.rows[2].buttons.map((b) => b.text)).toEqual(["Pass turn", "Resolve All"]);
+      expect(m.rows[2].buttons.map((b) => b.text)).toEqual(["End turn", "Resolve all"]);
       expect(m.rows[0].buttons.map((b) => b.text), "the whole offer name, with its dash").toEqual(["End Calming Licid's effect —", "End Convulsing Licid's effect —"]);
       expectSize(m, 2);
       expectCleanPanel(m, { touch: view.touch });
@@ -3032,9 +3032,9 @@ for (const view of cornerViews) {
         expect(offers.rows[0].buttons.map((b) => b.text)).toEqual(["Effekt von Calming Licid beenden —", "Effekt von Convulsing Licid beenden —"]);
         expectCleanPanel(offers, { touch: view.touch });
       });
-      test("German labels: Resolve, Resolve All and Pass turn", async ({ page }) => {
+      test("German labels: Resolve, Resolve all and End turn", async ({ page }) => {
         const spell = await load(page, { scene: "stack-creature", language: "de" });
-        expect(spell.rows[1].buttons.map((b) => b.text)).toEqual(["Zug abgeben", "Alles auflösen"]);
+        expect(spell.rows[1].buttons.map((b) => b.text)).toEqual(["Zug beenden", "Alles auflösen"]);
         expectCleanPanel(spell, { touch: view.touch });
       });
     }

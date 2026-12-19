@@ -54,6 +54,9 @@ const STALKING_TIGER: &str = "This creature can't be blocked by more than one cr
 const GOBLIN_WAR_DRUMS: &str = "Creatures you control have menace.";
 const TROMOKRATIS: &str = "Tromokratis has hexproof unless it's attacking or blocking.\nTromokratis can't be blocked unless all creatures defending player controls block it.";
 const BENALISH_HERO: &str = "Banding";
+const GAEAS_PROTECTOR: &str = "This creature must be blocked if able.";
+const SLAYERS_CLEAVER: &str =
+    "Equipped creature gets +3/+1 and must be blocked by an Eldrazi if able.\nEquip {4}";
 const DIMIR_SPYBUG: &str =
     "Flying\nMenace\nWhenever you surveil, put a +1/+1 counter on this creature.";
 const CRAVEN_HULK: &str = "This creature can't block alone.";
@@ -4067,12 +4070,10 @@ fn stacked_lure_split_preserves_effect_identity_in_team_maximum() {
 
 /// Unexplored team maximum is not zero (CodeRabbit round-4 Q4): Tiger
 /// (max 1) attacks P3; P2 holds one Bear and P3 holds twelve, one
-/// mandated by Courtly Provocateur. The joint space (2^13) trips the
-/// choice-product guard, so the fresh search reports unexplored — but
-/// a greedy feasible witness (the mandated Bear on Tiger) lower-bounds
-/// it at one, and P2 spending Tiger's only slot drops the proven
-/// after-maximum to zero. P2's block is rejected instead of accepted
-/// on an unexplored zero.
+/// mandated by Courtly Provocateur. The solver proves the fresh team
+/// maximum is one (the mandated Bear on Tiger), and P2 spending Tiger's
+/// only slot drops the proven after-maximum to zero. P2's block is
+/// rejected instead of accepted on an unexplored zero.
 #[test]
 fn optional_block_cannot_spend_mandated_slot_past_guard() {
     let mut sc = team_board();
@@ -5935,15 +5936,13 @@ fn untaxed_commit_then_taxed_decline_reopens_through_backup_restore() {
 
 /// F2 R1 board shape: four menace attackers plus `vanilla` filler, P2
 /// holding six Bears, P3 holding Avatar of Hope plus two Bears, driven
-/// to the declare-blockers window with everything attacking P2. P3's
-/// subset-entry sum is 2^(4+vanilla) + 2*(5+vanilla): 13 attackers trip
-/// the 4096 cap (8220), 4 attackers stay far under it (26).
+/// to the declare-blockers window with everything attacking P2. The Avatar
+/// alone has 2^(4+vanilla) possible declarations.
 struct TripBoard {
     runner: GameRunner,
     menaces: Vec<ObjectId>,
     p2_bears: Vec<ObjectId>,
     avatar: ObjectId,
-    p3_bears: Vec<ObjectId>,
 }
 
 fn trip_board(vanilla: usize) -> TripBoard {
@@ -5970,9 +5969,8 @@ fn trip_board(vanilla: usize) -> TripBoard {
     let avatar = sc
         .add_creature_from_oracle(P3, "Avatar of Hope", 4, 9, AVATAR_OF_HOPE)
         .id();
-    let mut p3_bears = Vec::new();
     for index in 0..2 {
-        p3_bears.push(sc.add_creature(P3, &format!("P3 Bear {index}"), 2, 2).id());
+        sc.add_creature(P3, &format!("P3 Bear {index}"), 2, 2);
     }
     let mut runner = sc.build();
 
@@ -5985,33 +5983,21 @@ fn trip_board(vanilla: usize) -> TripBoard {
         menaces,
         p2_bears,
         avatar,
-        p3_bears,
     }
 }
 
-/// CR 805.10d + CR 509.1c (F2 R1): the completion fallback bounds its
-/// materialization BEFORE paying it. Four menace attackers plus 9 filler
-/// (13 total); a 4-pair completion exists (the Avatar on every menace)
-/// but no singleton/pair/triple completes, so the probes miss — and P3's
-/// subset sum (Avatar 2^13 = 8192 plus 2 x 14 = 8220) trips the 4096 cap.
-/// P2's one-per-menace partial is denied with the menace floor error
-/// WITHOUT building the universe (lookahead builds stay 0 — the deny
-/// lands in the pre-tax validation, so the landing validation never runs)
-/// or materializing its choices (ambient is 0 — P2's requirement-free
-/// validation skips its build and no team maximum runs — so the cumulative
-/// counter stays under the 1000 bound the base run's 16440 (8220 per
-/// validation, pre-tax plus landing) blows past),
-/// and the trip is counted as an exhaustion. Recovery: P2 fully blocks
-/// two menaces (the remaining two-pair need is pair-probed, no universe)
-/// and P3 finishes the other two; both settle strictly legal.
+/// CR 805.10d + CR 509.1b: four menace attackers plus 9 filler, with a
+/// 4-pair completion (the Avatar on every menace) that no singleton, pair or
+/// triple replaces. P2's one-per-menace partial is legal because P3 can finish
+/// it, however many attackers the Avatar could block, and finding that out lists
+/// only a few of the Avatar's 2^13 possible declarations.
 #[test]
-fn completion_lookahead_sum_bound_denies_before_building() {
+fn completion_lookahead_finds_a_wide_completion_without_listing_subsets() {
     let TripBoard {
         mut runner,
         menaces,
         p2_bears,
         avatar,
-        p3_bears,
     } = trip_board(9);
     let partial: Vec<(ObjectId, ObjectId)> = menaces
         .iter()
@@ -6019,66 +6005,27 @@ fn completion_lookahead_sum_bound_denies_before_building() {
         .map(|(menace, bear)| (*bear, *menace))
         .collect();
     perf_counters::reset();
-    let outcome = declare_blockers_as(&mut runner, P2, &partial);
-    // Counters first: at base the budgeted search exhibits the quad and
-    // grants, so the allocation asserts below are the discriminating red.
-    let snap = perf_counters::snapshot();
-    assert_eq!(
-        snap.block_lookahead_constraint_builds, 0,
-        "the tripped lookahead builds no universe"
-    );
-    assert!(
-        snap.block_declaration_subset_choices_built < 1000,
-        "no 8220-entry universe materializes (got {})",
-        snap.block_declaration_subset_choices_built
-    );
-    assert!(
-        snap.block_completion_search_exhaustions >= 1,
-        "the trip is counted as an exhaustion"
-    );
-    let error = outcome.expect_err("the tripped bound denies the deferral like an exhaustion");
-    assert!(
-        format!("{error:?}").contains("must be blocked by 2 or more"),
-        "the trip maps to the menace floor error: {error:?}"
-    );
-    // Recovery leg: the completion the bound refused to exhibit exists —
-    // both seats declare strictly-legal blocks and settle.
-    declare_blockers_as(
-        &mut runner,
-        P2,
-        &[
-            (p2_bears[0], menaces[0]),
-            (p2_bears[1], menaces[0]),
-            (p2_bears[2], menaces[1]),
-            (p2_bears[3], menaces[1]),
-            (p2_bears[4], menaces[2]),
-            (p2_bears[5], menaces[3]),
-        ],
-    )
-    .expect("two full menaces leave only a pair-probed completion");
-    declare_blockers_as(
-        &mut runner,
-        P3,
-        &[(avatar, menaces[2]), (p3_bears[0], menaces[3])],
-    )
-    .expect("P3 finishes the other two menaces");
+    declare_blockers_as(&mut runner, P2, &partial)
+        .expect("P3's Avatar can complete all four menaces");
+    let listed = perf_counters::snapshot().block_declaration_subset_choices_built;
+    assert!(listed < 1000, "the lookahead listed {listed} subsets");
+    let finish: Vec<(ObjectId, ObjectId)> =
+        menaces.iter().map(|menace| (avatar, *menace)).collect();
+    declare_blockers_as(&mut runner, P3, &finish).expect("P3 lands the Avatar quad");
     let combat = runner.state().combat.as_ref().expect("combat state");
     for menace in &menaces {
         assert!(
             combat
                 .blocker_assignments
                 .get(menace)
-                .is_some_and(|blockers| blockers.len() == 2),
-            "each menace settles at exactly two blockers"
+                .is_some_and(|blockers| blockers.len() == 2 && blockers.contains(&avatar)),
+            "each menace settles with its Bear plus the Avatar"
         );
     }
 }
 
-/// F2 R1 reach-guard: the same four-menace shape with no filler (4
-/// attackers) grants through the full search — P3's sum is 26, far under
-/// the cap — proving the R1 deny came from the bound, not from vacuous
-/// illegality. Green with and without the fix. (Two builds: the engine
-/// validates once pre-tax and once at landing.)
+/// The same four-menace shape with no filler (4 attackers) grants through the
+/// full search. A declaration with no tax is validated once before landing.
 #[test]
 fn completion_lookahead_small_shape_grants_through_search() {
     let TripBoard {
@@ -6098,8 +6045,8 @@ fn completion_lookahead_small_shape_grants_through_search() {
         .expect("the small shape completes through the searched universe");
     let snap = perf_counters::snapshot();
     assert_eq!(
-        snap.block_lookahead_constraint_builds, 2,
-        "the small shape builds the universe the bound skips on the trip board"
+        snap.block_lookahead_constraint_builds, 1,
+        "a declaration with no tax is validated once before landing"
     );
     assert!(
         snap.block_declaration_subset_choices_built < 1000,
@@ -6121,16 +6068,13 @@ fn completion_lookahead_small_shape_grants_through_search() {
     }
 }
 
-/// CR 509.1c + CR 805.10d (F2 R6): a team-maximum guard trip still fails
-/// open — and is now counted. Same board as
-/// `optional_block_cannot_spend_mandated_slot_past_guard`: Tiger attacking
-/// P3, P2 holding one Bear, P3 holding twelve Bears with one
-/// Courtly-mandated. The joint space (2^13) trips the fresh guard, the
-/// greedy witness floors the fresh maximum at one, and P2's decline grants
-/// against it. The trip records an exhaustion; without the F2 site-(c)
-/// record the counter stays zero.
+/// CR 509.1c + CR 805.10d: on the board that used to trip the removed
+/// joint-space guard, the block requirement solver now proves the fresh team
+/// maximum (the mandated Bear's slot) without exhausting, and P2's decline
+/// grants against it. Tiger attacking P3, P2 holding one Bear, P3 holding
+/// twelve Bears with one Courtly-mandated.
 #[test]
-fn guard_tripped_decline_grants_and_records_exhaustion() {
+fn wide_board_decline_grants_without_exhaustion() {
     let mut sc = team_board();
     let tiger = sc
         .add_creature_from_oracle(P0, "Stalking Tiger", 3, 3, STALKING_TIGER)
@@ -6158,10 +6102,11 @@ fn guard_tripped_decline_grants_and_records_exhaustion() {
     drive_to_declare_blockers(&mut runner);
 
     perf_counters::reset();
-    declare_blockers_as(&mut runner, P2, &[]).expect("the decline grants past the tripped guard");
-    assert!(
-        perf_counters::snapshot().block_completion_search_exhaustions >= 1,
-        "the guard trip is counted as an exhaustion"
+    declare_blockers_as(&mut runner, P2, &[]).expect("the decline grants on the proved maximum");
+    assert_eq!(
+        perf_counters::snapshot().block_completion_search_exhaustions,
+        0,
+        "the solver proves this board without exhausting"
     );
     declare_blockers_as(&mut runner, P3, &[(p3_bears[0], tiger)])
         .expect("the mandated Bear takes Tiger's only slot");
@@ -6175,13 +6120,11 @@ fn guard_tripped_decline_grants_and_records_exhaustion() {
     );
 }
 
-/// CR 509.1b + CR 509.1c (F2 R8): the preferred-proposal search honors
-/// the same materialization bound — a lone Avatar of Hope facing 13
-/// attackers (2^13 = 8192 subset entries) reports not-found without
-/// building, and the trip is counted. (No-trip companion: the committed
-/// 30x2 pin asserts `None` plus a full 1024-node search on sum 90.)
+/// CR 509.1b + CR 509.1c: the preferred-proposal search finds a declaration for
+/// a lone Avatar of Hope facing 13 attackers, listing only the few of its 2^13
+/// possible declarations it examines.
 #[test]
-fn find_blocker_proposal_sum_bound_reports_not_found() {
+fn find_blocker_proposal_searches_a_wide_any_number_blocker() {
     let mut sc = team_board();
     let mut attacks = Vec::new();
     for index in 0..13 {
@@ -6200,22 +6143,17 @@ fn find_blocker_proposal_sum_bound_reports_not_found() {
 
     perf_counters::reset();
     let before = perf_counters::snapshot();
-    let found = find_blocker_proposal(runner.state(), P3, CombatTaxPosture::Refuse, |_| true);
+    let found = find_blocker_proposal(runner.state(), P3, CombatTaxPosture::Refuse, |proposed| {
+        proposed.len() == 3
+    });
     let after = perf_counters::snapshot();
-    // Counters first: at base the search builds the 8192-entry universe
-    // and may exhibit a declaration, so the allocation asserts below are
-    // the discriminating red.
-    assert_eq!(
-        after.block_declaration_subset_choices_built
-            - before.block_declaration_subset_choices_built,
-        0,
-        "the tripped search builds no universe"
-    );
-    assert!(
-        after.block_completion_search_exhaustions - before.block_completion_search_exhaustions >= 1,
-        "the trip is counted as an exhaustion"
-    );
-    assert!(found.is_none(), "the tripped search reports not-found");
+    let listed = after.block_declaration_subset_choices_built
+        - before.block_declaration_subset_choices_built;
+    assert!(listed < 10, "the search listed {listed} subsets");
+    let Some(GameAction::DeclareBlockers { assignments }) = found else {
+        panic!("a legal three-attacker block exists, got {found:?}");
+    };
+    assert_eq!(assignments.len(), 3);
 }
 
 /// CR 509.1c + CR 805.10d (round-9 F1 witness): declining a block tax on a
@@ -6721,21 +6659,20 @@ fn staged_wide_requirements_decline_advances_without_void() {
     );
 }
 
-/// CR 509.1c + CR 805.10d (round-9 F1 trip pin, round-10 rewrite): when the
-/// decliner is genuinely stranded on a wide board, the subset cap trips and
-/// the decline reopens instead of building the universe. 13 printed 1/2
+/// CR 509.1c + CR 805.10d: when the decliner is genuinely stranded on a wide
+/// board, the decline reopens the split, and proving the strand does not list
+/// the Avatar's 2^14 possible declarations. 13 printed 1/2
 /// Storm Crows plus a Lured 2/1 Goblin Trailblazer (menace) attack P2, with
 /// Oppressive Rays on P3's lone Avatar of Hope (so only P3's blocks are
 /// taxed); P2 starts a menace partial on the Trailblazer untaxed,
 /// committing with the reopen backup (P3's 3 lands make the singleton
-/// (Avatar, Trailblazer) completion probe hit before the cap gate, granting
+/// (Avatar, Trailblazer) completion probe hit, granting
 /// the menace-floor deferral); P3 proposes the Avatar block and declines
-/// the {3}. Empty leaves the menace partial below its floor, so the fast
-/// path fails, the cap trips on the Avatar's 2^14 universe, the trip is
-/// counted, and P2 is re-prompted with nothing committed — rollback
-/// preserved with O(attackers) work.
+/// the {3}. Declaring nothing leaves the menace partial below its floor and
+/// the Avatar can't block without the tax, so P2 is re-prompted with nothing
+/// committed.
 #[test]
-fn wide_requirements_decline_trips_cap_and_reopens() {
+fn wide_requirements_decline_strands_and_reopens() {
     let mut sc = team_board();
     let trailblazer = sc
         .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
@@ -6808,21 +6745,19 @@ fn wide_requirements_decline_trips_cap_and_reopens() {
     )
     .expect("P3 declines the tax");
     let after = perf_counters::snapshot();
-    // Counters first: at base the decline builds P3's 2^14 universe to
-    // score requirements it cannot satisfy tax-free.
     assert!(
         after.block_declaration_subset_choices_built
             - before.block_declaration_subset_choices_built
             < 100,
-        "the capped decline builds no universe, built {}",
+        "proving the strand lists no subset table, listed {}",
         after.block_declaration_subset_choices_built
             - before.block_declaration_subset_choices_built
     );
     assert!(
-        after.block_completion_search_exhaustions - before.block_completion_search_exhaustions >= 1,
-        "the cap trip is counted as an exhaustion"
+        after.block_completion_search_exhaustions == before.block_completion_search_exhaustions,
+        "the strand is proven, not assumed"
     );
-    // The trip reopens: P2 is re-prompted with nothing committed and the
+    // The decline reopens: P2 is re-prompted with nothing committed and the
     // backup consumed, and both Auras stay attached.
     match &runner.state().waiting_for {
         WaitingFor::DeclareBlockers { player, .. } => assert_eq!(
@@ -7038,16 +6973,12 @@ fn menace_partial_decline_advances_on_tax_free_completion() {
     assert!(blockers.contains(&p2_bear) && blockers.contains(&p3_bear));
 }
 
-/// F2 boundary pin (hostile row iii): a seat at EXACTLY the cap still
-/// builds — the trip predicate is strictly-greater. Four menace attackers
-/// plus 8 filler (12 total), P2 starting one Bear on each menace, P3
-/// holding a lone Avatar: the Avatar's 2^12 = 4096 entries equal the cap,
-/// no singleton/pair/triple completes (each menace needs one more), so the
-/// probes miss, the universe builds, and the search exhibits the Avatar
-/// quad. Green with and without the fix; a `>=` bound denies with zero
-/// builds instead.
+/// CR 805.10d: four menace attackers plus 8 filler (12 total), P2 starting one
+/// Bear on each menace, P3 holding a lone Avatar. No singleton, pair or triple
+/// completes (each menace needs one more), so the full search exhibits the
+/// Avatar quad, again without listing the Avatar's 2^12 declarations.
 #[test]
-fn completion_lookahead_builds_at_the_sum_boundary() {
+fn completion_lookahead_exhibits_a_lone_avatar_quad() {
     let mut sc = team_board();
     // Menace first so the exhibited quad sorts before every other 4-set.
     let mut menaces = Vec::new();
@@ -7084,16 +7015,15 @@ fn completion_lookahead_builds_at_the_sum_boundary() {
         .map(|(menace, bear)| (*bear, *menace))
         .collect();
     perf_counters::reset();
-    declare_blockers_as(&mut runner, P2, &declaration)
-        .expect("the at-cap universe builds and the quad completes");
+    declare_blockers_as(&mut runner, P2, &declaration).expect("the quad completes");
     let snap = perf_counters::snapshot();
     assert_eq!(
-        snap.block_lookahead_constraint_builds, 2,
-        "exactly the cap still builds (pre-tax plus landing validations)"
+        snap.block_lookahead_constraint_builds, 1,
+        "a declaration with no tax is validated once before landing"
     );
     assert!(
-        snap.block_declaration_subset_choices_built >= 4096,
-        "the 4096-entry universe materializes (got {})",
+        snap.block_declaration_subset_choices_built < 1000,
+        "the search listed {} subsets",
         snap.block_declaration_subset_choices_built
     );
     let finish: Vec<(ObjectId, ObjectId)> =
@@ -7774,4 +7704,115 @@ fn multi_authority_taxed_blocks_accumulate_chosen_across_seats() {
 
     // CR 510.2: blocked Brute deals none; unblocked Archangel deals 3.
     drive_damage_and_assert_life_delta(&mut runner, P2, 3);
+}
+
+/// CR 509.1c + CR 702.22h: P0 attacks with an equipped Grizzly Bears banded with
+/// Benalish Hero. P2 may decline to block and may block with its Bears; neither
+/// needs the engine's last-resort offer.
+#[test]
+fn band_must_be_blocked_by_filter_credits_only_pairs_on_the_attacker() {
+    fn board() -> (GameRunner, ObjectId, ObjectId) {
+        let mut sc = team_board();
+        let bears = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let hero = sc
+            .add_creature_from_oracle(P0, "Benalish Hero", 1, 1, BENALISH_HERO)
+            .id();
+        let cleaver = sc
+            .add_artifact_from_oracle(P0, "Slayer's Cleaver", SLAYERS_CLEAVER)
+            .with_subtypes(vec!["Equipment"])
+            .id();
+        let p2_bear = sc.add_creature(P2, "Grizzly Bears", 2, 2).id();
+        let _p3_bear = sc.add_creature(P3, "Grizzly Bears", 2, 2).id();
+        let _devastator = sc
+            .add_creature_from_oracle(P3, "Eldrazi Devastator", 8, 9, "Trample")
+            .with_subtypes(vec!["Eldrazi"])
+            .id();
+        let mut runner = sc.build();
+        assert!(
+            attach_to_with_events(runner.state_mut(), cleaver, bears, &mut Vec::new()),
+            "reach: Slayer's Cleaver equips the Bears"
+        );
+        evaluate_layers(runner.state_mut());
+        drive_to_declare_attackers(&mut runner);
+        game_engine::apply(
+            runner.state_mut(),
+            P0,
+            GameAction::DeclareAttackers {
+                attacks: vec![
+                    (bears, AttackTarget::Player(P2)),
+                    (hero, AttackTarget::Player(P2)),
+                ],
+                bands: vec![vec![bears, hero]],
+            },
+        )
+        .expect("the band declaration must be accepted");
+        drive_to_declare_blockers(&mut runner);
+        (runner, p2_bear, bears)
+    }
+
+    let (mut runner, _p2_bear, _bears) = board();
+    perf_counters::reset();
+    declare_blockers_as(&mut runner, P2, &[])
+        .expect("P2 may decline to block without the last-resort fallback");
+    assert_eq!(
+        perf_counters::snapshot().block_last_resort_offer_accepted,
+        0,
+        "the decline is accepted strictly"
+    );
+
+    let (mut runner, p2_bear, bears) = board();
+    perf_counters::reset();
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, bears)])
+        .expect("P2 may block the band with its Bears");
+    assert_eq!(
+        perf_counters::snapshot().block_last_resort_offer_accepted,
+        0,
+        "the block is accepted strictly"
+    );
+}
+
+/// CR 509.1c + CR 702.22h + CR 805.10d: P0 attacks with Gaea's Protector
+/// banded with Benalish Hero plus a second Gaea's Protector outside the band.
+/// P2 blocking the Hero also blocks the first Protector through the band, so
+/// the team maximum of two survives and the block is accepted strictly.
+#[test]
+fn banded_must_be_blocked_already_met_counts_as_banked() {
+    let mut sc = team_board();
+    let first_protector = sc
+        .add_creature_from_oracle(P0, "Gaea's Protector", 4, 2, GAEAS_PROTECTOR)
+        .id();
+    let hero = sc
+        .add_creature_from_oracle(P0, "Benalish Hero", 1, 1, BENALISH_HERO)
+        .id();
+    let second_protector = sc
+        .add_creature_from_oracle(P0, "Gaea's Protector", 4, 2, GAEAS_PROTECTOR)
+        .id();
+    let p2_bear = sc.add_creature(P2, "Grizzly Bears", 2, 2).id();
+    let _p3_bear = sc.add_creature(P3, "Grizzly Bears", 2, 2).id();
+    let mut runner = sc.build();
+    drive_to_declare_attackers(&mut runner);
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::DeclareAttackers {
+            attacks: vec![
+                (first_protector, AttackTarget::Player(P2)),
+                (hero, AttackTarget::Player(P2)),
+                (second_protector, AttackTarget::Player(P2)),
+            ],
+            bands: vec![vec![first_protector, hero]],
+        },
+    )
+    .expect("the band declaration must be accepted");
+    drive_to_declare_blockers(&mut runner);
+
+    perf_counters::reset();
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, hero)]).expect(
+        "P2 blocking the Hero also blocks the first Protector, so the team maximum survives",
+    );
+    assert_eq!(
+        perf_counters::snapshot().block_last_resort_offer_accepted,
+        0,
+        "the block is accepted strictly, not through the last-resort offer"
+    );
 }
