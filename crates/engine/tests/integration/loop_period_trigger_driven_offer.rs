@@ -2037,13 +2037,16 @@ fn altar_and_marvel_resolve_first(state: &GameState) -> Option<GameAction> {
 /// Soldier creature token for each permanent exiled this way.") exiles Animate Dead and makes one
 /// Soldier. Aetherworks Marvel ("Whenever a permanent you control is put into a graveyard, you get
 /// {E} (an energy counter).") would give P0 one {E} a repetition, which Solemnity ("Players can't
-/// get counters.") stops, so the offer states none. P1's concession takes Solemnity, which P1
-/// owns, out of the game, so the first repetition of any take gives P0 an {E} the offer never
-/// stated and the take ends before it: a take of 5 makes no Soldier. Five {E} still fit above
-/// P0's `u32::MAX - 5`, and a sixth does not, so 10 and 6 are refused at the declaration. Without
-/// the concession a take of 10 makes ten Soldiers and P0's energy does not move.
+/// get counters.") stops, so the offer states none. P1's concession while the offer stands takes
+/// Solemnity, which P1 owns, out of the game, which changes the board the offer describes, so the
+/// offer is withdrawn: a take of 5 makes no Soldier and gives no {E}. Five {E} still fit above
+/// P0's `u32::MAX - 5`, and a sixth does not, so 10 and 6 are refused at the declaration. One more
+/// window plays the loop once on the board left, making a Soldier and giving P0 an {E}, and the
+/// loop is offered again for the four {E} left below `u32::MAX`, stating {E} +1 for P0: a take of 4
+/// makes four Soldiers. Without the concession a take of 10 makes ten Soldiers and P0's energy
+/// does not move.
 #[test]
-fn a_concession_that_lifts_a_counter_prohibition_ends_the_take_before_the_unstated_counter() {
+fn a_concession_that_lifts_a_counter_prohibition_withdraws_the_offer() {
     use engine::game::scenario::P1;
     let offer = || -> Option<Drive> {
         let built = crate::abdel_adrian_animate_dead_altar_board::build_beside(&[
@@ -2125,5 +2128,47 @@ fn a_concession_that_lifts_a_counter_prohibition_ends_the_take_before_the_unstat
         let made = if concede { 0 } else { 10 };
         assert_eq!(soldiers(drive.state()) - before, made, "{leg}");
         assert_eq!(drive.state().players[0].energy, u32::MAX - 5, "{leg}");
+        if !concede {
+            continue;
+        }
+        drive.drive_to_window();
+        let WaitingFor::LoopShortcut {
+            schema,
+            certificate,
+            ..
+        } = &drive.state().waiting_for
+        else {
+            panic!(
+                "{leg}: offered again: {}",
+                drive.state().waiting_for.variant_name()
+            );
+        };
+        assert_eq!(
+            (
+                &schema.iteration_count,
+                certificate
+                    .per_cycle
+                    .as_ref()
+                    .map(|period| period.period.delta.energy.clone()),
+                soldiers(drive.state()) - before,
+                drive.state().players[0].energy
+            ),
+            (
+                &IterationCount::Fixed(4),
+                Some(std::collections::BTreeMap::from([(P0, 1)])),
+                1,
+                u32::MAX - 4
+            ),
+            "{leg}: offered again"
+        );
+        drive.take(IterationCount::Fixed(4));
+        assert_eq!(
+            (
+                soldiers(drive.state()) - before,
+                drive.state().players[0].energy
+            ),
+            (5, u32::MAX),
+            "{leg}: the take of the offer made again"
+        );
     }
 }

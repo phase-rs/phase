@@ -181,6 +181,9 @@ pub struct ConfirmedPeriod {
     /// the offer's statement does not describe; `None` when it describes every repetition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) stated_until: Option<u32>,
+    /// CR 732.2a: the seats in the game on the board the offer was made on.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) seats: BTreeSet<PlayerId>,
 }
 
 /// CR 732.2a: the standing answers a period's prompts read before any choice surfaces, each
@@ -911,6 +914,7 @@ impl Confirmation {
     /// replays met.
     fn answered_by(mut self, frame: &GameState) -> Self {
         self.period.standing = StandingAnswers::of(frame);
+        self.period.seats = seats(frame);
         self
     }
 }
@@ -1307,30 +1311,14 @@ impl Motion {
 
     /// CR 601.2c + CR 115.2 + CR 800.4a: the motion as a take's repetition is held to it: the life
     /// of `victims` summed into one total, since a declaration names which of them each charged
-    /// slot takes from, every seat not in `seats` dropped, and the counters of `removable` whose
-    /// bearer left with a seat not in `seats` dropped.
-    fn projected(
-        mut self,
-        victims: &[PlayerId],
-        seats: &BTreeSet<PlayerId>,
-        removable: &crate::analysis::resource::RemovableCounters,
-    ) -> (Self, i64) {
+    /// slot takes from, and every seat not in `seats` dropped.
+    fn projected(mut self, victims: &[PlayerId], seats: &BTreeSet<PlayerId>) -> (Self, i64) {
         let charged = (victims.iter())
             .filter_map(|seat| self.life.remove(seat))
             .sum();
         self.life.retain(|seat, _| seats.contains(seat));
         self.poison.retain(|seat, _| seats.contains(seat));
         self.energy.retain(|seat, _| seats.contains(seat));
-        for (&(bearer, counter, class), count) in removable {
-            let leavers = [bearer.owner, bearer.base_controller, bearer.controller]
-                .into_iter()
-                .filter(|seat| !seats.contains(seat))
-                .collect();
-            if bearer.removed_by(&leavers) {
-                *self.counters.entry((counter, class)).or_insert(0) -= count;
-            }
-        }
-        self.counters.retain(|_, count| *count != 0);
         (self, charged)
     }
 }
@@ -1508,12 +1496,12 @@ impl Judge {
                             // CR 401.2: relieved as the statement is, by the certificate's caused
                             // amounts over this repetition's own frames.
                             let moved =
-                                ResourceVector::published_period(start, replay, end.holder).delta;
+                                ResourceVector::published_period(start, replay, end.holder).0;
                             let (mut stated, stated_pooled) = Motion::of(stated.delta.clone())
                                 .held_from(&self.start)
-                                .projected(victims, &seats, &stated.removable_counters);
+                                .projected(victims, &seats);
                             let (mut live, live_pooled) =
-                                Motion::of(moved).projected(victims, &seats, &Default::default());
+                                Motion::of(moved).projected(victims, &seats);
                             // CR 401.2: the statement is a worst-case bound on the proposer's
                             // life, which its certificate charges for hidden cards; every other
                             // seat and axis is held to equality.
@@ -5624,6 +5612,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             standing: StandingAnswers::default(),
             judged,
             stated_until,
+            seats: BTreeSet::new(),
         },
         frames: Box::new([s_n1, replay]),
         delta,
@@ -5677,17 +5666,15 @@ fn period_signature(
     second: Option<[&GameState; 2]>,
     holder: PlayerId,
 ) -> crate::analysis::resource::PeriodicDelta {
-    let published = ResourceVector::published_period(first[0], first[1], holder);
+    let (delta, hidden_charge) = ResourceVector::published_period(first[0], first[1], holder);
     let growth = second
         .map(|second| crate::analysis::resource::repetition_growth(&first, &second, holder))
         .unwrap_or_default();
     crate::analysis::resource::PeriodicDelta {
-        delta: published.delta,
+        delta,
         growth: growth.delta,
-        hidden_charge: published.hidden_charge,
+        hidden_charge,
         hidden_charge_growth: growth.hidden_charge,
-        removable_counters: published.removable_counters,
-        removable_counters_growth: growth.removable_counters,
         instructed_mills: crate::analysis::resource::period_instructed_mills(
             state, first[0], first[1],
         ),
@@ -5746,6 +5733,7 @@ impl Counted {
                 standing: StandingAnswers::default(),
                 judged,
                 stated_until: earlier(stated_until, walked_until),
+                seats: BTreeSet::new(),
             },
             delta: ResourceVector::period(&pair[0], &pair[1]),
             growth: ResourceVector::default(),
@@ -6027,6 +6015,7 @@ pub(crate) fn mandatory_period_holds(
         judged: certify_instructed_library_departure(&s_n1, &s_n2, [&s_n1, &s_n2], holder)
             .map(|certified| FiredTrigger::relieved(&certified, &s_n2)),
         stated_until: None,
+        seats: seats(frame),
     })
 }
 

@@ -196,6 +196,8 @@ struct Board {
     /// Two Shocks P0 casts at P1 before kickoff, so the turn's damage journal holds two real
     /// rows when the loop begins.
     shocks: bool,
+    /// The seats in the game.
+    seats: u8,
 }
 
 #[derive(Debug, PartialEq)]
@@ -283,7 +285,10 @@ struct Built {
 /// Bears), or Polyraptor.
 fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
     let db = shared_card_db()?;
-    let mut scenario = GameScenario::new();
+    let mut scenario = match board.seats {
+        2 => GameScenario::new(),
+        seats => GameScenario::new_n_player(seats, 42),
+    };
     scenario.at_phase(Phase::PreCombatMain);
     let kickoff = if board.raptor {
         scenario.add_real_card(P0, "Marauding Raptor", Zone::Battlefield, db);
@@ -553,14 +558,32 @@ fn run_observed(
     mode: LoopDetectionMode,
     drive: Drive,
     beats: usize,
-    mut observe: impl FnMut(&GameState),
+    observe: impl FnMut(&GameState),
 ) -> Option<Run> {
+    Some(drive_built(
+        build(board, mode)?,
+        board,
+        drive,
+        beats,
+        observe,
+    ))
+}
+
+/// Drives `built`, laid from `board`, for at most `beats` actions, showing `observe` every frame
+/// before it is answered.
+fn drive_built(
+    built: Built,
+    board: Board,
+    drive: Drive,
+    beats: usize,
+    mut observe: impl FnMut(&GameState),
+) -> Run {
     let Built {
         mut runner,
         watched: target,
         animate,
         p0_mountain,
-    } = build(board, mode)?;
+    } = built;
 
     let (mut entries, mut entries_at_half, mut reveals, mut reveals_at_half) = (0, 0, 0, 0);
     let mut token_entries = 0;
@@ -766,7 +789,7 @@ fn run_observed(
             })
             .count();
     }
-    Some(Run {
+    Run {
         terminal,
         runner,
         target,
@@ -780,7 +803,7 @@ fn run_observed(
         out_beats,
         max_shields,
         replays,
-    })
+    }
 }
 
 fn until_turn_boundary() -> GameAction {
@@ -839,6 +862,7 @@ const PLAIN: Board = Board {
     synthetic_shield: false,
     finite_prevention: false,
     shocks: false,
+    seats: 2,
 };
 
 const ANCHOR: Board = Board {
@@ -4439,6 +4463,88 @@ fn a_coin_flip_beside_an_out_is_offered() {
         },
         CountedTake::Performs,
         0,
+    );
+}
+
+/// CR 732.2a + CR 104.3a + CR 800.4a + CR 705.1: three seats. Animate Dead ("Return enchanted
+/// creature card to the battlefield under your control and attach this Aura to it. When this Aura
+/// leaves the battlefield, that creature's controller sacrifices it.") returns Worldgorger Dragon
+/// ("When this creature enters, exile all other permanents you control. When this creature leaves
+/// the battlefield, return the exiled cards to the battlefield under their owners' control."), and
+/// Crazed Firecat ("When this creature enters, flip a coin until you lose a flip.") flips with each
+/// return, so each repetition returns the Dragon once. Beside P1's Lightning Bolt ("Lightning Bolt
+/// deals 3 damage to any target.") and untapped Mountain, an out, the mandatory loop is offered, not
+/// drawn, and a take of 3 performs three repetitions. P2 owns and controls nothing the period uses;
+/// its concession while the offer stands still changes the board the offer was made on, so the
+/// offer is withdrawn: the take of 3 commits nothing and P0 gets priority. Passing plays the loop on,
+/// and it is offered again on the board the concession left: a take of 3 performs three
+/// repetitions.
+#[test]
+fn a_concession_withdraws_a_mandatory_offer_and_the_loop_is_offered_again() {
+    let p2 = PlayerId(2);
+    let board = Board {
+        optional: true,
+        seats: 3,
+        ..FIRECAT
+    };
+    // P0's `Fixed(n)` at `offered`, accepted by every responder: the board after and the
+    // repetitions the take performed.
+    let taken = |offered: &GameState, n: u32, leg: &str| {
+        let (mut state, mut events) = admitted(offered, P0, declare(IterationCount::Fixed(n)), leg);
+        while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for {
+            let accept = GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            };
+            let (next, more) = admitted(&state, player, accept, leg);
+            (state, events) = (next, [events, more].concat());
+        }
+        let performed = repetitions(&events);
+        (state, performed)
+    };
+    let Some(built) = build(board, LoopDetectionMode::Interactive) else {
+        return;
+    };
+    let (watched, animate, p0_mountain) = (built.watched, built.animate, built.p0_mountain);
+    let offered = drive_built(built, board, Drive::Pass, 60, |_| {});
+    assert_out_offer(&offered, "offered");
+    assert_eq!(offered.state().players.len(), 3, "reach: three seats");
+    assert_eq!(counted_take(offered.state()), CountedTake::Performs);
+    let (state, performed) = taken(offered.state(), 3, "unconceded");
+    assert_eq!(
+        (performed, &state.waiting_for),
+        (3, &WaitingFor::Priority { player: P0 }),
+        "unconceded"
+    );
+    let mut conceded = offered.state().clone();
+    apply(&mut conceded, p2, GameAction::Concede { player_id: p2 }).expect("P2 concedes");
+    assert!(
+        matches!(conceded.waiting_for, WaitingFor::LoopShortcut { .. }),
+        "the offer stays open"
+    );
+    let (refused, performed) = taken(&conceded, 3, "withdrawn");
+    assert_eq!(
+        (performed, &refused.waiting_for),
+        (0, &WaitingFor::Priority { player: P0 }),
+        "withdrawn"
+    );
+    let again = drive_built(
+        Built {
+            runner: GameRunner::from_state(refused),
+            watched,
+            animate,
+            p0_mountain,
+        },
+        board,
+        Drive::Pass,
+        60,
+        |_| {},
+    );
+    assert_out_offer(&again, "offered again");
+    let (state, performed) = taken(again.state(), 3, "offered again");
+    assert_eq!(
+        (performed, &state.waiting_for),
+        (3, &WaitingFor::Priority { player: P0 }),
+        "the take of the offer made again"
     );
 }
 

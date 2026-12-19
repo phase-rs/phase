@@ -652,21 +652,6 @@ pub struct PeriodicDelta {
     /// CR 401.2 + CR 732.2a: what each repetition adds to the one before it on `hidden_charge`.
     #[serde(default, skip_serializing_if = "is_zero_i64")]
     pub hidden_charge_growth: i64,
-    /// CR 800.4a: `delta.counters` by each bearer's [`BearerSeats`].
-    #[serde(
-        default,
-        with = "map_key_pairs",
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
-    pub removable_counters: RemovableCounters,
-    /// CR 732.2a + CR 800.4a: what each repetition adds to the one before it on
-    /// `removable_counters`.
-    #[serde(
-        default,
-        with = "map_key_pairs",
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
-    pub removable_counters_growth: RemovableCounters,
 }
 
 fn is_zero_i64(value: &i64) -> bool {
@@ -995,25 +980,24 @@ pub(crate) fn repetition_growth(
     second: &[&GameState],
     proposer: PlayerId,
 ) -> RepetitionGrowth {
-    let charge = |frames: &[&GameState]| -> (PublishedPeriod, BTreeMap<PlayerId, i64>) {
+    let charge = |frames: &[&GameState]| -> (ResourceVector, BTreeMap<PlayerId, i64>, i64) {
         match (frames.first(), frames.last()) {
             (Some(&start), Some(&end)) => {
-                let published = ResourceVector::published_period(start, end, proposer);
-                let frame_wise = published.delta.with_frame_wise_life_loss(frames).life;
-                (published, frame_wise)
+                let (delta, hidden) = ResourceVector::published_period(start, end, proposer);
+                let frame_wise = delta.with_frame_wise_life_loss(frames).life;
+                (delta, frame_wise, hidden)
             }
-            _ => (PublishedPeriod::default(), BTreeMap::new()),
+            _ => Default::default(),
         }
     };
-    let (first, first_loss) = charge(first);
-    let (second, second_loss) = charge(second);
+    let (first_delta, first_loss, first_hidden) = charge(first);
+    let (second_delta, second_loss, second_hidden) = charge(second);
     // Frame-wise entries are negative losses, so the loss grows by the first less the second.
     let loss_growth = map_delta(&second_loss, &first_loss).into_iter().collect();
     RepetitionGrowth {
-        delta: ResourceVector::delta(&first.delta, &second.delta),
+        delta: ResourceVector::delta(&first_delta, &second_delta),
         seat_life_charge: loss_growth,
-        hidden_charge: second.hidden_charge - first.hidden_charge,
-        removable_counters: map_delta(&first.removable_counters, &second.removable_counters),
+        hidden_charge: second_hidden - first_hidden,
     }
 }
 
@@ -1024,22 +1008,6 @@ pub(crate) struct RepetitionGrowth {
     pub(crate) delta: ResourceVector,
     pub(crate) seat_life_charge: Vec<(PlayerId, i64)>,
     pub(crate) hidden_charge: i64,
-    pub(crate) removable_counters: RemovableCounters,
-}
-
-/// `base` advanced by `steps` of `growth`, zero entries dropped.
-fn advanced_counters(
-    base: &RemovableCounters,
-    growth: &RemovableCounters,
-    steps: i64,
-) -> RemovableCounters {
-    let mut out = base.clone();
-    for (key, step) in growth {
-        let entry = out.entry(*key).or_insert(0);
-        *entry = entry.saturating_add(step.saturating_mul(steps));
-    }
-    out.retain(|_, count| *count != 0);
-    out
 }
 
 /// The states inside a certified segment's two measured repetitions at which some seat's life
@@ -1076,16 +1044,11 @@ impl PeriodicDelta {
             delta: growth,
             seat_life_charge: seat_life_charge_growth,
             hidden_charge: hidden_charge_growth,
-            removable_counters: removable_counters_growth,
         } = match &legs.first {
             Some(first) => repetition_growth(&walk(s0, first, s1), &second, holder),
             None => Default::default(),
         };
-        let PublishedPeriod {
-            delta: period,
-            hidden_charge,
-            removable_counters,
-        } = ResourceVector::published_period(s1, s2, holder);
+        let (period, hidden_charge) = ResourceVector::published_period(s1, s2, holder);
         let mut charge: BTreeMap<PlayerId, i64> = period
             .with_frame_wise_life_loss(&second)
             .seat_life_charges_at(&[], &[])
@@ -1103,12 +1066,6 @@ impl PeriodicDelta {
             seat_life_charge_growth,
             hidden_charge: hidden_charge.saturating_add(hidden_charge_growth),
             hidden_charge_growth,
-            removable_counters: advanced_counters(
-                &removable_counters,
-                &removable_counters_growth,
-                1,
-            ),
-            removable_counters_growth,
             cleanup: None,
             ..PeriodicDelta::default()
         }
@@ -1135,11 +1092,6 @@ impl PeriodicDelta {
             seat_life_charge: charge.into_iter().filter(|&(_, m)| m > 0).collect(),
             hidden_charge: (self.hidden_charge)
                 .saturating_add(self.hidden_charge_growth.saturating_mul(steps)),
-            removable_counters: advanced_counters(
-                &self.removable_counters,
-                &self.removable_counters_growth,
-                steps,
-            ),
             ..self.clone()
         })
     }
@@ -1149,7 +1101,6 @@ impl PeriodicDelta {
         self.growth.is_zero()
             && self.seat_life_charge_growth.is_empty()
             && self.hidden_charge_growth == 0
-            && self.removable_counters_growth.is_empty()
     }
 
     /// CR 732.2a: what the first `n` repetitions move together — the sum of
@@ -2884,8 +2835,15 @@ impl ResourceVector {
 
         // CR 122.1: counters on battlefield objects, keyed by counter kind and
         // the bearer's object class.
-        for ((_, counter, class), count) in Self::removable_counters(state) {
-            *v.counters.entry((counter, class)).or_insert(0) += count;
+        for id in &state.battlefield {
+            let Some(object) = state.objects.get(id) else {
+                continue;
+            };
+            let class = object_class(object.card_types.core_types.as_slice());
+            for (ct, count) in object.counters(Reader::Outside) {
+                let key = (CounterClass::from_counter_type(ct), class);
+                *v.counters.entry(key).or_insert(0) += *count as i64;
+            }
         }
 
         // CR 500.8 + CR 506.1 + CR 500.1: extra COMBAT phases created this turn.
@@ -2914,27 +2872,6 @@ impl ResourceVector {
         v.combat_phases = entered_extra_combats + queued_extra_combats;
 
         v
-    }
-
-    /// CR 122.1 + CR 800.4a: the counters on `state`'s battlefield objects, keyed by their
-    /// bearer's [`BearerSeats`], counter kind and the bearer's object class.
-    pub(crate) fn removable_counters(state: &GameState) -> RemovableCounters {
-        let mut counters = RemovableCounters::new();
-        for id in &state.battlefield {
-            let Some(object) = state.objects.get(id) else {
-                continue;
-            };
-            let class = object_class(object.card_types.core_types.as_slice());
-            for (ct, count) in object.counters(Reader::Outside) {
-                let key = (
-                    BearerSeats::of(object),
-                    CounterClass::from_counter_type(ct),
-                    class,
-                );
-                *counters.entry(key).or_insert(0) += *count as i64;
-            }
-        }
-        counters
     }
 
     /// Component-wise `after - before`. For map-backed axes, missing keys are
@@ -3813,58 +3750,29 @@ impl ResourceVector {
                 out.life.remove(&player);
             }
         }
-        for (&(_, counter, class), growth) in &certified.relieved_counters {
-            let entry = out.counters.entry((counter, class)).or_insert(0);
+        for (class, growth) in &certified.relieved_counters {
+            let entry = out.counters.entry(*class).or_insert(0);
             *entry -= growth;
             if *entry == 0 {
-                out.counters.remove(&(counter, class));
+                out.counters.remove(class);
             }
         }
         out
     }
 
-    /// CR 401.2 + CR 732.2a: what an offer by `proposer` publishes for the period
-    /// `before` -> `after`.
+    /// CR 401.2 + CR 732.2a: the delta an offer by `proposer` publishes for the period
+    /// `before` -> `after`, and the life of `proposer`'s it charges for hidden cards.
     pub(crate) fn published_period(
         before: &GameState,
         after: &GameState,
         proposer: PlayerId,
-    ) -> PublishedPeriod {
+    ) -> (ResourceVector, i64) {
         let delta = Self::period(before, after);
-        let mut removable_counters = map_delta(
-            &Self::removable_counters(before),
-            &Self::removable_counters(after),
-        );
         match certify_instructed_library_departure(before, after, [before, after], proposer) {
-            Some(certified) => {
-                for (key, growth) in &certified.relieved_counters {
-                    *removable_counters.entry(*key).or_insert(0) -= growth;
-                }
-                removable_counters.retain(|_, count| *count != 0);
-                PublishedPeriod {
-                    delta: delta.relieved_by(&certified),
-                    hidden_charge: certified.identity_charge,
-                    removable_counters,
-                }
-            }
-            None => PublishedPeriod {
-                delta,
-                hidden_charge: 0,
-                removable_counters,
-            },
+            Some(certified) => (delta.relieved_by(&certified), certified.identity_charge),
+            None => (delta, 0),
         }
     }
-}
-
-/// CR 401.2 + CR 732.2a: what an offer publishes for one period.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct PublishedPeriod {
-    /// The period's delta, relieved of what a certified departure caused.
-    pub(crate) delta: ResourceVector,
-    /// The proposer's life its firings on hidden departed cards are assumed to cost.
-    pub(crate) hidden_charge: i64,
-    /// CR 800.4a: `delta.counters` by each bearer's [`BearerSeats`].
-    pub(crate) removable_counters: RemovableCounters,
 }
 
 /// Whether a resource axis is *consumed* (spendable inside a loop) or purely
@@ -3916,42 +3824,6 @@ pub(crate) fn object_class(core_types: &[CoreType]) -> ObjectClass {
         ObjectClass::Other
     }
 }
-
-/// CR 800.4a: the seats that decide whether a battlefield object leaves with a leaving player.
-/// No fixed remover set can stand in for CR 800.4a's two-step test, which depends on who leaves,
-/// so [`Self::removed_by`] runs the test against the leaving set. One layer of control effect is
-/// the depth recorded: a departed controller hands the object back to its base controller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct BearerSeats {
-    pub owner: PlayerId,
-    pub base_controller: PlayerId,
-    pub controller: PlayerId,
-}
-
-impl BearerSeats {
-    pub(crate) fn of(object: &GameObject) -> Self {
-        Self {
-            owner: object.owner,
-            base_controller: object.base_controller.unwrap_or(object.owner),
-            controller: object.controller,
-        }
-    }
-
-    /// CR 800.4a: whether `leavers` leaving removes the bearer — it leaves with its owner, and
-    /// once the effects giving a leaver control end, it is exiled if a leaver still controls it.
-    pub(crate) fn removed_by(&self, leavers: &BTreeSet<PlayerId>) -> bool {
-        let controller = if leavers.contains(&self.controller) {
-            self.base_controller
-        } else {
-            self.controller
-        };
-        leavers.contains(&self.owner) || leavers.contains(&controller)
-    }
-}
-
-/// CR 122.1 + CR 800.4a: counters keyed by their bearer's [`BearerSeats`], by kind and the
-/// bearer's object class.
-pub type RemovableCounters = BTreeMap<(BearerSeats, CounterClass, ObjectClass), i64>;
 
 /// Component-wise `after - before` for an ordered map, retaining every key on
 /// either side and dropping entries that net to zero.
@@ -4922,9 +4794,9 @@ pub(crate) struct CertifiedInstructedDeparture {
     pub(crate) per_victim: BTreeMap<PlayerId, i64>,
     /// CR 119.3: per controller, the life the relieved mill observers gain across the period.
     pub(crate) relieved_life: BTreeMap<PlayerId, i64>,
-    /// CR 122.1a + CR 800.4a: per removing seats and (counter, object) class, the +1/+1 counters
-    /// the relieved writers gained across the period.
-    pub(crate) relieved_counters: RemovableCounters,
+    /// CR 122.1a: per (counter, object) class, the +1/+1 counters the relieved writers gained
+    /// across the period.
+    pub(crate) relieved_counters: BTreeMap<(CounterClass, ObjectClass), i64>,
     /// The seat the offer is proposed by.
     pub(crate) proposer: PlayerId,
     /// CR 401.2: the proposer's life the admitted observers' firings on hidden departed cards
@@ -5348,7 +5220,7 @@ pub(crate) fn certify_instructed_library_departure(
         )?;
         *writes.entry(source.id).or_insert(0) += count * firings;
     }
-    let mut relieved_counters = RemovableCounters::new();
+    let mut relieved_counters: BTreeMap<(CounterClass, ObjectClass), i64> = BTreeMap::new();
     if !writes.is_empty() {
         // CR 400.7 + CR 704.5q: each writer persists as the same object, and only its +1/+1
         // counters move, by at least what the departures caused.
@@ -5386,7 +5258,6 @@ pub(crate) fn certify_instructed_library_departure(
             if caused != 0 {
                 *relieved_counters
                     .entry((
-                        BearerSeats::of(after),
                         CounterClass::Plus1Plus1,
                         object_class(&after.card_types.core_types),
                     ))
@@ -23946,30 +23817,6 @@ mod tests {
             zero_lifetimes: Vec::new(),
             hidden_charge: 2,
             hidden_charge_growth: 1,
-            removable_counters: BTreeMap::from([(
-                (
-                    BearerSeats {
-                        owner: PlayerId(0),
-                        base_controller: PlayerId(1),
-                        controller: PlayerId(2),
-                    },
-                    CounterClass::Plus1Plus1,
-                    ObjectClass::Creature,
-                ),
-                1,
-            )]),
-            removable_counters_growth: BTreeMap::from([(
-                (
-                    BearerSeats {
-                        owner: PlayerId(0),
-                        base_controller: PlayerId(0),
-                        controller: PlayerId(0),
-                    },
-                    CounterClass::Other,
-                    ObjectClass::Other,
-                ),
-                -1,
-            )]),
         };
         let json = serde_json::to_string(&populated)
             .expect("a populated PeriodicDelta must serialize (engine-wasm PANICS otherwise)");
@@ -26034,57 +25881,17 @@ mod tests {
             .or_insert(0) += n;
     }
 
-    /// CR 800.4a: a bearer owned by P0, reanimated by P2 and stolen by P1 leaves with its owner,
-    /// or with P2 once P1's control effect ends with P1; P2 leaving alone leaves it with P1.
-    #[test]
-    fn bearer_seats_run_both_steps_of_the_departure_test() {
-        let [p0, p1, p2] = [PlayerId(0), PlayerId(1), PlayerId(2)];
-        let stolen = BearerSeats {
-            owner: p0,
-            base_controller: p2,
-            controller: p1,
-        };
-        for (leavers, removed) in [
-            (&[][..], false),
-            (&[p0][..], true),
-            (&[p1][..], false),
-            (&[p2][..], false),
-            (&[p0, p1][..], true),
-            (&[p0, p2][..], true),
-            (&[p1, p2][..], true),
-            (&[p0, p1, p2][..], true),
-        ] {
-            let leavers = leavers.iter().copied().collect();
-            assert_eq!(stolen.removed_by(&leavers), removed, "{leavers:?}");
-        }
-        let reanimated = BearerSeats {
-            controller: p2,
-            ..stolen
-        };
-        assert!(reanimated.removed_by(&BTreeSet::from([p2])));
-        assert!(!reanimated.removed_by(&BTreeSet::from([p1])));
-    }
-
     /// CR 122.1a + CR 401.2: a persisting writer's +1/+1 growth is relieved, so the published
     /// period omits it; CR 400.7 + CR 704.5q: a new object, other counter motion, or a falling
     /// count refuses.
     #[test]
     fn a_persisting_writers_growth_is_relieved_counters() {
         let key = (CounterClass::Plus1Plus1, ObjectClass::Creature);
-        let seats = BearerSeats {
-            owner: CERT_VICTIM,
-            base_controller: CERT_VICTIM,
-            controller: CERT_VICTIM,
-        };
-        let removable = (seats, key.0, key.1);
         let (prior, grown) = writer_frames(&[], |writer| {
             add_counter(writer, CounterType::Plus1Plus1, 1)
         });
         let certified = certify(&prior, &grown).expect("a persisting writer certifies");
-        assert_eq!(
-            certified.relieved_counters,
-            BTreeMap::from([(removable, 1)])
-        );
+        assert_eq!(certified.relieved_counters, BTreeMap::from([(key, 1)]));
         let delta = ResourceVector::period(&prior, &grown);
         assert_eq!(delta.counters.get(&key), Some(&1), "reach: the period grew");
         assert_eq!(delta.relieved_by(&certified).counters.get(&key), None);
@@ -26113,7 +25920,7 @@ mod tests {
         });
         assert_eq!(
             certify(&prior, &rose).map(|certified| certified.relieved_counters),
-            Some(BTreeMap::from([(removable, 1)])),
+            Some(BTreeMap::from([(key, 1)])),
             "the same frames rising certify"
         );
     }

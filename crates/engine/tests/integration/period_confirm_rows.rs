@@ -18331,17 +18331,26 @@ fn a_take_holds_the_seats_that_remain_to_the_offered_repetition() {
     }
 }
 
-/// CR 732.2a + CR 104.3a + CR 800.4a + CR 701.17b: the emptied-library board above on three seats.
-/// P2 owns nothing the period uses, so its concession after the offer takes nothing that feeds
-/// P0's growth out of the game: repetitions 1 to 4 mill the eight Bolts and 5 and 6 mill nothing,
-/// as the holder's-view replay of each does, so a take of 6 commits 6, P0 goes 20 to 28 and Simic
-/// grows 8, whether or not P2 conceded.
+/// CR 732.2a + CR 104.3a + CR 800.4a + CR 701.17b: the emptied-library board above on three seats;
+/// P2 owns ten Swamps in its library and nothing the period uses. P2's concession while the offer
+/// stands still changes the board the offer was made on, so the offer is withdrawn: the take
+/// commits nothing and P0 stays at 20. P0 plays the loop once, milling two Lightning Bolts, P0 22
+/// and Simic Ascendancy +2, six Bolts left. The loop is offered again: three repetitions mill the
+/// six Bolts and three mill nothing, so a take of 6 leaves P0 28 and Simic +8, as the unconceded
+/// take of 6 does.
 #[test]
-fn a_concession_by_a_seat_the_period_does_not_use_leaves_the_offer_binding() {
+fn a_concession_by_a_seat_the_period_does_not_use_withdraws_the_offer() {
     let Some(db) = shared_card_db() else { return };
-    let growth = CounterType::Generic("growth".to_string());
+    let growth = |state: &GameState| {
+        card_counters(
+            state,
+            "Simic Ascendancy",
+            CounterType::Generic("growth".to_string()),
+        )
+    };
     let p2 = PlayerId(2);
     for concede in [true, false] {
+        let leg = format!("concede={concede}");
         let (mut runner, pair, _, ()) = board_l_in(
             GameScenario::new_n_player(3, 42),
             db,
@@ -18357,33 +18366,52 @@ fn a_concession_by_a_seat_the_period_does_not_use_leaves_the_offer_binding() {
         keep_library_top(&mut runner, 10);
         assert!(
             drive_board_l(&mut runner, pair),
-            "{concede}: {:?}",
+            "{leg}: {:?}",
             latest_verdict(runner.state())
         );
         assert_eq!(
             (offered_parts(&runner).0, lives(runner.state())),
             (IterationCount::Fixed(1000), vec![20, 20, 20]),
-            "{concede}"
+            "{leg}"
         );
         assert_eq!(
             published_counters(&runner),
             std::collections::BTreeMap::from([((CounterClass::Other, ObjectClass::Other), 2)]),
-            "{concede}"
+            "{leg}"
         );
-        if concede {
-            let state = runner.state_mut();
-            engine::game::engine::apply(state, p2, GameAction::Concede { player_id: p2 })
-                .expect("P2 concedes");
-            assert!(is_offer(runner.state()), "the offer stays open");
-        }
-        let (state, taken) = committed_take(&runner, 6);
-        assert_eq!((taken, state.players[0].life), (6, 28), "{concede}");
-        assert_eq!(
-            card_counters(&state, "Simic Ascendancy", growth.clone())
-                - card_counters(runner.state(), "Simic Ascendancy", growth.clone()),
-            8,
-            "{concede}"
-        );
+        let offered_growth = growth(runner.state());
+        let offer = if concede {
+            let mut again = withdrawn_by_concession(&mut runner, p2, 6, &leg);
+            assert_eq!(again.state().players[0].life, 20, "{leg}: withdrawn");
+            assert!(
+                redrive_board_l(&mut again, pair, None),
+                "{leg}: offered again"
+            );
+            let (count, _, certificate) = offered_parts(&again);
+            assert_eq!(
+                (
+                    count,
+                    certificate.per_cycle.map(|period| period.scope),
+                    lives(again.state()),
+                    growth(again.state()) - offered_growth,
+                    bolts_on_top(again.state())
+                ),
+                (
+                    IterationCount::Fixed(1000),
+                    Some(SignatureScope::Unbounded),
+                    vec![22, 20, 20],
+                    2,
+                    6
+                ),
+                "{leg}: offered again"
+            );
+            again
+        } else {
+            runner
+        };
+        let (state, taken) = committed_take(&offer, 6);
+        assert_eq!((taken, state.players[0].life), (6, 28), "{leg}");
+        assert_eq!(growth(&state) - offered_growth, 8, "{leg}");
     }
 }
 
@@ -18574,6 +18602,61 @@ fn concede_at_offer(runner: &mut GameRunner, seat: PlayerId) {
     assert!(is_offer(runner.state()), "the offer stays open");
 }
 
+/// `seat` concedes while the offer stands (CR 104.3a), so the offer is withdrawn (CR 732.2a): P0's
+/// take of `count` commits nothing and P0 gets priority. The board after the refusal.
+fn withdrawn_by_concession(
+    runner: &mut GameRunner,
+    seat: PlayerId,
+    count: u32,
+    leg: &str,
+) -> GameRunner {
+    concede_at_offer(runner, seat);
+    let (state, committed) = committed_take(runner, count);
+    assert_eq!(
+        (committed, &state.waiting_for),
+        (0, &WaitingFor::Priority { player: P0 }),
+        "{leg}: withdrawn"
+    );
+    GameRunner::from_state(state)
+}
+
+/// Plays board L's loop from P0's priority, casting Gravecrawler from the graveyard or sacrificing
+/// it by where it is, resolving `first`'s trigger first whenever its controller orders triggers;
+/// whether an offer stands.
+fn redrive_board_l(
+    runner: &mut GameRunner,
+    (altar, gravecrawler): (ObjectId, ObjectId),
+    first: Option<&str>,
+) -> bool {
+    let score = |action: &GameAction| {
+        2 * names(&[gravecrawler])(action) + chooses_color(ManaType::Black)(action)
+    };
+    for _ in 0..16 {
+        if !matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ) {
+            return false;
+        }
+        match runner.state().objects[&gravecrawler].zone {
+            Zone::Stack => {}
+            Zone::Graveyard => cast(runner, gravecrawler, vec![], CastPaymentMode::Auto),
+            _ => {
+                let index = ability(runner.state(), altar, true);
+                activate(runner, altar, index);
+            }
+        }
+        match first {
+            None => settle(runner, &score),
+            Some(first) => settle_ordering(runner, first, &score),
+        }
+        if is_offer(runner.state()) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Cycles board L's period like `drive_board_l`, resolving `first`'s trigger first whenever its
 /// controller orders triggers; whether an offer stands.
 fn drive_board_l_ordering(
@@ -18598,22 +18681,7 @@ fn drive_board_l_ordering(
             } else {
                 cast(runner, gravecrawler, vec![], CastPaymentMode::Auto);
             }
-            for _ in 0..400 {
-                match &runner.state().waiting_for {
-                    WaitingFor::LoopShortcut { .. } | WaitingFor::GameOver { .. } => break,
-                    WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
-                    WaitingFor::Priority { .. } => {
-                        runner.pass_holding_team().expect("pass");
-                    }
-                    WaitingFor::OrderTriggers { triggers, .. } => {
-                        let (mut order, mut rest): (Vec<usize>, Vec<usize>) =
-                            (0..triggers.len()).partition(|&i| triggers[i].source_name == first);
-                        order.append(&mut rest);
-                        act(runner, GameAction::OrderTriggers { order });
-                    }
-                    _ => answer(runner, &score),
-                }
-            }
+            settle_ordering(runner, first, &score);
             if is_offer(runner.state()) {
                 return true;
             }
@@ -18622,19 +18690,45 @@ fn drive_board_l_ordering(
     false
 }
 
+/// Passes and answers by `score` until the stack is empty, an offer stands or the game ends,
+/// resolving `first`'s trigger first whenever its controller orders triggers.
+fn settle_ordering(runner: &mut GameRunner, first: &str, score: &dyn Fn(&GameAction) -> i32) {
+    for _ in 0..400 {
+        match &runner.state().waiting_for {
+            WaitingFor::LoopShortcut { .. } | WaitingFor::GameOver { .. } => break,
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("pass");
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let (mut order, mut rest): (Vec<usize>, Vec<usize>) =
+                    (0..triggers.len()).partition(|&i| triggers[i].source_name == first);
+                order.append(&mut rest);
+                act(runner, GameAction::OrderTriggers { order });
+            }
+            _ => answer(runner, score),
+        }
+    }
+}
+
 fn energies(state: &GameState) -> Vec<u32> {
     state.players.iter().map(|player| player.energy).collect()
 }
 
-/// CR 732.2a + CR 732.2c + CR 104.3a + CR 800.4a: three seats, P0's Gravecrawler dying beside
-/// Zulaport Cutthroat ("Whenever this creature or another creature you control dies, each opponent
-/// loses 1 life and you gain 1 life.") and Aetherworks Marvel ("Whenever a permanent you control is
-/// put into a graveyard, you get {E} (an energy counter)."), while P2's Solemnity ("Players can't
-/// get counters.") keeps the energy out of the statement. P2's concession while the offer stands
-/// takes Solemnity out of the game, so repetition 1 gives P0 an {E} the statement never stated and
-/// the take ends before it, on the mill board and without a mill; unconceded, it is delivered.
+/// CR 732.2a + CR 732.2c + CR 104.3a + CR 800.4a + CR 104.2a: three seats, P0's Gravecrawler dying
+/// beside Zulaport Cutthroat ("Whenever this creature or another creature you control dies, each
+/// opponent loses 1 life and you gain 1 life.") and Aetherworks Marvel ("Whenever a permanent you
+/// control is put into a graveyard, you get {E} (an energy counter)."), while P2's Solemnity
+/// ("Players can't get counters.") keeps the energy out of the statement. P2's concession while
+/// the offer stands takes Solemnity out of the game, so the board the offer describes is gone and
+/// the offer is withdrawn: nothing is committed and no {E} is given. P0 plays the loop once on the
+/// board left: Zulaport takes P1 to 1 (at 3) or 8 (at 10), P0 to 22, and Marvel, no longer stopped,
+/// gives P0 {E}. The loop is offered again: at 3, one repetition, in which Zulaport's trigger ends
+/// the game before Marvel's resolves: [23, 0, 2], energy 1. At 10, eight repetitions, each but the
+/// last giving {E}: [30, 0, 9], energy 8. Unconceded, P1 and P2 at 3 leave in repetition 2, at 10
+/// in 9.
 #[test]
-fn a_concession_that_lifts_a_counter_prohibition_stops_the_take_before_the_unstated_counter() {
+fn a_concession_that_lifts_a_counter_prohibition_withdraws_the_offer_and_it_is_offered_again() {
     let Some(db) = shared_card_db() else { return };
     let p2 = PlayerId(2);
     let mill = |db: &CardDatabase| {
@@ -18673,7 +18767,16 @@ fn a_concession_that_lifts_a_counter_prohibition_stops_the_take_before_the_unsta
         runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
         (runner, (altar, gravecrawler))
     };
-    for (leg, (mut runner, pair), count, scope, offered_at, delivered_to) in [
+    let one = (
+        1,
+        SignatureScope::OneRepetition,
+        [22, 1, 2],
+        0,
+        [23, 0, 2],
+        1,
+    );
+    // (offered again: count, scope, at, stated {E} for P0, delivered to, P0's energy after)
+    for (leg, (mut runner, pair), count, scope, offered_at, delivered_to, again) in [
         (
             "mill",
             mill(db),
@@ -18681,6 +18784,7 @@ fn a_concession_that_lifts_a_counter_prohibition_stops_the_take_before_the_unsta
             SignatureScope::OneRepetition,
             [21, 2, 2],
             [23, 0, 0],
+            one,
         ),
         (
             "no mill, 3",
@@ -18689,6 +18793,7 @@ fn a_concession_that_lifts_a_counter_prohibition_stops_the_take_before_the_unsta
             SignatureScope::OneRepetition,
             [21, 2, 2],
             [23, 0, 0],
+            one,
         ),
         (
             "no mill, 10",
@@ -18697,6 +18802,14 @@ fn a_concession_that_lifts_a_counter_prohibition_stops_the_take_before_the_unsta
             SignatureScope::EveryRepetition,
             [21, 9, 9],
             [30, 0, 0],
+            (
+                8,
+                SignatureScope::EveryRepetition,
+                [22, 8, 9],
+                1,
+                [30, 0, 9],
+                8,
+            ),
         ),
     ] {
         assert!(
@@ -18726,17 +18839,41 @@ fn a_concession_that_lifts_a_counter_prohibition_stops_the_take_before_the_unsta
             WaitingFor::GameOver { winner: Some(P0) },
             "{leg}"
         );
-        concede_at_offer(&mut runner, p2);
+        let mut runner = withdrawn_by_concession(&mut runner, p2, count, leg);
+        assert_eq!(
+            (lives(runner.state()), energies(runner.state())),
+            (offered_at.to_vec(), vec![0, 0, 0]),
+            "{leg}: withdrawn"
+        );
+        let (count, scope, at, stated, delivered_to, energy) = again;
+        assert!(
+            redrive_board_l(&mut runner, pair, Some("Aetherworks Marvel")),
+            "{leg}: offered again"
+        );
+        let (offered, _, certificate) = offered_parts(&runner);
+        let period = certificate.per_cycle.as_ref().expect("the offer's period");
+        assert_eq!(
+            (
+                offered,
+                period.scope,
+                lives(runner.state()),
+                energies(runner.state()),
+                period.period.delta.energy.get(&P0).copied().unwrap_or(0)
+            ),
+            (
+                IterationCount::Fixed(count),
+                scope,
+                at.to_vec(),
+                vec![1, 0, 0],
+                stated
+            ),
+            "{leg}: offered again"
+        );
         let (state, committed) = committed_take(&runner, count);
         assert_eq!(
-            (committed, lives(&state), energies(&state)),
-            (0, offered_at.to_vec(), vec![0, 0, 0]),
-            "{leg}: conceded"
-        );
-        assert_eq!(
-            state.waiting_for,
-            WaitingFor::Priority { player: P0 },
-            "{leg}"
+            (committed, lives(&state), energies(&state), winner(&state)),
+            (count, delivered_to.to_vec(), vec![energy, 0, 0], Some(P0)),
+            "{leg}: the take of the offer made again"
         );
     }
 }
@@ -18753,7 +18890,7 @@ fn konrad_three_seat_offer(
     (p1_life, library): (i32, &[(&str, usize)]),
     lay: impl FnOnce(&mut GameScenario) -> Option<ObjectId>,
     controller: Option<PlayerId>,
-) -> (GameRunner, Option<ObjectId>) {
+) -> (GameRunner, (ObjectId, ObjectId), Option<ObjectId>) {
     let mut cards = vec!["Syr Konrad, the Grim"];
     cards.extend_from_slice(p0);
     let (mut runner, pair, _, laid) = board_l_in(
@@ -18785,24 +18922,28 @@ fn konrad_three_seat_offer(
         "{:?}",
         latest_verdict(runner.state())
     );
-    (runner, laid)
+    (runner, pair, laid)
 }
 
 /// Verbatim Oracle text (Stonecoil Serpent).
 const STONECOIL_SERPENT: &str =
     "Reach, trample, protection from multicolored\nThis creature enters with X +1/+1 counters on it.";
 
-/// CR 732.2a + CR 800.4a + CR 104.2a: board L on three seats, Syr Konrad dealing P1 and P2 2 a
-/// repetition, offered 9. The statement's +1/+1 counter on a Lumberknot ("Whenever a creature dies,
-/// put a +1/+1 counter on this creature.") leaves with the seat whose leaving removes it: P2's own,
-/// and one another seat owns that P2 controls with no effect giving it control, which CR 800.4a
-/// exiles when P2 concedes. Konrad then takes P1 from 6 to 0 in 3 and P0 wins. When P2's concession
-/// instead takes away Solemnity ("Players can't get counters. Counters can't be put on artifacts,
-/// creatures, enchantments, or lands."), P0's own Lumberknot gets a counter in repetition 1 the
-/// statement does not state, and the take stops before it. Unconceded, each is delivered, as are
-/// counters on permanents under P1's base control, which leave with P1.
+/// CR 732.2a + CR 104.3a + CR 800.4a + CR 104.2a: board L on three seats, Syr Konrad dealing P1 and
+/// P2 2 a repetition, offered 9 at [20, 6, 18]. Lumberknot reads "Hexproof (This creature can't be
+/// the target of spells or abilities your opponents control.) Whenever a creature dies, put a +1/+1
+/// counter on this creature." P2's concession while the offer stands removes P2 and what it owns,
+/// and exiles what it controls: (i) P2's Lumberknot, (ii) P2's Solemnity ("Players can't get
+/// counters. Counters can't be put on artifacts, creatures, enchantments, or lands."), (iii) the
+/// Lumberknots P2 controls; on the plain leg nothing more. On every leg the board the offer
+/// describes is gone, so the offer is withdrawn: nothing is committed. P0 plays the loop once on
+/// the board left: P1 6 to 4, and on (ii) P0's Lumberknot, no longer under Solemnity, gets +1. The
+/// loop is offered again stating P1 -2 a repetition (and on (ii) the counter): P1 4 to 0 in 2, P0
+/// wins, [20, 0, 18]. Unconceded, each leg delivers 9 and P0 wins, as do the legs where P1's
+/// Stonecoil Serpent, Lumberknot or Spike Feeder stands apart from every motion of the loop, and
+/// C, where repetitions 1 to 4 mill Lightning Bolts for Glowing One's life and 5 to 9 mill nothing.
 #[test]
-fn a_stated_counter_leaves_with_the_seat_whose_leaving_removes_its_bearer() {
+fn a_concession_while_the_offer_stands_withdraws_it_and_the_loop_is_offered_again() {
     let Some(db) = shared_card_db() else { return };
     let p2 = PlayerId(2);
     let real = |owner: PlayerId, name: &'static str| {
@@ -18829,11 +18970,16 @@ fn a_stated_counter_leaves_with_the_seat_whose_leaving_removes_its_bearer() {
             Some(id)
         }
     };
+    let none = |_: &mut GameScenario| None;
     type Lay<'a> = Box<dyn FnOnce(&mut GameScenario) -> Option<ObjectId> + 'a>;
     let swamps = (8, &[][..]);
     let simic = bolts(24);
     let simic = (6, &simic[..]);
-    // (leg, P0's extra cards, board, lay, controller, conceded take, unconceded take, exiled)
+    let plus_one =
+        std::collections::BTreeMap::from([((CounterClass::Plus1Plus1, ObjectClass::Creature), 1)]);
+    let no_counter = std::collections::BTreeMap::new();
+    // (leg, P0's extra cards, board, lay, controller, the counter the offer made again states,
+    // unconceded take, exiled)
     let legs: Vec<(&str, &[&str], _, Lay, _, _, _, bool)> = vec![
         (
             "(i) P2's",
@@ -18841,7 +18987,7 @@ fn a_stated_counter_leaves_with_the_seat_whose_leaving_removes_its_bearer() {
             swamps,
             Box::new(real(p2, "Lumberknot")),
             None,
-            Some((3, [20, 0, 18])),
+            Some(&no_counter),
             (9, [20, 0, 0]),
             false,
         ),
@@ -18851,7 +18997,7 @@ fn a_stated_counter_leaves_with_the_seat_whose_leaving_removes_its_bearer() {
             swamps,
             Box::new(solemnity),
             None,
-            Some((0, [20, 6, 18])),
+            Some(&plus_one),
             (9, [20, 0, 0]),
             false,
         ),
@@ -18861,7 +19007,7 @@ fn a_stated_counter_leaves_with_the_seat_whose_leaving_removes_its_bearer() {
             swamps,
             Box::new(real(P0, "Lumberknot")),
             Some(p2),
-            Some((3, [20, 0, 18])),
+            Some(&no_counter),
             (9, [20, 0, 0]),
             true,
         ),
@@ -18871,9 +19017,19 @@ fn a_stated_counter_leaves_with_the_seat_whose_leaving_removes_its_bearer() {
             swamps,
             Box::new(real(P1, "Lumberknot")),
             Some(p2),
-            Some((3, [20, 0, 18])),
+            Some(&no_counter),
             (9, [20, 0, 0]),
             true,
+        ),
+        (
+            "plain",
+            &[],
+            swamps,
+            Box::new(none),
+            None,
+            Some(&no_counter),
+            (9, [20, 0, 0]),
+            false,
         ),
         (
             "S: P1's Serpent",
@@ -18926,8 +19082,8 @@ fn a_stated_counter_leaves_with_the_seat_whose_leaving_removes_its_bearer() {
             false,
         ),
     ];
-    for (leg, p0, board, lay, controller, conceded, unconceded, exiled) in legs {
-        let (mut runner, laid) = konrad_three_seat_offer(db, p0, board, lay, controller);
+    for (leg, p0, board, lay, controller, stated_again, unconceded, exiled) in legs {
+        let (mut runner, pair, laid) = konrad_three_seat_offer(db, p0, board, lay, controller);
         let (count, _, certificate) = offered_parts(&runner);
         assert_eq!(
             (
@@ -18953,94 +19109,356 @@ fn a_stated_counter_leaves_with_the_seat_whose_leaving_removes_its_bearer() {
                 "{leg}"
             );
         }
-        let Some((committed_to, end)) = conceded else {
+        let Some(stated_again) = stated_again else {
             continue;
         };
-        concede_at_offer(&mut runner, p2);
-        let (state, committed) = committed_take(&runner, 9);
-        assert_eq!(
-            (committed, lives(&state)),
-            (committed_to, end.to_vec()),
-            "{leg}: conceded"
+        assert_eq!(lives(runner.state()), [20, 6, 18], "{leg}: reach");
+        let mut runner = withdrawn_by_concession(&mut runner, p2, 9, leg);
+        assert_eq!(lives(runner.state()), [20, 6, 18], "{leg}: withdrawn");
+        assert!(
+            redrive_board_l(&mut runner, pair, None),
+            "{leg}: offered again"
         );
-        if committed_to == 0 {
-            assert_eq!(
-                state.waiting_for,
-                WaitingFor::Priority { player: P0 },
-                "{leg}"
-            );
-        } else {
-            assert_eq!(winner(&state), Some(P0), "{leg}");
-        }
-        if exiled {
-            assert_eq!(
-                state.objects[&laid.expect("laid")].zone,
-                Zone::Exile,
-                "{leg}"
-            );
-        }
+        let (count, _, certificate) = offered_parts(&runner);
+        let period = certificate.per_cycle.expect("its period");
+        assert_eq!(
+            (
+                count,
+                period.scope,
+                lives(runner.state()),
+                period.period.delta.life,
+                &period.period.delta.counters
+            ),
+            (
+                IterationCount::Fixed(2),
+                SignatureScope::OneRepetition,
+                vec![20, 4, 18],
+                std::collections::BTreeMap::from([(P1, -2)]),
+                stated_again
+            ),
+            "{leg}: offered again"
+        );
+        let (state, committed) = committed_take(&runner, 2);
+        assert_eq!(
+            (committed, lives(&state), winner(&state)),
+            (2, vec![20, 0, 18], Some(P0)),
+            "{leg}: the take of the offer made again"
+        );
     }
 }
 
-/// CR 732.2a + CR 800.4a + CR 110.2a + CR 104.2a: board L on three seats, Syr Konrad, the Grim
-/// ("Whenever another creature dies, or a creature card is put into a graveyard from anywhere other
-/// than the battlefield, or a creature card leaves your graveyard, Syr Konrad deals 1 damage to
-/// each opponent.") dealing P1 and P2 2 a repetition, offered 9. P0's Lumberknot ("Whenever a
-/// creature dies, put a +1/+1 counter on this creature.") is under P2 as Reanimate ("Put target
-/// creature card from a graveyard onto the battlefield under your control.") leaves it, and P1's
-/// Control Magic ("You control enchanted creature.") controls it. When P2 concedes, P1 keeps the
-/// Lumberknot and its counters, so Konrad takes P1 from 6 to 0 in 3 and P0 wins.
+/// CR 732.2a + CR 104.3a + CR 800.4a + CR 110.2a + CR 613.7 + CR 104.2a: board L on three seats,
+/// Syr Konrad, the Grim ("Whenever another creature dies, or a creature card is put into a
+/// graveyard from anywhere other than the battlefield, or a creature card leaves your graveyard,
+/// Syr Konrad deals 1 damage to each opponent.") dealing P1 and P2 2 a repetition, offered 9.
+/// P0's Lumberknot ("Hexproof (This creature can't be the target of spells or abilities your
+/// opponents control.) Whenever a creature dies, put a +1/+1 counter on this creature.") is under
+/// P2 as Reanimate ("Put target creature card from a graveyard onto the battlefield under your
+/// control.") leaves it. r1: P1's Control Magic ("You control enchanted creature."), cast past its
+/// hexproof with Glaring Spotlight ("Creatures your opponents control with hexproof can be the
+/// targets of spells and abilities you control as though they didn't have hexproof."), controls
+/// it; P2's concession leaves it under P1 with its counters. A: P2's Mind Control ("You control
+/// enchanted creature."), cast past its hexproof with P2's own Glaring Spotlight, the later
+/// timestamp, applies after P1's Control Magic; P2's concession takes Mind Control out of the game,
+/// and the Lumberknot stays under P1. B: P1 cast P2's Control Magic, past its hexproof with Glaring
+/// Spotlight, through Gonti, Lord of Luxury ("You may cast that card for as long as it remains
+/// exiled"); P2's concession takes that Control Magic out of the game, the Lumberknot is then still
+/// controlled by P2, and it is exiled. On every leg the concession changed
+/// the board the offer describes, so the offer is withdrawn: nothing is committed. P0 plays the
+/// loop once. On r1 and A, Gravecrawler's death triggers Konrad and P1's Lumberknot; P1's trigger
+/// is put on the stack after P0's and resolves first, so the loop is offered again at P1 5 with
+/// Konrad's trigger on the stack, stating P1 -2 and +1 on the Lumberknot: a take of 3, [20, 0, 18],
+/// P0 wins. On B no Lumberknot triggers and the offer comes at P1 4: a take of 2, [20, 0, 18].
+/// Unconceded, every leg delivers 9, P1 and P2 at 0, P0 wins.
 #[test]
-fn a_stated_counter_stays_with_a_bearer_stolen_from_the_conceding_seat() {
+fn a_concession_withdraws_the_offer_wherever_it_leaves_the_bearer() {
     let Some(db) = shared_card_db() else { return };
     let p2 = PlayerId(2);
-    let (mut runner, pair, _, lumberknot) = board_l_in(
-        GameScenario::new_n_player(3, 42),
-        db,
-        &["Syr Konrad, the Grim"],
-        &[],
-        &[],
-        |scenario| {
-            scenario.with_life(P1, 8);
-            for _ in 0..10 {
-                scenario.add_real_card(p2, "Swamp", Zone::Library, db);
+    let plus_one =
+        std::collections::BTreeMap::from([((CounterClass::Plus1Plus1, ObjectClass::Creature), 1)]);
+    // (leg, the Lumberknot after the concession, offered again: count, scope, P1's life, counters)
+    for (leg, left, again) in [
+        (
+            "r1",
+            (Zone::Battlefield, Some(P1)),
+            (3, SignatureScope::EveryRepetition, 5, plus_one.clone()),
+        ),
+        (
+            "A",
+            (Zone::Battlefield, Some(P1)),
+            (3, SignatureScope::EveryRepetition, 5, plus_one.clone()),
+        ),
+        (
+            "B",
+            (Zone::Exile, None),
+            (
+                2,
+                SignatureScope::OneRepetition,
+                4,
+                std::collections::BTreeMap::new(),
+            ),
+        ),
+    ] {
+        let (mut runner, pair, _, lumberknot) = board_l_in(
+            GameScenario::new_n_player(3, 42),
+            db,
+            &["Syr Konrad, the Grim"],
+            &[],
+            &[],
+            |scenario| {
+                scenario.with_life(P1, 8);
+                for _ in 0..10 {
+                    scenario.add_real_card(p2, "Swamp", Zone::Library, db);
+                }
+                scenario.add_real_card(P0, "Lumberknot", Zone::Battlefield, db)
+            },
+        );
+        {
+            let object = runner.state_mut().objects.get_mut(&lumberknot).unwrap();
+            object.base_controller = Some(p2);
+            object.controller = p2;
+        }
+        place(runner.state_mut(), P1, "Glaring Spotlight", db);
+        match leg {
+            "r1" => {
+                let aura = place(runner.state_mut(), P1, "Control Magic", db);
+                attach_to(runner.state_mut(), aura, lumberknot);
             }
-            scenario.add_real_card(P0, "Lumberknot", Zone::Battlefield, db)
-        },
-    );
-    {
-        let object = runner.state_mut().objects.get_mut(&lumberknot).unwrap();
-        object.base_controller = Some(p2);
-        object.controller = p2;
+            "A" => {
+                place(runner.state_mut(), p2, "Glaring Spotlight", db);
+                let magic = place(runner.state_mut(), P1, "Control Magic", db);
+                attach_to(runner.state_mut(), magic, lumberknot);
+                let mind = place(runner.state_mut(), p2, "Mind Control", db);
+                attach_to(runner.state_mut(), mind, lumberknot);
+            }
+            _ => {
+                place(runner.state_mut(), P1, "Gonti, Lord of Luxury", db);
+                let aura = place(runner.state_mut(), p2, "Control Magic", db);
+                {
+                    let aura = runner.state_mut().objects.get_mut(&aura).unwrap();
+                    aura.base_controller = Some(P1);
+                    aura.controller = P1;
+                }
+                attach_to(runner.state_mut(), aura, lumberknot);
+            }
+        }
+        engine::game::layers::mark_layers_full(runner.state_mut());
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        assert!(
+            drive_board_l(&mut runner, pair),
+            "{leg}: {:?}",
+            latest_verdict(runner.state())
+        );
+        assert_eq!(
+            (
+                offered_parts(&runner).0,
+                lives(runner.state()),
+                runner.state().objects[&lumberknot].base_controller
+            ),
+            (IterationCount::Fixed(9), vec![20, 6, 18], Some(p2)),
+            "{leg}: reach"
+        );
+        let (state, committed) = committed_take(&runner, 9);
+        assert_eq!(
+            (committed, lives(&state), winner(&state)),
+            (9, vec![20, 0, 0], Some(P0)),
+            "{leg}: unconceded"
+        );
+        let mut runner = withdrawn_by_concession(&mut runner, p2, 9, leg);
+        let bearer = |state: &GameState| {
+            let object = &state.objects[&lumberknot];
+            (
+                object.zone,
+                (object.zone == Zone::Battlefield).then_some(object.controller),
+            )
+        };
+        assert_eq!(
+            (lives(runner.state()), bearer(runner.state())),
+            (vec![20, 6, 18], left),
+            "{leg}: withdrawn"
+        );
+        let (count, scope, p1_life, counters) = again;
+        assert!(
+            redrive_board_l(&mut runner, pair, None),
+            "{leg}: offered again"
+        );
+        let (offered, _, certificate) = offered_parts(&runner);
+        let period = certificate.per_cycle.expect("its period");
+        assert_eq!(
+            (
+                offered,
+                period.scope,
+                lives(runner.state()),
+                period.period.delta.life,
+                period.period.delta.counters
+            ),
+            (
+                IterationCount::Fixed(count),
+                scope,
+                vec![20, p1_life, 18],
+                std::collections::BTreeMap::from([(P1, -2)]),
+                counters
+            ),
+            "{leg}: offered again"
+        );
+        let (state, committed) = committed_take(&runner, count);
+        assert_eq!(
+            (committed, lives(&state), winner(&state), bearer(&state).0),
+            (count, vec![20, 0, 18], Some(P0), left.0),
+            "{leg}: the take of the offer made again"
+        );
     }
-    let aura = place(runner.state_mut(), P1, "Control Magic", db);
-    attach_to(runner.state_mut(), aura, lumberknot);
-    engine::game::layers::mark_layers_full(runner.state_mut());
-    engine::game::layers::evaluate_layers(runner.state_mut());
-    assert!(
-        drive_board_l(&mut runner, pair),
-        "{:?}",
-        latest_verdict(runner.state())
-    );
-    let seats = |state: &GameState| {
-        let object = &state.objects[&lumberknot];
-        (object.zone, object.controller)
+}
+
+/// CR 732.2a + CR 104.3a + CR 800.4a: three seats. Kiki-Jiki, Mirror Breaker ("{T}: Create a token
+/// that's a copy of target nonlegendary creature you control, except it has haste.") copies Dryad
+/// Arbor, a land creature entering under P0's control: Retreat to Coralhelm ("Landfall — Whenever a
+/// land you control enters, choose one — • You may tap or untap target creature.") untaps
+/// Kiki-Jiki, Scute Swarm ("Landfall — Whenever a land you control enters, create a 1/1 green
+/// Insect creature token. If you control six or more lands, create a token that's a copy of this
+/// creature instead.") makes an Insect, Cathars' Crusade ("Whenever a creature you control enters,
+/// put a +1/+1 counter on each creature you control.") grows each creature P0 controls, and P2's
+/// Charismatic Conqueror ("Whenever an artifact or creature an opponent controls enters untapped,
+/// they may tap that permanent. If they don't, you create a 1/1 white Vampire creature token with
+/// lifelink.") makes P2 a Vampire for each entering creature P0 declines to tap. Each activation
+/// repeats the last with more tokens, so P0 may shortcut it, and a take of the 3 offered commits 3.
+/// P2's concession removes the Conqueror and its Vampires: the board the offer describes is gone,
+/// so the offer is withdrawn, and P0's next activation repeats the loop without the Conqueror's
+/// prompt, which is offered again and taken for the count offered.
+#[test]
+fn a_concession_withdraws_a_mirror_breaker_offer_and_the_loop_is_offered_again() {
+    let Some(db) = shared_card_db() else { return };
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let kiki = scenario.add_real_card(P0, "Kiki-Jiki, Mirror Breaker", Zone::Battlefield, db);
+    let arbor = scenario.add_real_card(P0, "Dryad Arbor", Zone::Battlefield, db);
+    for card in [
+        "Retreat to Coralhelm",
+        "Forest",
+        "Scute Swarm",
+        "Cathars' Crusade",
+    ] {
+        scenario.add_real_card(P0, card, Zone::Battlefield, db);
+    }
+    let conqueror = scenario.add_real_card(p2, "Charismatic Conqueror", Zone::Battlefield, db);
+    for seat in [P0, P1, p2] {
+        for _ in 0..10 {
+            scenario.add_real_card(seat, "Forest", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let aim = |legal: &[TargetRef], at: ObjectId| {
+        let at = TargetRef::Object(at);
+        Some(if legal.contains(&at) {
+            at
+        } else {
+            legal[0].clone()
+        })
     };
+    // Whether an offer stands once the stack settles.
+    let settle_kiki = |runner: &mut GameRunner| -> bool {
+        for _ in 0..20_000 {
+            let action = match &runner.state().waiting_for {
+                WaitingFor::LoopShortcut { .. } => return true,
+                WaitingFor::GameOver { .. } => return false,
+                WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return false,
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                WaitingFor::OptionalEffectChoice { source_id, .. } => {
+                    GameAction::DecideOptionalEffect {
+                        accept: *source_id != conqueror,
+                    }
+                }
+                WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                },
+                WaitingFor::AbilityModeChoice { .. } => {
+                    GameAction::SelectModes { indices: vec![0] }
+                }
+                WaitingFor::TriggerTargetSelection { target_slots, .. } => {
+                    GameAction::ChooseTarget {
+                        target: aim(&target_slots[0].legal_targets, kiki),
+                    }
+                }
+                WaitingFor::TargetSelection { target_slots, .. } => GameAction::ChooseTarget {
+                    target: aim(&target_slots[0].legal_targets, arbor),
+                },
+                WaitingFor::ChooseOneOfBranch { branches, .. } => GameAction::ChooseBranch {
+                    index: (branches.iter())
+                        .position(|branch| {
+                            (branch.description.as_deref())
+                                .is_some_and(|text| text.to_lowercase().contains("untap"))
+                        })
+                        .unwrap_or(0),
+                },
+                other => panic!("unhandled prompt {}", other.variant_name()),
+            };
+            runner.act(action).expect("the answer applies");
+        }
+        panic!("the stack did not settle");
+    };
+    // Activates Kiki-Jiki until an offer stands; whether one does.
+    let drive = |runner: &mut GameRunner| -> bool {
+        for _ in 0..12 {
+            if settle_kiki(runner) {
+                return true;
+            }
+            if runner.state().objects[&kiki].tapped {
+                return false;
+            }
+            act(
+                runner,
+                GameAction::ActivateAbility {
+                    source_id: kiki,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
+        }
+        settle_kiki(runner)
+    };
+    assert!(drive(&mut runner), "offered");
+    let tokens = |state: &GameState, seat: PlayerId| {
+        (state.battlefield.iter())
+            .filter(|id| state.objects[*id].is_token && state.objects[*id].controller == seat)
+            .count()
+    };
+    let (count, _, certificate) = offered_parts(&runner);
     assert_eq!(
         (
-            offered_parts(&runner).0,
-            runner.state().objects[&lumberknot].base_controller,
-            seats(runner.state())
+            count,
+            certificate.per_cycle.map(|period| period.scope),
+            lives(runner.state()),
+            tokens(runner.state(), P0),
+            tokens(runner.state(), p2)
         ),
-        (IterationCount::Fixed(9), Some(p2), (Zone::Battlefield, P1)),
+        (
+            IterationCount::Fixed(3),
+            Some(SignatureScope::OneRepetition),
+            vec![20, 20, 20],
+            4,
+            3
+        ),
         "reach"
     );
-    concede_at_offer(&mut runner, p2);
-    assert_eq!(seats(runner.state()), (Zone::Battlefield, P1), "conceded");
-    let (state, committed) = committed_take(&runner, 9);
+    assert_eq!(committed_take(&runner, 3).1, 3, "unconceded");
+    let mut runner = withdrawn_by_concession(&mut runner, p2, 3, "conceded");
+    assert!(drive(&mut runner), "offered again");
+    let (count, _, certificate) = offered_parts(&runner);
     assert_eq!(
-        (committed, lives(&state), winner(&state), seats(&state).0),
-        (3, vec![20, 0, 18], Some(P0), Zone::Battlefield)
+        certificate.per_cycle.map(|period| period.scope),
+        Some(SignatureScope::OneRepetition),
+        "offered again"
+    );
+    let IterationCount::Fixed(count) = count else {
+        panic!("a counted offer: {count:?}");
+    };
+    assert!(count > 0, "offered again: a repetition");
+    assert_eq!(
+        committed_take(&runner, count).1,
+        count,
+        "the take of the offer made again"
     );
 }
 

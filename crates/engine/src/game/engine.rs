@@ -6738,6 +6738,10 @@ fn apply_confirmed_shortcut(
         || proposal
             .predicted_winner
             .is_some_and(|winner| !crate::game::players::is_alive(state, winner))
+        // CR 104.3a + CR 732.2a: an offer is a statement about the board it was made on; a seat
+        // leaving changes that board, so the offer is withdrawn and the loop offered again.
+        || (proposal.period.seats.iter())
+            .any(|&seat| !crate::game::players::is_alive(state, seat))
         // CR 732.2a + CR 603.5: The two live ingresses bind `template.owner` to the
         // proposer at declare; a RESTORED `WaitingFor::RespondToShortcut` is plain serde and
         // the untrusted-restore scrubber rewrites only the two PRE-CAST waits, so it never
@@ -7957,10 +7961,10 @@ pub(crate) fn replay_bounded_offer(
     // CR 732.1b: fewer than two frames is a period that did not come round.
     let (&current, window) = frames.split_last().ok_or(OfferRefusal::NoRecurrence)?;
     let &prior = window.first().ok_or(OfferRefusal::NoRecurrence)?;
-    let published =
+    let (delta, hidden_charge) =
         crate::analysis::resource::ResourceVector::published_period(prior, current, caster);
     let periodic = crate::analysis::resource::PeriodicDelta {
-        delta: published.delta,
+        delta,
         victim_slot: Vec::new(),
         declarable_victims: Vec::new(),
         forced_aims: Vec::new(),
@@ -7971,10 +7975,8 @@ pub(crate) fn replay_bounded_offer(
         seat_life_charge_growth: growth.seat_life_charge,
         seat_takes,
         zero_lifetimes,
-        hidden_charge: published.hidden_charge,
+        hidden_charge,
         hidden_charge_growth: growth.hidden_charge,
-        removable_counters: published.removable_counters,
-        removable_counters_growth: growth.removable_counters,
     };
     // CR 732.2a: the points are the game choices the replay answered.
     let points = pinned_decisions_to_points(choices, state, caster)
@@ -8119,7 +8121,7 @@ pub(crate) fn counted_offer(
     holder: PlayerId,
 ) -> super::period_confirm::BoundedOfferParts {
     let [prior, current] = first;
-    let published =
+    let (delta, hidden_charge) =
         crate::analysis::resource::ResourceVector::published_period(prior, current, holder);
     // CR 732.2a: every field states what the counting replay performed; one period's delta is
     // published as one repetition's and classifies nothing.
@@ -8133,7 +8135,7 @@ pub(crate) fn counted_offer(
         per_cycle: Some(crate::analysis::resource::PeriodSignature {
             scope: crate::analysis::resource::SignatureScope::OneRepetition,
             period: crate::analysis::resource::PeriodicDelta {
-                delta: published.delta,
+                delta,
                 victim_slot: Vec::new(),
                 declarable_victims: Vec::new(),
                 forced_aims: Vec::new(),
@@ -8144,10 +8146,8 @@ pub(crate) fn counted_offer(
                 seat_life_charge_growth: Vec::new(),
                 seat_takes: Vec::new(),
                 zero_lifetimes: Vec::new(),
-                hidden_charge: published.hidden_charge,
+                hidden_charge,
                 hidden_charge_growth: 0,
-                removable_counters: published.removable_counters,
-                removable_counters_growth: Default::default(),
             },
         }),
         period_objects: Default::default(),
