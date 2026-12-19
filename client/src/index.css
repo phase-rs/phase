@@ -2705,3 +2705,33 @@ select.select-dark option {
     box-shadow: inset 0 0 0 1px var(--strip-line);
   }
 }
+
+/* ===== Refine 1: readable strip (scratch). Sizes from the design brief: life 28px, tiles 32px, icons 18px,
+   current label 14px in a fixed slot, strip 40px (44px for a finger), no 0.8 zoom, menu clear of hand and rail. ===== */
+@media (min-width: 64rem) {
+  html[data-strip="1"] { --player-bar-height: calc(40px * var(--screen-scale)); }
+  html[data-strip="1"] [data-two-mains] { --two-mains-h: 40px; zoom: 1; }
+  html[data-strip="1"] [data-two-mains] [data-testid="priority-mode-chips"] { zoom: 1; }
+  html[data-strip="1"] .two-mains-life span { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  html[data-strip="1"] .two-mains-life { min-width: 64px; justify-content: center; }
+  html[data-strip="1"] .two-mains-step { height: 32px; min-width: 32px; padding: 0 5px; }
+  html[data-strip="1"] .two-mains-step svg { width: 18px; height: 18px; }
+  html[data-strip="1"] .two-mains-step-name { font-size: 14px; }
+  html[data-strip="1"] .two-mains-step[data-phase-current] { min-width: 150px; justify-content: center; }
+  html[data-strip="1"] .two-mains-track, html[data-strip="1"] .two-mains-group { gap: 4px; }
+  html[data-strip="1"] .two-mains-who { font-size: 14px; }
+  html[data-strip="1"] .two-mains-left, html[data-strip="1"] .two-mains-right { gap: 16px; }
+  /* The priority menu opens above the resting hand and left of the rail, over neither. */
+  html[data-strip="1"] [role="menu"][aria-label="Priority control"] {
+    top: auto !important;
+    bottom: calc(var(--hand-band-floor, 0px) + 8px) !important;
+    left: auto !important;
+    right: calc(21.5rem * var(--screen-scale) + 3rem) !important;
+    max-height: calc(100dvh - var(--hand-band-floor, 0px) - 24px) !important;
+  }
+}
+@media (min-width: 64rem) and (pointer: coarse) {
+  html[data-strip="1"] { --player-bar-height: calc(44px * var(--screen-scale)); }
+  html[data-strip="1"] [data-two-mains] { --two-mains-h: 44px; }
+  html[data-strip="1"] .two-mains-step[data-phase-current] { min-width: 150px; }
+}
