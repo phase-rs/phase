@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import type { CSSProperties, KeyboardEvent, RefCallback } from "react";
 
 import type { DraftCardInstance, DraftPoolGroups } from "../../../adapter/draft-adapter";
+import type { BoardMoveProps } from "./CardPoolBoard";
 import type { CardHoverInfo } from "../../card/CardPreview";
 import {
   activateWorkspaceInstance,
@@ -25,7 +26,7 @@ import type {
   WorkspaceDragPreviewImage,
 } from "./useDraftWorkspaceDrag";
 
-interface CompactSideboardProps {
+interface CompactSideboardProps extends BoardMoveProps {
   pool: readonly DraftCardInstance[];
   /** The engine's Deck-only virtual copies; a move never sends one to the Pool. */
   deckOnlyIds: ReadonlySet<string>;
@@ -43,9 +44,6 @@ interface CompactSideboardProps {
   dropPlaceholder?: WorkspaceDropPlaceholderTarget;
   collapsed?: boolean;
   onToggle(): void;
-  focusInstanceId?: string;
-  onCrossZoneFocus?(zone: DraftZone, instanceId: string): void;
-  onFocusRestored?(): void;
   onWorkspaceChange(next: DraftWorkspaceState): boolean | void;
   onCardHover?(info: CardHoverInfo | null): void;
   responsiveLayout?: ResponsiveDraftLayout;
@@ -84,9 +82,9 @@ export function CompactSideboard({
   liftedSource,
   dropPlaceholder,
   collapsed = true,
-  focusInstanceId,
-  onCrossZoneFocus,
-  onFocusRestored,
+  pendingMove,
+  onCrossZoneMove,
+  onMoveHandled,
   onToggle,
   onWorkspaceChange,
   onCardHover,
@@ -247,7 +245,9 @@ export function CompactSideboard({
       column: Math.min(card.placement.column, preferences.deck.columnCount - 1),
       beforeInstanceId: null,
     }, deckOnlyIds);
-    if (next !== workspace && onWorkspaceChange(next) !== false) onCrossZoneFocus?.("deck", card.instanceId);
+    if (next !== workspace && onWorkspaceChange(next) !== false) {
+      onCrossZoneMove?.({ zone: "deck", instanceId: card.instanceId, source: "keyboard" });
+    }
   };
 
   const makeDragSource = (
@@ -443,10 +443,10 @@ export function CompactSideboard({
                   ? liftedSource.presentation
                   : undefined}
                 interactionLocked={interactionLocked}
-                registerCard={card.instanceId === focusInstanceId ? (element) => {
+                registerCard={card.instanceId === pendingMove?.instanceId ? (element) => {
                   if (element === null) return;
                   element.focus();
-                  onFocusRestored?.();
+                  onMoveHandled?.();
                 } : undefined}
                 onKeyDown={collapsed ? undefined : handleCardKeyDown}
                 onHover={(hoveredCard) => onCardHover?.(hoveredCard?.preview ?? null)}

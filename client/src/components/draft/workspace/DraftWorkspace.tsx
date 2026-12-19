@@ -32,7 +32,7 @@ import { MenuSelect } from "../../ui/MenuSelect";
 import { SettingsIcon } from "../../icons/SettingsIcon";
 import { PoolPanel } from "../PoolPanel";
 import type { InspectedCardInfo } from "./CardInspector";
-import { CardPoolBoard } from "./CardPoolBoard";
+import { CardPoolBoard, type BoardMoveProps, type CrossZoneMove } from "./CardPoolBoard";
 import { CompactSideboard } from "./CompactSideboard";
 import { DeckTypeCounts } from "./DeckTypeCounts";
 import { LiftedDragCard } from "./LiftedDragCard";
@@ -326,7 +326,7 @@ export function DraftWorkspace({
   const deckBarLabelId = useId();
   const deckBarStatusId = useId();
   const [moveAnnouncement, setMoveAnnouncement] = useState("");
-  const [moveFocus, setMoveFocus] = useState<{ zone: DraftZone; instanceId: string } | null>(null);
+  const [pendingMove, setPendingMove] = useState<CrossZoneMove | null>(null);
   const editableBuilder = responsiveContext === "builder" && !fixedPool;
   const [filter, setFilter] = useState<DraftWorkspaceFilter>("deck");
   // Pool filters are session state: they narrow what shows and never move a card.
@@ -826,41 +826,41 @@ export function DraftWorkspace({
   };
   // Stacks leaves lands to its rail, so a copy sent into its Deck waits for the
   // engine to say whether it is a land.
-  const deckFocusWaiting = moveFocus?.zone === "deck" && stacksLayout && deckLandIdsPending;
-  const boardFocus = (zone: DraftZone) => ({
-    focusInstanceId: moveFocus?.zone === zone && normalized.placements[moveFocus.instanceId]?.zone === zone
-      && !(zone === "deck" && deckFocusWaiting)
-      ? moveFocus.instanceId
-      : undefined,
-    onCrossZoneFocus: (destination: DraftZone, instanceId: string) => {
-      if (!editableBuilder && destination === "sideboard" && sideboardCollapsed && !desktopWorkspace) {
-        toggleSideboard();
-      }
-      // A copy moved into a folded-away Pool takes focus there, so the Pool opens.
-      if (collapsiblePool && destination === "sideboard") setPoolTrayOpen(true);
-      setMoveAnnouncement("");
-      setMoveFocus({ zone: destination, instanceId });
-    },
-    onFocusRestored: () => setMoveFocus(null),
-  });
+  const deckMoveWaiting = pendingMove?.zone === "deck" && stacksLayout && deckLandIdsPending;
   // Whether a Deck board shows a copy placed in the Deck: the text-list layouts
   // and the phone Drawer show no Deck board, and Stacks leaves lands to its rail.
   const deckBoardMounted = renderedView === "board"
     && !(editableBuilder && (deckAsText || phoneDrawer))
     && (!portraitBuilder || builderDeckOpen);
   const deckBoardShows = (instanceId: string) => deckBoardMounted && !(stacksLayout && deckLandIds?.has(instanceId));
-  const movedCopyZone = moveFocus === null ? undefined : normalized.placements[moveFocus.instanceId]?.zone;
-  const movedCopyOnDeckBoard = moveFocus !== null && deckBoardShows(moveFocus.instanceId);
+  const movedCopyZone = pendingMove === null ? undefined : normalized.placements[pendingMove.instanceId]?.zone;
+  const movedCopyOnDeckBoard = pendingMove !== null && deckBoardShows(pendingMove.instanceId);
+  const boardMoves = (zone: DraftZone): BoardMoveProps => ({
+    pendingMove: pendingMove?.zone === zone && movedCopyZone === zone
+      && (zone !== "deck" || (!deckMoveWaiting && movedCopyOnDeckBoard))
+      ? pendingMove
+      : undefined,
+    onCrossZoneMove: (move) => {
+      const destination = move.zone;
+      if (!editableBuilder && destination === "sideboard" && sideboardCollapsed && !desktopWorkspace) {
+        toggleSideboard();
+      }
+      // A copy moved into a folded-away Pool takes focus there, so the Pool opens.
+      if (collapsiblePool && destination === "sideboard") setPoolTrayOpen(true);
+      setMoveAnnouncement("");
+      setPendingMove(move);
+    },
+    onMoveHandled: () => setPendingMove(null),
+  });
   useLayoutEffect(() => {
-    if (moveFocus === null) return;
-    if (movedCopyZone !== moveFocus.zone) {
-      setMoveFocus(null);
+    if (pendingMove === null) return;
+    if (movedCopyZone !== pendingMove.zone) {
+      setPendingMove(null);
       return;
     }
-    // No board takes this focus: the surface that lists the copy does, and the
-    // request is spent at once.
-    if (moveFocus.zone === "deck" && !deckFocusWaiting && !movedCopyOnDeckBoard) {
-      const card = pool.find((copy) => copy.instance_id === moveFocus.instanceId);
+    // Both paths announce the displayed destination. Only shortcuts transfer focus.
+    if (pendingMove.zone === "deck" && !deckMoveWaiting && !movedCopyOnDeckBoard) {
+      const card = pool.find((copy) => copy.instance_id === pendingMove.instanceId);
       if (card) {
         const surface = phoneDrawer ? t("workspace.phoneLayout.drawer")
           : stacksLayout ? t("limitedDeck.list.lands")
@@ -870,10 +870,10 @@ export function DraftWorkspace({
           card: card.name, zone: t("workspace.zone.deck"), surface,
         }));
       }
-      onDeckFocusFallback?.(moveFocus.instanceId);
-      setMoveFocus(null);
+      if (pendingMove.source === "keyboard") onDeckFocusFallback?.(pendingMove.instanceId);
+      setPendingMove(null);
     }
-  }, [deckFocusWaiting, inspectorLayout, moveFocus, movedCopyOnDeckBoard, movedCopyZone,
+  }, [deckMoveWaiting, inspectorLayout, pendingMove, movedCopyOnDeckBoard, movedCopyZone,
     onDeckFocusFallback, phoneDrawer, pool, stacksLayout, t]);
   const landscapeBuilder = editableBuilder && tabletLandscapeLayout;
   // Boards and Stacks put the Pool below the Deck, Columns above it, and the
@@ -1029,7 +1029,7 @@ export function DraftWorkspace({
     >
       {renderedView === "board" ? (
         <CardPoolBoard
-          {...boardFocus("deck")}
+          {...boardMoves("deck")}
           deckOnlyIds={deckOnlyIds}
           crossZoneDirection={crossZoneDirection}
           heading={!deckOwnsHeader && (editableBuilder || phoneLayout || (responsiveContext === "builder" && tabletLayout))
@@ -1208,7 +1208,7 @@ export function DraftWorkspace({
         : "min-w-0"}
     >
       <CardPoolBoard
-        {...boardFocus("sideboard")}
+        {...boardMoves("sideboard")}
         deckOnlyIds={deckOnlyIds}
         crossZoneDirection={crossZoneDirection}
         heading={t("workspace.count.sideboard", { count: counts.sideboard })}
@@ -1490,7 +1490,7 @@ export function DraftWorkspace({
         className="flex min-h-0 min-w-0 flex-1 flex-col"
       >
         <CardPoolBoard
-          {...boardFocus("sideboard")}
+          {...boardMoves("sideboard")}
           deckOnlyIds={deckOnlyIds}
           heading={t("workspace.count.sideboard", { count: counts.sideboard })}
           toolbarPanel={poolFiltersPanel}
@@ -1613,7 +1613,7 @@ export function DraftWorkspace({
             >
               <CompactSideboard
                 deckOnlyIds={deckOnlyIds}
-                {...boardFocus("sideboard")}
+                {...boardMoves("sideboard")}
                 pool={pool}
                 poolGroups={poolGroups}
                 visiblePoolIds={visiblePoolIds}
@@ -1653,7 +1653,7 @@ export function DraftWorkspace({
               className="min-w-0"
             >
           <CardPoolBoard
-            {...boardFocus("sideboard")}
+            {...boardMoves("sideboard")}
             deckOnlyIds={deckOnlyIds}
             heading={t("workspace.count.sideboard", { count: counts.sideboard })}
             trailingControls={(

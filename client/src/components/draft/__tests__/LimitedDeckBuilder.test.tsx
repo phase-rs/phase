@@ -6006,6 +6006,33 @@ describe("review: the builder's layouts read the engine's Deck listing", () => {
     expect(moves).toEqual([message]);
   }
 
+  it.each([
+    ["list", "card-1", "Moved Wind Drake to Deck (List)."],
+    ["inspector", "card-1", "Moved Wind Drake to Deck (Inspector)."],
+    ["stacks", "wilds", "Moved Evolving Wilds to Deck (Lands)."],
+    ["drawer", "card-1", "Moved Wind Drake to Deck (Drawer)."],
+  ] as const)("announces the actual Deck destination on Pool activation in %s", async (layout, id, message) => {
+    const defaults = createDefaultDraftWorkspacePreferences();
+    const { container } = render(<Builder
+      placements={placed(["bears"])}
+      preferences={layout === "drawer" ? { ...defaults, phoneBuilderLayout: "drawer" }
+        : layout === "stacks" ? stacksPreferences() : { ...defaults, builderLayout: layout }}
+      responsiveLayout={layout === "drawer" ? "phone-portrait" : "desktop"}
+    />);
+    await settleWorkspaceAnalysis();
+    const selector = `[data-zone="sideboard"] [data-instance-id="${id}"] > button`;
+    fireEvent.click(container.querySelector(selector)!);
+    await settleWorkspaceAnalysis();
+    expect(container.querySelector(selector)).toBeNull();
+    expectMoveAnnouncement(container, message);
+    if (layout === "drawer") {
+      expect(screen.getByRole("button", { name: "View deck" })).not.toHaveFocus();
+    } else {
+      expect(rowFor(container, id)).toBeVisible();
+      expect(rowFor(container, id)).not.toHaveFocus();
+    }
+  });
+
   it("gives a copy moved into the List Deck by keyboard its list row's focus", async () => {
     const { container } = render(<Builder
       placements={placed(["bears"])}

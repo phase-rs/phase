@@ -43,7 +43,19 @@ import {
   type WorkspaceLiftedSource,
 } from "./WorkspaceCard";
 
-export interface CardPoolBoardProps {
+export interface CrossZoneMove {
+  zone: DraftZone;
+  instanceId: string;
+  source: "keyboard" | "activation";
+}
+
+export interface BoardMoveProps {
+  pendingMove?: CrossZoneMove;
+  onCrossZoneMove?(move: CrossZoneMove): void;
+  onMoveHandled?(): void;
+}
+
+export interface CardPoolBoardProps extends BoardMoveProps {
   heading?: string;
   /** The engine's Deck-only virtual copies; a move never sends one to the Pool. */
   deckOnlyIds: ReadonlySet<string>;
@@ -52,9 +64,6 @@ export interface CardPoolBoardProps {
    * below the Deck (vertical), or above the Deck (vertical-pool-above).
    */
   crossZoneDirection?: "horizontal" | "vertical" | "vertical-pool-above";
-  focusInstanceId?: string;
-  onCrossZoneFocus?(zone: DraftZone, instanceId: string): void;
-  onFocusRestored?(): void;
   deckTypeCounts?: DeckTypeCountsProps["counts"];
   deckControls?: ReactNode;
   trailingControls?: ReactNode;
@@ -223,9 +232,9 @@ export function CardPoolBoard({
   heading,
   deckOnlyIds,
   crossZoneDirection = "vertical",
-  focusInstanceId,
-  onCrossZoneFocus,
-  onFocusRestored,
+  pendingMove,
+  onCrossZoneMove,
+  onMoveHandled,
   deckTypeCounts,
   deckControls,
   trailingControls,
@@ -367,9 +376,10 @@ export function CardPoolBoard({
   const visibleModelRef = useRef(visibleModel);
   useLayoutEffect(() => { visibleModelRef.current = visibleModel; });
   useLayoutEffect(() => {
-    if (focusInstanceId === undefined) return;
+    if (!pendingMove) return;
+    const { instanceId } = pendingMove;
     const shown = visibleModelRef.current;
-    const location = cardLocation(shown, focusInstanceId);
+    const location = cardLocation(shown, instanceId);
     if (zone === "deck" && location) {
       const card = shown.columns[location.column].rows[location.row].cards[location.index];
       setAnnouncement(t("workspace.announcement.moved", {
@@ -379,11 +389,15 @@ export function CardPoolBoard({
         position: location.index + 1,
       }));
     }
-    const element = cardRefs.current.get(focusInstanceId);
+    if (pendingMove.source === "activation") {
+      onMoveHandled?.();
+      return;
+    }
+    const element = cardRefs.current.get(instanceId);
     if (element !== undefined) {
       element.focus();
     } else {
-      const placement = workspace.placements[focusInstanceId];
+      const placement = workspace.placements[instanceId];
       if (placement?.zone !== zone) return;
       // Placed here but not shown (a filter or another surface holds it): the
       // nearest card the board shows takes focus, else the board's first
@@ -393,8 +407,8 @@ export function CardPoolBoard({
         ? rootRef.current?.querySelector<HTMLElement>("button:not(:disabled)")
         : cardRefs.current.get(fallback.key))?.focus();
     }
-    onFocusRestored?.();
-  }, [focusInstanceId, onFocusRestored, t, workspace, zone]);
+    onMoveHandled?.();
+  }, [pendingMove, onMoveHandled, t, workspace, zone]);
 
   const dispatchMove = (card: WorkspaceCardEntryModel, target: WorkspaceMoveTarget, keyboard = false): boolean => {
     if (interactionLocked) return false;
@@ -409,8 +423,8 @@ export function CardPoolBoard({
     );
     if (next === workspace || onWorkspaceChange(next) === false) return false;
     if (target.zone === zone) pendingCardFocus.current = card.key;
-    else if (keyboard && onCrossZoneFocus) {
-      onCrossZoneFocus(target.zone, card.instanceId);
+    else if (keyboard && onCrossZoneMove) {
+      onCrossZoneMove({ zone: target.zone, instanceId: card.instanceId, source: "keyboard" });
       // Only the Deck knows whether the copy will appear on a board or in a list.
       if (target.zone === "deck") {
         setAnnouncement("");
@@ -500,6 +514,11 @@ export function CardPoolBoard({
       return;
     }
     const targetZone = card.placement.zone === "deck" ? "sideboard" : "deck";
+    if (targetZone === "deck" && onCrossZoneMove) {
+      setAnnouncement("");
+      onCrossZoneMove({ zone: targetZone, instanceId: card.instanceId, source: "activation" });
+      return;
+    }
     const destinationModel = buildCardPoolBoardModel(
       targetZone,
       pool,
