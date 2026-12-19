@@ -3,11 +3,23 @@
 /// <reference lib="dom" />
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 
 // SCRATCH MEASUREMENT: records the handoff from the draw flight to the resting
 // hand card. Writes the raw timeline to testInfo.outputPath(); no numeric
 // assertions. handoff_analyze.py reads the JSON.
+
+test.use({
+  launchOptions: {
+    args: [
+      "--use-gl=angle",
+      "--use-angle=swiftshader",
+      "--enable-unsafe-swiftshader",
+      "--ignore-gpu-blocklist",
+      "--enable-webgl",
+    ],
+  },
+});
 
 const contract: unknown = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
 const native = (contract as { data: { state: { players: Record<string, unknown>[] } & Record<string, unknown> } }).data.state;
@@ -20,6 +32,33 @@ const forest = {
 };
 
 const LIBRARY = 10;
+
+// A valid 1x1 transparent PNG, for every card image request the page makes.
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
+
+// Minimal admitted scryfall-data catalog: the Forest face resolves to a real
+// five-segment Scryfall URL whose image the route below serves offline.
+const forestEntry = {
+  oracle_id: "forest-oracle",
+  face_names: ["forest"],
+  faces: [{
+    normal: "https://cards.scryfall.io/normal/front/f/o/forest.png",
+    art_crop: "https://cards.scryfall.io/art_crop/front/f/o/forest.png",
+    orientation: "portrait",
+  }],
+  layout: "normal",
+  name: "Forest",
+  mana_cost: "",
+  cmc: 0,
+  type_line: "Basic Land — Forest",
+  colors: [],
+  color_identity: ["G"],
+  keywords: [],
+};
+const scryfallData = { forest: forestEntry };
 
 function drawState(handSize: number, active: number, seats: number) {
   const objects: Record<number, unknown> = {};
@@ -59,8 +98,21 @@ async function load(
   page: Page, handSize: number, active: number, preferences: Record<string, unknown> = {}, seats = 2,
 ) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
-  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: scryfallData }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  const fulfillImage = (route: Route) => route.fulfill({
+    status: 200,
+    body: TINY_PNG,
+    headers: {
+      "content-type": "image/png",
+      "access-control-allow-origin": "*",
+      "cache-control": "public, max-age=3600",
+    },
+  });
+  await page.route(/^https:\/\/(?:cards|backs)\.scryfall\.io\//, fulfillImage);
+  await page.route("**/*.jpg", fulfillImage);
+  await page.route("**/*.jpeg", fulfillImage);
+  await page.route("**/*.png", fulfillImage);
   await page.addInitScript((preferences) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
@@ -87,6 +139,23 @@ async function installProbe(page: Page) {
   await page.evaluate(() => {
     const probe: unknown[] = [];
     Object.assign(window, { __drawProbe: probe });
+    const cardCanvas = document.querySelector<HTMLCanvasElement>("canvas[data-card-vfx]");
+    let webgl2 = false;
+    try {
+      webgl2 = document.createElement("canvas").getContext("webgl2") !== null;
+    } catch {
+      webgl2 = false;
+    }
+    probe.push({
+      kind: "env",
+      t: performance.now(),
+      webgl2,
+      canvasCount: document.querySelectorAll("canvas[data-card-vfx]").length,
+      canvasVisible: cardCanvas !== null && getComputedStyle(cardCanvas).visibility === "visible",
+      canvasWidth: cardCanvas?.width ?? 0,
+      canvasHeight: cardCanvas?.height ?? 0,
+      layerState: cardCanvas?.getAttribute("data-card-vfx-state") ?? null,
+    });
     const transformOf = (el: Element | null): { rotationDeg: number; scale: number } => {
       if (!el) return { rotationDeg: 0, scale: 1 };
       const transform = getComputedStyle(el).transform;
@@ -124,6 +193,58 @@ async function installProbe(page: Page) {
       requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
+  });
+}
+
+/** Waits for the card VFX layer to reach a terminal state: ready, or failed. */
+async function waitForCardVfxLayer(page: Page): Promise<string> {
+  if (!await page.evaluate(() => document.querySelector("canvas[data-card-vfx]") !== null)) return "absent";
+  try {
+    await expect.poll(() => page.evaluate(() => {
+      const state = document.querySelector<HTMLCanvasElement>("canvas[data-card-vfx]")?.getAttribute("data-card-vfx-state");
+      return state === "ready" || state === "failed" || state === "lost" || state === "idle";
+    }), { timeout: 25_000, intervals: [100] }).toBe(true);
+  } catch {
+    // Timeout leaves the probe's env event to say the layer never settled.
+  }
+  return page.evaluate(() =>
+    document.querySelector<HTMLCanvasElement>("canvas[data-card-vfx]")?.getAttribute("data-card-vfx-state") ?? "absent");
+}
+
+/** Restores the target state in place through DebugPanel's production import path. */
+async function restoreState(page: Page, state: unknown) {
+  await page.keyboard.press("Backquote");
+  const textarea = page.getByPlaceholder("Paste GameState JSON...");
+  await expect(textarea).toBeVisible();
+  await textarea.fill(JSON.stringify(state));
+  await page.getByRole("button", { name: "Restore", exact: true }).click();
+  await expect(page.getByText("State restored from import", { exact: true })).toBeVisible();
+  await page.keyboard.press("Backquote");
+  await expect(textarea).toBeHidden();
+}
+
+/** Waits until the hand's card faces are decoded, warming the image cache. */
+async function waitForHandFaces(page: Page, count: number) {
+  await expect.poll(() => page.evaluate((expected) => {
+    const cards = Array.from(document.querySelectorAll("[data-hand-card]"));
+    if (cards.length !== expected) return false;
+    const images = cards.flatMap((card) => Array.from(card.querySelectorAll<HTMLImageElement>("[data-hand-card-face] img")));
+    return images.length >= expected && images.every((image) => image.complete && image.naturalWidth > 0);
+  }, count), { timeout: 20_000 }).toBe(true);
+}
+
+/** Warms the CORS-mode cache entry the GL face loader requests. */
+async function preloadFlightFace(page: Page) {
+  await page.evaluate(async () => {
+    const image = new Image();
+    image.crossOrigin = "anonymous";
+    image.src = "https://cards.scryfall.io/normal/front/f/o/forest.png";
+    Object.assign(window, { __preloadFace: image });
+    try {
+      await image.decode();
+    } catch {
+      // A failed decode still surfaces as a Classic fallback in the probe.
+    }
   });
 }
 
@@ -190,6 +311,22 @@ for (const [width, height, hand, style] of [
     await load(page, hand, 0, { cardAnimationStyle: style, animationSpeedMultiplier: 1 });
     await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
     await expect(page.locator("[data-hand-card]")).toHaveCount(hand);
+    if (style === "webgl") {
+      // The layer presents its first effect as Classic while initializing
+      // (CardVfxLayer.tsx present "idle"), so warm it with one throwaway draw,
+      // wait for the scene to become ready, then restore the target state in
+      // place and measure the next draw with the WebGL layer.
+      await page.locator("canvas[data-card-vfx]").waitFor({ state: "attached", timeout: 5_000 }).catch(() => undefined);
+      await page.keyboard.press("Space");
+      await waitForSettledDraw(page, hand + 1);
+      await waitForCardVfxLayer(page);
+      await restoreState(page, drawState(hand, 0, 2));
+      await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
+      await expect(page.locator("[data-hand-card]")).toHaveCount(hand);
+      await waitForHandFaces(page, hand);
+      await preloadFlightFace(page);
+      await page.waitForTimeout(500);
+    }
     await installProbe(page);
     await page.keyboard.press("Space");
     await waitForSettledDraw(page, hand + 1);
