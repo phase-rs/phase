@@ -96,6 +96,7 @@ fn tap_choices(runner: &GameRunner, expected: usize) -> &[ObjectId] {
         kind:
             PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::Fixed,
+                direction: engine::types::ability::TapStateChange::Tap,
             },
         choices,
         count,

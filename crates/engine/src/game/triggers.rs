@@ -13933,6 +13933,7 @@ fn as_enters_roller(roll: &GameEvent) -> Option<ObjectId> {
             pre_entry_source, ..
         } => *pre_entry_source,
         GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::TurnStarted { .. }
         | GameEvent::ExtraTurnCreated { .. }
@@ -13958,6 +13959,7 @@ fn as_enters_roller(roll: &GameEvent) -> Option<ObjectId> {
         | GameEvent::CreatureExerted { .. }
         | GameEvent::CreatureEnlisted { .. }
         | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Explored { .. }
         | GameEvent::Foretold { .. }
         | GameEvent::BecameForetold { .. }
         | GameEvent::PlayerLost { .. }
@@ -13982,6 +13984,8 @@ fn as_enters_roller(roll: &GameEvent) -> Option<ObjectId> {
         | GameEvent::DamageDealt { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
+        // CR 733.1: no abilities trigger from an undone cast.
+        | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
         | GameEvent::ObjectIntensified { .. }
@@ -41768,6 +41772,7 @@ pub mod tests {
                         collective: true,
                     },
                     filter: TargetFilter::TriggeringPlayer,
+                    direction: crate::types::ability::TapStateChange::Tap,
                 },
                 scale: None,
                 payer: TargetFilter::TriggeringPlayer,

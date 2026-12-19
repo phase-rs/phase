@@ -725,11 +725,12 @@ export function getBoardChoiceView(
             cancelAction,
           };
         case "TapCreatures": {
-          const { mode } = waitingFor.data.kind;
+          const { mode, direction } = waitingFor.data.kind;
           return {
             player: waitingFor.data.player,
             objectIds: waitingFor.data.choices,
-            intent: "tap",
+            // CR 701.26a/b: direction is engine-provided; never inferred here.
+            intent: direction?.type === "Untap" ? "untap" : "tap",
             selection:
               typeof mode === "object"
                 ? tapCreaturesAggregateSelection(mode.Aggregate)

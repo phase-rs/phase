@@ -2300,6 +2300,50 @@ describe("CardVfxLayer damage strike", () => {
     expect(classic).not.toHaveBeenCalled();
   });
 
+  it("lands a player strike on the visible band edge when the life readout scrolls behind it", async () => {
+    const { present } = await readyLayer();
+    const create = vi.spyOn(damageStrike, "createDamageStrike");
+    const canvasEl = document.querySelector("canvas")!;
+    canvasEl.getBoundingClientRect = () => new DOMRect(10, 30, 800, 600);
+    anchor({ "data-stack-entry": String(SPELL) }, 600, 300);
+
+    const band = document.createElement("div");
+    band.setAttribute("data-split-seats", "");
+    Object.defineProperties(band, {
+      offsetWidth: { configurable: true, value: 400 },
+      offsetHeight: { configurable: true, value: 200 },
+      clientWidth: { configurable: true, value: 400 },
+      clientHeight: { configurable: true, value: 200 },
+      clientLeft: { configurable: true, value: 0 },
+      clientTop: { configurable: true, value: 0 },
+    });
+    band.getBoundingClientRect = () => new DOMRect(0, 100, 400, 200);
+    const plate = anchor({ "data-player-hud": "1" }, 50, 100);
+    const life = document.createElement("div");
+    life.dataset.lifeTotal = "1";
+    Object.defineProperties(life, {
+      offsetWidth: { configurable: true, value: 100 },
+      offsetHeight: { configurable: true, value: 80 },
+    });
+    life.getBoundingClientRect = () => new DOMRect(50, 60, 100, 80);
+    plate.append(life);
+    band.append(plate);
+    document.body.append(band);
+
+    present(atPlayer);
+    const clipped = create.mock.calls.at(-1)?.[1].to;
+    // The visible band is y=100..140, so its centre is y=120; relative to the
+    // canvas origin (10, 30) that is (90, 90). The HUD's measured dimensions
+    // are kept for the effect size.
+    expect(clipped).toMatchObject({ x: 90, y: 90, w: CARD_W, h: CARD_H });
+
+    life.getBoundingClientRect = () => new DOMRect(50, 120, 100, 80);
+    present(atPlayer);
+    const unclipped = create.mock.calls.at(-1)?.[1].to;
+    // An unclipped readout keeps its measured centre.
+    expect(unclipped).toMatchObject({ x: 90, y: 130, w: CARD_W, h: CARD_H });
+  });
+
   it("V10-8: a struck permanent is veiled from the impact until its copy has rocked back to rest", async () => {
     const { present } = await readyLayer();
     anchor({ "data-stack-entry": String(SPELL) }, 600, 300);

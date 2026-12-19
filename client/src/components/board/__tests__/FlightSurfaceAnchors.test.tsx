@@ -103,6 +103,7 @@ function renderBoard() {
         blockableAttackerIds: new Set(),
         boardChoiceObjectIds: new Set(),
         committedAttackerIds: new Set(),
+        committedBlockerIds: new Set<number>(),
         incomingAttackerCounts: new Map(),
         manaTappableObjectIds: new Set(),
         selectableSacrificeObjectIds: new Set(),

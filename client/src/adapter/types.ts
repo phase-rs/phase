@@ -1099,6 +1099,11 @@ export type TapCreaturesSelectionMode =
   | "VariableX"
   | { Aggregate: TapCreaturesAggregate };
 
+// CR 701.26a + CR 701.26b: mirrors `crate::types::ability::TapStateChange`
+// (`#[serde(tag = "type")]`). The engine owns the direction; absent means Tap
+// for older frames/card data.
+export type TapStateChangeDto = { type: "Tap" | "Untap" };
+
 // CR 118.3 + CR 601.2b + CR 605.3b: which action a `PayCost` selection applies
 // to the chosen objects. Internally tagged (`#[serde(tag = "type")]`).
 export type PayCostKind =
@@ -1126,7 +1131,7 @@ export type PayCostKind =
   // which of the three `TapCreaturesRequirement` selection semantics this
   // payment carries (mirrors `crate::types::game_state::PayCostKind::TapCreatures`'s
   // doc comment). See `TapCreaturesSelectionMode` above.
-  | { type: "TapCreatures"; mode: TapCreaturesSelectionMode }
+  | { type: "TapCreatures"; mode: TapCreaturesSelectionMode; direction?: TapStateChangeDto }
   | { type: "Behold"; action: "ChooseOrReveal" | "ExileChosen" };
 
 // CR 701.59a: resumption context after a `CollectEvidenceChoice`. The frontend
@@ -2607,6 +2612,10 @@ export interface AttackerInfo {
   object_id: ObjectId;
   defending_player: PlayerId;
   attack_target: AttackTarget;
+  /** CR 509.1h: the engine's current blocked status. It stays set when every
+   *  blocker leaves; only an effect that says so makes the creature unblocked.
+   *  Absent only in a snapshot older than the flag. */
+  blocked?: boolean;
   /** CR 702.22c: the band this attacker was declared in, or `null` outside one. */
   band_id?: number | null;
 }
@@ -3022,7 +3031,12 @@ export type AdditionalCost =
   | { type: "Choice"; data: SerializedAbilityCost[] };
 
 /** Mirrors Rust AbilityCost serialization (serde tag = "type"). */
-export type SerializedAbilityCost = { type: string; tap_display?: TapOneDisplay; [key: string]: unknown };
+export type SerializedAbilityCost = {
+  type: string;
+  tap_display?: TapOneDisplay;
+  direction?: TapStateChangeDto;
+  [key: string]: unknown;
+};
 
 export type TapOneDisplay =
   | { type: "ControlledSubtype"; subtype: string }
@@ -3574,7 +3588,7 @@ export type WaitingFor =
   | { type: "AssignBlockerDamage"; data: { player: PlayerId; blocker_id: ObjectId; total_damage: number; attackers: ObjectId[] } }
   | { type: "DistributeAmong"; data: { player: PlayerId; total: number; targets: TargetRef[]; unit: DistributionUnit; scope?: DistributionScope } }
   | { type: "MoveCountersDistribution"; data: { player: PlayerId; source_id: ObjectId; counter_type?: CounterType | null; available: [CounterType, number][]; destinations: ObjectId[]; pending_effect: unknown } }
-  | { type: "RemoveCountersChoice"; data: { player: PlayerId; available: CounterRemovalBudget[]; optionality?: "Optional" | "Mandatory"; max_total?: number | null; result_producer?: [number, number]; pending_effect: unknown } }
+  | { type: "RemoveCountersChoice"; data: { player: PlayerId; available: CounterRemovalBudget[]; optionality?: "Optional" | "Mandatory"; max_total?: number | null; min_total?: number; result_producer?: [number, number]; pending_effect: unknown } }
   | { type: "ChooseFromZoneChoice"; data: { player: PlayerId; prior_choices?: PublicZoneChoice[]; cards: ObjectId[]; count: number; up_to?: boolean; constraint?: ChooseFromZoneConstraint | null; source_id: ObjectId; reciprocal_role?: "Produce" | "Consume" | null } }
   | { type: "BeholdChoice"; data: { player: PlayerId; choices: ObjectId[] } }
   | { type: "EmpowerJaceChoice"; data: { player: PlayerId; source_id: ObjectId; choices: ObjectId[]; count: number } }
@@ -3752,7 +3766,7 @@ export type WaitingFor =
       eligible: ObjectId[];
       remaining_subjects: [PlayerId, ObjectId[]][];
       completed: PileResult[];
-      chooser: PlayerId;
+      chooser: { kind: "Seat"; player: PlayerId } | { kind: "Opponent" };
       source_id: ObjectId;
     } }
   // CR 700.3 + CR 101.4c: Chooser picks pile A or pile B per completed
@@ -4314,6 +4328,12 @@ export type StackResolutionOutcome =
 
 export type GameEvent =
   | { type: "GameStarted" }
+  | { type: "LibraryPileDisclosed"; data: {
+      operation: "Partition" | "BottomOrder" | "GraveyardOrder" | "BottomPlacement";
+      player: PlayerId;
+      face_up_names: string[];
+      private_cards: ObjectId[];
+    } }
   | {
       type: "HiddenSearchViewed";
       data: { searcher: PlayerId; cards: LibrarySearchCardView[]; audience: PlayerId[] };
@@ -4386,6 +4406,7 @@ export type GameEvent =
   | { type: "DamageDealt"; data: { source_id: ObjectId; target: TargetRef; amount: number; is_combat: boolean; excess?: number; source_incarnation?: number; target_incarnation?: number } }
   | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number } }
   | { type: "SpellCountered"; data: { object_id: ObjectId; countered_by: ObjectId } }
+  | { type: "SpellCastCancelled"; data: { player_id: PlayerId; object_id: ObjectId; returned_to: Zone | null } }
   | { type: "CounterAdded"; data: { object_id: ObjectId; counter_type: string; count: number } }
   | { type: "ObjectIntensified"; data: { object_id: ObjectId; amount: number } }
   | { type: "CounterRemoved"; data: { object_id: ObjectId; counter_type: string; count: number } }
@@ -5213,6 +5234,14 @@ export interface DerivedViews {
    * place its name appears. Display only.
    */
   stack_revealed_cards?: Record<string, string[]>;
+  public_pile_back_catalog_names?: Record<string, string>;
+  arrangement_destination?: "Graveyard";
+  graveyard_arrangement_names?: Record<ObjectId, string>;
+  private_library_pile?: {
+    faces: "FaceDownFirst";
+    face_down_count: number;
+    face_up_names: string[];
+  };
   /**
    * CR 702.40a: public, table-wide number of copies the current Storm trigger
    * will create, or a newly cast Storm spell would create. Engine-authored;

@@ -108,7 +108,16 @@ pub fn apply_resolved_object_edit(
             match status {
                 // CR 701.26a + CR 701.26b: A status transition is valid only from the
                 // captured opposite tapped state; replay never silently re-taps or re-untaps.
-                ResolvedObjectStatus::Tapped => validated_mut(state, object_id).tapped = new,
+                // CR 110.5 + CR 611.3a + CR 613.5: a tapped/untapped transition can
+                // change continuous effects that read that status, so request a
+                // guarded layer refresh when a live static reads it.
+                ResolvedObjectStatus::Tapped => {
+                    validated_mut(state, object_id).tapped = new;
+                    crate::game::layers::mark_layers_full_if_dimension_read_live(
+                        state,
+                        crate::game::layers::LayerInvalidationDimension::TappedState,
+                    );
+                }
                 // CR 701.43d: The per-turn exert record belongs to this exact current
                 // object incarnation, never a same-id object that later re-entered.
                 ResolvedObjectStatus::Exerted => {

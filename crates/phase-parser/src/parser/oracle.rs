@@ -95,8 +95,8 @@ use super::oracle_effect::{
 };
 use super::oracle_ir::ast::parsed_clause;
 use super::oracle_ir::context::{
-    ChainPriorPublishers, ParseContext, PrintedActivationBody, ResolvedChainRoot,
-    SpellAnaphorBinding,
+    sole_single_object_cost_binding, ChainPriorPublishers, ParseContext, PrintedActivationBody,
+    ResolvedChainRoot, SpellAnaphorBinding,
 };
 use super::oracle_ir::diagnostic::ClauseGapKind;
 use super::oracle_ir::diagnostic::OracleDiagnostic;
@@ -155,7 +155,8 @@ use super::oracle_static::{
     parse_flashback_trailing_self_spell_cost_reduction, parse_spells_alternative_cost,
     parse_static_line, parse_static_line_multi, try_parse_exclusive_own_cast_permission,
     try_parse_graveyard_keyword_grant_clause, try_parse_graveyard_keyword_grant_static,
-    try_parse_top_of_library_cast_permission, GrantedCastKeywordKind,
+    try_parse_parenthesized_own_cast_zone_rule, try_parse_top_of_library_cast_permission,
+    GrantedCastKeywordKind,
 };
 use super::oracle_target::LinkedExileReturnHost;
 use super::oracle_trigger::{
@@ -7442,6 +7443,22 @@ fn parse_normalized_oracle_ir(
             } else {
                 lines[i].trim()
             };
+        // CR 601.3 + CR 113.6f: "(Cast only from your graveyard. Then exile it.)"
+        // (Dark Tutor) is a face's only statement of its own cast-zone rule — its
+        // spell type has no Comprehensive Rules entry — so it is read before
+        // `strip_reminder_text` erases it. It lowers like Haakon's exclusive
+        // permission below: the face's own permission plus its zone restriction.
+        if let Some((permission, restriction)) =
+            try_parse_parenthesized_own_cast_zone_rule(dispatch_line)
+        {
+            emitter.static_ir_at(
+                item_line,
+                StaticIr::from_definition(dispatch_line, permission),
+            );
+            emitter.casting_restriction_at(item_line, restriction);
+            i += 1;
+            continue;
+        }
         let line = strip_reminder_text(dispatch_line);
         let ability_cant_be_copied = x_annotation_marks_ability_uncopyable(&line);
         let min_x_value = x_annotation_min_value(&line);
@@ -9850,7 +9867,7 @@ fn parse_normalized_oracle_ir(
             // parsing would mis-parse "Each opponent separates ..." as
             // Unimplemented{separate} followed by a stray Sacrifice
             // sub-ability with a `repeat_for` rider.
-            let mut ability_ir = if let Some(pile) =
+            let mut ability_ir = if let Some((pile, tail)) =
                 crate::parser::oracle_separate_piles::parse_separate_into_piles_ir(
                     parse_line,
                     AbilityKind::Spell,
@@ -9858,7 +9875,15 @@ fn parse_normalized_oracle_ir(
                 ) {
                 AbilityIr {
                     source_text: parse_line.to_string(),
-                    body: pile.effect_chain(AbilityKind::Spell),
+                    body: if tail.is_empty() {
+                        pile.effect_chain(AbilityKind::Spell)
+                    } else {
+                        crate::parser::oracle_effect::parse_effect_chain_ir_ability_root(
+                            parse_line,
+                            AbilityKind::Spell,
+                            &mut ctx,
+                        )
+                    },
                     shell: AbilityShellIr::default(),
                     die_results: vec![],
                     root_transforms: vec![],
@@ -10569,9 +10594,16 @@ fn parse_activated_ability_ir(
     // "the discarded card" / "the sacrificed creature" name a cost-paid object
     // only when this ability's one slot-binding payment discards / sacrifices.
     // Restored beside the exile zone.
-    let prev_cost_components = std::mem::replace(
-        &mut ctx.current_ability_cost_components,
-        cost.component_categories(),
+    let cost_components = cost.component_categories();
+    let single_object_cost_binding = sole_single_object_cost_binding(&cost);
+    let prev_cost_components =
+        std::mem::replace(&mut ctx.current_ability_cost_components, cost_components);
+    // CR 608.2k + CR 701.26b: expose the singular-object untap signal beside
+    // the component categories so "that land" lowers only when runtime capture
+    // can bind one snapshot. Restored beside the components.
+    let prev_single_object_cost_binding = std::mem::replace(
+        &mut ctx.current_ability_single_object_cost_binding,
+        single_object_cost_binding,
     );
     // CR 707.9a: thread the activated-ability index so "except it has this
     // ability" inside the effect body resolves to RetainPrintedAbilityFromSource.
@@ -10587,6 +10619,7 @@ fn parse_activated_ability_ir(
 
     ctx.current_ability_exile_cost_zone = prev_exile_zone;
     ctx.current_ability_cost_components = prev_cost_components;
+    ctx.current_ability_single_object_cost_binding = prev_single_object_cost_binding;
     ctx.current_ability_index = prev_ability_index;
     let lowered_for_activation_zone = lower_ability_ir(&ir);
     // Three-authority precedence for the activation zone. The ORDER IS A RULES
@@ -15724,6 +15757,9 @@ mod has_unimplemented_wrapper_recursion_tests {
             AbilityKind::Spell,
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(failure()),
@@ -15740,6 +15776,9 @@ mod has_unimplemented_wrapper_recursion_tests {
             AbilityKind::Spell,
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(clean()),
@@ -15816,6 +15855,9 @@ mod has_unimplemented_wrapper_recursion_tests {
             AbilityKind::Spell,
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(clean()),
@@ -15887,6 +15929,9 @@ mod has_unimplemented_wrapper_recursion_tests {
             },
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: payload("chosen"),

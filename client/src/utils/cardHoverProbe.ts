@@ -13,6 +13,11 @@ export function pointerOverCardHover(): boolean {
   return card != null && card.querySelector(`[${CARD_HOVER_EXEMPT_ATTRIBUTE}]:hover`) == null;
 }
 
+/** A preview can cover the source card under a stationary mouse. */
+export function elementInCardPreview(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("[data-card-preview]") != null;
+}
+
 /** Whether an element is part of an inspectable card, not a control of its own inside one. */
 export function elementInCardHover(element: Element | null | undefined): boolean {
   return element?.closest("[data-card-hover]") != null && element.closest(`[${CARD_HOVER_EXEMPT_ATTRIBUTE}]`) == null;

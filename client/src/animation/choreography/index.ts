@@ -108,6 +108,11 @@ function drawPresentation(effect: StepEffect, context: ChoreographyContext): Dra
 export function presentEffect(effect: StepEffect, context: ChoreographyContext): boolean {
   const { event } = effect;
   const landings = stepLandings(context.stepEffects);
+  // Combat blows swing the card from its painted pose (damageDealt.ts); they still report through this step's landings.
+  if (event.type === "DamageDealt" && event.data.is_combat) {
+    presentDamageDealt(effect, { ...context, landings, elapsedMs: 0 });
+    return true;
+  }
   const offeredAtMs = performance.now();
   const draw = drawPresentation(effect, context);
   if (isDrawEffect(effect) && !draw) return false;

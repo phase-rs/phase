@@ -256,15 +256,13 @@
     "endContinuousEffect": "End {{source}}'s effect —",
     "resolve": "Resolve",
     "resolveTooltip": "Pass priority so the top stack item can resolve if every player also passes. Shortcut: Space.",
-    "resolveAll": "Resolve All",
+    "resolveAll": "Resolve all",
     "resolveAllTooltip": "Keep passing priority while the stack resolves. A required choice or stop can interrupt it.",
     "priorityTooltip": "Pass priority. If the stack is empty, this advances through the current priority window. Shortcut: Space.",
-    "pass": "Pass turn",
+    "endTurn": "End turn",
     "stopPassing": "Stop passing",
-    "passHint": "Pass priority",
-    "spaceKey": "Space",
-    "passToEndTooltip": "Auto-pass until the end step unless a choice, stop, or Full Control interrupts. Shortcut: Enter.",
-    "autoPassing": "Auto-Passing to End Step...",
+    "passToEndTooltip": "Keep passing priority until this turn ends, unless a choice, a stop or Full Control interrupts. When another player casts a spell or activates an ability other than a mana ability, you get priority; on Fewer stops, only if you can respond to it. Shortcut: Enter.",
+    "passing": "Passing…",
     "resolvingStack": "Resolving Stack..."
   },
   "cardReport": {
@@ -1648,6 +1646,8 @@
       "destinationTop": "on top of your library",
       "destinationBattlefield": "onto the battlefield",
       "destinationHand": "into your hand",
+      "titleGraveyardOrder": "Order Cards Entering Your Graveyard",
+      "hintGraveyardOrder": "Arrange these cards from bottom to top.",
       "titleSplit": "Split the Remaining Cards",
       "subtitleSplit_one": "Arrange {{count}} card for the top of your library; the other {{remaining}} go on the bottom",
       "subtitleSplit_other": "Arrange these cards: {{count}} go on top of your library, the other {{remaining}} go on the bottom",
@@ -2256,6 +2256,7 @@
     "additionalCollectEvidence": "+ Collect evidence {{amount}}",
     "additionalDiscard": "+ Discard a card",
     "additionalTapCreatures": "+ Tap creatures",
+    "additionalUntapCreatures": "+ Untap creatures",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2299,7 +2300,9 @@
       "again": "Pay the replicate cost again? (Paid {{times}}×)",
       "decline": "Done",
       "tapSubtype": "Tap an untapped {{subtype}} you control",
+      "untapSubtype": "Untap a tapped {{subtype}} you control",
       "tapCreature": "Tap an untapped creature",
+      "untapCreature": "Untap a tapped creature",
       "payEnergy": "Pay {{amount}} energy"
     },
     "gift": {
@@ -2832,6 +2835,13 @@
     "keep": "Keep"
   },
   "separatePiles": {
+    "faceDown": "Face down",
+    "faceUp": "Face up",
+    "chooseFaceDown": "Choose Face Down",
+    "chooseFaceUp": "Choose Face Up",
+    "partitionLibrarySubtitle": "Separate the cards into two piles. {{chooser}} will choose one.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "An opponent",
     "chooserName": "Player {{number}}",
     "partitionTitle": "Separate into Two Piles",
     "partitionSubtitle": "Separate your creatures into two piles. {{chooser}} will choose one.",
@@ -2913,7 +2923,21 @@
   "advance": {
     "resolve": "Resolve",
     "passPriority": "Pass Priority",
-    "toNextTurn": "Next Turn"
+    "toNextTurn": "Go to Next Turn",
+    "goTo": {
+      "Untap": "Go to Untap",
+      "Upkeep": "Go to Upkeep",
+      "Draw": "Go to Draw",
+      "PreCombatMain": "Go to Main Phase 1",
+      "BeginCombat": "Go to Combat",
+      "DeclareAttackers": "Go to Attackers",
+      "DeclareBlockers": "Go to Blockers",
+      "CombatDamage": "Go to Damage",
+      "EndCombat": "Go to End of Combat",
+      "PostCombatMain": "Go to Main Phase 2",
+      "End": "Go to End Step",
+      "Cleanup": "Go to Cleanup"
+    }
   },
   "outsideGame": {
     "fromExile": "From exile",

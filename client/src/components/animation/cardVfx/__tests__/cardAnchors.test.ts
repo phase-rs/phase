@@ -588,6 +588,21 @@ describe("shared pile anchors", () => {
 });
 
 describe("surface measurement", () => {
+  it.each([
+    { transform: "none", width: 63, height: 88, w: 63, h: 88, angleDeg: 0 },
+    { transform: "matrix(0, 2, -2, 0, 0, 0)", width: 176, height: 126, w: 126, h: 176, angleDeg: 90 },
+  ])("recovers a viewport-only surface under $transform without dropping its impact", ({ transform, width, height, w, h, angleDeg }) => {
+    const node = mount({}, null);
+    node.style.transform = transform;
+    node.getBoundingClientRect = () => new DOMRect(40, 300, width, height);
+    const { pose } = measureSurface(node, ORIGIN);
+    expect(pose.x).toBe(40 + width / 2);
+    expect(pose.y).toBe(300 + height / 2);
+    expect(pose.w).toBeCloseTo(w);
+    expect(pose.h).toBeCloseTo(h);
+    expect(pose.angleDeg).toBeCloseTo(angleDeg);
+  });
+
   it("V3-5f: opacity is the product over the node and its ancestors, and own aims carry it", () => {
     const parent = mount({}, null);
     parent.style.opacity = "0.5";

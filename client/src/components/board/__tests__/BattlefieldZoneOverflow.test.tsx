@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent, GameObject, GameState } from "../../../adapter/types.ts";
+import type { GameAction, GameEvent, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -10,7 +10,11 @@ import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildPlayers, buildPriorityWaitingFor } from "../../../test/factories/gameStateFactory.ts";
+import {
+  buildGameState, buildPlayers, buildPriorityWaitingFor, buildPendingCast,
+  buildTargetSelectionProgress, buildTargetSelectionSlot, buildTargetSelectionWaitingFor,
+} from "../../../test/factories/gameStateFactory.ts";
+import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers.ts";
 import { passTurnEnvelopes } from "../../../test/factories/passTurnEnvelopes.ts";
 import type { GroupedPermanent as GroupedPermanentType } from "../../../viewmodel/battlefieldProps.ts";
 import { BattlefieldZoneOverflow } from "../BattlefieldZoneOverflow.tsx";
@@ -92,13 +96,21 @@ function renderOverflow(options: {
   validTargetObjectIds?: Set<number>;
   committedAttackerIds?: Set<number>;
   showActivationRings?: boolean;
+  committedBlockerIds?: Set<number>;
+  incomingAttackerCounts?: Map<number, number>;
   zone?: "lands" | "support" | "creatures";
+  multiplayerOpponent?: boolean;
+  opponentCards?: boolean;
+  splitOverview?: boolean;
+  waitingFor?: WaitingFor;
 } = {}) {
   const groups = options.groups ?? makeGroups(9);
   const objects = options.objects ?? buildObjectMap(
     ...groups.flatMap((group) => group.ids).map((id) => makeObject(id)),
   );
-  useGameStore.setState({ gameState: makeState(objects) });
+  const state = makeState(objects);
+  const waitingFor = options.waitingFor ?? state.waiting_for;
+  useGameStore.setState({ gameState: { ...state, waiting_for: waitingFor }, waitingFor });
   return render(
     <BoardInteractionContext.Provider
       value={{
@@ -106,7 +118,8 @@ function renderOverflow(options: {
         blockableAttackerIds: new Set(),
         boardChoiceObjectIds: options.boardChoiceObjectIds ?? new Set(),
         committedAttackerIds: options.committedAttackerIds ?? new Set(),
-        incomingAttackerCounts: new Map(),
+        committedBlockerIds: options.committedBlockerIds ?? new Set<number>(),
+        incomingAttackerCounts: options.incomingAttackerCounts ?? new Map(),
         manaTappableObjectIds: new Set([1]),
         selectableSacrificeObjectIds: options.selectableSacrificeObjectIds ?? new Set(),
         selectableManaCostCreatureIds: new Set(),
@@ -120,6 +133,9 @@ function renderOverflow(options: {
         groups={groups}
         zone={options.zone ?? "lands"}
         side="left"
+        multiplayerOpponent={options.multiplayerOpponent}
+        opponentCards={options.opponentCards}
+        splitOverview={options.splitOverview}
       />
       {options.includePreview ? <GameCardPreview /> : null}
     </BoardInteractionContext.Provider>,
@@ -179,6 +195,7 @@ describe("BattlefieldZoneOverflow", () => {
     vi.useRealTimers();
     cleanup();
     restoreEnvironment();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
   });
 
@@ -447,13 +464,147 @@ describe("BattlefieldZoneOverflow", () => {
       const objects = Object.fromEntries(
         groups.flatMap((group) => group.ids).map((id) => [id, makeCreature(id, extra.power, extra.toughness)]),
       );
-      return renderOverflow({ groups, objects, zone: "creatures" });
+      return renderOverflow({ groups, objects, zone: "creatures", opponentCards: true });
     }
 
-    it("collapses to the scrollable overview only past the higher creature threshold", () => {
-      renderCreatures(13);
-      expect(screen.getByRole("button", { name: /open creatures drawer/i })).toBeInTheDocument();
+    it("fits crowded real cards until their faces would fall below the readable floor", () => {
+      let lane = new DOMRect(0, 0, 1600, 600);
+      const resize: ResizeObserverCallback[] = [];
+      globalThis.ResizeObserver = class {
+        constructor(callback: ResizeObserverCallback) { resize.push(callback); }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => lane);
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => lane.height);
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => lane.width);
+      usePreferencesStore.setState({ battlefieldCardDisplay: "full_card", tapRotation: "mtga", cardSize: "medium" });
+      const { container } = renderCreatures(13);
+      expect(screen.queryByRole("button", { name: /open creatures drawer/i })).toBeNull();
+      expect(container.querySelectorAll("[data-object-id]")).toHaveLength(13);
+      const row = container.querySelector<HTMLElement>('[data-battlefield-row="creatures"]')!;
+      expect(parseFloat(row.style.getPropertyValue("--card-h"))).toBeGreaterThanOrEqual(44);
+      lane = new DOMRect(0, 0, 120, 90);
+      act(() => resize.forEach(callback => callback([], {} as ResizeObserver)));
+      expect(screen.getByRole("button", { name: /open creatures drawer/i })).toHaveTextContent("Creatures · 13");
+      expect(screen.getByRole("button", { name: /open creatures drawer/i })).toHaveAttribute("data-creature-pile-launcher");
+      expect(container.querySelectorAll("[data-object-id]")).toHaveLength(1);
+      expect(container.querySelector('[data-object-id="1"]')).not.toBeNull();
+      expect(container.querySelector('[data-grouped-ids~="13"]')).not.toBeNull();
+      expect(screen.queryByText(/click to view all/i)).not.toBeInTheDocument();
     });
+
+    it("keeps your own creatures on the table, attackers first and scrolling, when no size fits them", () => {
+      let lane = new DOMRect(0, 0, 1600, 600);
+      const resize: ResizeObserverCallback[] = [];
+      globalThis.ResizeObserver = class {
+        constructor(callback: ResizeObserverCallback) { resize.push(callback); }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => lane);
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => lane.height);
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => lane.width);
+      const groups = makeGroups(13);
+      const objects = buildObjectMap(...groups.map(group => makeCreature(group.ids[0])));
+      useUiStore.setState({ selectedAttackers: [12, 13] });
+      const { container } = renderOverflow({ groups, objects, zone: "creatures" });
+      lane = new DOMRect(0, 0, 120, 90);
+      act(() => resize.forEach(callback => callback([], {} as ResizeObserver)));
+      const scroll = container.querySelector<HTMLElement>("[data-pile-layout=\"scroll\"] [data-card-swing-clip]")!;
+      expect(Array.from(scroll.querySelectorAll("[data-object-id]"), element => Number(element.getAttribute("data-object-id"))))
+        .toEqual([12, 13, ...Array.from({ length: 11 }, (_, i) => i + 1)]);
+      expect(container.querySelector("[data-creature-pile-launcher]")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /open creatures drawer/i }));
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+    });
+
+    it.each(["selected", "committed", "blocker", "committedBlocker", "incoming"] as const)(
+      "prioritizes a %s combat participant in the fallback and drawer, not a fully fitted row", (kind) => {
+        let lane = new DOMRect(0, 0, 1600, 600);
+        const resize: ResizeObserverCallback[] = [];
+        globalThis.ResizeObserver = class {
+          constructor(callback: ResizeObserverCallback) { resize.push(callback); }
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        } as unknown as typeof ResizeObserver;
+        vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => lane);
+        vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => lane.height);
+        vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => lane.width);
+        const groups = makeGroups(13);
+        const objects = buildObjectMap(...groups.map(group => makeCreature(group.ids[0])));
+        useUiStore.setState({
+          selectedAttackers: kind === "selected" ? [12, 13] : [],
+          blockerAssignments: kind === "blocker" ? new Map([[12, [1]], [13, [1]]]) : new Map(),
+        });
+        const { container } = renderOverflow({
+          groups, objects, zone: "creatures", opponentCards: true,
+          committedAttackerIds: kind === "committed" ? new Set([12, 13]) : new Set(),
+          committedBlockerIds: kind === "committedBlocker" ? new Set([12, 13]) : new Set(),
+          incomingAttackerCounts: kind === "incoming" ? new Map([[12, 1], [13, 1]]) : new Map(),
+        });
+        const ids = (root: ParentNode) => Array.from(root.querySelectorAll("[data-object-id]"),
+          element => Number(element.getAttribute("data-object-id")));
+        expect(ids(container)).toEqual(groups.flatMap(group => group.ids));
+        lane = new DOMRect(0, 0, 120, 90);
+        act(() => resize.forEach(callback => callback([], {} as ResizeObserver)));
+        expect(ids(container)).toEqual([12]);
+        fireEvent.click(screen.getByRole("button", { name: /open creatures drawer/i }));
+        expect(ids(screen.getByRole("dialog"))).toEqual([12, 13, ...Array.from({ length: 11 }, (_, i) => i + 1)]);
+      },
+    );
+
+    it.each(["selected", "committed", "blocker", "committedBlocker", "incoming"] as const)(
+      "shows a buried %s participant with group coverage and combat marks in the fallback", (kind) => {
+        let lane = new DOMRect(0, 0, 1600, 600);
+        const resize: ResizeObserverCallback[] = [];
+        globalThis.ResizeObserver = class {
+          constructor(callback: ResizeObserverCallback) { resize.push(callback); }
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        } as unknown as typeof ResizeObserver;
+        vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => lane);
+        vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => lane.height);
+        vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => lane.width);
+        const groups = makeGroups(13);
+        groups[11] = { ...groups[11], ids: [12, 14, 15, 16, 17], count: 5 };
+        const objects = buildObjectMap(...groups.flatMap(group => group.ids).map(id => makeCreature(id)));
+        useUiStore.setState({
+          selectedAttackers: kind === "selected" ? [14] : [],
+          blockerAssignments: kind === "blocker" ? new Map([[14, [1]]]) : new Map(),
+        });
+        const { container } = renderOverflow({
+          groups, objects, zone: "creatures", opponentCards: true,
+          committedAttackerIds: kind === "committed" ? new Set([14]) : new Set(),
+          committedBlockerIds: kind === "committedBlocker" ? new Set([14]) : new Set(),
+          incomingAttackerCounts: kind === "incoming" ? new Map([[14, 1]]) : new Map(),
+          // A staged block counts only against the live prompt it was staged for.
+          waitingFor: kind === "blocker" ? { type: "DeclareBlockers", data: {
+            player: 0, valid_blocker_ids: [14], valid_block_targets: { 14: [1] }, block_capacities: { 14: 1 },
+          } } : undefined,
+        });
+        if (kind === "blocker") seedBlockRooms({ 14: [1] });
+        lane = new DOMRect(0, 0, 120, 90);
+        act(() => resize.forEach(callback => callback([], {} as ResizeObserver)));
+        const face = container.querySelector('[data-object-id="14"]')!;
+        expect(face).not.toBeNull();
+        expect(container.querySelectorAll("[data-object-id]")).toHaveLength(1);
+        expect(face.getAttribute("data-grouped-ids")?.split(" ")).toEqual(["12", "14", "15", "16", "17"]);
+        const shell = face.closest("[data-group-shell]")!;
+        expect(shell).toHaveTextContent("×5");
+        if (kind !== "incoming") {
+          expect(shell.querySelector("[data-pile-ring]")).toHaveClass(
+            kind === "blocker" || kind === "committedBlocker" ? "ring-sky-400" : "ring-orange-400",
+          );
+        }
+        if (kind === "selected" || kind === "blocker") expect(shell).toHaveTextContent("sel 1");
+        if (kind === "committed") expect(shell).toHaveTextContent("atk 1");
+      },
+    );
 
     it("keeps a moderate creature count inline (does not reuse the lower land threshold)", () => {
       // 9 groups would collapse a lands zone, but creatures get more room.
@@ -461,21 +612,64 @@ describe("BattlefieldZoneOverflow", () => {
       expect(screen.queryByRole("button", { name: /open creatures drawer/i })).not.toBeInTheDocument();
     });
 
-    it("summarizes aggregate power/toughness in the overview header", () => {
+    it("opens every member at a readable drawer size instead of clipping under a header", () => {
       renderCreatures(13, { power: 2, toughness: 3 });
-      expect(screen.getByText("26/39")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /open creatures drawer/i }));
+      const drawer = screen.getByRole("dialog", { name: /creatures/i });
+      expect(drawer.querySelectorAll("[data-object-id]")).toHaveLength(13);
+      expect(drawer.querySelector('[data-object-id="13"]')).not.toBeNull();
+      expect(drawer).toHaveTextContent("26/39");
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
 
-    it("floats combat participants to the front for priority visibility", () => {
+    it.each(["mouse", "touch"])("keeps concrete targeting available through the pile by %s", (pointerType) => {
       const groups = makeGroups(13);
-      const objects = Object.fromEntries(
-        groups.flatMap((group) => group.ids).map((id) => [id, makeCreature(id)]),
-      );
-      // Commit the last creature as an attacker; it should sort to the front.
-      renderOverflow({ groups, objects, zone: "creatures", committedAttackerIds: new Set([13]) });
-      const renderedIds = Array.from(document.querySelectorAll("[data-object-id]"))
-        .map((el) => el.getAttribute("data-object-id"));
-      expect(renderedIds[0]).toBe("13");
+      const objects = buildObjectMap(...groups.map(group => makeCreature(group.ids[0])));
+      const waitingFor = buildTargetSelectionWaitingFor({ data: {
+        player: 0, pending_cast: buildPendingCast(),
+        target_slots: [buildTargetSelectionSlot({ legal_targets: [{ Object: 13 }] })],
+        selection: buildTargetSelectionProgress({ current_legal_targets: [{ Object: 13 }] }),
+      } });
+      renderOverflow({ groups, objects, zone: "creatures", validTargetObjectIds: new Set([13]), waitingFor });
+      act(() => useUiStore.setState({ combatMode: null }));
+      fireEvent.click(screen.getByRole("button", { name: /open creatures drawer/i }));
+      const card = screen.getByRole("dialog").querySelector('[data-object-id="13"]')!;
+      fireEvent.pointerDown(card, { pointerType, pointerId: 1, button: 0, isPrimary: true });
+      fireEvent.pointerUp(card, { pointerType, pointerId: 1, button: 0, isPrimary: true });
+      fireEvent.click(card);
+      expect(dispatchActionMock).toHaveBeenCalledWith({
+        type: "ChooseTarget", data: { target: { Object: 13 } },
+      });
+    });
+
+    it("keeps activation available on a non-front member", () => {
+      const groups = makeGroups(13);
+      const objects = buildObjectMap(...groups.map(group => makeCreature(group.ids[0])));
+      renderOverflow({ groups, objects, zone: "creatures", activatableObjectIds: new Set([13]) });
+      const action: GameAction = { type: "ActivateAbility", data: { source_id: 13, ability_index: 0 } };
+      act(() => {
+        useUiStore.setState({ combatMode: null });
+        useGameStore.setState({ legalActionsByObject: { 13: [action] } });
+      });
+      fireEvent.click(screen.getByRole("button", { name: /open creatures drawer/i }));
+      fireEvent.click(screen.getByRole("dialog").querySelector('[data-object-id="13"]')!);
+      expect(dispatchActionMock).toHaveBeenCalledWith(action);
+    });
+
+    it("reaches a hidden attacker while a blocker is pending", () => {
+      const groups = makeGroups(13);
+      const objects = buildObjectMap(...groups.map(group => makeCreature(group.ids[0])));
+      const waitingFor: WaitingFor = { type: "DeclareBlockers", data: {
+        player: 0, valid_blocker_ids: [100], valid_block_targets: { 100: [13] },
+        block_capacities: { 100: 1 },
+      } };
+      renderOverflow({ groups, objects, zone: "creatures", waitingFor });
+      const combatClickHandler = vi.fn();
+      act(() => useUiStore.setState({ combatMode: "blockers", pendingBlocker: 100, combatClickHandler }));
+      fireEvent.click(screen.getByRole("button", { name: /open creatures drawer/i }));
+      fireEvent.click(screen.getByRole("dialog").querySelector('[data-object-id="13"]')!);
+      expect(combatClickHandler).toHaveBeenCalledWith(13);
     });
   });
 });

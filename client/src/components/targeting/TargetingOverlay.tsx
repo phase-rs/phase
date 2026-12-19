@@ -146,6 +146,31 @@ function useBoardChoiceAnchor(
     let left = -1;
     let right = -1;
     let clearance = -1;
+    let nudge = 0;
+    // How far the choices' tap areas reach past their faces (an uncapped touch-phone area grows to 44px from
+    // the padding box, index.css), worked out again only when a choice changes size or the choices
+    // change. Wrapped lines keep that much between them (at least main's 1rem), so no choice's tap
+    // area reaches over a choice in the line above or below (Cancel reaches down).
+    // A phone's layout zoom is 1, so the area's px are the row's.
+    let reach = 0;
+    let placed = "";
+    let scanned = 0;
+    const readReach = () => {
+      reach = Math.max(0, ...Array.from(actions.querySelectorAll<HTMLElement>(":scope > button"), (choice) =>
+        getComputedStyle(choice, "::before").position === "absolute" ? 44 - choice.clientHeight : 0));
+      const rowGap = reach > 0 ? `max(1rem, ${Math.ceil(reach)}px)` : "";
+      if (actions.style.rowGap !== rowGap) actions.style.rowGap = rowGap;
+      placed = "";
+    };
+    const sized = new ResizeObserver(readReach);
+    const watchChoices = () => {
+      sized.disconnect();
+      for (const choice of actions.querySelectorAll(":scope > button")) sized.observe(choice);
+      readReach();
+    };
+    const changed = new MutationObserver(watchChoices);
+    changed.observe(actions, { childList: true });
+    watchChoices();
     const measure = () => {
       const board = column.getBoundingClientRect();
       const hud = plate?.getBoundingClientRect();
@@ -169,6 +194,53 @@ function useBoardChoiceAnchor(
         if (prompt) prompt.style.right = `${nextRight}px`;
       }
       if (nextClearance !== clearance) actions.style.setProperty("--board-choice-plate-clearance", `${nextClearance}px`);
+      // An uncapped phone choice grows its tap area upward to 44px (index.css), so the row is placed with
+      // that reach counted. Where the plate, a control or a card sits within the reach above the row
+      // (and not lower), the row moves down by the overlap (a few px at most), so it keeps every tap
+      // on its own face and the uncapped choice keeps its 44px. A control or card the row's own faces
+      // already lie over (the action rail beside a phone on its side, a stack card under the row)
+      // cannot be cleared that way: the choices over it grow no tap area, as on main, rather than
+      // take what is left of its taps.
+      // Looked at again when the row or the plate moves or resizes, and a few times a second for
+      // cards and controls arriving around it, not on every frame.
+      const row = actions.getBoundingClientRect();
+      const restingTop = row.top - nudge;
+      const reachTop = restingTop - reach;
+      const key = [row.left, restingTop, row.right, row.bottom - nudge, hud?.left ?? 0, hud?.top ?? 0, hud?.right ?? 0, hud?.bottom ?? 0, reach].map(Math.round).join();
+      const now = performance.now();
+      if (key !== placed || now - scanned >= RESCAN_MS) {
+        placed = key;
+        scanned = now;
+        let overlap = hud?.height && hud.left < row.right && hud.right > row.left && hud.bottom <= restingTop
+          ? hud.bottom - reachTop : 0;
+        for (const choice of actions.querySelectorAll<HTMLElement>(":scope > button")) {
+          // Each choice by its own reach; Cancel reaches down, not up.
+          const area = getComputedStyle(choice, "::before");
+          const own = area.position === "absolute" && !((Number.parseFloat(area.bottom) || 0) < 0)
+            ? 44 - choice.clientHeight : 0;
+          let behind = false;
+          if (own > 0) {
+            const face = choice.getBoundingClientRect();
+            const top = face.top - nudge;
+            // Every 8px across, so a control as narrow as a phase chip is found.
+            for (let x = face.left + 2; x <= face.right - 2; x += Math.min(8, Math.max(1, face.width - 4))) {
+              const other = document.elementsFromPoint(x, top - own + 0.5)
+                .map((element) => element.closest<HTMLElement>("button, [role='button'], [role='tab'], [role='switch'], [data-player-hud], [data-object-id]"))
+                .find((element) => element && !actions.contains(element));
+              if (!other) continue;
+              const bottom = other.getBoundingClientRect().bottom;
+              if (bottom <= top + 0.5) overlap = Math.max(overlap, bottom - (top - own));
+              else behind = true;
+            }
+          }
+          const cap = behind ? "0px" : "";
+          if (choice.style.getPropertyValue("--board-choice-reach") !== cap) choice.style.setProperty("--board-choice-reach", cap);
+        }
+        // Never below the screen's bottom edge.
+        const nextNudge = Math.max(0, Math.min(Math.ceil(overlap), Math.floor(window.innerHeight - (row.bottom - nudge))));
+        if (nextNudge !== nudge) actions.style.translate = nextNudge ? `0 ${nextNudge}px` : "";
+        nudge = nextNudge;
+      }
       left = nextLeft;
       right = nextRight;
       clearance = nextClearance;
@@ -178,13 +250,23 @@ function useBoardChoiceAnchor(
       frame = requestAnimationFrame(measure);
     };
     measure();
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      sized.disconnect();
+      changed.disconnect();
+      actions.style.rowGap = "";
+      actions.style.translate = "";
+      for (const choice of actions.querySelectorAll<HTMLElement>(":scope > button")) choice.style.removeProperty("--board-choice-reach");
+    };
   }, [actionsRef, promptRef, boardRef, plate, visible]);
 }
 
 // A phone's Cancel reaches down by what it lacks of 44px, and no further. On a phone on its side it can share the
 // target buttons' row, where its face already lies over the foot of the hand button above and the top of the action
 // panel below. What it lacks goes downward, onto the panel's button, which is idle while a target is chosen.
+/** How often the choices look again for cards and controls arriving around them. */
+const RESCAN_MS = 250;
+
 const CANCEL_CLASS =
   "phone-hit touch-phone:before:!top-0 touch-phone:before:!bottom-[min(0px,calc(100%-44px))] pointer-events-auto touch-phone:relative rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600";
 
