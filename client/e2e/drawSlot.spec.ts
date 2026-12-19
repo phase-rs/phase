@@ -187,6 +187,24 @@ for (const [width, height, hand, preferences] of [
   });
 }
 
+// The hand raises when its empty space is clicked and lowers when the pointer leaves it. A draw predicts its slot
+// from the hand as it stands, so it must land in the raised slot too, and still end in its slot if the hand lowers.
+for (const [width, height, hand] of [[1920, 1080, 7], [1366, 768, 7]] as const) {
+  test(`a draw flies to its own slot in a raised ${hand}-card hand at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await load(page, hand, 0);
+    await expect(page.locator("[data-hand-card]")).toHaveCount(hand);
+    const area = (await page.locator("[data-player-hand]").boundingBox())!;
+    const first = (await page.locator("[data-hand-card]").first().boundingBox())!;
+    // The empty space at the left of the hand, between its edge and the first card.
+    await page.mouse.click(Math.max(area.x + 8, first.x / 2), first.y + first.height / 2);
+    await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(1);
+    const { flight, slot } = await drawForTurn(page, "[data-hand-card]", hand);
+    await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(1);
+    expectSameSlot(flight.parked, slot);
+  });
+}
+
 test("an opponent's draw flies to its own slot with the log docked left", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await load(page, 4, 1, { logPanelLastChoice: "open", logDockSide: "left" });
