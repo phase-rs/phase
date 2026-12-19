@@ -102,6 +102,36 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it.each(["normal", "reduced motion", "speed zero"] as const)(
+  "a Classic hand-to-exile removal only covers a hidden card at normal pace (%s)", (mode) => {
+    // Llanowar Elves — “{T}: Add {G}.”
+    motionPreferences.reduced = mode === "reduced motion";
+    if (mode === "speed zero") usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const hud = document.createElement("div");
+    hud.dataset.playerHud = "4";
+    hud.getBoundingClientRect = () => new DOMRect(300, 120, 120, 32);
+    document.body.append(hud);
+    try {
+      const hiddenElves = elves.ownedBy(4).params({ display_visible_to_viewer: false });
+      const event: GameEvent = { type: "ZoneChanged", data: { object_id: X, from: "Hand", to: "Exile" } };
+      useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(hiddenElves.inHand().build()) }) });
+      useAnimationStore.getState().setAnimationNewState(buildGameState({ objects: buildObjectMap(hiddenElves.inExile().build()) }));
+      const seq = useGameStore.getState().lastCommittedSeq + 1;
+      useAnimationStore.getState().enqueueSteps(normalizeEvents([event]), seq);
+      const { container } = render(<AnimationOverlay containerRef={containerRef} />);
+      const box = container.querySelector("[data-quiet-removal='exile']");
+      if (mode === "normal") expect(box).toHaveTextContent("Hidden card");
+      else expect(box).toBeNull();
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(mode === "normal");
+      act(() => director.skip("all"));
+      expect(container.querySelector("[data-quiet-removal]")).toBeNull();
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+    } finally {
+      hud.remove();
+    }
+  },
+);
+
 describe("AnimationOverlay re-render", () => {
   it("does not present an active step again when the overlay re-renders", () => {
     seedCast();

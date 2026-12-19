@@ -5,6 +5,9 @@
     "bottom": "La position 1 se retrouve au-dessus de cette pile. La dernière carte se retrouve au-dessous de la bibliothèque de son propriétaire.",
     "mulliganBottom": "La position 1 se retrouve au-dessus de cette pile. La dernière carte se retrouve au-dessous de votre bibliothèque."
   },
+  "animation": {
+    "hiddenCard": "Carte cachée"
+  },
   "priorZoneChoices": {
     "heading": "Choix précédents",
     "declined": "A décliné",

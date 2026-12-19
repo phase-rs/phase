@@ -5,6 +5,9 @@
     "bottom": "Position 1 liegt danach oben auf diesem Stapel. Die letzte Karte liegt unter der Bibliothek ihres Besitzers.",
     "mulliganBottom": "Position 1 liegt danach oben auf diesem Stapel. Die letzte Karte liegt unter deiner Bibliothek."
   },
+  "animation": {
+    "hiddenCard": "Verdeckte Karte"
+  },
   "priorZoneChoices": {
     "heading": "Bisherige Entscheidungen",
     "declined": "Verzichtet",

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { GameState, LegalActionsResult, ObjectId, ReportedLife } from "../adapter/types";
+import type { GameState, LegalActionsResult, ObjectId, ReportedLife, Zone } from "../adapter/types";
 import type { AnimationStep, PositionSnapshot } from "../animation/types";
 
 /**
@@ -63,6 +63,15 @@ interface AnimationStoreState {
    * outlive its step. Only `clearQueue` resets it.
    */
   flightVeiledObjectIds: ReadonlySet<number>;
+  /**
+   * Which surfaces each flight veil hides. Normal card flights hold `"all"`,
+   * hiding every surface (including the destination) until they land. A quiet
+   * removal holds only the surface it leaves, so an actionable card in another
+   * zone is usable as soon as it commits. Two quiet removals keep `"all"`: a flight
+   * into Exile and an exile dissolve of a card held by another permanent, because
+   * the card's ghost under its holder mounts at commit while they still carry it.
+   */
+  flightVeilScopes: ReadonlyMap<number, ReadonlySet<FlightVeilScope>>;
   /** Whether the card VFX layer is mounted and initialised, so it presents
    *  steps as GL effects (the New style); Classic presents them otherwise. */
   cardVfxReady: boolean;
@@ -88,6 +97,24 @@ interface AnimationStoreState {
   abandonedSnapshotSeq: number;
 }
 
+export type FlightVeilScope = "all" | Zone;
+
+/** Whether the flight veil on `objectId` hides its surface in `zone`. A veil
+ *  set directly through `flightVeiledObjectIds` (no scope record) hides every
+ *  surface, matching the original object-wide hold. */
+export function flightVeilCovers(
+  state: {
+    flightVeiledObjectIds: ReadonlySet<number>;
+    flightVeilScopes: ReadonlyMap<number, ReadonlySet<FlightVeilScope>>;
+  },
+  objectId: ObjectId,
+  zone?: Zone,
+): boolean {
+  const scopes = state.flightVeilScopes.get(objectId);
+  if (!scopes) return state.flightVeiledObjectIds.has(objectId);
+  return scopes.size > 0 && (zone === undefined || scopes.has("all") || scopes.has(zone));
+}
+
 interface AnimationStoreActions {
   enqueueSteps: (steps: readonly AnimationStep[], snapshotSeq: number, runId?: number) => void;
   advanceStep: () => void;
@@ -109,10 +136,11 @@ interface AnimationStoreActions {
   ) => void;
   /** Hide these objects' board cards for the rest of the active step. */
   veilObjects: (objectIds: readonly number[]) => void;
-  /** Hide this object's card surfaces until its flight releases it. */
-  veilFlight: (objectId: number) => void;
-  /** Release a flight veil. */
-  unveilFlight: (objectId: number) => void;
+  /** Hide this object's card surfaces until its flight releases it. A `scope`
+   *  limits the veil to the surface the flight is leaving. */
+  veilFlight: (objectId: number, scope?: FlightVeilScope) => void;
+  /** Release a flight veil (one scope, or all scopes when none is given). */
+  unveilFlight: (objectId: number, scope?: FlightVeilScope) => void;
   setCardVfxReady: (ready: boolean) => void;
   /** Record that no snapshot handed to the presentation so far will commit. */
   abandonPendingSnapshotCommits: () => void;
@@ -124,6 +152,7 @@ interface AnimationStoreActions {
 export type AnimationStore = AnimationStoreState & AnimationStoreActions;
 
 const NO_VEILED_OBJECTS: ReadonlySet<number> = new Set();
+const NO_FLIGHT_VEIL_SCOPES: ReadonlyMap<number, ReadonlySet<FlightVeilScope>> = new Map();
 
 export const useAnimationStore = create<AnimationStore>()((set, get) => ({
   queue: [],
@@ -138,6 +167,7 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
   displayedLife: null,
   veiledObjectIds: NO_VEILED_OBJECTS,
   flightVeiledObjectIds: NO_VEILED_OBJECTS,
+  flightVeilScopes: NO_FLIGHT_VEIL_SCOPES,
   cardVfxReady: false,
   pace: null,
   presentationSnapshotSeq: 0,
@@ -265,15 +295,33 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
     set((state) => ({ veiledObjectIds: new Set([...state.veiledObjectIds, ...objectIds]) }));
   },
 
-  veilFlight: (objectId) => {
-    set((state) => ({ flightVeiledObjectIds: new Set([...state.flightVeiledObjectIds, objectId]) }));
+  veilFlight: (objectId, scope = "all") => {
+    set((state) => {
+      const existing = state.flightVeilScopes.get(objectId);
+      const scopes = new Set(existing ?? []);
+      scopes.add(scope);
+      const flightVeilScopes = new Map(state.flightVeilScopes);
+      flightVeilScopes.set(objectId, scopes);
+      const flightVeiledObjectIds = existing?.size
+        ? state.flightVeiledObjectIds
+        : new Set([...state.flightVeiledObjectIds, objectId]);
+      return { flightVeiledObjectIds, flightVeilScopes };
+    });
   },
 
-  unveilFlight: (objectId) => {
+  unveilFlight: (objectId, scope) => {
     set((state) => {
-      const next = new Set(state.flightVeiledObjectIds);
-      next.delete(objectId);
-      return { flightVeiledObjectIds: next };
+      const existing = state.flightVeilScopes.get(objectId);
+      const scopes = new Set(existing ?? []);
+      if (scope === undefined) scopes.clear();
+      else scopes.delete(scope);
+      const flightVeilScopes = new Map(state.flightVeilScopes);
+      if (scopes.size === 0) flightVeilScopes.delete(objectId);
+      else flightVeilScopes.set(objectId, scopes);
+      const flightVeiledObjectIds = new Set(state.flightVeiledObjectIds);
+      if (scopes.size === 0) flightVeiledObjectIds.delete(objectId);
+      else flightVeiledObjectIds.add(objectId);
+      return { flightVeiledObjectIds, flightVeilScopes };
     });
   },
 
@@ -297,6 +345,9 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
     flightVeiledObjectIds: options?.keepFlightVeils
       ? state.flightVeiledObjectIds
       : NO_VEILED_OBJECTS,
+    flightVeilScopes: options?.keepFlightVeils
+      ? state.flightVeilScopes
+      : NO_FLIGHT_VEIL_SCOPES,
     pace: null,
   })),
 }));

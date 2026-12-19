@@ -5,6 +5,9 @@
     "bottom": "第1张牌将位于这叠牌的顶部，最后一张牌将位于其拥有者的牌库底。",
     "mulliganBottom": "第1张牌将位于这叠牌的顶部，最后一张牌将位于你的牌库底。"
   },
+  "animation": {
+    "hiddenCard": "未公开的牌"
+  },
   "priorZoneChoices": {
     "heading": "先前的选择",
     "declined": "未选择",

@@ -540,6 +540,15 @@ describe("LibraryPile flight veil", () => {
     expect(screen.getByText("1")).toBeInTheDocument();
   });
 
+  it("ignores a veil that belongs to another zone's surface", () => {
+    setStore({ canPeek: true, actions: [] });
+    useAnimationStore.getState().veilFlight(42, "Hand");
+
+    render(<LibraryPile playerId={0} />);
+
+    expect(screen.getByRole("img", { name: "Sol Ring" })).toBeInTheDocument();
+  });
+
   it("shows the visible top card again once the flight releases it", () => {
     setStore({ canPeek: true, actions: [] });
     useAnimationStore.getState().veilFlight(42);

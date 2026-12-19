@@ -1726,7 +1726,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     cancelLongPress();
     useUiStore.getState().endTouchHold(objectId);
   }, [objectId, slimBar, isMobile, cancelLongPress]);
-  const flightHidden = useFlightVeil(objectId);
+  const flightHidden = useFlightVeil(objectId, zone);
   const choosing = useAbilityChoiceRing(objectId);
   const [dragging, setWingDragging] = useState(false);
   const reduceMotion = useReducedMotion();

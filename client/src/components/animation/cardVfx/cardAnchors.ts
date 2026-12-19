@@ -18,7 +18,7 @@ import {
 import { organizeCards } from "../../modal/cardChoice/gridSelection.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { playerStruckSelectors } from "../../../utils/objectAnchorSelector.ts";
-import { visibleRect } from "../../../utils/visibleRect.ts";
+import { hasUnclippedAnchor, hasVisibleCardAnchor, type PresentingBounds, visibleRect } from "../../../utils/visibleRect.ts";
 import { resolvePileSeat } from "../../../viewmodel/gameStateView.ts";
 import type { CardFlightRoute, FlightDestination } from "./cardFlightSpecs.ts";
 
@@ -84,6 +84,50 @@ export function measureSurface(
   el: HTMLElement,
   origin: DOMRectReadOnly,
 ): { pose: CardPose; opacity: number } {
+  return measureCardSurface(el, origin, { kind: "any" });
+}
+
+export function measureUnclippedCardPose(
+  el: HTMLElement,
+  origin: DOMRectReadOnly,
+  bounds: PresentingBounds = origin,
+): CardPose | null {
+  return measureCardSurface(el, origin, { kind: "unclipped", bounds })?.pose ?? null;
+}
+
+/** A quiet removal's departure pose: a hand card is clipped only by the
+ *  viewport and needs enough of itself visible; every other zone must fit
+ *  wholly inside `bounds`. */
+export function measureQuietRemovalCardPose(
+  el: HTMLElement,
+  origin: DOMRectReadOnly,
+  from: Zone,
+  bounds: PresentingBounds,
+): CardPose | null {
+  return from === "Hand"
+    ? measureCardSurface(el, origin, {
+        kind: "visible",
+        clip: { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight },
+      })?.pose ?? null
+    : measureUnclippedCardPose(el, origin, bounds);
+}
+
+type MeasuredSurface = { pose: CardPose; opacity: number };
+
+type CardAnchorRule =
+  | { kind: "any" }
+  | { kind: "unclipped"; bounds: PresentingBounds }
+  | { kind: "visible"; clip: PresentingBounds };
+
+function measureCardSurface(el: HTMLElement, origin: DOMRectReadOnly, anchor: { kind: "any" }): MeasuredSurface;
+function measureCardSurface(
+  el: HTMLElement, origin: DOMRectReadOnly, anchor: Exclude<CardAnchorRule, { kind: "any" }>,
+): MeasuredSurface | null;
+function measureCardSurface(
+  el: HTMLElement,
+  origin: DOMRectReadOnly,
+  anchor: CardAnchorRule,
+): MeasuredSurface | null {
   // Register and veil the slot, but measure the child that actually carries the
   // face of a hand or wing card. Its transform already includes the fan angle.
   const carried = el.matches("[data-hand-card], [data-zone-fan-card]") ? carryFace(el) : null;
@@ -92,6 +136,8 @@ export function measureSurface(
   let rect = face?.getBoundingClientRect();
   if (face && rect?.width && rect.height) el = face;
   else rect = el.getBoundingClientRect();
+  if (anchor.kind === "unclipped" && !hasUnclippedAnchor(el, anchor.bounds, rect)) return null;
+  if (anchor.kind === "visible" && !hasVisibleCardAnchor(rect, anchor.clip)) return null;
   // Accumulated 2D linear map [[a c], [b d]]; an ancestor applies after its descendant.
   let a = 1;
   let b = 0;
