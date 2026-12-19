@@ -35245,7 +35245,7 @@ std::thread_local! {
 #[cfg(feature = "test-support")]
 std::thread_local! {
     static UNTAP_WITNESS_SCOPE_WORK_BUDGET_OVERRIDE: RefCell<Option<usize>> =
-        RefCell::new(None);
+        const { RefCell::new(None) };
 }
 
 /// CR 601.2g: installs `budget` for the duration of `action`, restoring the
@@ -35262,8 +35262,8 @@ pub fn with_untap_witness_scope_work_budget<R>(budget: usize, action: impl FnOnc
             });
         }
     }
-    let previous = UNTAP_WITNESS_SCOPE_WORK_BUDGET_OVERRIDE
-        .with(|slot| std::mem::replace(&mut *slot.borrow_mut(), Some(budget)));
+    let previous =
+        UNTAP_WITNESS_SCOPE_WORK_BUDGET_OVERRIDE.with(|slot| (*slot.borrow_mut()).replace(budget));
     let _guard = BudgetGuard(previous);
     action()
 }
