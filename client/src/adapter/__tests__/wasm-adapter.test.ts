@@ -1040,6 +1040,27 @@ describe("WasmAdapter", () => {
   });
 
   describe("getState", () => {
+    it.each(["worker", "main thread"])("retains activation preview text through %s envelopes", async (path) => {
+      const text = {
+        42: { 1: "Equip {2}: Attach ~ to target creature you control. Activate only as a sorcery." },
+        73: { 0: "{T}, Sacrifice ~: Add one mana of any color" },
+      };
+      const envelope = { state: buildGameState(), derived: { activation_preview_text: structuredClone(text) } };
+      const transition = { state: envelope, actions: [], autoPassRecommended: false, events: [] };
+      if (path === "worker") {
+        mockWorkerClient.getState.mockResolvedValueOnce(envelope);
+        mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce(transition);
+      } else {
+        mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+        getGameStateJs.mockReturnValueOnce(envelope);
+        getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
+      }
+      await adapter.initialize();
+      expect((await adapter.getState()).derived?.activation_preview_text).toEqual(text);
+      const snapshot = await adapter.getViewerTransitionSnapshot(1, []);
+      expect(snapshot.state.derived?.activation_preview_text).toEqual(text);
+    });
+
     it("throws if not initialized", async () => {
       await expect(adapter.getState()).rejects.toThrow(AdapterError);
     });

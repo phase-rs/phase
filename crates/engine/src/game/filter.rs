@@ -38,8 +38,9 @@ use crate::types::counter::CounterMatch;
 use crate::types::events::EventObjectSnapshot;
 use crate::types::game_state::{
     battlefield_departure_source_context_from_record, AttackDeclarationRecord,
-    BattlefieldDepartureSourceContext, CounterAddedRecord, DamageEventKey, DamageRecord, GameState,
-    LKISnapshot, SpellCastRecord, StackEntryKind, TriggerSourceContext, ZoneChangeRecord,
+    BattlefieldDepartureSourceContext, CounterAddedRecord, DamageEventKey, DamageRecord, FaceState,
+    GameState, LKISnapshot, SpellCastRecord, StackEntryKind, TriggerSourceContext,
+    ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TriggeringObjectRef};
 use crate::types::keywords::Keyword;
@@ -4157,27 +4158,40 @@ pub(crate) fn reanchor_filter_to_holder(filter: &mut TargetFilter, holder: Playe
     complete
 }
 
+/// A player reference in a filter that names a declared player target of the
+/// enclosing ability chain: either a named declared group (`DeclaredPlayer`),
+/// or the unnamed first declared player target (`TargetPlayer` / `TargetOpponent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeclaredPlayerRef {
+    Group(crate::types::ability::ChosenGroupId),
+    TargetPlayer,
+}
+
 /// Rewrites declared-player references to the concrete player a resolver names. The one
-/// traversal of the reference sites, shared by detection and binding.
+/// traversal of the reference sites, shared by detection and binding across both
+/// named declared groups and `TargetPlayer` / `TargetOpponent` controller scopes.
 struct DeclaredGroupBinder<'a> {
-    resolve: std::cell::RefCell<
-        &'a mut dyn FnMut(crate::types::ability::ChosenGroupId) -> Option<PlayerId>,
-    >,
+    resolve: std::cell::RefCell<&'a mut dyn FnMut(DeclaredPlayerRef) -> Option<PlayerId>>,
 }
 
 impl DeclaredGroupBinder<'_> {
     fn controller(&self, controller: &mut ControllerRef) {
-        if let ControllerRef::DeclaredPlayer { group } = *controller {
-            if let Some(id) = (self.resolve.borrow_mut())(group) {
-                *controller = ControllerRef::SpecificPlayer { id };
+        let player_ref = match *controller {
+            ControllerRef::DeclaredPlayer { group } => DeclaredPlayerRef::Group(group),
+            ControllerRef::TargetPlayer | ControllerRef::TargetOpponent => {
+                DeclaredPlayerRef::TargetPlayer
             }
+            _ => return,
+        };
+        if let Some(id) = (self.resolve.borrow_mut())(player_ref) {
+            *controller = ControllerRef::SpecificPlayer { id };
         }
     }
 
     fn node(&self, node: &mut TargetFilter) {
         match node {
             TargetFilter::DeclaredPlayer { group } => {
-                if let Some(id) = (self.resolve.borrow_mut())(*group) {
+                if let Some(id) = (self.resolve.borrow_mut())(DeclaredPlayerRef::Group(*group)) {
                     *node = TargetFilter::SpecificPlayer { id };
                 }
             }
@@ -4336,11 +4350,12 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
 
 type DeclaredGroupResolver<'r> =
     &'r mut dyn FnMut(crate::types::ability::ChosenGroupId) -> Option<PlayerId>;
+type DeclaredPlayerResolver<'r> = &'r mut dyn FnMut(DeclaredPlayerRef) -> Option<PlayerId>;
 
 /// Runs `walk` over a clone and commits it only when the bounded population walk completed.
-fn rebind_declared_groups_with<T: Clone>(
+fn rebind_declared_player_refs_with<T: Clone>(
     value: &mut T,
-    resolve: DeclaredGroupResolver<'_>,
+    resolve: DeclaredPlayerResolver<'_>,
     walk: impl FnOnce(&mut T, &DeclaredGroupBinder<'_>, &mut bool),
 ) -> bool {
     let binder = DeclaredGroupBinder {
@@ -4353,6 +4368,19 @@ fn rebind_declared_groups_with<T: Clone>(
         *value = rewritten;
     }
     complete
+}
+
+/// [`rebind_declared_player_refs_with`] restricted to named declared groups.
+fn rebind_declared_groups_with<T: Clone>(
+    value: &mut T,
+    resolve: DeclaredGroupResolver<'_>,
+    walk: impl FnOnce(&mut T, &DeclaredGroupBinder<'_>, &mut bool),
+) -> bool {
+    let mut group_only = |player_ref: DeclaredPlayerRef| match player_ref {
+        DeclaredPlayerRef::Group(group) => resolve(group),
+        DeclaredPlayerRef::TargetPlayer => None,
+    };
+    rebind_declared_player_refs_with(value, &mut group_only, walk)
 }
 
 /// CR 608.2c + CR 115.1a: rewrite every declared-player reference in `filter` whose group
@@ -4417,8 +4445,12 @@ pub(crate) fn rebind_declared_groups_in_controller(
     controller: &mut ControllerRef,
     resolve: DeclaredGroupResolver<'_>,
 ) {
+    let mut group_only = |player_ref: DeclaredPlayerRef| match player_ref {
+        DeclaredPlayerRef::Group(group) => resolve(group),
+        DeclaredPlayerRef::TargetPlayer => None,
+    };
     DeclaredGroupBinder {
-        resolve: std::cell::RefCell::new(resolve),
+        resolve: std::cell::RefCell::new(&mut group_only),
     }
     .controller(controller);
 }
@@ -4576,6 +4608,53 @@ pub(crate) fn bind_declared_groups(
         players
             .iter()
             .find_map(|(g, player)| (*g == group).then_some(*player))
+    })
+}
+
+/// CR 115.7d + CR 608.2c: rewrite every declared-player reference (`DeclaredPlayer { group }`,
+/// `TargetPlayer`, `TargetOpponent`) in `filter` whose key `resolve` names to the concrete
+/// player. Shares the exact `rewrite_filter_props` + `declared_group_controller` traversal
+/// with [`rebind_declared_groups`].
+fn rebind_declared_player_refs(
+    filter: &mut TargetFilter,
+    resolve: DeclaredPlayerResolver<'_>,
+) -> bool {
+    rebind_declared_player_refs_with(filter, resolve, |filter, binder, complete| {
+        rewrite_filter_props::<ResolvedAbility>(
+            filter,
+            &mut |node, _, _| binder.node(node),
+            &mut |prop| binder.prop(prop),
+            &mut |_| {},
+            complete,
+            false,
+            None,
+        )
+    })
+}
+
+/// The distinct declared-player references (`DeclaredPlayer { group }`, `TargetPlayer`,
+/// `TargetOpponent`) that `filter` names, in first-seen order. Uses the same traversal
+/// authority as [`bind_declared_player_refs`], so detection and binding cannot disagree.
+pub(crate) fn declared_player_refs(filter: &TargetFilter) -> Vec<DeclaredPlayerRef> {
+    let mut refs = Vec::new();
+    rebind_declared_player_refs(&mut filter.clone(), &mut |player_ref| {
+        if !refs.contains(&player_ref) {
+            refs.push(player_ref);
+        }
+        None
+    });
+    refs
+}
+
+/// [`rebind_declared_player_refs`] against an explicit ref→player table.
+pub(crate) fn bind_declared_player_refs(
+    filter: &mut TargetFilter,
+    players: &[(DeclaredPlayerRef, PlayerId)],
+) -> bool {
+    rebind_declared_player_refs(filter, &mut |player_ref| {
+        players
+            .iter()
+            .find_map(|(r, player)| (*r == player_ref).then_some(*player))
     })
 }
 
@@ -6474,12 +6553,14 @@ impl BattlefieldEntrantProjection {
         let mut events = Vec::new();
         // CR 708.3 + CR 400.4a: a face-down entrant is turned face down before the move, by
         // delivery's own preflight, so a face-down instant or sorcery card is placed.
-        if staging.face_down_profile.is_some() {
+        let prior_face_down = if staging.face_down_profile.is_some() {
             crate::game::zone_pipeline::turn_face_down_before_battlefield_entry(
                 &mut scratch,
                 entrant,
-            );
-        }
+            )
+        } else {
+            None
+        };
         // CR 400.7 + CR 613.7d: the zone-move primitive makes the new object and draws its timestamp on the scratch.
         crate::game::zones::move_to_zone_with_entry_flags(
             &mut scratch,
@@ -6490,6 +6571,17 @@ impl BattlefieldEntrantProjection {
             None,
             None,
         );
+        if let Some(prior) = prior_face_down {
+            // CR 400.2 + CR 406.3 + CR 708.3: match delivery's departure stamp —
+            // the face the entrant had before the shared preflight turned it
+            // face down.
+            crate::game::zones::stamp_departed_face_down(
+                &mut scratch,
+                &mut events,
+                entrant,
+                FaceState::from_face_down(prior),
+            );
+        }
         if scratch.objects.get(&entrant)?.zone != Zone::Battlefield {
             return None;
         }
@@ -8217,6 +8309,7 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
         return false;
     }
     let record = ZoneChangeRecord {
+        departed_face_down: None,
         object_id,
         name: lki.name.clone(),
         core_types: lki.card_types.clone(),
@@ -11219,18 +11312,8 @@ fn spell_object_matches_property(
         }
         // CR 702.33d: Kicker-paid during live cost-modifier evaluation.
         FilterProp::WasKicked => context.is_some_and(|ctx| {
-            let Some(spell_id) = ctx.spell_object_id else {
-                return false;
-            };
-            if let Some(pending) = ctx.state.pending_cast.as_ref() {
-                if pending.object_id == spell_id {
-                    return !pending.ability.context.kickers_paid.is_empty();
-                }
-            }
-            ctx.state
-                .objects
-                .get(&spell_id)
-                .is_some_and(|obj| !obj.kickers_paid.is_empty())
+            ctx.spell_object_id
+                .is_some_and(|spell_id| crate::game::casting::spell_was_kicked(ctx.state, spell_id))
         }),
         // CR 109.5 + CR 400.3: The spell's owner identifies whose hand it
         // came from, relative to the controller of the static ability's source.
@@ -13143,14 +13226,7 @@ fn matches_filter_prop(
         // `AbilityActivated` event the trigger matches (`bind_activation_cost_x`,
         // bound before evaluation); an unbound read names no activation.
         FilterProp::HasXInActivationCost => false,
-        FilterProp::WasKicked => {
-            if let Some(pending) = state.pending_cast.as_ref() {
-                if pending.object_id == object_id {
-                    return !pending.ability.context.kickers_paid.is_empty();
-                }
-            }
-            !obj.kickers_paid.is_empty()
-        }
+        FilterProp::WasKicked => crate::game::casting::spell_was_kicked(state, object_id),
         // CR 605.1: both mana-ability categories — an activated one (CR 605.1a,
         // via the single activated classifier) or a triggered one (CR 605.1b,
         // via the static definition classifier over the live trigger list).
@@ -18604,6 +18680,7 @@ mod tests {
         ));
 
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             controller: PlayerId(1),
             owner: PlayerId(1),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -24611,6 +24688,7 @@ mod tests {
 
         // R13–R15: the record door reads the same reference and the same rule.
         let record_named = |name: &str| ZoneChangeRecord {
+            departed_face_down: None,
             name: name.to_string(),
             ..ZoneChangeRecord::test_minimal(target, Some(Zone::Battlefield), Zone::Graveyard)
         };
@@ -24833,6 +24911,7 @@ mod tests {
             "CR 201.2a: a nameless record shares no name with a nameless reference"
         );
         let record_forest = ZoneChangeRecord {
+            departed_face_down: None,
             name: "Forest".to_string(),
             ..ZoneChangeRecord::test_minimal(forest, Some(Zone::Battlefield), Zone::Graveyard)
         };
@@ -27213,6 +27292,7 @@ mod tests {
             },
         });
         let mut record = ZoneChangeRecord {
+            departed_face_down: None,
             mana_value: 1,
             ..ZoneChangeRecord::test_minimal(ObjectId(90), Some(Zone::Battlefield), Zone::Graveyard)
         };
@@ -27321,6 +27401,7 @@ mod tests {
         let spell = &state.objects[&id];
         let spell_record = spell_cast_record_from_object(spell);
         let zone_record = ZoneChangeRecord {
+            departed_face_down: None,
             mana_value: 1,
             ..ZoneChangeRecord::test_minimal(id, Some(Zone::Battlefield), Zone::Graveyard)
         };
@@ -27387,6 +27468,7 @@ mod tests {
         let set = TrackedSetId(1);
         state.tracked_object_sets.insert(set, vec![member]);
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             mana_value: 1,
             ..ZoneChangeRecord::test_minimal(member, Some(Zone::Battlefield), Zone::Graveyard)
         };
@@ -28859,6 +28941,7 @@ mod tests {
             from: Some(Zone::Hand),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 entered_incarnation: Some(3),
                 name: "Original Entrant".into(),
                 ..ZoneChangeRecord::test_minimal(departed, Some(Zone::Hand), Zone::Battlefield)
@@ -28994,6 +29077,7 @@ mod tests {
 
         // Leg 1: legendary creature (Arbaaz Mir, In Garruk's Wake-style ETB).
         let legendary_record = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             supertypes: vec![Supertype::Legendary],
             ..ZoneChangeRecord::test_minimal(ObjectId(42), Some(Zone::Library), Zone::Battlefield)
@@ -29007,6 +29091,7 @@ mod tests {
 
         // Leg 2: non-legendary artifact (e.g. Sol Ring entering).
         let artifact_record = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Artifact],
             ..ZoneChangeRecord::test_minimal(ObjectId(43), Some(Zone::Hand), Zone::Battlefield)
         };
@@ -29020,6 +29105,7 @@ mod tests {
         // Leg 3: Saga (non-legendary subtype path — Sagas are typically also
         // Legendary but the predicate matches on the Saga subtype alone).
         let saga_record = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Enchantment],
             subtypes: vec!["Saga".into()],
             ..ZoneChangeRecord::test_minimal(ObjectId(44), Some(Zone::Hand), Zone::Battlefield)
@@ -29033,6 +29119,7 @@ mod tests {
 
         // Negative: vanilla non-historic creature.
         let vanilla_record = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             ..ZoneChangeRecord::test_minimal(ObjectId(45), Some(Zone::Hand), Zone::Battlefield)
         };
@@ -29180,6 +29267,7 @@ mod tests {
 
         // base 1/1, current 2/2 (had a +1/+1 counter when it left the battlefield).
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             power: (Some(2)).into(),
             toughness: (Some(2)).into(),
@@ -29463,11 +29551,13 @@ mod tests {
             kind: AttachmentKind::Equipment,
         };
         let from_hand = ZoneChangeRecord {
+            departed_face_down: None,
             attachments: vec![equipment.clone()],
             ..ZoneChangeRecord::test_minimal(id, Some(Zone::Hand), Zone::Graveyard)
         };
         let absent = ZoneChangeRecord::test_minimal(id, Some(Zone::Battlefield), Zone::Graveyard);
         let empty = ZoneChangeRecord {
+            departed_face_down: None,
             trigger_source_context: state.objects[&id]
                 .snapshot_for_zone_change(id, Some(Zone::Battlefield), Zone::Graveyard)
                 .trigger_source_context,
@@ -29483,10 +29573,12 @@ mod tests {
             .read_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         let malformed = ZoneChangeRecord {
+            departed_face_down: None,
             object_id: ObjectId(101),
             ..counted.clone()
         };
         let malformed_equipped = ZoneChangeRecord {
+            departed_face_down: None,
             object_id: malformed.object_id,
             attachments: vec![equipment],
             ..empty.clone()
@@ -29561,6 +29653,7 @@ mod tests {
         );
 
         let token_record = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             is_token: true,
             ..ZoneChangeRecord::test_minimal(ObjectId(42), Some(Zone::Battlefield), Zone::Graveyard)
@@ -29573,6 +29666,7 @@ mod tests {
         ));
 
         let nontoken_record = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             is_token: false,
             ..ZoneChangeRecord::test_minimal(ObjectId(43), Some(Zone::Battlefield), Zone::Graveyard)
@@ -29585,6 +29679,7 @@ mod tests {
         ));
 
         let enchanted_record = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             attachments: vec![AttachmentSnapshot {
                 object_id: ObjectId(100),
@@ -29644,6 +29739,7 @@ mod tests {
             None,
         );
         let attacking_record = ZoneChangeRecord {
+            departed_face_down: None,
             combat_status: ZoneChangeCombatStatus {
                 attacking: true,
                 blocking: false,
@@ -29657,6 +29753,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(42), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let blocking_record = ZoneChangeRecord {
+            departed_face_down: None,
             combat_status: ZoneChangeCombatStatus {
                 attacking: false,
                 blocking: true,
@@ -29734,6 +29831,7 @@ mod tests {
         // CR 506.5 boundary: a record where the creature attacked but NOT alone
         // (co-attacker present at zone-exit) must fail AttackingAlone.
         let attacked_with_company = ZoneChangeRecord {
+            departed_face_down: None,
             combat_status: ZoneChangeCombatStatus {
                 attacking: true,
                 blocking: false,
@@ -30068,6 +30166,7 @@ mod tests {
     fn changeling_zone_change_record_matches_subtype_filter() {
         let all_creature_types = vec!["Goblin".to_string()];
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             object_id: ObjectId(99),
             name: "Mistform Ultimus".to_string(),
             core_types: vec![CoreType::Creature],
@@ -32291,6 +32390,135 @@ mod declared_group_binder_tests {
             }
         );
     }
+
+    /// Synthetic nested traversal fixture covering `AttachmentReferent::Host`,
+    /// `PlayerFilter::AnyOf`, `PlayerFilter::AllExcept`, `FilterProp::Owned`,
+    /// and `TargetFilter::DeclaredPlayer` in one shared detection/binding pass
+    /// (no single printed card nests all of these shapes together; the nearest
+    /// printed witnesses are The Fall of Kroog for `Typed.controller(DeclaredPlayer)`
+    /// and Memory's Journey for `FilterProp::Owned(DeclaredPlayer)`).
+    ///
+    /// Each nested branch is checked both for independent detection and against
+    /// the exact rewritten AST so skipping any single traversal arm fails the test.
+    #[test]
+    fn declared_player_refs_detection_and_binding_agree_across_nested_forms() {
+        use crate::types::ability::{Comparator, PlayerFilter, PlayerRelation};
+
+        const G3: ChosenGroupId = ChosenGroupId(2);
+
+        let make_host = |ctrl: ControllerRef| {
+            TargetFilter::Typed(
+                TypedFilter::default().properties(vec![FilterProp::AttachedTo {
+                    to: AttachmentReferent::Host {
+                        filter: Box::new(TargetFilter::Typed(
+                            TypedFilter::creature().controller(ctrl),
+                        )),
+                    },
+                }]),
+            )
+        };
+        let make_controls_land = |ctrl: ControllerRef| PlayerFilter::ControlsCount {
+            relation: PlayerRelation::All,
+            filter: TargetFilter::Typed(TypedFilter::land().controller(ctrl)),
+            comparator: Comparator::GE,
+            count: Box::new(QuantityExpr::Fixed { value: 1 }),
+        };
+        let make_all_except = |ctrl: ControllerRef| PlayerFilter::AllExcept {
+            exclude: Box::new(make_controls_land(ctrl)),
+            relation: PlayerRelation::All,
+        };
+        let make_player_nested = |any_of_ctrl: ControllerRef, all_except_ctrl: ControllerRef| {
+            TargetFilter::PlayerMatching {
+                player: Box::new(PlayerFilter::AnyOf {
+                    filters: vec![
+                        make_controls_land(any_of_ctrl),
+                        make_all_except(all_except_ctrl),
+                    ],
+                }),
+            }
+        };
+        let make_owned = |ctrl: ControllerRef| {
+            TargetFilter::Typed(
+                TypedFilter::creature().properties(vec![FilterProp::Owned { controller: ctrl }]),
+            )
+        };
+
+        let host_nested = make_host(declared(G));
+        let all_except_only = TargetFilter::PlayerMatching {
+            player: Box::new(make_all_except(ControllerRef::TargetOpponent)),
+        };
+        let player_nested = make_player_nested(declared(G3), ControllerRef::TargetOpponent);
+        let owned_nested = make_owned(ControllerRef::TargetPlayer);
+
+        // Per-branch detection guards: skipping any arm fails its isolated check.
+        assert_eq!(
+            declared_player_refs(&host_nested),
+            vec![DeclaredPlayerRef::Group(G)]
+        );
+        assert_eq!(
+            declared_player_refs(&all_except_only),
+            vec![DeclaredPlayerRef::TargetPlayer]
+        );
+        assert_eq!(
+            declared_player_refs(&player_nested),
+            vec![
+                DeclaredPlayerRef::Group(G3),
+                DeclaredPlayerRef::TargetPlayer
+            ]
+        );
+        assert_eq!(
+            declared_player_refs(&owned_nested),
+            vec![DeclaredPlayerRef::TargetPlayer]
+        );
+
+        let combined = TargetFilter::And {
+            filters: vec![
+                host_nested,
+                player_nested,
+                owned_nested,
+                TargetFilter::DeclaredPlayer { group: G2 },
+            ],
+        };
+
+        assert_eq!(
+            declared_player_refs(&combined),
+            vec![
+                DeclaredPlayerRef::Group(G),
+                DeclaredPlayerRef::Group(G3),
+                DeclaredPlayerRef::TargetPlayer,
+                DeclaredPlayerRef::Group(G2),
+            ]
+        );
+        // `declared_groups` still sees only named groups and leaves TargetPlayer/TargetOpponent alone.
+        assert_eq!(declared_groups(&combined), vec![G, G3, G2]);
+
+        let mut bound = combined.clone();
+        assert!(bind_declared_player_refs(
+            &mut bound,
+            &[
+                (DeclaredPlayerRef::Group(G), P1),
+                (DeclaredPlayerRef::Group(G3), P2),
+                (DeclaredPlayerRef::TargetPlayer, P2),
+                (DeclaredPlayerRef::Group(G2), P1),
+            ]
+        ));
+
+        // Direct structural assertion: every nested controller/node reference must
+        // be rewritten to `SpecificPlayer`, independent of the detector.
+        let expected_bound = TargetFilter::And {
+            filters: vec![
+                make_host(ControllerRef::SpecificPlayer { id: P1 }),
+                make_player_nested(
+                    ControllerRef::SpecificPlayer { id: P2 },
+                    ControllerRef::SpecificPlayer { id: P2 },
+                ),
+                make_owned(ControllerRef::SpecificPlayer { id: P2 }),
+                TargetFilter::SpecificPlayer { id: P1 },
+            ],
+        };
+        assert_eq!(bound, expected_bound);
+        assert!(declared_player_refs(&bound).is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -32524,6 +32752,7 @@ mod dandan_axis_collapse_tests {
 
     fn record(from: Option<Zone>) -> ZoneChangeRecord {
         ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             owner: P0,
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -32766,6 +32995,7 @@ mod dandan_axis_collapse_tests {
             from: Some(Zone::Library),
             to: Zone::Hand,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 owner: P1,
                 arrival: crate::types::game_state::ArrivalIdentity {
                     owner: P1,
@@ -34611,6 +34841,7 @@ mod attached_set_host_filter_tests {
         state
             .zone_changes_this_turn
             .push_back(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 attachments: vec![crate::types::game_state::AttachmentSnapshot {
                     object_id: att,
                     identity: Some(
@@ -34679,6 +34910,7 @@ mod attached_set_host_filter_tests {
         state
             .zone_changes_this_turn
             .push_back(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 attachments: vec![crate::types::game_state::AttachmentSnapshot {
                     object_id: old_gear,
                     identity: Some(

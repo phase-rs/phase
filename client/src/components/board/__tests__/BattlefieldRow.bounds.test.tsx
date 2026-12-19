@@ -348,6 +348,7 @@ describe("BattlefieldRow beside the rail", () => {
       return;
     }
     expect(row.hasAttribute("data-rail-targets")).toBe(true);
+    expect(row.hasAttribute("data-card-swing-clip")).toBe(false);
     const face = parseFloat(row.style.getPropertyValue("--art-crop-w"));
     const gap = parseFloat(row.style.columnGap);
     expect(3 * face + 2 * gap).toBeLessThanOrEqual(width);
@@ -370,5 +371,6 @@ describe("BattlefieldRow beside the rail", () => {
     const observer = observers.find((candidate) => candidate.targets.has(row.parentElement!))!;
     act(() => observer.deliver(row.parentElement!, 125, 110));
     expect([row.hasAttribute("data-rail-targets"), row.style.overflowY, row.style.maxHeight]).toEqual([false, "auto", "110px"]);
+    expect(row.hasAttribute("data-card-swing-clip")).toBe(true);
   });
 });

@@ -10,7 +10,7 @@ use super::{
 };
 use crate::parser::oracle_nom::target::{controller_phrase_among, ControllerPhrase};
 use crate::types::ability::{CombatDamageScope, Designation};
-use crate::types::statics::ProhibitionScope;
+use crate::types::statics::{DamageResultKeyword, ProhibitionScope};
 use nom::combinator::{all_consuming, peek};
 
 /// CR 201.5: Consume a self-reference subject — `~` (produced by
@@ -842,6 +842,19 @@ pub(crate) fn try_parse_lethal_damage_determined_by_power_static(
     })
 }
 
+/// CR 609.4 + CR 120.3d: A damage result rule for all recipients.
+fn parse_global_damage_result_keyword(input: &str) -> OracleResult<'_, DamageResultKeyword> {
+    let (input, _) = tag("all damage is dealt as though its source had ").parse(input)?;
+    let (input, keyword) = value(DamageResultKeyword::Wither, tag("wither")).parse(input)?;
+    let (input, _) = opt(tag(".")).parse(input)?;
+    eof(input)?;
+    Ok((input, keyword))
+}
+
+pub(crate) fn is_global_damage_result_static(lower: &str) -> bool {
+    parse_global_damage_result_keyword(lower).is_ok()
+}
+
 /// CR 509.1b: "Creatures with power <comparison> <quantity> can't
 /// block this creature." — a can't-be-blocked-by restriction whose blocker
 /// filter gates on a power threshold that may be DYNAMIC (Kraken of the Straits:
@@ -1140,6 +1153,21 @@ pub(crate) fn parse_static_line_inner(
     if let Some(def) = parse_damage_not_removed_during_cleanup(&tp, &text) {
         return Some(def);
     }
+    // CR 510.1a + CR 101.1: "If ~'s power is negative, <pronoun> assigns
+    // combat damage as though <poss> power were positive" / "~ assigns combat
+    // damage as though <poss> power were positive" (Loot, the Anomaly; Zimone
+    // the Calculating). Runs before the generic leading-if continuous parser so
+    // the self-scoped rule modification is not reduced to an unknown gate.
+    if let Some(def) = super::evasion::parse_assigns_damage_as_though_power_positive(&tp, &text) {
+        return Some(def);
+    }
+    if let Some((keyword, _)) = nom_on_lower(&text, &lower, parse_global_damage_result_keyword) {
+        return Some(
+            StaticDefinition::new(StaticMode::DamageAsThoughSourceHad { keyword })
+                .affected(TargetFilter::Any)
+                .description(text.to_string()),
+        );
+    }
     // CR 120.6 + CR 704.5g: "Lethal damage dealt to [subject] is determined by their power
     // rather than their toughness." (Zilortha, Strength Incarnate).
     if let Some(def) = try_parse_lethal_damage_determined_by_power_static(&text, &lower) {
@@ -1228,7 +1256,7 @@ pub(crate) fn parse_static_line_inner(
         return Some(def);
     }
 
-    // CR 510.1c: Attached-object conditional variants must precede the generic
+    // CR 510.1a + CR 101.1: Attached-object conditional variants must precede the generic
     // inverted "As long as ..." rewrite so the condition binds to the
     // enchanted/equipped creature rather than becoming an unrecognized SelfRef
     // condition.
@@ -2107,7 +2135,7 @@ pub(crate) fn parse_static_line_inner(
     }
 
     // --- "Each creature you control [with condition] assigns combat damage equal to its toughness" ---
-    // CR 510.1c: Doran-class effects that cause creatures to use toughness for combat damage.
+    // CR 510.1a + CR 101.1: Doran-class effects that cause creatures to use toughness for combat damage.
     if let Some(rest_tp) = nom_tag_tp(&tp, "during your turn, ") {
         if let Some(def) = parse_assigns_damage_from_toughness(rest_tp.lower, rest_tp.original) {
             return Some(

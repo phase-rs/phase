@@ -23933,7 +23933,7 @@ fn cancel_lightning_bolt_at_mana_payment_emits_spell_cast_cancelled() {
     assert!(scenario.state.players[0].hand.contains(&bolt));
 }
 
-/// CR 702.34 + CR 733.1: Think Twice ("Draw a card. Flashback {2}{U}") cast
+/// CR 702.34 + CR 733.1: Think Twice ("Draw a card." / "Flashback {2}{U}") cast
 /// from the graveyard and cancelled returns to the graveyard and emits one
 /// `SpellCastCancelled`.
 #[test]
@@ -23980,7 +23980,7 @@ fn cancel_flashback_think_twice_returns_to_graveyard() {
     assert_eq!(scenario.state.objects[&think_twice].zone, Zone::Graveyard);
 }
 
-/// CR 903.8 + CR 733.1: Krenko, Mob Boss ("Tap: Create X 1/1 red Goblin
+/// CR 903.8 + CR 733.1: Krenko, Mob Boss ("{T}: Create X 1/1 red Goblin
 /// creature tokens, where X is the number of Goblins you control.") cast as a
 /// commander from the command zone and cancelled returns to the command zone.
 #[test]
@@ -55663,6 +55663,13 @@ fn stale_pin_pruned_on_untap() {
         .entry(PlayerId(0))
         .or_default()
         .push(mountain);
+    // CR 701.26a: a real mana tap is in the mountain's tap history, which the
+    // undo withdraws.
+    let incarnation = state.objects[&mountain].incarnation;
+    state.object_tap_count_this_turn.insert(
+        crate::types::identifiers::ObjectIncarnationRef::of(mountain, incarnation),
+        1,
+    );
 
     begin_manual_cast(&mut state, PlayerId(0), obj);
     apply_as_current(&mut state, GameAction::SpendPoolMana { pip_id: red_pip })
@@ -61175,6 +61182,7 @@ fn push_cards_to_graveyard_this_turn(state: &mut GameState, owner: PlayerId, cou
         state
             .zone_changes_this_turn
             .push_back(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 name: format!("Milled Card {i}"),
                 core_types: vec![CoreType::Creature],
                 mana_value: 1,

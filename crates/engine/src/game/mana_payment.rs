@@ -5414,7 +5414,7 @@ mod tests {
     use crate::types::game_state::LayersDirty;
     use crate::types::identifiers::CardId;
     use crate::types::identifiers::ObjectId;
-    use crate::types::mana::{ManaColor, ManaRestriction, SpellMeta};
+    use crate::types::mana::{KickerStatus, ManaColor, ManaRestriction, SpellMeta};
     use crate::types::zones::Zone;
 
     /// The building-block predicate must classify each shape the parser can produce.
@@ -10037,6 +10037,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let elf_ctx = PaymentContext::Spell(&elf);
         assert!(can_pay_for_spell(
@@ -10066,6 +10067,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let goblin_ctx = PaymentContext::Spell(&goblin);
         assert!(!can_pay_for_spell(
@@ -10121,6 +10123,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let thought_knot_ctx = PaymentContext::Spell(&thought_knot);
         assert!(can_pay_for_spell(
@@ -10149,6 +10152,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let colored_eldrazi_ctx = PaymentContext::Spell(&colored_eldrazi);
         assert!(!can_pay_for_spell(
@@ -10215,6 +10219,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let colored_spell_ctx = PaymentContext::Spell(&colored_spell);
         assert!(!can_pay_for_spell(
@@ -10299,6 +10304,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let artifact = SpellMeta {
             types: vec!["Artifact".to_string()],
@@ -10315,6 +10321,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let creature_types = ["Creature".to_string()];
         let activation = PaymentContext::Activation {
@@ -10445,6 +10452,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let flashback_ctx = PaymentContext::Spell(&flashback_spell);
         assert!(can_pay_for_spell(
@@ -10475,6 +10483,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let normal_ctx = PaymentContext::Spell(&normal_spell);
         assert!(!can_pay_for_spell(
@@ -10528,6 +10537,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let gy_ctx = PaymentContext::Spell(&graveyard_flashback_spell);
         assert!(can_pay_for_spell(
@@ -10558,6 +10568,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let hand_ctx = PaymentContext::Spell(&hand_flashback_spell);
         assert!(!can_pay_for_spell(

@@ -1290,6 +1290,10 @@ export class GameStateFactory extends Factory<GameState> {
     });
   }
 
+  withActivationPreviewText(text: NonNullable<DerivedViews["activation_preview_text"]>) {
+    return this.params({ derived: { activation_preview_text: text } });
+  }
+
   withStack(...entries: StackEntry[]) {
     return this.params({ stack: entries });
   }

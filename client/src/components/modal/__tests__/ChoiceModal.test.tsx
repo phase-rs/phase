@@ -100,3 +100,19 @@ describe("ChoiceModal — non-selectable rows (CR 118.3)", () => {
     expect(onChoose).toHaveBeenCalledWith("0");
   });
 });
+
+it.each(["Enter", " "])("protects manually focused neutral rows from held %j", (key) => {
+  const choose = vi.fn();
+  render(<ChoiceModal suppressHeldKeyRepeat title="Pay 2 life?" options={[{ id: "Accept", label: "Pay 2 life", tone: "neutral" }]} onChoose={choose} />);
+  const row = screen.getByRole("button", { name: "Pay 2 life" });
+  expect(row).not.toHaveFocus();
+  row.focus();
+  expect(fireEvent.keyDown(row, { key, repeat: true })).toBe(false);
+  fireEvent.click(row, { detail: 0 });
+  expect(choose).not.toHaveBeenCalled();
+  expect(fireEvent.keyUp(row, { key })).toBe(false);
+  expect(fireEvent.keyDown(row, { key })).toBe(true);
+  expect(fireEvent.keyUp(row, { key })).toBe(true);
+  fireEvent.click(row, { detail: 0 });
+  expect(choose).toHaveBeenCalledExactlyOnceWith("Accept");
+});

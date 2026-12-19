@@ -197,6 +197,44 @@ pub(crate) fn gollum_db() -> std::sync::Arc<CardDatabase> {
     )
 }
 
+/// Tale of Katara and Toph, Captain America, Living Legend, Dryad Arbor and
+/// Booster Tutor (MTGJSON AtomicCards records, identifiers trimmed to the
+/// oracle id), parsed by the current Oracle parser.
+pub(crate) fn tap_history_db() -> std::sync::Arc<CardDatabase> {
+    std::sync::Arc::new(
+        CardDatabase::from_mtgjson(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/tap_history/atomic.json"),
+        )
+        .unwrap(),
+    )
+}
+
+/// Rewrites serialized definitions as a writer whose parse held no first-tap
+/// reader saved them (the released v0.145.0 parse of Tale of Katara and Toph
+/// dropped the condition; tests also strip it from Captain America, Living
+/// Legend, whose released parse kept it, so the reader appears only after
+/// rehydration): every `condition` holding `FirstTimeObjectTappedThisTurn` is removed. Returns
+/// how many it removed.
+pub(crate) fn strip_first_tap_conditions(value: &mut serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(map) => map
+            .iter_mut()
+            .map(|(key, value)| {
+                if key == "condition" && value.to_string().contains("FirstTimeObjectTappedThisTurn")
+                {
+                    *value = serde_json::Value::Null;
+                    1
+                } else {
+                    strip_first_tap_conditions(value)
+                }
+            })
+            .sum(),
+        serde_json::Value::Array(items) => items.iter_mut().map(strip_first_tap_conditions).sum(),
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::types::ability::{Effect, PlayerFilter, QuantityExpr, TargetFilter};

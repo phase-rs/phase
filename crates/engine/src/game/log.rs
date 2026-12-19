@@ -64,8 +64,23 @@ pub fn resolve_log_entries(
                 && !is_player_leave_move(events, index, &batch)
                 && !is_concealed_move(events, index, &batch, after))
             .then(|| {
-                let mut segments = format_segments(event, after);
+                let preserve_public_departure_name = matches!(
+                    event,
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        from: Some(from),
+                        record,
+                        ..
+                    } if departed_face_up(*from, record)
+                        && arrived_face_down(&batch, *object_id, index, after)
+                );
+                let mut segments =
+                    format_segments_inner(event, after, preserve_public_departure_name);
                 name_ability_entries_by_source(&mut segments, before, after);
+                // CR 406.3 + CR 701.24a: a later face-down departure of the same
+                // object in this batch (a shuffled face-down pile manifested or
+                // cloaked) clears the name, so the public row cannot tie the card
+                // to the face-down permanent it became.
                 name_at_event_time(&mut segments, &batch, index + 1);
                 (!segments.is_empty()).then(|| GameLogEntry {
                     seq: 0, // Assigned by frontend
@@ -232,9 +247,7 @@ impl<'a> BatchIndex<'a> {
 }
 
 fn departed_face_down(record: &ZoneChangeRecord) -> bool {
-    record
-        .trigger_source_context()
-        .is_some_and(|context| context.face_down)
+    record.departed_face_down()
 }
 
 /// CR 400.2 + CR 406.3 + CR 708.9: whether the card's face was public as it left `from`.
@@ -469,8 +482,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. }
-        // CR 733.1: the cancelled cast's undo is not narrated; the client
-        // flight consumes the event.
+        // A cast cancellation has no narrated log entry.
         | GameEvent::SpellCastCancelled { .. }
         // CR 714.2: bookkeeping the engine publishes so meta-triggers can
         // observe a chapter ability finishing; the chapter's own effects carry
@@ -1162,7 +1174,16 @@ fn categorize(event: &GameEvent) -> LogCategory {
 }
 
 /// Exhaustive segment formatting for all event variants.
+#[cfg(test)]
 fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
+    format_segments_inner(event, state, false)
+}
+
+fn format_segments_inner(
+    event: &GameEvent,
+    state: &GameState,
+    use_public_departure_name: bool,
+) -> Vec<LogSegment> {
     match event {
         GameEvent::GameStarted => vec![text("Game started")],
         GameEvent::HiddenSearchViewed { .. } => vec![],
@@ -1364,8 +1385,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             card_seg(state, *object_id),
         ],
 
-        // CR 733.1: a cancelled cast is not narrated; the client flight consumes
-        // the event and the card never left its origin zone on the log's model.
+        // A cast cancellation has no narrated log entry.
         GameEvent::SpellCastCancelled { .. } => vec![],
 
         GameEvent::Attached {
@@ -1420,14 +1440,40 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             object_id,
             from: Some(from),
             to,
-            ..
-        } => vec![
-            card_seg(state, *object_id),
-            text(" moves from "),
-            LogSegment::Zone(*from),
-            text(" to "),
-            LogSegment::Zone(*to),
-        ],
+            record,
+        } => {
+            // CR 400.2 + CR 406.3: if the card left a public zone face up, its
+            // identity was public. However, if the card arrives face up (e.g. an
+            // adventure spell exiled as a creature), the log should show the name
+            // it has in the destination zone (the after-state name). If it arrives
+            // face down (e.g. Yedora's graveyard return), the after-state name is
+            // empty, so we must use the move's recorded name. As a defense against
+            // snapshots taken after the face-down profile cleared the name, fall
+            // back to the trigger-source LKI snapshot when the record name is empty.
+            let name_seg = if use_public_departure_name {
+                let name = if record.name.is_empty() {
+                    record
+                        .trigger_source_context()
+                        .and_then(|ctx| (!ctx.lki.name.is_empty()).then_some(ctx.lki.name.clone()))
+                        .unwrap_or_default()
+                } else {
+                    record.name.clone()
+                };
+                LogSegment::CardName {
+                    name,
+                    object_id: *object_id,
+                }
+            } else {
+                card_seg(state, *object_id)
+            };
+            vec![
+                name_seg,
+                text(" moves from "),
+                LogSegment::Zone(*from),
+                text(" to "),
+                LogSegment::Zone(*to),
+            ]
+        }
         GameEvent::ZoneChanged {
             object_id,
             from: None,
@@ -4226,6 +4272,83 @@ mod tests {
             .count()
     }
 
+    /// The name the `from -> to` move line gives `id`, if the batch logged that move.
+    fn move_line_name(
+        entries: &[GameLogEntry],
+        id: ObjectId,
+        from: Zone,
+        to: Zone,
+    ) -> Option<String> {
+        entries.iter().find_map(|entry| match entry.segments.as_slice() {
+            [LogSegment::CardName { object_id, name }, LogSegment::Text(_), LogSegment::Zone(logged_from), LogSegment::Text(_), LogSegment::Zone(logged_to)]
+                if *object_id == id && *logged_from == from && *logged_to == to =>
+            {
+                Some(name.clone())
+            }
+            _ => None,
+        })
+    }
+
+    /// CR 400.2 + CR 406.3 + CR 701.24a: a card that leaves a public zone into a face-down pile
+    /// keeps its public row, but when the same batch takes it out of that pile face down (a
+    /// shuffled pile manifested), the row carries no name, so that batch's rows do not tie the
+    /// card to the face-down permanent it became. The control leaves a face-up exile, and its
+    /// rows stay named.
+    #[test]
+    fn pile_entry_row_is_unnamed_when_the_card_leaves_the_pile_face_down() {
+        let mut state = GameState::new_two_player(42);
+        let pile = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Probe Pile".to_string(),
+            Zone::Graveyard,
+        );
+        let open = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Probe Open".to_string(),
+            Zone::Graveyard,
+        );
+        let into_pile = snapshot_move(&state, pile, Zone::Graveyard, Zone::Exile);
+        let into_exile = snapshot_move(&state, open, Zone::Graveyard, Zone::Exile);
+        // The pile card lies face down in exile; the control stays face up.
+        set_face_down(&mut state, pile, true);
+        let manifest = snapshot_move(&state, pile, Zone::Exile, Zone::Battlefield);
+        let mut returned = snapshot_move(&state, open, Zone::Exile, Zone::Battlefield);
+        if let GameEvent::ZoneChanged { record, .. } = &mut returned {
+            // Delivery's restored departure face for a face-up exile.
+            record.departed_face_down = Some(crate::types::game_state::FaceState::FaceUp);
+        }
+        for id in [pile, open] {
+            set_face_down(&mut state, id, true);
+            state.objects.get_mut(&id).unwrap().name.clear();
+        }
+
+        let entries =
+            resolve_log_entries(&[into_pile, into_exile, manifest, returned], &state, &state);
+        assert_eq!(
+            move_line_name(&entries, pile, Zone::Graveyard, Zone::Exile).as_deref(),
+            Some(""),
+            "{entries:?}"
+        );
+        assert!(
+            !has_move_line(&entries, pile, Zone::Exile, Zone::Battlefield),
+            "{entries:?}"
+        );
+        for (from, to) in [
+            (Zone::Graveyard, Zone::Exile),
+            (Zone::Exile, Zone::Battlefield),
+        ] {
+            assert_eq!(
+                move_line_name(&entries, open, from, to).as_deref(),
+                Some("Probe Open"),
+                "{entries:?}"
+            );
+        }
+    }
+
     /// CR 406.3: a card exiled face down and moved on to a hidden zone in one batch never showed
     /// its face.
     #[test]
@@ -4345,6 +4468,72 @@ mod tests {
             has_move_line(&entries, card, Zone::Battlefield, Zone::Hand),
             "{entries:?}"
         );
+    }
+
+    /// CR 400.2 + CR 406.3 + CR 708.3 + CR 708.9: the departure stamp captured
+    /// before the face-down entry pre-flag decides naming in both directions —
+    /// a face-up public departure whose polluted context reads face down stays
+    /// named, and a genuine face-down departure whose context reads face up
+    /// stays hidden.
+    #[test]
+    fn departure_stamp_beats_polluted_context_in_both_directions() {
+        use crate::types::game_state::FaceState;
+
+        let mut state = GameState::new_two_player(42);
+        let returned = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Probe Returned".to_string(),
+            Zone::Graveyard,
+        );
+        let manifested = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Probe Manifested".to_string(),
+            Zone::Exile,
+        );
+        // Yedora shape: snapshot taken after the arrival pre-flag polluted the
+        // context to face down; the stamp says the graveyard departure was face up.
+        // In the after-state the returned permanent stays face down with its live
+        // name cleared (matching `apply_face_down_entry_profile`), so only the
+        // departure stamp can admit the row and only `record.name` can name it.
+        set_face_down(&mut state, returned, true);
+        let mut return_move = snapshot_move(&state, returned, Zone::Graveyard, Zone::Battlefield);
+        if let GameEvent::ZoneChanged { record, .. } = &mut return_move {
+            record.departed_face_down = Some(FaceState::FaceUp);
+        }
+        state.objects.get_mut(&returned).unwrap().name.clear();
+        // Ghastly shape: context reads face up, but the stamp says the card
+        // really left a face-down pile; the after-state is face down on arrival.
+        let mut manifest_move = snapshot_move(&state, manifested, Zone::Exile, Zone::Battlefield);
+        if let GameEvent::ZoneChanged { record, .. } = &mut manifest_move {
+            record.departed_face_down = Some(FaceState::FaceDown);
+        }
+        set_face_down(&mut state, manifested, true);
+        state.objects.get_mut(&manifested).unwrap().name.clear();
+
+        let entries = resolve_log_entries(&[return_move, manifest_move], &state, &state);
+        assert!(
+            entries.iter().any(|entry| matches!(
+                entry.segments.as_slice(),
+                [
+                    LogSegment::CardName { object_id, name },
+                    LogSegment::Text(_),
+                    LogSegment::Zone(Zone::Graveyard),
+                    LogSegment::Text(_),
+                    LogSegment::Zone(Zone::Battlefield),
+                ] if *object_id == returned && name == "Probe Returned"
+            )),
+            "public-return stamp must admit the row and format the recorded name: {entries:?}"
+        );
+        assert_eq!(naming_count(&entries, returned), 1, "{entries:?}");
+        assert!(
+            !has_move_line(&entries, manifested, Zone::Exile, Zone::Battlefield),
+            "{entries:?}"
+        );
+        assert_eq!(naming_count(&entries, manifested), 0, "{entries:?}");
     }
 
     #[test]

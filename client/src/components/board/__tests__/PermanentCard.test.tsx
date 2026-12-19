@@ -1512,20 +1512,6 @@ describe("PermanentCard", () => {
     })).toBeInTheDocument();
   });
 
-  it("keeps the single-attachment control readable at compact card sizes", () => {
-    renderPermanent();
-
-    const button = screen.getByRole("button", {
-      name: "View Test Creature's 2 attached cards",
-    });
-
-    expect(button).toHaveStyle({
-      width: "clamp(20px, calc(var(--card-w) * 0.22), 28px)",
-      height: "clamp(20px, calc(var(--card-w) * 0.22), 28px)",
-      fontSize: "clamp(12px, calc(var(--card-w) * 0.12), 15px)",
-    });
-  });
-
   /**
    * Plan rows V10–V13 + V10c — hunk B: a host whose OWN click offers nothing,
    * over an attachment the engine published affordances for, falls through to

@@ -62,19 +62,28 @@ PROVENANCE_SIDECAR_NAME = "card-data.provenance.json"
 # These tests exercise printed cards by parsing their Oracle text at runtime.
 # Every other referenced card is selected from the production export below.
 PARSER_BACKED_FIXTURE_CARDS = {
+    "case of the gateway express",
     "chancellor of the dross",
     "chancellor of the tangle",
+    "clash of elements",
     "colfenor's urn",
+    "danitha, sword of hope",
     "dawnhand dissident",
+    "doran, the siege tower",
+    "flourishing grapple",
     "kaheera, the orphanguard",
     "lion umbra",
+    "loot, the anomaly",
     "momentary blink",
     "prowl, stoic strategist",
     "rona, disciple of gix",
+    "runescale stormbrood",
     "sakashima of a thousand faces",
     "sphinx of foresight",
+    "urza's rage",
     "voltaic visionary",
     "witherbloom apprentice",
+    "zimone the calculating",
 }
 
 # A few non-test-named source files contain test-only card references or corpus
@@ -89,7 +98,10 @@ ALWAYS_SCAN_SRC_FILES = [
 
 # Phase AI owns a small number of real-card scenarios that load the engine
 # fixture directly, rather than through the engine test-support wrapper.
-FIXTURE_CONSUMER_TEST_FILES = [REPO_ROOT / "crates/phase-ai/src/search.rs"]
+FIXTURE_CONSUMER_TEST_FILES = [
+    REPO_ROOT / "crates/phase-ai/src/search.rs",
+    REPO_ROOT / "crates/phase-ai/tests/scenarios.rs",
+]
 
 # Double-quoted Rust string literal contents (handles \" escapes).
 STRING_LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"')

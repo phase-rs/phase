@@ -8,6 +8,7 @@ pub mod contest;
 pub mod counter;
 pub mod definitions;
 pub mod deterministic_serde;
+pub mod display_only;
 pub mod dungeon;
 pub mod event_kinds;
 pub mod format;

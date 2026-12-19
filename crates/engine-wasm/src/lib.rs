@@ -2031,14 +2031,17 @@ pub fn evaluate_deck_compatibility_js(request: JsValue) -> Result<JsValue, JsVal
 /// authoritative `validate_deck_for_format` the real game-creation boundary
 /// runs, so a host's admission decision cannot disagree with the engine's own.
 ///
-/// Its one intended caller is the P2P host's per-guest deck check
-/// (`validateGuestDeck` in `client/src/adapter/p2p-adapter.ts`), which kicks a
-/// guest whose deck is illegal for the room's format. UI-hint callers must keep
-/// using `evaluate_deck_compatibility_js`: that one deliberately answers "no
-/// opinion" (`selected_format_compatible: null`) for a Custom format — every
-/// request crossing this WASM boundary carries only a bare `GameFormat` tag
-/// (Wire-Inertness Invariant, `types::format::SelectedFormat`), which can never
-/// resolve real rules even though Phase 1d wired a real evaluator
+/// Its callers are the P2P host's per-guest deck check (`validateGuestDeck` in
+/// `client/src/adapter/p2p-adapter.ts`), which kicks a guest whose deck is
+/// illegal for the room's format, the draft match deck check (`evaluateLimitedDeck`
+/// in `client/src/stores/draftStore.ts`), and the imported-deck launch format
+/// choice (`chooseLaunchFormat` in `client/src/services/deckImport.ts`).
+/// UI-hint callers must keep using `evaluate_deck_compatibility_js`: that one
+/// deliberately answers "no opinion" (`selected_format_compatible: null`) for
+/// a Custom format — every request crossing this WASM boundary carries only a
+/// bare `GameFormat` tag (Wire-Inertness Invariant,
+/// `types::format::SelectedFormat`), which can never resolve real rules even
+/// though Phase 1d wired a real evaluator
 /// (`evaluate_custom_format`) for a trusted, already-`Resolved` config — which
 /// is the honest answer for a legality chip and an unacceptable one for a kick.
 #[wasm_bindgen(js_name = evaluateDeckFormatGate)]
@@ -4426,6 +4429,133 @@ mod codec_bridge_tests {
                 }
             }
         }
+        clear_game_state();
+    }
+
+    #[test]
+    fn viewer_codec_never_emits_private_printed_clauses() {
+        use engine::types::ability::{
+            AbilityDefinition, AbilityKind, Effect, PrintedClause, PrintedProducer,
+        };
+        let (mut state, _) = install_hidden_state();
+        let id = engine::game::zones::create_object(
+            &mut state,
+            CardId(903),
+            PlayerId(0),
+            "Public".into(),
+            Zone::Battlefield,
+        );
+        let mut child = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
+        child.printed_clause =
+            engine::types::display_only::DisplayOnly::new(Some(Box::new(PrintedClause {
+                face_name: "Public".into(),
+                producer: PrintedProducer::Spell(0),
+                depth: 1,
+                fragment: "private sentinel".into(),
+            })));
+        let root = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp).sub_ability(child);
+        std::sync::Arc::make_mut(&mut state.objects.get_mut(&id).unwrap().abilities).push(root);
+        assert!(state_codec::WireState::from_game_state(&state)
+            .unwrap()
+            .as_json()
+            .contains("private sentinel"));
+        GAME_STATE.with(|cell| cell.set(Some(state)));
+        for viewer in [None, Some(0), Some(1), Some(255)] {
+            let json = live_handle(viewer).json_inner();
+            assert!(json.contains("Public"));
+            assert!(!json.contains("printed_clause") && !json.contains("private sentinel"));
+        }
+        clear_game_state();
+
+        use engine::game::combat::AttackTarget;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::game_state::WaitingFor;
+        use engine::types::phase::Phase;
+
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario
+            .at_phase(Phase::PreCombatMain)
+            .with_library_top(P0, &["Island", "Forest"]);
+        scenario.add_real_card(P0, "Bident of Thassa", Zone::Battlefield, &db);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+        let mut runner = scenario.build();
+        engine::game::install_card_db(runner.state_mut(), std::sync::Arc::new(db));
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(bears, AttackTarget::Player(P1))])
+            .unwrap();
+        runner.advance_to_phase(Phase::DeclareBlockers);
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ) {
+            runner.declare_blockers(&[]).unwrap();
+        }
+        runner.combat_damage();
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.life(P1), 18);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+
+        assert!(state_codec::WireState::from_game_state(runner.state())
+            .unwrap()
+            .as_json()
+            .contains("printed_clause"));
+        GAME_STATE.with(|cell| cell.set(Some(runner.state().clone())));
+        for viewer in [None, Some(0), Some(1), Some(255)] {
+            let json = live_handle(viewer).json_inner();
+            assert!(json.contains("Bident of Thassa"));
+            assert!(!json.contains("printed_clause"));
+
+            let viewer = viewer.map(PlayerId);
+            let mut envelopes =
+                vec![
+                    serde_json::to_value(engine::game::derived_views::ClientGameStateRef::wrap(
+                        runner.state(),
+                        viewer,
+                    ))
+                    .unwrap(),
+                ];
+            // The helpers behind `get_game_state` and `get_viewer_snapshot_js`.
+            if viewer == Some(P0) {
+                envelopes
+                    .push(serde_json::to_value(local_seat_client_state(runner.state())).unwrap());
+            }
+            if let Some(seat @ (P0 | P1)) = viewer {
+                let filtered = filter_state_for_viewer(runner.state(), seat);
+                let snapshot =
+                    serde_json::to_value(viewer_snapshot(runner.state(), &filtered, seat)).unwrap();
+                assert!(!snapshot.to_string().contains("printed_clause"));
+                envelopes.push(snapshot["state"].clone());
+            }
+            for wire in envelopes {
+                assert!(!wire.to_string().contains("printed_clause"));
+                if viewer == Some(P0) {
+                    assert_eq!(
+                        wire["derived"]["choice_presentation"]["rules_text"],
+                        serde_json::json!({
+                            "before": "Whenever a creature you control deals combat damage to a player, ",
+                            "highlighted": "you may draw a card.",
+                            "after": "\n{1}{U}, {T}: Creatures your opponents control attack this turn if able."
+                        })
+                    );
+                } else {
+                    assert!(
+                        wire.pointer("/derived/choice_presentation").is_none(),
+                        "{viewer:?}"
+                    );
+                }
+            }
+        }
+        let top = runner.state().library_of(PlayerId(0))[0];
+        runner
+            .act(engine::types::actions::GameAction::DecideOptionalEffect { accept: true })
+            .unwrap();
+        assert!(runner.state().players[0].hand.contains(&top));
         clear_game_state();
     }
 
