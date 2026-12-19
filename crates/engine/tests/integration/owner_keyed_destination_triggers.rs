@@ -4819,6 +4819,78 @@ fn grouped_smallpox_counts_only_admitted_cards_after_the_grant_ends() {
     disa_smallpox(SmallpoxDiscard::Grouped, "Lhurgoyf");
 }
 
+fn assert_graveyard_history_required(state: &GameState, first: ObjectId, recovered: bool) {
+    use engine::types::game_state::with_recovered_payment_board;
+    let rows = state
+        .zone_changes_this_turn
+        .iter()
+        .filter(|row| row.object_id == first)
+        .filter(|row| {
+            matches!(
+                (row.from_zone, row.to_zone),
+                (Some(Zone::Battlefield), Zone::Graveyard) | (Some(Zone::Graveyard), Zone::Hand)
+            )
+        })
+        .map(|row| row.turn_zone_change_index)
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), if recovered { 2 } else { 1 });
+
+    let board = with_recovered_payment_board(state.clone());
+    let saved = serde_json::to_value(PersistedGameState::capture(board)).unwrap();
+    for (current, root) in [(saved["state"].clone(), ""), (saved, "/state")] {
+        assert_settled(&restore_graveyard_game(current.clone()));
+        for (path, prefix) in [
+            ("", ""),
+            (
+                "/payment_transaction/recovered/state",
+                "recovery checkpoint: ",
+            ),
+        ] {
+            let refuse = |save: Value| {
+                let error = serde_json::from_value::<PersistedGameState>(save).unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    format!("{prefix}incompatible graveyard history: missing zone-change identity")
+                );
+            };
+            for index in &rows {
+                let pointer = format!("{root}{path}/zone_changes_this_turn/{index}");
+                let mut missing = current.clone();
+                assert!(missing
+                    .pointer_mut(&pointer)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("trigger_source_context")
+                    .unwrap()
+                    .is_object());
+                refuse(missing);
+
+                let mut bare = current.clone();
+                let reference = bare
+                    .pointer_mut(&format!(
+                        "{pointer}/trigger_source_context/identity/reference"
+                    ))
+                    .unwrap();
+                assert_eq!(reference["object_id"], first.0);
+                assert!(reference["incarnation"].is_number());
+                *reference = Value::from(first.0);
+                refuse(bare);
+            }
+            let mut old_object = current.clone();
+            assert!(old_object
+                .pointer_mut(&format!("{root}{path}/objects/{}", first.0))
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove("incarnation")
+                .unwrap()
+                .is_number());
+            refuse(old_object);
+        }
+    }
+}
+
 #[test]
 fn sensation_counts_lands_before_it_entered_this_turn() {
     let db = shared_card_db().expect("integration card database");
@@ -4868,9 +4940,16 @@ fn sensation_counts_lands_before_it_entered_this_turn() {
                 .instruction_boundary_marks
                 .iter()
                 .any(|&mark| mark > prior_rows));
-            runner = restore_graveyard_game(capture_graveyard_game(&mut runner));
-            if recover {
-                assert_eq!(runner.state().objects[&first].zone, Zone::Hand);
+        }
+        if wipe || (destroy && owner == P0) {
+            let save = capture_graveyard_game(&mut runner);
+            if destroy {
+                assert_graveyard_history_required(runner.state(), first, recover);
+            }
+            runner = restore_graveyard_game(save);
+            if destroy {
+                let expected = if recover { Zone::Hand } else { Zone::Graveyard };
+                assert_eq!(runner.state().objects[&first].zone, expected);
             }
         }
         add_mana(&mut runner, P0, ManaType::Green, 3);
@@ -4953,6 +5032,27 @@ fn sensation_first_event_follows_the_controller_and_resets_each_turn() {
             .filter(|o| o.is_token && o.controller == player && o.card_types.subtypes == ["Insect"])
             .count();
         assert_eq!(insects, if index == 4 { 2 } else { 1 });
+        if index == 0 {
+            // The library snapshot is sufficient even in an older save.
+            let mut save = capture_graveyard_game(&mut runner);
+            let mut stripped = 0;
+            for row in save["state"]["zone_changes_this_turn"]
+                .as_array_mut()
+                .unwrap()
+            {
+                if row["from_zone"] == "Library" && row["to_zone"] == "Graveyard" {
+                    assert!(row
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("trigger_source_context")
+                        .unwrap()
+                        .is_object());
+                    stripped += 1;
+                }
+            }
+            assert_eq!(stripped, 2);
+            runner = restore_graveyard_game(save);
+        }
     }
 }
 

@@ -21679,6 +21679,62 @@ fn serialized_zone_changed_record_mut(
     data.get_mut("record")
 }
 
+/// CR 400.7 + CR 603.10: a first-event trigger can enter after the card
+/// moved. Its history needs the exact graveyard object or that object's
+/// departure, even when the ability is still outside the saved game.
+/// Library moves use their own card snapshot in zone_change_clause_matches.
+fn validate_restored_graveyard_history(state: &GameState) -> Result<(), String> {
+    const INCOMPATIBLE: &str = "incompatible graveyard history: missing zone-change identity";
+    for row in &state.zone_changes_this_turn {
+        if row.to_zone != Zone::Graveyard
+            || row.from_zone == Some(Zone::Library)
+            || !row.departure.is_moved()
+        {
+            continue;
+        }
+        // CR 108.2 + CR 730.2d: a later merged permanent can mask the
+        // physical card. A ceased token or spell copy has no card to track.
+        let Some(card) = state
+            .objects
+            .get(&row.object_id)
+            .filter(|obj| obj.component_is_represented_by_a_card())
+        else {
+            continue;
+        };
+        let pin = match (row.from_zone, row.entered_incarnation) {
+            (None, Some(entered)) => {
+                let pin = ObjectIncarnationRef::of(row.object_id, entered);
+                if row.trigger_source_context().map(|ctx| ctx.identity)
+                    != Some(ObjectIdentityBinding::new(pin, Zone::Graveyard))
+                {
+                    return Err(INCOMPATIBLE.into());
+                }
+                pin
+            }
+            _ => row.recorded_zone_change_successor().ok_or(INCOMPATIBLE)?,
+        };
+        let current = ObjectIncarnationRef::from_object(card);
+        if current == pin && card.zone == Zone::Graveyard {
+            continue;
+        }
+        if current.incarnation <= pin.incarnation
+            || current.incarnation == super::identifiers::LEGACY_INCARNATION
+            || !state
+                .incarnation_departure_record(pin)
+                .is_some_and(|departure| {
+                    departure.from_zone == Some(Zone::Graveyard)
+                        && departure.turn_zone_change_index > row.turn_zone_change_index
+                        && departure
+                            .trigger_source_context()
+                            .is_some_and(|ctx| ctx.identity.expected_zone == Zone::Graveyard)
+                })
+        {
+            return Err(INCOMPATIBLE.into());
+        }
+    }
+    Ok(())
+}
+
 fn validate_restored_zone_change_replay_keys(state: &GameState) -> Result<(), String> {
     for (_, recorded_turn, index) in &state.batched_zone_change_trigger_fired {
         if *recorded_turn != state.turn_number {
@@ -41984,6 +42040,7 @@ impl GameStateDecode {
         state.validate_restored_life_setup()?;
         validate_restored_attack_authority(&state, attack_map_present, &departure_targets_present)?;
         validate_restored_zone_change_replay_keys(&state)?;
+        validate_restored_graveyard_history(&state)?;
         validate_restored_entry_hold(&state)?;
         withhold_unestablished_entry_completion(&mut state);
         normalize_delayed_trigger_allocators(&mut state)?;
