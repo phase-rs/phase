@@ -5,7 +5,7 @@ import { boardGridHeightPx } from "../utils/gridHeight.ts";
 import { screenScale } from "../utils/screenScale.ts";
 
 /** A little clear space above the resting peek, and the playable outline's width. */
-const HAND_CLEAR_PX = 11;
+const HAND_CLEAR_PX = 4;
 
 /** How much of the floor's growth over the saved band the focused opponent is given back, out of the viewer's share. */
 export const OPPONENT_SHARE_OF_EXCESS = 0.7;
