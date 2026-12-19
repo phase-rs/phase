@@ -18,7 +18,9 @@ use crate::game::replacement;
 use crate::game::sba;
 use crate::game::triggers;
 use crate::game::turns;
-use crate::types::ability::{DamageBatchOrigin, DamageContextSnapshot, ShieldKind, TargetRef};
+use crate::types::ability::{
+    DamageAssignmentBasis, DamageBatchOrigin, DamageContextSnapshot, ShieldKind, TargetRef,
+};
 use crate::types::counter::CounterType;
 use crate::types::events::{DamageResultSource, GameEvent};
 use crate::types::game_state::{
@@ -33,20 +35,30 @@ use crate::types::player::PlayerId;
 use crate::types::proposed_event::{AppliedReplacementKey, ProposedEvent, ReplacementId};
 use std::collections::VecDeque;
 
-/// CR 510.1a + CR 613.11: Returns the amount of combat damage a creature assigns.
-/// Normally equal to power, but if `assigns_damage_from_toughness` is set (e.g. Doran),
-/// uses toughness instead. If `assigns_no_combat_damage` is set, returns 0.
+/// CR 510.1a + CR 101.1 + CR 613.11: Returns the amount of combat damage a
+/// creature assigns. Normally equal to power, but `damage_assignment_basis`
+/// selects a rule effect's basis: `Toughness` (e.g. Doran) uses toughness, and
+/// `PositivePower` (Loot, the Anomaly; Zimone the Calculating) uses a negative
+/// power's positive magnitude without changing the creature's actual power
+/// (CR 101.1). `apply_damage_assignment_basis` keeps toughness winning when
+/// both apply. If `assigns_no_combat_damage` is set, returns 0.
 fn combat_damage_amount(obj: &GameObject) -> u32 {
     // CR 510.1a: "~ assigns no combat damage" — creature deals 0 combat damage.
     if obj.assigns_no_combat_damage {
         return 0;
     }
-    if obj.assigns_damage_from_toughness {
-        // CR 613.11 + CR 510.1a: Rule effect uses toughness rather than power.
-        obj.toughness(Reader::Rule).unwrap_or(0).max(0) as u32
-    } else {
-        // CR 510.1a: Assign combat damage equal to power.
-        obj.power(Reader::Rule).unwrap_or(0).max(0) as u32
+    match obj.damage_assignment_basis {
+        Some(DamageAssignmentBasis::Toughness) => {
+            // CR 510.1a + CR 101.1 + CR 613.11: Card text uses toughness rather than power.
+            obj.toughness(Reader::Rule).unwrap_or(0).max(0) as u32
+        }
+        Some(DamageAssignmentBasis::PositivePower) => {
+            // CR 510.1a + CR 101.1: Loot's and Zimone's own text overrides the
+            // "0 or less assigns none" rule, using the positive magnitude of a
+            // negative power.
+            obj.power(Reader::Rule).unwrap_or(0).unsigned_abs()
+        }
+        None => obj.power(Reader::Rule).unwrap_or(0).max(0) as u32,
     }
 }
 
@@ -9120,9 +9132,44 @@ mod tests {
             .objects
             .get_mut(&a)
             .unwrap()
-            .assigns_damage_from_toughness = true;
+            .apply_damage_assignment_basis(DamageAssignmentBasis::Toughness);
         let b = create_creature(&mut state, PlayerId(1), "B", 0, 2);
         assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(3));
+    }
+
+    /// CR 510.1a + CR 101.1: a creature with negative power that assigns damage
+    /// as though its power were positive uses the positive magnitude, while an
+    /// ordinary negative-power creature still assigns nothing. Toughness-based
+    /// assignment takes precedence (Loot, the Anomaly ruling 2026-08-21),
+    /// independent of the order the two rule effects apply in.
+    #[test]
+    fn attacker_assigning_from_positive_power_uses_negative_power_magnitude() {
+        let mut state = setup();
+        let a = create_creature(&mut state, PlayerId(0), "Loot", -2, 4);
+        assert_eq!(combat_damage_to_defender(&state, a, &[]), Some(0));
+        state
+            .objects
+            .get_mut(&a)
+            .unwrap()
+            .apply_damage_assignment_basis(DamageAssignmentBasis::PositivePower);
+        assert_eq!(combat_damage_to_defender(&state, a, &[]), Some(2));
+        state
+            .objects
+            .get_mut(&a)
+            .unwrap()
+            .apply_damage_assignment_basis(DamageAssignmentBasis::Toughness);
+        assert_eq!(combat_damage_to_defender(&state, a, &[]), Some(4));
+        state
+            .objects
+            .get_mut(&a)
+            .unwrap()
+            .apply_damage_assignment_basis(DamageAssignmentBasis::PositivePower);
+        assert_eq!(
+            state.objects[&a].damage_assignment_basis,
+            Some(DamageAssignmentBasis::Toughness),
+            "toughness stays in force even when positive-power applies later"
+        );
+        assert_eq!(combat_damage_to_defender(&state, a, &[]), Some(4));
     }
 
     /// CR 510.1a: "assigns no combat damage" zeroes an unblocked attacker that would
@@ -9150,7 +9197,7 @@ mod tests {
             .objects
             .get_mut(&b)
             .unwrap()
-            .assigns_damage_from_toughness = true;
+            .apply_damage_assignment_basis(DamageAssignmentBasis::Toughness);
         assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(0));
     }
 

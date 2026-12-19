@@ -8469,6 +8469,9 @@ fn scan_ability_cost(cost: &AbilityCost, mode: ScanMode) -> Axes<'_> {
         AbilityCost::TapCreatures {
             requirement,
             filter,
+            // Tap-vs-untap direction is a leaf enum; filter reads are
+            // direction-agnostic, so the same scan applies to both.
+            direction: _,
         } => {
             // Tap-count/aggregate requirement fields are leaf enums and scalars.
             match requirement {
@@ -9423,7 +9426,7 @@ fn scan_continuous_modification(m: &ContinuousModification, mode: ScanMode) -> A
         | ContinuousModification::SetColor { .. }
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -15564,11 +15567,11 @@ mod tests {
     /// A false positive costs one Relax entry; a missed mass read is a soundness gap,
     /// so the flood is CLASSIFIED, never re-narrowed with an allowlist.
     ///
-    /// KNOWN BLIND SPOT: signal (b) keys on the helper enumerators, so a resolver
-    /// iterating via raw `state.battlefield.iter()` / `.values()` is NOT flagged.
-    /// Raw-iter MASS reads (`GainActivatedAbilitiesOfTarget`, `BecomeCopy`) are still
-    /// census in the `effect_census_role` oracle, so soundness holds. Bounded raw-iter
-    /// / O(1) reads are deliberately kept OUT of `CLASSIFIED` so the set-equality stays
+    /// KNOWN BLIND SPOT: signal (b) misses raw `state.battlefield.iter()` scans.
+    /// `effect_census_role` classifies both `GainActivatedAbilitiesOfTarget` and
+    /// `BecomeCopy` as Census for these reads. Signal (a) catches `become_copy.rs`
+    /// through its separate linked-exile donor lookup.
+    /// Bounded raw-iter / O(1) reads stay out of `CLASSIFIED` to keep set equality
     /// over the idiom-matched files: `vote.rs` (`votes_per_session_for` is snapshotted
     /// at session start) and `switch_pt.rs` (O(1) `state.battlefield.contains()` over
     /// the effect's own `ids`). Their variants correctly RELAX in the oracle.
@@ -15594,6 +15597,12 @@ mod tests {
         // zone-disjoint pool / vetoed by a different mechanism (scan_effect CONSERVATIVE).
         const CLASSIFIED: &[(&str, bool, &str)] = &[
             // ---- CENSUS (mass battlefield resolver present) ----
+            (
+                "become_copy.rs",
+                true,
+                "BecomeCopy scans the battlefield for all matching untargeted recipients \
+                 outside the ParentTarget branch. The linked-exile choice selects one donor.",
+            ),
             (
                 "change_zone.rs",
                 true,
@@ -15750,6 +15759,7 @@ mod tests {
             })
             .collect();
         let census_reps: &[(&str, &str)] = &[
+            ("become_copy.rs", "BecomeCopy"),
             ("change_zone.rs", "ChangeZoneAll"),
             ("copy_token_blocking.rs", "CopyTokenBlockingAttacker"),
             ("counters.rs", "PutCounterAll"),

@@ -2151,11 +2151,12 @@ pub(crate) fn choose_blocker_declaration(
 
 /// CodeRabbit round-4 Q5: the heuristic can propose a declaration the
 /// team-maximum check rejects (an optional block spending a teammate's
-/// mandated slot). Re-validate here and fall back to the decline when
-/// the proposal fails but the decline is legal, instead of submitting
-/// a reducer-rejected declaration that stops autoplay with ApplyFailed.
-/// Split from `choose_blocker_declaration` so unit tests can hand-feed
-/// proposals the heuristic's own-head threat filter never emits.
+/// mandated slot). Re-validate here with the apply validator and fall back
+/// to the decline when the proposal fails but the decline is legal, or to
+/// the engine's last-resort offer when neither validates, instead of
+/// submitting a reducer-rejected declaration that stops autoplay with
+/// ApplyFailed. Split from `choose_blocker_declaration` so unit tests can
+/// hand-feed proposals the heuristic's own-head threat filter never emits.
 pub(crate) fn gate_blocker_declaration(
     state: &GameState,
     player: PlayerId,
@@ -2164,13 +2165,18 @@ pub(crate) fn gate_blocker_declaration(
     let GameAction::DeclareBlockers { assignments } = &action else {
         return action;
     };
-    if engine::game::combat::validate_blockers_for_player(state, player, assignments).is_ok() {
+    if engine::game::combat::validate_block_declaration_for_apply(state, player, assignments)
+        .is_ok()
+    {
         return action;
     }
-    if engine::game::combat::validate_blockers_for_player(state, player, &[]).is_ok() {
+    if engine::game::combat::validate_block_declaration_for_apply(state, player, &[]).is_ok() {
         return GameAction::DeclareBlockers {
             assignments: Vec::new(),
         };
+    }
+    if let Some(offer) = engine::game::combat::last_resort_block_offer_for_player(state, player) {
+        return GameAction::DeclareBlockers { assignments: offer };
     }
     action
 }
@@ -12400,5 +12406,126 @@ Whenever this creature attacks while you have the most life or are tied for most
             ),
             other => panic!("expected a block declaration, got {other:?}"),
         }
+    }
+
+    /// CR 509.1c + CR 805.10d: when no strict declaration validates, the gate
+    /// falls back to the engine's last-resort offer, the AI decision contract
+    /// accepts that offer, and apply moves the game on to the teammate. The
+    /// first attacker must be blocked and "can't be blocked unless all
+    /// creatures defending player controls block it". No printed card has
+    /// both; Tromokratis has the restriction, and Predatory Impetus on it adds
+    /// the requirement.
+    #[test]
+    fn gate_falls_back_to_last_resort_offer_when_budgets_exhaust() {
+        use engine::types::format::FormatConfig;
+        use engine::types::phase::Phase;
+
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.turn_number = 2;
+        state.active_player = PlayerId(0);
+        state.phase = Phase::DeclareBlockers;
+        let attacker_a = add_creature(
+            &mut state,
+            PlayerId(0),
+            "All-or-None Attacker",
+            7,
+            7,
+            vec![],
+        );
+        {
+            let object = state.objects.get_mut(&attacker_a).unwrap();
+            object.static_definitions.push(StaticDefinition::new(
+                StaticMode::CantBeBlockedUnlessAllBlock,
+            ));
+            object
+                .static_definitions
+                .push(StaticDefinition::new(StaticMode::MustBeBlocked {
+                    by: None,
+                }));
+        }
+        let attacker_b = add_creature(&mut state, PlayerId(0), "Second Attacker", 2, 2, vec![]);
+        state
+            .objects
+            .get_mut(&attacker_b)
+            .unwrap()
+            .static_definitions
+            .push(StaticDefinition::new(StaticMode::MustBeBlocked {
+                by: None,
+            }));
+        let _p2_a = add_creature(&mut state, GATE_P2, "P2 A", 2, 2, vec![]);
+        let _p2_b = add_creature(&mut state, GATE_P2, "P2 B", 2, 2, vec![]);
+        let _p3_c = add_creature(&mut state, GATE_P3, "P3 C", 2, 2, vec![]);
+        state.combat = Some(CombatState {
+            attackers: vec![
+                AttackerInfo::attacking_player(attacker_a, GATE_P2),
+                AttackerInfo::attacking_player(attacker_b, GATE_P2),
+            ],
+            ..Default::default()
+        });
+        state.waiting_for = WaitingFor::DeclareBlockers {
+            player: GATE_P2,
+            valid_blocker_ids: Vec::new(),
+            valid_block_targets: Default::default(),
+            block_requirements: Default::default(),
+            blocker_constraints: Default::default(),
+            must_be_blocked_targets: Default::default(),
+            block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
+        };
+
+        engine::game::combat::with_block_witness_budgets_for_test(0, 0, || {
+            let contract = engine::ai_support::AiDecisionContract::issue(&state, GATE_P2);
+            engine::game::perf_counters::reset();
+            let action = gate_blocker_declaration(
+                &state,
+                GATE_P2,
+                GameAction::DeclareBlockers {
+                    assignments: Vec::new(),
+                },
+            );
+            let GameAction::DeclareBlockers { assignments } = &action else {
+                panic!("expected a block declaration, got {action:?}");
+            };
+            assert!(
+                !assignments.is_empty(),
+                "the gate must fall back to the non-empty last-resort offer"
+            );
+            // The gate must also check the matching offer itself: given the
+            // offer, it returns it unchanged and records nothing.
+            let regated = gate_blocker_declaration(&state, GATE_P2, action.clone());
+            assert_eq!(
+                regated, action,
+                "the gate returns the matching last-resort offer unchanged"
+            );
+            assert_eq!(
+                engine::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+                0,
+                "checking the matching offer through the gate records nothing"
+            );
+            assert!(
+                contract.contains_action(&state, &action),
+                "the AI decision contract must accept the last-resort offer"
+            );
+            assert_eq!(
+                engine::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+                0,
+                "checking the offer through the contract records nothing"
+            );
+            engine::game::engine::apply(&mut state, GATE_P2, action)
+                .expect("apply accepts the last-resort offer");
+            assert_eq!(
+                engine::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+                1,
+                "apply records the last-resort acceptance once"
+            );
+            assert!(
+                matches!(
+                    state.waiting_for,
+                    WaitingFor::DeclareBlockers { player, .. } if player == GATE_P3
+                ),
+                "the game moves on to the teammate, got {:?}",
+                state.waiting_for
+            );
+        });
     }
 }

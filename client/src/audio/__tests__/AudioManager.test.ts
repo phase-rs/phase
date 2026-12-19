@@ -2,6 +2,10 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { usePreferencesStore } from "../../stores/preferencesStore";
+import { normalizeEvents } from "../../animation/eventNormalizer";
+import type { GameEvent } from "../../adapter/types";
+import { gameObjectFactory } from "../../test/factories/gameObjectFactory";
+import { buildGameState } from "../../test/factories/gameStateFactory";
 
 // --- Web Audio API mocks ---
 
@@ -459,6 +463,48 @@ describe("AudioManager", () => {
     ]);
 
     expect(mockCreateBufferSource).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives each drawn card one cue, and plays cards drawn together as one sound", async () => {
+    audioManager.warmUp();
+    await audioManager.preloadSfx();
+    mockCreateBufferSource.mockClear();
+    const events = [101, 102, 103].flatMap((id, index): GameEvent[] => [
+      { type: "ZoneChanged", data: { object_id: id, from: "Library", to: "Hand" } },
+      { type: "CardDrawn", data: { player_id: 2, object_id: id, nth_in_turn: index + 1, nth_in_step: index + 1 } },
+    ]);
+    const [step] = normalizeEvents(events);
+    const launches: number[] = [];
+    audioManager.playSfxForStep(step.effects, (delayMs) => launches.push(delayMs));
+    expect(launches).toHaveLength(3);
+    expect(new Set(launches).size).toBe(3);
+    expect(mockCreateBufferSource).not.toHaveBeenCalled();
+    audioManager.playSfxForStep(step.effects);
+    expect(mockCreateBufferSource).toHaveBeenCalledTimes(1);
+    mockCreateBufferSource.mockClear();
+    audioManager.playSfxForStep(events.map((event) => ({ event, duration: 0 })));
+    expect(mockCreateBufferSource).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps tutors silent and retains opening-deal cues", async () => {
+    audioManager.warmUp();
+    await audioManager.preloadSfx();
+    mockCreateBufferSource.mockClear();
+    const move = (object_id: number): GameEvent =>
+      ({ type: "ZoneChanged", data: { object_id, from: "Library", to: "Hand" } });
+    audioManager.playSfxForStep(normalizeEvents([move(101)])[0].effects);
+    expect(mockCreateBufferSource).not.toHaveBeenCalled();
+
+    const objects = {
+      101: gameObjectFactory.inHand().build({ id: 101, owner: 2 }),
+      102: gameObjectFactory.inHand().build({ id: 102, owner: 2 }),
+    };
+    const [deal] = normalizeEvents([
+      move(101), move(102), { type: "CardsDrawn", data: { player_id: 2, count: 2 } },
+    ], { postEventState: buildGameState({ objects }) });
+    const launches: number[] = [];
+    audioManager.playSfxForStep(deal.effects, (delayMs) => launches.push(delayMs));
+    expect(launches).toHaveLength(2);
   });
 
   // --- startMusic / setContext ---

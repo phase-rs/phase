@@ -908,10 +908,10 @@ jobs:
     # as `cancelled`, which fails the publish job's `build-server == success`
     # gate). The server-release profile change cuts this well below 35; the
     # headroom here guards against a cold cache or a slow runner. A release tag
-    # cannot restore another tag's cache, so the macOS leg builds cold: by
-    # v0.146.0 it reached phase-server 44 min in and its link outran the
-    # 55-min ceiling on three attempts.
-    timeout-minutes: 75
+    # cannot restore another tag's cache, so the macOS leg builds cold, and
+    # hosted macOS runners differ in speed by more than 2x: v0.146.1 finished
+    # in 33 min, while v0.147.1 was still compiling phase-server at 75 min.
+    timeout-minutes: 150
     env:
       RELEASE_TAG: ${{ needs.resolve-release-ref.outputs.release_tag }}
       RELEASE_SHA: ${{ needs.resolve-release-ref.outputs.release_sha }}

@@ -1693,6 +1693,7 @@ fn parse_replicate_keyword_line(text: &str) -> Option<(Keyword, &str)> {
             let AbilityCost::TapCreatures {
                 requirement: TapCreaturesRequirement::Count { count: 1 },
                 filter,
+                ..
             } = parse_single_cost(cost_text)
             else {
                 return None;
@@ -2919,6 +2920,7 @@ fn normalize_escalate_cost(cost: AbilityCost) -> AbilityCost {
             } => AbilityCost::TapCreatures {
                 requirement: crate::types::ability::TapCreaturesRequirement::count(1),
                 filter: target,
+                direction: TapStateChange::Tap,
             },
             effect => AbilityCost::EffectCost {
                 effect: Box::new(effect),

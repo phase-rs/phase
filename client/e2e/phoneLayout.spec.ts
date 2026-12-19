@@ -241,7 +241,7 @@ for (const { width, height } of PHONES) {
           await expectReach44(page.locator("button:has([data-opponent-tab-name])"));
         }
         // The pass controls grow to 44px high on a phone (36px in portrait and 28px in landscape before).
-        for (const name of [/^Begin Combat/, /^Pass turn/]) {
+        for (const name of [/^Go to Combat/, /^End turn/]) {
           const button = page.getByRole("button", { name }).first();
           await expect(button).toBeVisible();
           expect((await button.boundingBox())!.height, `${name} is 44px high`).toBeGreaterThanOrEqual(44);

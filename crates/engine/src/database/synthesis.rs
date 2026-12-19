@@ -3260,6 +3260,7 @@ pub(crate) fn replicate_cost_instance(
         ReplicateCost::TapOne(filter) => AbilityCost::TapCreatures {
             requirement: TapCreaturesRequirement::count(1),
             filter: *filter,
+            direction: TapStateChange::Tap,
         },
         ReplicateCost::PayEnergy(amount) => AbilityCost::PayEnergy {
             amount: QuantityExpr::Fixed {
@@ -3424,6 +3425,7 @@ pub fn synthesize_conspire(face: &mut CardFace) {
             cost: AbilityCost::TapCreatures {
                 requirement: crate::types::ability::TapCreaturesRequirement::count(2),
                 filter: conspire_tap_filter(),
+                direction: TapStateChange::Tap,
             },
             printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -3541,6 +3543,7 @@ pub fn synthesize_teamwork(face: &mut CardFace) {
                     n as i32,
                 ),
                 filter: teamwork_tap_filter(),
+                direction: TapStateChange::Tap,
             },
             printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -14487,6 +14490,7 @@ mod fabricate_runtime_tests {
             from: Some(Zone::Stack),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: name.to_string(),
                 core_types: vec![CoreType::Creature],
                 subtypes: vec![],
@@ -22700,6 +22704,7 @@ mod conspire_synthesis_tests {
                     AbilityCost::TapCreatures {
                         requirement,
                         filter,
+                        direction: TapStateChange::Tap,
                     },
                 printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,

@@ -95,8 +95,8 @@ use super::oracle_effect::{
 };
 use super::oracle_ir::ast::parsed_clause;
 use super::oracle_ir::context::{
-    ChainPriorPublishers, ParseContext, PrintedActivationBody, ResolvedChainRoot,
-    SpellAnaphorBinding,
+    sole_single_object_cost_binding, ChainPriorPublishers, ParseContext, PrintedActivationBody,
+    ResolvedChainRoot, SpellAnaphorBinding,
 };
 use super::oracle_ir::diagnostic::ClauseGapKind;
 use super::oracle_ir::diagnostic::OracleDiagnostic;
@@ -5163,6 +5163,7 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
                             PrintedProducer::Spell(printed_ability_slot),
                             &ability_ir.body.clauses,
                             &def,
+                            None,
                         ));
                     }
                     host_reference_candidates.abilities.push((
@@ -5242,6 +5243,7 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
                                 PrintedProducer::Trigger(result.triggers.len()),
                                 &chain_ir.clauses,
                                 root,
+                                Some(&def),
                             ));
                         }
                         host_reference_candidates.triggers.push((
@@ -10567,9 +10569,16 @@ fn parse_activated_ability_ir(
     // "the discarded card" / "the sacrificed creature" name a cost-paid object
     // only when this ability's one slot-binding payment discards / sacrifices.
     // Restored beside the exile zone.
-    let prev_cost_components = std::mem::replace(
-        &mut ctx.current_ability_cost_components,
-        cost.component_categories(),
+    let cost_components = cost.component_categories();
+    let single_object_cost_binding = sole_single_object_cost_binding(&cost);
+    let prev_cost_components =
+        std::mem::replace(&mut ctx.current_ability_cost_components, cost_components);
+    // CR 608.2k + CR 701.26b: expose the singular-object untap signal beside
+    // the component categories so "that land" lowers only when runtime capture
+    // can bind one snapshot. Restored beside the components.
+    let prev_single_object_cost_binding = std::mem::replace(
+        &mut ctx.current_ability_single_object_cost_binding,
+        single_object_cost_binding,
     );
     // CR 707.9a: thread the activated-ability index so "except it has this
     // ability" inside the effect body resolves to RetainPrintedAbilityFromSource.
@@ -10585,6 +10594,7 @@ fn parse_activated_ability_ir(
 
     ctx.current_ability_exile_cost_zone = prev_exile_zone;
     ctx.current_ability_cost_components = prev_cost_components;
+    ctx.current_ability_single_object_cost_binding = prev_single_object_cost_binding;
     ctx.current_ability_index = prev_ability_index;
     let lowered_for_activation_zone = lower_ability_ir(&ir);
     // Three-authority precedence for the activation zone. The ORDER IS A RULES
@@ -11958,7 +11968,7 @@ fn resolve_guards_in_continuous_mod(modification: &mut ContinuousModification) {
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -12996,7 +13006,7 @@ fn demote_lifetimes_in_modification(modification: &mut ContinuousModification) {
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -13621,7 +13631,7 @@ pub fn render_modification_descriptions(
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController

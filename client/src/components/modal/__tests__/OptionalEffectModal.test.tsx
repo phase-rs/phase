@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import capturedDraw from "../../../adapter/__tests__/bident-choice.json";
+import { useLocalizedCardContent } from "../../../hooks/useLocalizedCardContent.ts";
 import type { InteractionId } from "../../../adapter/generated/interaction";
 import { CONFIRM_ACTIVATION_GUARD_MS } from "../../../constants/game.ts";
 import type { ChoicePresentation, GameAction, GameState, WaitingFor } from "../../../adapter/types.ts";
@@ -13,6 +15,10 @@ import {
 import { SHORT_LANDSCAPE_QUERY } from "../../../constants/ui.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { OptionalEffectModalContent } from "../OptionalEffectModal.tsx";
+
+vi.mock("../../../hooks/useLocalizedCardContent.ts", () => ({
+  useLocalizedCardContent: vi.fn(() => null),
+}));
 
 const cardImage = vi.hoisted(() => ({ src: null as string | null }));
 
@@ -593,6 +599,51 @@ describe("choice presentation", () => {
   function keyed() {
     return optionalWaitingFor({ player: 0, source_id: 100, origin: { type: "Printed", trigger_index: 0 } }, true);
   }
+
+  it("marks the captured English draw independently of the localized reference and answer", () => {
+    const dispatch = vi.fn();
+    const presentation = {
+      ...capturedDraw,
+      interaction_id: capturedDraw.interaction_id as InteractionId,
+    } as ChoicePresentation;
+    const prompt = (view: ChoicePresentation) => (
+      <OptionalEffectModalContent presentation={view} waitingFor={keyed()} dispatch={dispatch} />
+    );
+    const localized = vi.mocked(useLocalizedCardContent);
+    const translation = "カード１枚を引いてもよい。";
+    localized.mockReturnValue({ name: "タッサの二叉槍", oracle_text: translation });
+    try {
+      const { container, rerender } = render(prompt(presentation));
+      const assertEnglish = () => {
+        const paragraph = container.querySelector('p[lang="en"]');
+        expect(paragraph?.querySelectorAll("mark")).toHaveLength(1);
+        expect(paragraph?.querySelector("mark")?.textContent).toBe("you may draw a card.");
+        expect(paragraph?.textContent).toContain(capturedDraw.rules_text.before);
+        expect(paragraph?.textContent).toContain("Creatures your opponents control attack this turn if able.");
+      };
+      assertEnglish();
+      expect(localized).toHaveBeenCalledWith("Bident of Thassa");
+      const details = container.querySelector("details");
+      expect(details?.open).toBe(false);
+      fireEvent.click(container.querySelector("summary")!);
+      expect(details?.open).toBe(true);
+      expect(details).toHaveTextContent(translation);
+      assertEnglish();
+      localized.mockReturnValue(null);
+      rerender(prompt({ ...presentation }));
+      expect(container.querySelector("details")).toBeNull();
+      assertEnglish();
+      fireEvent.click(screen.getByRole("button", { name: "Draw a card" }));
+      expect(dispatch).toHaveBeenLastCalledWith({ type: "DecideOptionalEffect", data: { accept: true } });
+      assertEnglish();
+      fireEvent.click(screen.getByRole("button", { name: "Don't draw" }));
+      expect(dispatch).toHaveBeenLastCalledWith({ type: "DecideOptionalEffect", data: { accept: false } });
+      rerender(prompt({ ...presentation, rules_text: undefined }));
+      expect(container.querySelector("mark")).toBeNull();
+    } finally {
+      localized.mockReturnValue(null);
+    }
+  });
 
   it("does not preview the graveyard Clone for a departed trigger source", () => {
     const clone = gameObjectFactory.creature().inGraveyard().named("Clone").withId(100).build();
