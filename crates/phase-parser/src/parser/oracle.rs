@@ -15351,7 +15351,7 @@ fn x_annotation_min_value(line: &str) -> u32 {
 /// consumed as a keyword plus an additional cost and a permanent spell has no
 /// spell node to carry the floor, so it rides the object as
 /// `CastingRestriction::MinimumX`. Only the kicker consumers call this: a Suspend
-/// X annotation bounds the special action's X (CR 107.3d + CR 116.2f), never a cast (CR 107.3b).
+/// X annotation bounds the X of the suspend special action (CR 107.3d + CR 116.2f).
 fn emit_kicker_x_floor(emitter: &mut DocEmitter<'_>, line: usize, min_x_value: u32) {
     if min_x_value > 0 {
         emitter.casting_restriction_at(line, CastingRestriction::MinimumX { value: min_x_value });

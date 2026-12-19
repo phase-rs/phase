@@ -4522,9 +4522,10 @@ fn try_parse_lose_control_delayed_trigger(
         },
     );
 
-    // CR 603.7 + CR 603.2 + CR 603.10d: a one-shot ChangesController delayed
-    // trigger, `valid_card` bound to the Equipment so it fires on the loss of
-    // that specific Equipment, for the stated lifetime (CR 603.7b).
+    // CR 603.7 + CR 603.10d: bind the loss event to this Equipment through
+    // `valid_card`. Ogre Geargrabber's clause states no duration, so its watch
+    // triggers only once (CR 603.7b). Stolen Uniform's "this turn" watch is also
+    // built as a next-event watch here, with a turn cutoff.
     Some(build_when_next_delayed_trigger(
         TriggerMode::ChangesController {
             side: ControlChangeSide::Loses,
