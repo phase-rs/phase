@@ -34,9 +34,9 @@ use super::ability::{
     KickerVariant, LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
     ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
     SearchOrderingHint, SearchSelectionConstraint, StackAbilityKind, StaticCondition,
-    TapCreaturesSelectionMode, TargetFilter, TargetRef, ThisWayCause, TriggerBaseSetInstanceRef,
-    TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef,
-    TriggerEntry, TriggerGrantProducerKey, TriggerProducerOrigin,
+    TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef, ThisWayCause,
+    TriggerBaseSetInstanceRef, TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef,
+    TriggerDefinitionRef, TriggerEntry, TriggerGrantProducerKey, TriggerProducerOrigin,
 };
 use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
@@ -12299,6 +12299,9 @@ pub(crate) fn settle_batch_delivery_outcome(
             rest_delivery,
             ..
         } => rest_delivery.settle_from_logical_group(state, group),
+        BatchCompletion::ExploreSettled {
+            then: Some(inner), ..
+        } => settle_batch_delivery_outcome(inner, state, group, members),
         _ => {}
     }
 }
@@ -12600,6 +12603,34 @@ pub struct DigSecondKeepPrompt {
     pub library_owner: PlayerId,
 }
 
+/// CR 701.44b + CR 701.44c: one performed explore, ready to publish. `explorer`
+/// is the exact exploring incarnation the resolver bound before any
+/// replacement could apply (its last known information decides which object
+/// explored and who controlled it when it has left the battlefield);
+/// `revealed` is the CR 701.44a branch fixed at the reveal, `None` when the
+/// library was empty and nothing was revealed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExploreCompletion {
+    pub explorer: ObjectIncarnationRef,
+    pub revealed: Option<crate::types::triggers::ExploredCard>,
+}
+
+/// CR 701.44a + CR 701.44b: what an explore still owes once its +1/+1 counter
+/// placement settles (after any CR 616.1 replacement choice).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExploreCounterTail {
+    /// Nothing was revealed (empty library): the explore is complete.
+    Publish(ExploreCompletion),
+    /// A nonland card was revealed: its controller puts it back or into the
+    /// graveyard, and the explore completes after that disposition.
+    NonlandDisposition {
+        explored: ExploreCompletion,
+        revealed_card: ObjectId,
+        chooser: PlayerId,
+        source_id: ObjectId,
+    },
+}
+
 /// CR 608.2c + CR 614.6: What a replacement-paused zone-change instruction
 /// publishes once its whole batch has settled. Both variants name the declared
 /// destination because the paused ledger and tracked set describe only members
@@ -12645,10 +12676,16 @@ pub enum BatchCompletion {
     /// The completion event waits for any replacement choice without carrying
     /// redundant move data.
     ReturnAsAuraNoTargetComplete { source_id: ObjectId },
-    /// CR 701.44a + CR 701.44b + CR 614.1 + CR 616.1: A revealed explore land's
-    /// proposed Library→Hand delivery settled. The explore completion event is
-    /// deferred so its trigger boundary cannot precede a replacement choice.
-    ExploreLandDeliveryComplete { explorer_id: ObjectId },
+    /// CR 701.44a + CR 701.44b + CR 614.1 + CR 616.1: an explore's last move
+    /// settled (a land's hand delivery, or a nonland card's paused graveyard
+    /// move). Publish the completion, then run `then`, the disposition's own
+    /// deferred cleanup, if any. The explore completion event is deferred so
+    /// its trigger boundary cannot precede a replacement choice.
+    ExploreSettled {
+        explored: ExploreCompletion,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        then: Option<Box<BatchCompletion>>,
+    },
     /// CR 701.58a + CR 603.10a + CR 614.1 + CR 616.1: A tracked cloak pile's
     /// Battlefield→Exile batch settled. Keep its pre-departure attachment
     /// snapshots so the tail can detach every actual departure and manifest
@@ -14035,6 +14072,27 @@ pub enum PendingCounterPostAction {
         sacrifice_filter: TargetFilter,
         source_id: ObjectId,
         source_controller: PlayerId,
+    },
+    /// CR 701.44a + CR 701.44b + CR 616.1: an explore's +1/+1 counter placement
+    /// has settled (after any replacement order choice); the explore now does
+    /// what it still owes — the revealed nonland card's disposition, or, when
+    /// nothing was revealed, its publication. Runs inline when the placement
+    /// does not pause; `false` = the disposition prompt is open and owns its
+    /// own resumption (the `ContinueEmpowerJaceAfterTokenCreation` contract).
+    ///
+    /// `add-engine-variant` gate, recorded because the verdict is binding:
+    /// * Stage 1 DOES_NOT_EXIST — no post-action resumes an explore.
+    /// * Stage 2 EXTEND_OK — the `Continue*` members carry structurally disjoint
+    ///   payloads for distinct suspended operations, with no `(op, scope, target)`
+    ///   axis to parameterize over; see `ContinueProliferateActions`'s note.
+    /// * Stage 3 WITHIN_SECTION — payload lies wholly inside CR 701.44 + CR 616.1,
+    ///   and this is a resumption layer, not a leaf-reference layer.
+    ///
+    /// Serialized surface: reaches persisted state through
+    /// `PendingEffectResolved::post_actions` on the `RESOLUTION_STATE_WIRE_VERSION`
+    /// frame wire. A new externally-tagged variant is backward compatible.
+    ContinueExploreAfterCounter {
+        tail: ExploreCounterTail,
     },
 }
 
@@ -19643,24 +19701,28 @@ pub enum PayCostKind {
         #[serde(default)]
         selection: CounterCostSelection,
     },
-    /// CR 601.2b: Tap creatures as a cost. `mode` is the single authority for
-    /// which of the three `TapCreaturesRequirement` selection semantics this
-    /// payment carries (CR 107.3a + CR 208.1), computed once at registration
-    /// time via `TapCreaturesRequirement::selection_mode`: `Fixed` is the
-    /// fixed-count form (player taps exactly `WaitingFor::PayCost` `count`
-    /// creatures; Conspire/Convoke), `VariableX` is the "Tap X untapped … you
-    /// control" X-sentinel form whose chosen count *defines* the ability's X,
-    /// and `Aggregate(aggregate)` is the "tap any number satisfying the
-    /// constraint" form (Crew CR 702.122a / Saddle CR 702.171a / Teamwork
+    /// CR 601.2b + CR 701.26a + CR 701.26b: Tap or untap permanents as a cost.
+    /// `mode` is the single authority for which of the three
+    /// `TapCreaturesRequirement` selection semantics this payment carries
+    /// (CR 107.3a + CR 208.1), computed once at registration time via
+    /// `TapCreaturesRequirement::selection_mode`: `Fixed` is the fixed-count
+    /// form (player taps or untaps exactly `WaitingFor::PayCost` `count`
+    /// permanents; Conspire/Convoke/Halo Fountain), `VariableX` is the "Tap X
+    /// untapped … you control" X-sentinel form whose chosen count *defines* the
+    /// ability's X, and `Aggregate(aggregate)` is the "tap any number satisfying
+    /// the constraint" form (Crew CR 702.122a / Saddle CR 702.171a / Teamwork
     /// CR 702.194a) — the chosen set may be any size whose total positive power
     /// (CR 208.1) satisfies `aggregate`'s comparator vs its value. Carrying the
     /// full `TapCreaturesAggregate` inside the variant (not just a threshold
     /// int) keeps the payment validator honoring the advertised comparator
     /// instead of hard-coding `>=`; carrying the mode rather than an
     /// `Option<TapCreaturesAggregate>` keeps `Fixed` and `VariableX` from
-    /// collapsing into one indistinguishable `None`.
+    /// collapsing into one indistinguishable `None`. `direction` is carried
+    /// verbatim from the cost; absent legacy direction decodes as `Tap`.
     TapCreatures {
         mode: TapCreaturesSelectionMode,
+        #[serde(default, skip_serializing_if = "TapStateChange::is_tap")]
+        direction: TapStateChange,
     },
     Behold {
         action: BeholdCostAction,
@@ -27078,6 +27140,15 @@ pub enum PersistedRestoreError {
     /// CR 118.3 + CR 608.2d: the saved menu offers an option that cannot be paid.
     #[error("RESTORE_INCOMPATIBLE_OPTIONAL_PAYMENT_CHOICE: This saved game's optional payment menu is no longer valid. Load a save from before the payment choice or start a new game.")]
     LegacyOptionalPaymentChoiceNotRestorable,
+    /// CR 701.44c + CR 400.7: a writer that predates keyed explore pins parked
+    /// a replacement chain's explore (Twists and Turns' "then that creature
+    /// explores" behind its scry) naming its explorer by object id only, and
+    /// that object has left the battlefield, or left it this turn and returned
+    /// as a new object (CR 400.7). Which incarnation explores, and
+    /// who controlled it, cannot be recovered, so the explore cannot be
+    /// completed and the save is refused rather than losing it.
+    #[error("RESTORE_INCOMPATIBLE_EXPLORE_IDENTITY: This saved game was paused while an explore waited behind another choice, and it was made by an earlier version of the game that did not record which creature explores. That creature left the battlefield this turn (it may have returned as a new object), so the saved game cannot show which object explores, and the game cannot be continued. Load a save from before the explore or start a new game.")]
+    LegacyExploreIdentityNotRestorable,
     /// CR 120.1 + CR 120.2b + CR 500.1 + CR 603.4 + CR 514.2 + CR 113.6m: a save
     /// written before the prior-turn damage ledger was persisted cannot prove what
     /// damage was dealt last turn. The old writer rotated `damage_dealt_this_turn`
@@ -27739,12 +27810,14 @@ impl PersistedGameState {
         state.refuse_unbound_announced_this_ability()?;
         state.refuse_unreadable_granted_ability_donor()?;
         refuse_incomplete_departed_attachment_copies(&state)?;
+        refuse_unbindable_replacement_explore(&state)?;
         if let Some(checkpoint) = state
             .payment_transaction
             .as_deref()
             .and_then(|transaction| transaction.recovered.as_deref())
         {
             refuse_incomplete_departed_attachment_copies(&checkpoint.state)?;
+            refuse_unbindable_replacement_explore(&checkpoint.state)?;
             checkpoint.state.refuse_unbound_announced_this_ability()?;
             checkpoint.state.refuse_unreadable_granted_ability_donor()?;
         }
@@ -28892,6 +28965,14 @@ pub enum WaitingFor {
         /// (including a second keep).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         constraint: Option<ChooseFromZoneConstraint>,
+        /// CR 701.44a + CR 701.44b: set only by an explore's nonland disposition.
+        /// The explore completes once the revealed card is put back or put into
+        /// the graveyard (after any CR 616.1 choice on that move), so the
+        /// disposition publishes this completion through
+        /// `effects::explore::publish_explored`. The revealed branch was bound at
+        /// the reveal. `None` on every other dig.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explore_completion: Option<ExploreCompletion>,
     },
     /// CR 401.2 + CR 701.20e + CR 608.2c: After a `DigChoice`'s keep-selection
     /// has been routed to its destination, a Telling Time-class dig partitions
@@ -40915,11 +40996,15 @@ fn visit_batch_completion_chains<'a>(
         | BatchCompletion::SearchPartitionPrimaryDelivered { resume, .. } => {
             visit_library_search_delivery_resume_chains(resume, f)
         }
+        // CR 701.44b + CR 608.2c: a settled explore resumes whatever its
+        // disposition deferred.
+        BatchCompletion::ExploreSettled { then, .. } => then
+            .as_deref()
+            .map_or(Ok(()), |inner| visit_batch_completion_chains(inner, f)),
         BatchCompletion::CounterDelivery { .. }
         | BatchCompletion::RecordInstructionZoneResult { .. }
         | BatchCompletion::PublishPausedZoneResult { .. }
         | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
-        | BatchCompletion::ExploreLandDeliveryComplete { .. }
         | BatchCompletion::CloakExileDeliveryComplete { .. }
         | BatchCompletion::ExileFaceDownPileDeliveryComplete { .. }
         | BatchCompletion::ExileFaceDownPileReturnComplete { .. }
@@ -41560,6 +41645,26 @@ fn refuse_incomplete_departed_attachment_copies(
         Ok(())
     })
     .map_err(|_| PersistedRestoreError::UnsupportedStackObject(REASON))
+}
+
+/// CR 701.44c + CR 400.7: refuse a save whose suspended work holds a
+/// replacement chain's explore that names no identity this build can prove
+/// (`explore::chain_has_unbindable_replacement_explore`): only a writer
+/// predating keyed explore pins leaves one, and resolving it would perform no
+/// explore at all, or bind a live object that returned to the battlefield
+/// after an earlier incarnation of it left. Every persisted resume root is
+/// walked; stack entries and
+/// pre-push triggers never carry a replacement chain's explore.
+fn refuse_unbindable_replacement_explore(state: &GameState) -> Result<(), PersistedRestoreError> {
+    use crate::game::effects::explore::chain_has_unbindable_replacement_explore;
+
+    visit_suspended_chains(state, &mut |instruction, _| {
+        if chain_has_unbindable_replacement_explore(state, instruction.ability()) {
+            return Err(String::new());
+        }
+        Ok(())
+    })
+    .map_err(|_| PersistedRestoreError::LegacyExploreIdentityNotRestorable)
 }
 
 /// Visit the existing typed resume roots with each carrier's event authority.
@@ -47184,6 +47289,24 @@ impl GameState {
             .map(|subject| subject.snapshot)
     }
 
+    /// CR 400.7 + CR 701.44c: Capture the exact incarnation-bound snapshot of
+    /// an object as it last existed on the battlefield, for an event whose
+    /// subject left before the event was published (and may have returned as a
+    /// new object at the same storage id).
+    ///
+    /// This is the general departed entry point, the counterpart of
+    /// [`Self::capture_event_object_snapshot`]; the capture body lives in
+    /// [`Self::capture_departed_connive_subject`], which was the first caller to
+    /// need it. `None` when no departure was recorded for the incarnation, so
+    /// the caller fails closed instead of guessing a controller.
+    pub fn capture_departed_event_object_snapshot(
+        &self,
+        identity: ObjectIncarnationRef,
+    ) -> Option<EventObjectSnapshot> {
+        self.capture_departed_connive_subject(identity)
+            .map(|subject| subject.snapshot)
+    }
+
     /// CR 603.10d: the observation a `ControllerChanged`'s evidence names, when
     /// it was recorded and is still held. `Unrecorded`, or an id with no entry,
     /// authorizes nothing.
@@ -52443,6 +52566,9 @@ impl GameState {
                 | GameEvent::CreatureExerted { .. }
                 | GameEvent::CreatureEnlisted { .. }
                 | GameEvent::ArmyAmassed { .. }
+                // `Explored.explorer` is an `EventObjectSnapshot` like
+                // `EffectResolved.subject`, which is likewise not renumbered.
+                | GameEvent::Explored { .. }
                 | GameEvent::Foretold { .. }
                 | GameEvent::BecameForetold { .. }
                 | GameEvent::PlayerLost { .. }
@@ -52827,6 +52953,9 @@ impl GameState {
                 | GameEvent::CreatureExerted { .. }
                 | GameEvent::CreatureEnlisted { .. }
                 | GameEvent::ArmyAmassed { .. }
+                // `Explored.explorer` is an `EventObjectSnapshot` like
+                // `EffectResolved.subject`, which is likewise not renumbered.
+                | GameEvent::Explored { .. }
                 | GameEvent::Foretold { .. }
                 | GameEvent::BecameForetold { .. }
                 | GameEvent::PlayerLost { .. }
@@ -53014,6 +53143,9 @@ impl GameState {
                 | GameEvent::CreatureExerted { .. }
                 | GameEvent::CreatureEnlisted { .. }
                 | GameEvent::ArmyAmassed { .. }
+                // `Explored.explorer` is an `EventObjectSnapshot` like
+                // `EffectResolved.subject`, which is likewise not renumbered.
+                | GameEvent::Explored { .. }
                 | GameEvent::Foretold { .. }
                 | GameEvent::BecameForetold { .. }
                 | GameEvent::PlayerLost { .. }
@@ -58250,6 +58382,132 @@ mod tests {
     use crate::types::resolved_commands::ResolvedDelayedTriggerCommand;
     use crate::types::triggers::TriggerMode;
     use EpicIngress::{BareGameState, PersistedRaw, TrustedEnvelope};
+
+    fn nonland_explore_completion() -> ExploreCompletion {
+        ExploreCompletion {
+            explorer: ObjectIncarnationRef::of(ObjectId(7), 3),
+            revealed: Some(crate::types::triggers::ExploredCard::Nonland),
+        }
+    }
+
+    fn explore_dig_choice(explore_completion: Option<ExploreCompletion>) -> WaitingFor {
+        WaitingFor::DigChoice {
+            mode: DigChoiceMode::Select,
+            player: PlayerId(0),
+            library_owner: PlayerId(0),
+            cards: vec![ObjectId(1)],
+            keep_count: 1,
+            public_keep_count: Some(1),
+            up_to: true,
+            selectable_cards: vec![ObjectId(1)],
+            kept_destination: Some(Zone::Library),
+            rest_destination: Some(Zone::Graveyard),
+            rest_remainder: crate::types::ability::DigRestRemainder::Route,
+            rest_split_top_count: None,
+            rest_order: crate::types::ability::DigRestOrder::Preserve,
+            source_id: Some(ObjectId(7)),
+            enter_tapped: false,
+            enters_attacking: false,
+            enter_with_counters: vec![],
+            second_keep: None,
+            prior_kept: vec![],
+            constraint: None,
+            explore_completion,
+        }
+    }
+
+    /// CR 701.44b + CR 608.2c: a settled explore resumes the chain its `then`
+    /// wraps, and only that chain; with no `then` it resumes nothing.
+    #[test]
+    fn explore_settled_visits_the_chain_its_then_wraps() {
+        let explored = nonland_explore_completion();
+        let wrapped = BatchCompletion::ExploreSettled {
+            explored,
+            then: Some(Box::new(
+                BatchCompletion::CastFromZoneExileDeliveryComplete {
+                    ability: Box::new(ResolvedAbility::new(
+                        Effect::Explore,
+                        vec![],
+                        ObjectId(7),
+                        PlayerId(0),
+                    )),
+                    in_place_ids: vec![],
+                    exile_delivery_ids: vec![],
+                },
+            )),
+        };
+        let mut visits = 0;
+        visit_batch_completion_chains(&wrapped, &mut |_, _| {
+            visits += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(visits, 1, "the wrapped completion's chain is visited once");
+
+        let bare = BatchCompletion::ExploreSettled {
+            explored,
+            then: None,
+        };
+        let mut visits = 0;
+        visit_batch_completion_chains(&bare, &mut |_, _| {
+            visits += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(visits, 0, "a settled explore alone carries no chain");
+    }
+
+    /// Serialized-surface audit: a `DigChoice` saved before the explore carrier
+    /// existed decodes with `None`; `None` writes no key; `Some` round-trips.
+    #[test]
+    fn dig_choice_without_explore_completion_decodes_as_none() {
+        let json = serde_json::to_value(explore_dig_choice(None)).unwrap();
+        assert_eq!(json["type"], "DigChoice", "adjacently tagged: {json}");
+        assert!(
+            json["data"].get("explore_completion").is_none(),
+            "None is not serialized: {json}"
+        );
+        let decoded: WaitingFor = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded, explore_dig_choice(None));
+
+        let carried = explore_dig_choice(Some(nonland_explore_completion()));
+        let json = serde_json::to_value(&carried).unwrap();
+        assert!(json["data"].get("explore_completion").is_some());
+        let decoded: WaitingFor = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded, carried, "the carrier round-trips");
+    }
+
+    /// Serialized-surface audit: a phase-1 `ExploreSettled` without `then`
+    /// decodes with `None`; `None` writes no key; `Some` round-trips.
+    #[test]
+    fn explore_settled_without_then_decodes() {
+        let explored = nonland_explore_completion();
+        let legacy = serde_json::json!({
+            "ExploreSettled": { "explored": serde_json::to_value(explored).unwrap() }
+        });
+        let decoded: BatchCompletion = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            decoded,
+            BatchCompletion::ExploreSettled {
+                explored,
+                then: None,
+            }
+        );
+        let json = serde_json::to_value(&decoded).unwrap();
+        assert!(
+            json["ExploreSettled"].get("then").is_none(),
+            "None is not serialized: {json}"
+        );
+
+        let chained = BatchCompletion::ExploreSettled {
+            explored,
+            then: Some(Box::new(BatchCompletion::DestroyEventsOnlySettled)),
+        };
+        let json = serde_json::to_value(&chained).unwrap();
+        assert!(json["ExploreSettled"].get("then").is_some());
+        let decoded: BatchCompletion = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded, chained, "the chained completion round-trips");
+    }
 
     #[test]
     fn copy_entry_resume_stage_defaults_to_legacy_choice_owed() {
@@ -66402,12 +66660,76 @@ mod tests {
     /// particular legacy payload, and specifically that an aggregate-shaped
     /// legacy payload cannot be silently admitted as a `Fixed` decode.
     #[test]
+    fn tap_creatures_direction_serde_defaults_to_tap_and_roundtrips_untap() {
+        // Legacy wire payload without `direction` decodes as Tap (CR 701.26a)
+        // and re-serializes without the new field.
+        let legacy = serde_json::json!({
+            "type": "TapCreatures",
+            "mode": "Fixed",
+        });
+        let kind: PayCostKind = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            kind,
+            PayCostKind::TapCreatures {
+                mode: TapCreaturesSelectionMode::Fixed,
+                direction: TapStateChange::Tap,
+            }
+        );
+        let tap_json = serde_json::to_value(&kind).unwrap();
+        assert!(
+            tap_json.get("direction").is_none(),
+            "Tap must omit direction: {tap_json}"
+        );
+
+        // CR 701.26b: Untap direction is carried and round-trips.
+        let untap = PayCostKind::TapCreatures {
+            mode: TapCreaturesSelectionMode::Fixed,
+            direction: TapStateChange::Untap,
+        };
+        let untap_json = serde_json::to_value(&untap).unwrap();
+        assert_eq!(
+            untap_json["direction"],
+            serde_json::json!({"type": "Untap"})
+        );
+        assert_eq!(
+            serde_json::from_value::<PayCostKind>(untap_json).unwrap(),
+            untap
+        );
+
+        // Malformed direction is rejected, not defaulted.
+        assert!(serde_json::from_value::<PayCostKind>(serde_json::json!({
+            "type": "TapCreatures",
+            "mode": "Fixed",
+            "direction": {"type": "Sideways"},
+        }))
+        .is_err());
+
+        // WaitingFor::PayCost carries the Untap prompt through serde and
+        // round-trips without loss.
+        let waiting = WaitingFor::PayCost {
+            player: PlayerId(0),
+            kind: untap,
+            choices: vec![ObjectId(1)],
+            count: 1,
+            min_count: 0,
+            resume: CostResume::Resolution,
+        };
+        let wire = serde_json::to_value(&waiting).unwrap();
+        assert_eq!(
+            wire["data"]["kind"]["direction"],
+            serde_json::json!({"type": "Untap"})
+        );
+        assert_eq!(serde_json::from_value::<WaitingFor>(wire).unwrap(), waiting);
+    }
+
+    #[test]
     fn tap_creatures_pre_mode_wire_shape_is_rejected() {
         let mut state = GameState::new_two_player(42);
         state.waiting_for = WaitingFor::PayCost {
             player: PlayerId(0),
             kind: PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::Fixed,
+                direction: TapStateChange::Tap,
             },
             choices: vec![ObjectId(1)],
             count: 1,
@@ -66489,6 +66811,7 @@ mod tests {
                 player: PlayerId(0),
                 kind: PayCostKind::TapCreatures {
                     mode: TapCreaturesSelectionMode::Fixed,
+                    direction: TapStateChange::Tap,
                 },
                 choices: vec![ObjectId(1)],
                 count: 1,
@@ -78690,6 +79013,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         }));
         variants.push(Box::new(WaitingFor::new_dig_rest_split(
             PlayerId(0),
@@ -79394,6 +79718,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             player: PlayerId(0),
             kind: PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::Fixed,
+                direction: TapStateChange::Tap,
             },
             choices: vec![ObjectId(1)],
             count: 1,

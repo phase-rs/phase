@@ -14,15 +14,26 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 use crate::database::{CardDatabase, ComboTable};
+use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::types::ability::{Effect, EffectKind, ResolvedAbility};
 use crate::types::actions::GameAction;
-use crate::types::game_state::{GameState, PriorityPassingMode, WaitingFor};
+use crate::types::events::{EventObjectSnapshot, GameEvent};
+use crate::types::game_state::{
+    GameState, PendingCounterPostAction, PriorityPassingMode, WaitingFor,
+};
+use crate::types::identifiers::{ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
+use crate::types::proposed_event::ProposedEvent;
+use crate::types::replacements::ReplacementEvent;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog, AUTO_PASS_EXPIRY_FORMAT_VERSION,
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
-    OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
-    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
+    EXPLORE_COMPLETION_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+    STICKER_SELECTION_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
+use crate::types::resolution::ResolutionFrame;
+use crate::types::triggers::{TriggerEventKey, TriggerMode};
+use crate::types::zones::Zone;
 
 use super::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, resolve_deck_list_with_accepted_registrations,
@@ -33,7 +44,8 @@ use super::engine::{
     start_game_winner_plays_first, start_game_with_starting_player, ResolveAllReadyAccess,
 };
 use super::match_flow::game_on_board;
-use super::{priority, turn_control};
+use super::trigger_index::keys_from_trigger_def;
+use super::{players, priority, turn_control};
 
 /// Checkpoints are cached every `CHECKPOINT_INTERVAL` actions, bounding cache
 /// size to roughly `len / CHECKPOINT_INTERVAL` snapshots while keeping any
@@ -381,6 +393,7 @@ impl ReplayPlayer {
                 .resolving_begin_game_abilities
                 .then(|| state.waiting_for.acting_player())
                 .flatten();
+            let explore_before = ExploreStepContext::capture(self.log.format_version, &state);
             let applied = match recorded.kind {
                 RecordedActionKind::Submitted => {
                     apply(&mut state, recorded.actor, recorded.action.clone())
@@ -402,7 +415,7 @@ impl ReplayPlayer {
                     )
                 }
             };
-            applied.map_err(|e| ReplayError::Desync {
+            let applied = applied.map_err(|e| ReplayError::Desync {
                 index: recorded.seq,
                 message: e.to_string(),
             })?;
@@ -435,6 +448,12 @@ impl ReplayPlayer {
                 &state,
                 recorded,
             )?;
+            reject_pre_explore_completion_recording(
+                explore_before,
+                &state,
+                &applied.events,
+                recorded,
+            )?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
                 .log
@@ -458,12 +477,18 @@ impl ReplayPlayer {
                                 .to_string(),
                     });
                 }
-                resolve_all_ready_prefix(&mut state, boundary.requester).map_err(|error| {
-                    ReplayError::Desync {
+                let boundary_before = ExploreStepContext::capture(self.log.format_version, &state);
+                let fast_forward = resolve_all_ready_prefix(&mut state, boundary.requester)
+                    .map_err(|error| ReplayError::Desync {
                         index: recorded.seq,
                         message: format!("Resolve All boundary is not reproducible: {error}"),
-                    }
-                })?;
+                    })?;
+                reject_pre_explore_completion_recording(
+                    boundary_before,
+                    &state,
+                    &fast_forward.events,
+                    recorded,
+                )?;
             }
         }
         Ok(state)
@@ -540,6 +565,480 @@ fn reject_pre_expiry_begin_game_concession(
         });
     }
     Ok(())
+}
+
+/// Which explore trigger observers are on the battlefield. Ordered, so that
+/// "present before or after a step" is the larger of the two readings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ExploreObservers {
+    Absent,
+    /// Only observers of any explore (Wildgrowth Walker's "Whenever a creature
+    /// you control explores").
+    Unqualified,
+    /// An observer qualified by the revealed card (Nicanzil, Current
+    /// Conductor's "explores a land card" / "explores a nonland card").
+    RevealQualified,
+}
+
+/// CR 603.2 + CR 702.26: the explore trigger observers among the phased-in
+/// permanents — each materialized trigger definition the trigger index keys to
+/// `TriggerEventKey::Explored`. This is the membership
+/// `TriggerIndex::rebuild_from_battlefield` builds, read without touching the
+/// derived index.
+fn explore_observers(state: &GameState) -> ExploreObservers {
+    state
+        .battlefield_phased_in_ids()
+        .into_iter()
+        .filter_map(|id| state.objects.get(&id))
+        .flat_map(|object| object.trigger_definitions.as_slice())
+        .filter(|entry| {
+            keys_from_trigger_def(&entry.definition)
+                .0
+                .contains(&TriggerEventKey::Explored)
+        })
+        .map(|entry| {
+            if matches!(
+                entry.definition.mode,
+                TriggerMode::Explored { revealed: Some(_) }
+            ) {
+                ExploreObservers::RevealQualified
+            } else {
+                ExploreObservers::Unqualified
+            }
+        })
+        // The strongest observer class present: a classification, not a game
+        // greatest or least, so it folds with `Ord::max`, not `game::extremum`.
+        .fold(ExploreObservers::Absent, Ord::max)
+}
+
+/// The classes of step at which a pre-`EXPLORE_COMPLETION_FORMAT_VERSION`
+/// recording can diverge from the current explore semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExploreCompletionDivergence {
+    /// M1: an explore-kind `EffectResolved` outside an `Explored` pair.
+    UnpairedCompletion,
+    /// M2: an `Explored` whose explorer left or changed after it explored.
+    ExplorerChanged,
+    /// M3: a nonland reveal that opened the explore prompt.
+    NonlandPublicationMoved,
+    /// M4: an explore while a revealed-card-qualified observer is present.
+    RevealQualifiedObserver,
+    /// M5: a replacement answer that settled a batch, paused again and queued
+    /// triggers.
+    PausedAnswerObserversQueued,
+    /// M6: the open explore prompt's chooser left a game that continues.
+    ExplorePromptChooserLeft,
+    /// M7: an `Explored`, or an open explore prompt, whose explorer left and
+    /// whose id now holds a new battlefield object, checked whether or not an
+    /// explore observer is present.
+    ExplorerReturned,
+    /// M8: an open explore replacement choice whose explorer left, checked
+    /// whether or not an explore observer is present.
+    DepartedExplorerReplacementChoice,
+    /// M9: an `Explored`, an open explore prompt, or a parked explore
+    /// replacement's explore whose explorer left, while an explore replacement
+    /// effect exists, checked whether or not an explore observer is present.
+    DepartedExplorerUnderExploreReplacement,
+    /// M10: an explore's +1/+1 counter placement waits on a replacement order
+    /// choice, checked whether or not an explore observer is present.
+    ExploreCounterChoice,
+}
+
+impl ExploreCompletionDivergence {
+    fn reason(&self) -> &'static str {
+        match self {
+            Self::UnpairedCompletion => {
+                "a replaced explore or an explore-kind unless-payment record triggered explore \
+                 observers when it was recorded, and now triggers nothing (CR 603.2g)"
+            }
+            Self::ExplorerChanged => {
+                "an explorer that left or changed was matched live when it was recorded, and now \
+                 by its last known information (CR 701.44c, CR 400.7)"
+            }
+            Self::NonlandPublicationMoved => {
+                "a nonland explore was published at its reveal when it was recorded, and now after \
+                 the revealed card's disposition (CR 701.44b, CR 603.3b)"
+            }
+            Self::RevealQualifiedObserver => {
+                "an explore observer qualified by the revealed card did not trigger when it was \
+                 recorded (CR 701.44a)"
+            }
+            Self::PausedAnswerObserversQueued => {
+                "a replacement answer that settled a batch and paused again did not collect its \
+                 observers' triggers when it was recorded (CR 603.2, CR 603.3b)"
+            }
+            Self::ExplorePromptChooserLeft => {
+                "the player an explore prompt waited on left a game that continues, and the \
+                 explore now completes (CR 608.2m, CR 800.4a)"
+            }
+            Self::ExplorerReturned => {
+                "an explorer that left and returned explored as the returned object when it was \
+                 recorded, and now as its last known information (CR 701.44c, CR 400.7)"
+            }
+            Self::DepartedExplorerReplacementChoice => {
+                "the replacements to an explore by an explorer that left were ordered for the \
+                 object then at its id, or the explore was prevented, when it was recorded, and \
+                 now apply to its last known information, ordered by its last controller \
+                 (CR 701.44c, CR 616.1)"
+            }
+            Self::DepartedExplorerUnderExploreReplacement => {
+                "an explorer that left explored while an explore replacement effect existed; \
+                 when it was recorded, that replacement was matched against the object then at \
+                 its id and explored from its own controller's library, and now it is matched \
+                 against the explorer's last known information, whose controller explores \
+                 (CR 701.44c, CR 614.1a)"
+            }
+            Self::ExploreCounterChoice => {
+                "an explore's +1/+1 counter that two or more replacement effects modify was \
+                 dropped without asking for their order when it was recorded, and now waits for \
+                 that choice before the revealed card is dealt with (CR 616.1, CR 701.44b)"
+            }
+        }
+    }
+}
+
+/// Whether an explore replacement effect exists. Ordered, so that "present
+/// before or after a step" is the larger of the two readings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ExploreReplacements {
+    Absent,
+    Present,
+}
+
+/// The pre-step facts the explore-completion detector reads, captured only for
+/// a recording older than `EXPLORE_COMPLETION_FORMAT_VERSION`.
+struct ExploreStepContext {
+    observers: ExploreObservers,
+    /// Whether an explore replacement effect existed before the step.
+    explore_replacements: ExploreReplacements,
+    /// The chooser of an open explore prompt (`DigChoice` with an explore
+    /// completion), if one is open.
+    prompt_chooser: Option<PlayerId>,
+    /// The deferred trigger count, when a staged batch owner (or the
+    /// post-replacement child directly on it) is active.
+    staged_deferred_before: Option<usize>,
+}
+
+impl ExploreStepContext {
+    fn capture(format_version: Option<u32>, state: &GameState) -> Option<Self> {
+        format_version.filter(|version| *version < EXPLORE_COMPLETION_FORMAT_VERSION)?;
+        let prompt_chooser = match &state.waiting_for {
+            WaitingFor::DigChoice {
+                player,
+                explore_completion: Some(_),
+                ..
+            } => Some(*player),
+            _ => None,
+        };
+        Some(Self {
+            observers: explore_observers(state),
+            explore_replacements: explore_replacements(state),
+            prompt_chooser,
+            staged_deferred_before: state
+                .resolution_stack
+                .active_batch_delivery_or_post_replacement_child()
+                .map(|_| state.deferred_triggers.len()),
+        })
+    }
+}
+
+/// CR 400.7 + CR 701.44c: whether the snapshot's incarnation is still on the
+/// battlefield after the step, with the controller and card types the
+/// observers' subject filter reads.
+fn explorer_unchanged(state: &GameState, snapshot: &EventObjectSnapshot) -> bool {
+    state
+        .objects
+        .get(&snapshot.identity.object_id)
+        .is_some_and(|live| {
+            live.zone == Zone::Battlefield
+                && ObjectIncarnationRef::from_object(live) == snapshot.identity
+                && live.controller == snapshot.controller
+                && live.card_types.core_types == snapshot.core_types
+        })
+}
+
+/// CR 400.7 + CR 701.44c: the explorer's incarnation left, and a new object now
+/// holds its id on the battlefield.
+fn explorer_returned(state: &GameState, explorer: ObjectIncarnationRef) -> bool {
+    crate::game::effects::explore::explorer_departed(state, explorer)
+        && state
+            .objects
+            .get(&explorer.object_id)
+            .is_some_and(|live| live.zone == Zone::Battlefield)
+}
+
+/// CR 614.1a: whether an explore replacement effect ("If a creature you
+/// control would explore, instead …": Topography Tracker, Twists and Turns)
+/// exists — a definition functioning from its object's zone, read through the
+/// `active_replacements` authority, or a floating one.
+fn explore_replacements(state: &GameState) -> ExploreReplacements {
+    let exists =
+        super::functioning_abilities::active_replacements(state).any(|(_, object, definition)| {
+            definition.event == ReplacementEvent::Explore
+                && super::functioning_abilities::replacement_functions_in_zone(object, definition)
+        }) || state
+            .pending_damage_replacements
+            .iter()
+            .any(|definition| definition.event == ReplacementEvent::Explore);
+    if exists {
+        ExploreReplacements::Present
+    } else {
+        ExploreReplacements::Absent
+    }
+}
+
+/// CR 701.44c + CR 614.1a: whether `ability`, or a link of its chain, is an
+/// explore a replacement produced (it carries that replacement in its applied
+/// set) whose keyed explorer pin names an explorer that left.
+/// `replacement::stamp_explore_chain` writes both onto each explore link of a
+/// replacement's chain; other producers write the applied set
+/// (`ResolvedAbility::set_replacement_applied_recursive`) or a keyed pin on
+/// their own, and the predicate reads the pair on the explore link.
+fn has_departed_replacement_explore(state: &GameState, ability: &ResolvedAbility) -> bool {
+    let departed_replacement_explore = matches!(ability.effect, Effect::Explore)
+        && !ability.replacement_applied.is_empty()
+        && ability.target_incarnations.iter().any(|pin| {
+            pin.incarnation != LEGACY_INCARNATION
+                && crate::game::effects::explore::explorer_departed(state, *pin)
+        });
+    departed_replacement_explore
+        || ability
+            .child_links()
+            .any(|(_, child)| has_departed_replacement_explore(state, child))
+}
+
+/// CR 616.1 + CR 701.44a: the step leaves an explore's +1/+1 counter placement
+/// waiting on a replacement order choice. The pause-aware placement
+/// (`counters::add_object_counters_then`) parks its completion, carrying
+/// `PendingCounterPostAction::ContinueExploreAfterCounter`, on the
+/// counter-additions frame this reads.
+fn explore_counter_choice_open(state: &GameState) -> bool {
+    matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. })
+        && state.resolution_stack.iter().any(|frame| {
+            matches!(
+                frame,
+                ResolutionFrame::CounterAdditions(queue)
+                    if queue.completion.as_ref().is_some_and(|completion| {
+                        completion.post_actions.iter().any(|action| {
+                            matches!(
+                                action,
+                                PendingCounterPostAction::ContinueExploreAfterCounter { .. }
+                            )
+                        })
+                    })
+            )
+        })
+}
+
+/// CR 701.44c: the step leaves an explore by an explorer that left: one it
+/// published (`Explored`), one whose nonland prompt is open, or one a
+/// replacement's chain parked behind another choice (Twists and Turns' scry).
+fn departed_explorer_explores(state: &GameState, events: &[GameEvent]) -> bool {
+    let departed = |explorer| crate::game::effects::explore::explorer_departed(state, explorer);
+    events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::Explored { explorer: Some(snapshot), .. } if departed(snapshot.identity)
+        )
+    }) || matches!(
+        &state.waiting_for,
+        WaitingFor::DigChoice { explore_completion: Some(completion), .. }
+            if departed(completion.explorer)
+    ) || state
+        .resolution_stack
+        .ability_continuations()
+        .any(|pending| has_departed_replacement_explore(state, &pending.chain))
+}
+
+/// The first explore-completion divergence class a recorded step (or Resolve
+/// All boundary) carries, checked in a fixed order.
+fn explore_completion_divergence(
+    before: &ExploreStepContext,
+    state: &GameState,
+    events: &[GameEvent],
+) -> Option<ExploreCompletionDivergence> {
+    // M6 — CR 608.2m + CR 800.4a: the open explore prompt's chooser left,
+    // whatever the action (their own concession, CR 104.3a, or a teammate's
+    // loss folding them in, CR 810.8a), and the game goes on, so the explore
+    // now completes where the recording left it to the dead-actor repoint.
+    if before
+        .prompt_chooser
+        .is_some_and(|chooser| !players::is_alive(state, chooser))
+        && state.game_end.is_none()
+    {
+        return Some(ExploreCompletionDivergence::ExplorePromptChooserLeft);
+    }
+    // M5 — CR 603.2 + CR 603.3b: a replacement answer settled a staged batch,
+    // paused again, and collected its observers' triggers; the recording's
+    // writer lost them.
+    if before
+        .staged_deferred_before
+        .is_some_and(|queued| state.deferred_triggers.len() > queued)
+        && !matches!(
+            state.waiting_for,
+            WaitingFor::Priority { .. } | WaitingFor::GameOver { .. }
+        )
+    {
+        return Some(ExploreCompletionDivergence::PausedAnswerObserversQueued);
+    }
+    // M7 — CR 701.44c + CR 400.7: an explorer that left and returned as a new
+    // object explores as its last known information; the recording's writer
+    // explored with the returned object (its controller's library, its
+    // counter), with or without an observer. A nonland reveal publishes only
+    // when its prompt is answered, so the step that opens the prompt is the
+    // first that diverges: the recording's writer put the counter on the
+    // returned object there.
+    let explorer_returned_at_open_prompt = matches!(
+        &state.waiting_for,
+        WaitingFor::DigChoice { explore_completion: Some(completion), .. }
+            if explorer_returned(state, completion.explorer)
+    );
+    if explorer_returned_at_open_prompt
+        || events.iter().any(|event| {
+            matches!(
+                event,
+                GameEvent::Explored { explorer: Some(snapshot), .. }
+                    if explorer_returned(state, snapshot.identity)
+            )
+        })
+    {
+        return Some(ExploreCompletionDivergence::ExplorerReturned);
+    }
+    // M8 — CR 701.44c + CR 616.1: replacements to an explore by an explorer
+    // that left are ordered by its last controller and apply to its last known
+    // information. The recording's writer asked whether the object at the id
+    // was on the battlefield: with none there it prevented the explore, and
+    // with a returned object there it explored that object.
+    if matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. })
+        && state.pending_replacement.as_ref().is_some_and(|pending| {
+            matches!(
+                pending.proposed,
+                ProposedEvent::Explore { explorer, .. }
+                    if crate::game::effects::explore::explorer_departed(state, explorer)
+            )
+        })
+    {
+        return Some(ExploreCompletionDivergence::DepartedExplorerReplacementChoice);
+    }
+    // M9 — CR 701.44c + CR 614.1a: an explore replacement now reads a departed
+    // explorer's last known information ("a creature you control" against its
+    // last controller) and its chain explores from that controller's library.
+    // The recording's writer matched the object then at the id (the card in
+    // its owner's hand, or nothing for a token) and explored the chain from the
+    // replacement controller's library, so whether and how often it explored
+    // can differ, with or without an observer.
+    if before.explore_replacements.max(explore_replacements(state)) == ExploreReplacements::Present
+        && departed_explorer_explores(state, events)
+    {
+        return Some(ExploreCompletionDivergence::DepartedExplorerUnderExploreReplacement);
+    }
+    // M10 — CR 616.1 + CR 701.44b: an explore's +1/+1 counter that two or more
+    // replacements modify now waits for their order before the revealed card
+    // is dealt with (or, with nothing revealed, before the explore is
+    // published). The recording's writer dropped that counter at the reveal
+    // and opened the disposition prompt (or published) at once, with or
+    // without an observer. A departed explorer gets no counter, so M9 and M10
+    // never meet.
+    if explore_counter_choice_open(state) {
+        return Some(ExploreCompletionDivergence::ExploreCounterChoice);
+    }
+    let observers = before.observers.max(explore_observers(state));
+    if observers == ExploreObservers::Absent {
+        return None;
+    }
+    let completions = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::Explore,
+                    ..
+                }
+            )
+        })
+        .count();
+    let explored = events
+        .iter()
+        .filter(|event| matches!(event, GameEvent::Explored { .. }))
+        .count();
+    // M1 — CR 603.2g: a replaced explore triggers nothing; the recording's
+    // writer keyed explore triggers on its unpaired `EffectResolved`.
+    if completions > explored {
+        return Some(ExploreCompletionDivergence::UnpairedCompletion);
+    }
+    // M2 — CR 701.44c + CR 400.7: the explore matches the explorer's snapshot;
+    // the recording's writer matched the live object at the id. A phased-out
+    // explorer is unchanged here: it keeps its zone and incarnation
+    // (CR 702.26d), and no observer of either writer matches it (CR 702.26b),
+    // so the step reproduces the recorded trigger state.
+    if events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::Explored { explorer: Some(snapshot), .. }
+                if !explorer_unchanged(state, snapshot)
+        )
+    }) {
+        return Some(ExploreCompletionDivergence::ExplorerChanged);
+    }
+    // M3 — CR 701.44b + CR 603.3b: a nonland explore now publishes after the
+    // revealed card's disposition; the recording's writer published at the
+    // reveal, the step that opened this prompt.
+    if matches!(
+        state.waiting_for,
+        WaitingFor::DigChoice {
+            explore_completion: Some(_),
+            ..
+        }
+    ) {
+        return Some(ExploreCompletionDivergence::NonlandPublicationMoved);
+    }
+    // M4 — CR 701.44a: a revealed-card-qualified observer triggered on nothing
+    // when the recording was written. M3 already took the open-prompt case.
+    if observers == ExploreObservers::RevealQualified && explored > 0 {
+        return Some(ExploreCompletionDivergence::RevealQualifiedObserver);
+    }
+    None
+}
+
+/// CR 701.44b + CR 701.44c + CR 603.2g: replay format 12 records these explore
+/// semantics; ReplayPlayer rejects a format 2–11 recording at the first step
+/// where they can diverge: while an explore trigger observer is present, a step
+/// with a replaced explore or an explore-kind unless-payment record, a departed
+/// or changed explorer, a nonland reveal, or any explore with a
+/// revealed-card-qualified observer (Nicanzil, Current Conductor); with or
+/// without an observer, an explore, or the step that opens its nonland prompt,
+/// by a departed explorer whose id now holds a new battlefield object
+/// (CR 701.44c + CR 400.7), the step that opens an explore replacement
+/// choice for a departed explorer (CR 701.44c + CR 616.1), or, while an explore
+/// replacement effect exists, an explore, the step that opens its nonland
+/// prompt, or the step that parks a replacement's explore, by a departed
+/// explorer (CR 701.44c + CR 614.1a); a replacement answer
+/// that settles a batch, pauses again and queues triggers
+/// (CR 603.2 + CR 603.3b); a departure that removes an open explore
+/// prompt's chooser while the game continues (CR 608.2m + CR 800.4a); or,
+/// with or without an observer, the step that opens the replacement order
+/// choice of an explore's +1/+1 counter (CR 616.1 + CR 701.44b). A `None`
+/// context is a current recording, which replays as it was written.
+fn reject_pre_explore_completion_recording(
+    before: Option<ExploreStepContext>,
+    state: &GameState,
+    events: &[GameEvent],
+    recorded: &RecordedAction,
+) -> Result<(), ReplayError> {
+    let Some(before) = before else {
+        return Ok(());
+    };
+    match explore_completion_divergence(&before, state, events) {
+        Some(divergence) => Err(ReplayError::Desync {
+            index: recorded.seq,
+            message: format!(
+                "recording predates replay format version {EXPLORE_COMPLETION_FORMAT_VERSION}: {}",
+                divergence.reason()
+            ),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Verify owned passes against the pre-action window. Only untyped passes
@@ -3193,5 +3692,1887 @@ mod tests {
         );
         assert!(after.stack.is_empty());
         assert!(matches!(after.waiting_for, WaitingFor::Priority { .. }));
+    }
+
+    // Replay format 12: explore completion (`EXPLORE_COMPLETION_FORMAT_VERSION`).
+    // Every card below is built from its verbatim Oracle text.
+
+    /// A printed creature: name, power, toughness and verbatim Oracle text.
+    type OracleCreature = (&'static str, i32, i32, &'static str);
+
+    const WILDGROWTH_WALKER: OracleCreature = (
+        "Wildgrowth Walker",
+        1,
+        3,
+        "Whenever a creature you control explores, put a +1/+1 counter on this creature and you \
+         gain 3 life.",
+    );
+    const TOPOGRAPHY_TRACKER: OracleCreature = (
+        "Topography Tracker",
+        2,
+        2,
+        "When this creature enters, create a Map token. (It's an artifact with \"{1}, {T}, \
+         Sacrifice this token: Target creature you control explores. Activate only as a \
+         sorcery.\")\nIf a creature you control would explore, instead it explores, then it \
+         explores again.",
+    );
+    const ENDURING_SCALELORD: OracleCreature = (
+        "Enduring Scalelord",
+        4,
+        4,
+        "Flying\nWhenever one or more +1/+1 counters are put on another creature you control, \
+         you may put a +1/+1 counter on this creature.",
+    );
+    const NICANZIL_CURRENT_CONDUCTOR: OracleCreature = (
+        "Nicanzil, Current Conductor",
+        2,
+        3,
+        "Whenever a creature you control explores a land card, you may put a land card from your \
+         hand onto the battlefield tapped.\nWhenever a creature you control explores a nonland \
+         card, put a +1/+1 counter on Nicanzil.",
+    );
+    const MERFOLK_BRANCHWALKER: OracleCreature = (
+        "Merfolk Branchwalker",
+        2,
+        1,
+        "When this creature enters, it explores. (Reveal the top card of your library. Put that \
+         card into your hand if it's a land. Otherwise, put a +1/+1 counter on this creature, \
+         then put the card back or put it into your graveyard.)",
+    );
+    const REST_IN_PEACE: &str = "When this enchantment enters, exile all graveyards.\nIf a card \
+         or token would be put into a graveyard from anywhere, exile it instead.";
+    const LEYLINE_OF_THE_VOID: &str = "If this card is in your opening hand, you may begin the \
+         game with it on the battlefield.\nIf a card would be put into an opponent's graveyard \
+         from anywhere, exile it instead.";
+    const CACKLING_COUNTERPART: &str = "Create a token that's a copy of target creature you \
+         control.\nFlashback {5}{U}{U} (You may cast this card from your graveyard for its \
+         flashback cost. Then exile it.)";
+    const UNSUMMON: &str = "Return target creature to its owner's hand.";
+    const BRIBERY: &str = "Search target opponent's library for a creature card and put that \
+         card onto the battlefield under your control. Then that player shuffles.";
+    const CLOUDSHIFT: &str =
+        "Exile target creature you control, then return that card to the battlefield under your \
+         control.";
+    /// The front face of Twists and Turns // Mycoid Maze.
+    const TWISTS_AND_TURNS: &str = "If a creature you control would explore, instead you scry \
+         1, then that creature explores.\nWhen this enchantment enters, target creature you \
+         control explores.\nWhen a land you control enters, if you control seven or more lands, \
+         transform this enchantment.";
+
+    /// A card staged in P0's library. Grizzly Bears (no rules text), Lightning
+    /// Bolt and Giant Growth are nonland revealed cards; only their card type
+    /// matters to an explore.
+    #[derive(Clone, Copy)]
+    enum LibraryCard {
+        Forest,
+        GrizzlyBears,
+        LightningBolt,
+        GiantGrowth,
+    }
+
+    /// How each explore prompt is answered: keep the revealed card on top, or
+    /// put it into the graveyard.
+    #[derive(Clone, Copy)]
+    enum DigAnswer {
+        PutBack,
+        Graveyard,
+    }
+
+    /// Whether P1 controls graveyard-redirecting permanents: none, or Rest in
+    /// Peace and Leyline of the Void.
+    #[derive(Clone, Copy)]
+    enum GraveyardRedirects {
+        Absent,
+        RestInPeaceAndLeyline,
+    }
+
+    /// How many explores the redirected Scalelord fixture performs: one, or two
+    /// with Topography Tracker doubling it.
+    #[derive(Clone, Copy)]
+    enum Explores {
+        Once,
+        TwiceUnderTracker,
+    }
+
+    /// One recorded step: the live state it began from, the authoritative
+    /// events its `apply` returned, and the live state it left.
+    struct ExploreStep {
+        seq: u32,
+        before: GameState,
+        events: Vec<GameEvent>,
+        after: GameState,
+    }
+
+    /// A recording made the way a writer makes one: every action is applied to
+    /// the live game and pushed with its actor.
+    struct ExploreRecording {
+        initial: GameState,
+        log: ReplayLog,
+        live: GameState,
+        steps: Vec<ExploreStep>,
+    }
+
+    impl ExploreRecording {
+        fn new(initial: GameState) -> Self {
+            Self {
+                live: initial.clone(),
+                log: ReplayLog::new(two_player_header(1)),
+                initial,
+                steps: Vec::new(),
+            }
+        }
+
+        fn record(&mut self, actor: PlayerId, action: GameAction) {
+            let before = self.live.clone();
+            let result =
+                apply(&mut self.live, actor, action.clone()).expect("the live action applies");
+            let seq = self.log.actions.len() as u32;
+            self.log.push_action(actor, action);
+            self.steps.push(ExploreStep {
+                seq,
+                before,
+                events: result.events,
+                after: self.live.clone(),
+            });
+        }
+
+        /// Answers each decision the plain way (pass, identity trigger order,
+        /// `dig`, the first replacement, keep scried cards on top, decline an
+        /// optional instruction) until
+        /// `stop` holds or the stack is empty under priority.
+        fn drive(&mut self, dig: DigAnswer, stop: impl Fn(&GameState) -> bool) {
+            for _ in 0..64 {
+                if stop(&self.live) {
+                    return;
+                }
+                let (actor, action) = match self.live.waiting_for.clone() {
+                    WaitingFor::Priority { .. }
+                        if self.live.stack.is_empty()
+                            && self.live.resolving_stack_entry.is_none() =>
+                    {
+                        return;
+                    }
+                    WaitingFor::Priority { player } => (player, GameAction::PassPriority),
+                    WaitingFor::OrderTriggers {
+                        player, triggers, ..
+                    } => (
+                        player,
+                        GameAction::OrderTriggers {
+                            order: (0..triggers.len()).collect(),
+                        },
+                    ),
+                    WaitingFor::DigChoice { player, cards, .. } => (
+                        player,
+                        GameAction::SelectCards {
+                            cards: match dig {
+                                DigAnswer::PutBack => cards,
+                                DigAnswer::Graveyard => vec![],
+                            },
+                        },
+                    ),
+                    WaitingFor::ReplacementChoice { player, .. } => {
+                        (player, GameAction::ChooseReplacement { index: 0 })
+                    }
+                    WaitingFor::ScryChoice { player, cards } => {
+                        (player, GameAction::SelectCards { cards })
+                    }
+                    WaitingFor::OptionalEffectChoice { player, .. } => {
+                        (player, GameAction::DecideOptionalEffect { accept: false })
+                    }
+                    other => panic!("unexpected decision while recording: {other:?}"),
+                };
+                self.record(actor, action);
+            }
+            panic!("the recording did not settle within the action budget");
+        }
+
+        fn settle(&mut self, dig: DigAnswer) {
+            self.drive(dig, |_| false);
+        }
+
+        /// Reach-guard: the first recorded step whose live result carries `what`.
+        fn first_step(&self, what: &str, carries: impl Fn(&ExploreStep) -> bool) -> &ExploreStep {
+            self.steps
+                .iter()
+                .find(|step| carries(step))
+                .unwrap_or_else(|| panic!("reach: no recorded step carries {what}"))
+        }
+
+        fn player(&self, format_version: u32) -> ReplayPlayer {
+            let mut log = self.log.clone();
+            log.format_version = Some(format_version);
+            player_from(&self.initial, log)
+        }
+
+        fn len(&self) -> u32 {
+            self.log.actions.len() as u32
+        }
+
+        fn assert_replays(&self, format_version: u32) {
+            let mut player = self.player(format_version);
+            let replayed = player
+                .seek(self.len())
+                .unwrap_or_else(|error| panic!("format {format_version} replays: {error:?}"));
+            assert_eq!(replayed, &self.live);
+        }
+
+        /// A format 11 stamp is rejected at `seq`, naming version 12; every step
+        /// before it still replays.
+        fn assert_rejected_at(&self, seq: u32) {
+            let mut player = self.player(11);
+            player
+                .seek(seq)
+                .expect("every step before the marker step replays");
+            let error = player
+                .seek(self.len())
+                .expect_err("the marker step is rejected");
+            assert!(
+                matches!(
+                    error,
+                    ReplayError::Desync { index, ref message }
+                        if index == seq && message.contains("replay format version 12")
+                ),
+                "{error:?}"
+            );
+        }
+    }
+
+    /// `(explore-kind EffectResolved count, Explored count)` in a step's events.
+    fn explore_counts(events: &[GameEvent]) -> (usize, usize) {
+        let completions = events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    GameEvent::EffectResolved {
+                        kind: EffectKind::Explore,
+                        ..
+                    }
+                )
+            })
+            .count();
+        let explored = events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::Explored { .. }))
+            .count();
+        (completions, explored)
+    }
+
+    fn explore_prompt_open(state: &GameState) -> bool {
+        matches!(
+            state.waiting_for,
+            WaitingFor::DigChoice {
+                explore_completion: Some(_),
+                ..
+            }
+        )
+    }
+
+    fn plus_one_counters(state: &GameState, id: ObjectId) -> u32 {
+        state.objects[&id]
+            .counters(Reader::Outside)
+            .get(&crate::types::counter::CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// P0's `creatures` on the battlefield, Merfolk Branchwalker in P0's hand
+    /// (its mana cost zeroed: payment is not under test), and `library` on top
+    /// of P0's library, first card on top. `redirects` says whether P1 controls
+    /// Rest in Peace and Leyline of the Void. Returns the board and the
+    /// creatures' ids.
+    fn branchwalker_board(
+        mut scenario: GameScenario,
+        creatures: &[OracleCreature],
+        library: &[LibraryCard],
+        redirects: GraveyardRedirects,
+    ) -> (GameState, ObjectId, Vec<ObjectId>) {
+        use crate::game::scenario::{P0, P1};
+        use crate::types::mana::ManaCost;
+
+        scenario.at_phase(Phase::PreCombatMain);
+        let ids = creatures
+            .iter()
+            .map(|&(name, power, toughness, oracle)| {
+                scenario
+                    .add_creature_from_oracle(P0, name, power, toughness, oracle)
+                    .id()
+            })
+            .collect();
+        match redirects {
+            GraveyardRedirects::Absent => {}
+            GraveyardRedirects::RestInPeaceAndLeyline => {
+                scenario.add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE);
+                scenario.add_enchantment_from_oracle(
+                    P1,
+                    "Leyline of the Void",
+                    LEYLINE_OF_THE_VOID,
+                );
+            }
+        }
+        for card in library.iter().rev() {
+            match card {
+                LibraryCard::Forest => scenario.add_land_to_library_top(P0, "Forest").id(),
+                LibraryCard::GrizzlyBears => scenario
+                    .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+                    .id(),
+                LibraryCard::LightningBolt => scenario
+                    .add_spell_to_library_top(P0, "Lightning Bolt", true)
+                    .id(),
+                LibraryCard::GiantGrowth => scenario
+                    .add_spell_to_library_top(P0, "Giant Growth", true)
+                    .id(),
+            };
+        }
+        let (name, power, toughness, oracle) = MERFOLK_BRANCHWALKER;
+        let branchwalker = scenario
+            .add_creature_to_hand_from_oracle(P0, name, power, toughness, oracle)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        (scenario.build().state().clone(), branchwalker, ids)
+    }
+
+    /// Starts a recording on `initial` with P0 casting Merfolk Branchwalker.
+    fn cast_branchwalker(initial: GameState, branchwalker: ObjectId) -> ExploreRecording {
+        let mut recording = ExploreRecording::new(initial);
+        let card_id = recording.live.objects[&branchwalker].card_id;
+        recording.record(
+            PlayerId(0),
+            GameAction::CastSpell {
+                object_id: branchwalker,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+        recording
+    }
+
+    /// A two-player recording of Merfolk Branchwalker's explore, settled.
+    fn branchwalker_recording(
+        creatures: &[OracleCreature],
+        library: &[LibraryCard],
+        redirects: GraveyardRedirects,
+        dig: DigAnswer,
+    ) -> (ExploreRecording, Vec<ObjectId>) {
+        let (initial, branchwalker, ids) =
+            branchwalker_board(GameScenario::new(), creatures, library, redirects);
+        let mut recording = cast_branchwalker(initial, branchwalker);
+        recording.settle(dig);
+        (recording, ids)
+    }
+
+    /// V1: Wildgrowth Walker and Topography Tracker, Grizzly Bears on top, each
+    /// explore putting it back.
+    fn walker_tracker_nonland_recording() -> (ExploreRecording, Vec<ObjectId>) {
+        branchwalker_recording(
+            &[WILDGROWTH_WALKER, TOPOGRAPHY_TRACKER],
+            &[LibraryCard::GrizzlyBears],
+            GraveyardRedirects::Absent,
+            DigAnswer::PutBack,
+        )
+    }
+
+    /// V2: V1 without an explore observer.
+    fn tracker_nonland_recording() -> ExploreRecording {
+        branchwalker_recording(
+            &[TOPOGRAPHY_TRACKER],
+            &[LibraryCard::GrizzlyBears],
+            GraveyardRedirects::Absent,
+            DigAnswer::PutBack,
+        )
+        .0
+    }
+
+    /// V3: Wildgrowth Walker, a Forest on top, no replacement.
+    fn walker_land_recording() -> (ExploreRecording, Vec<ObjectId>) {
+        branchwalker_recording(
+            &[WILDGROWTH_WALKER],
+            &[LibraryCard::Forest],
+            GraveyardRedirects::Absent,
+            DigAnswer::PutBack,
+        )
+    }
+
+    /// Reality Ripple {1}{U} Instant — verbatim Oracle text.
+    const REALITY_RIPPLE: &str = "Target artifact, creature, or land phases out. (While it's \
+         phased out, it's treated as though it doesn't exist. It phases in before its controller \
+         untaps during their next untap step.)";
+
+    /// Whether P1 phases the exploring Branchwalker out with Reality Ripple
+    /// while its "it explores" trigger waits on the stack.
+    #[derive(Clone, Copy)]
+    enum ExplorerPhasing {
+        RealityRippleInResponse,
+        Untouched,
+    }
+
+    /// V3 with `phasing`: Wildgrowth Walker and Merfolk Branchwalker revealing
+    /// a Forest; for `RealityRippleInResponse`, P1 (Reality Ripple at zero
+    /// cost) casts it on Branchwalker in response to its ETB trigger. Returns
+    /// the recording, Branchwalker and Walker.
+    fn walker_land_recording_with_phasing(
+        phasing: ExplorerPhasing,
+    ) -> (ExploreRecording, ObjectId, ObjectId) {
+        use crate::game::scenario::P1;
+        use crate::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        let ripple = match phasing {
+            ExplorerPhasing::RealityRippleInResponse => Some(
+                scenario
+                    .add_spell_to_hand_from_oracle(P1, "Reality Ripple", true, REALITY_RIPPLE)
+                    .with_mana_cost(ManaCost::zero())
+                    .id(),
+            ),
+            ExplorerPhasing::Untouched => None,
+        };
+        let (initial, branchwalker, ids) = branchwalker_board(
+            scenario,
+            &[WILDGROWTH_WALKER],
+            &[LibraryCard::Forest],
+            GraveyardRedirects::Absent,
+        );
+        let mut recording = cast_branchwalker(initial, branchwalker);
+        if let Some(ripple) = ripple {
+            recording.drive(DigAnswer::PutBack, |state| {
+                matches!(
+                    state.waiting_for,
+                    WaitingFor::Priority {
+                        player: PlayerId(1)
+                    }
+                ) && state.stack.iter().any(|entry| {
+                    entry.source_id == branchwalker
+                        && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                })
+            });
+            let card_id = recording.live.objects[&ripple].card_id;
+            recording.record(
+                PlayerId(1),
+                GameAction::CastSpell {
+                    object_id: ripple,
+                    card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
+            if let WaitingFor::TargetSelection { player, .. } = recording.live.waiting_for {
+                recording.record(
+                    player,
+                    GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(branchwalker)),
+                    },
+                );
+            }
+        }
+        recording.settle(DigAnswer::PutBack);
+        (recording, branchwalker, ids[0])
+    }
+
+    /// The `Explored` snapshot a step's events carry.
+    fn explored_snapshot(step: &ExploreStep) -> &EventObjectSnapshot {
+        step.events
+            .iter()
+            .find_map(|event| match event {
+                GameEvent::Explored {
+                    explorer: Some(snapshot),
+                    revealed: Some(crate::types::triggers::ExploredCard::Land),
+                } => Some(snapshot.as_ref()),
+                _ => None,
+            })
+            .expect("the step publishes a land explore with its explorer's snapshot")
+    }
+
+    /// Whether `source` has a triggered ability on the stack or waiting to be
+    /// put there.
+    fn trigger_pending_from(state: &GameState, source: ObjectId) -> bool {
+        state.stack.iter().any(|entry| {
+            entry.source_id == source
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }) || state
+            .deferred_triggers
+            .iter()
+            .any(|deferred| deferred.pending.source_id == source)
+    }
+
+    /// F1 (CR 701.44b + CR 603.10 + CR 702.26b + CR 702.26d): Reality Ripple
+    /// phases the exploring Branchwalker out while its trigger waits. The
+    /// explore still happens (the Forest goes to hand), but immediately after
+    /// it the explorer is treated as though it does not exist, so Wildgrowth
+    /// Walker's "Whenever a creature you control explores" does not trigger —
+    /// the reading the format 11 writer recorded (its matcher rejected the
+    /// phased-out object). The recording reproduces that trigger state.
+    #[test]
+    fn a_format_11_phased_out_explorer_with_walker_replays() {
+        let (recording, branchwalker, walker) =
+            walker_land_recording_with_phasing(ExplorerPhasing::RealityRippleInResponse);
+        let marker = recording.first_step("Branchwalker's explore", |step| {
+            explore_counts(&step.events) == (1, 1)
+        });
+        let explorer = &marker.after.objects[&branchwalker];
+        assert_eq!(explorer.zone, Zone::Battlefield, "reach: not departed");
+        assert!(explorer.is_phased_out(), "reach: Reality Ripple resolved");
+        let snapshot = explored_snapshot(marker);
+        assert_eq!(snapshot.identity.object_id, branchwalker);
+        assert_eq!(
+            explore_observers(&marker.before),
+            ExploreObservers::Unqualified,
+            "the guard's observer gate is open"
+        );
+        assert!(explorer_unchanged(&marker.after, snapshot), "M2 is silent");
+        assert!(
+            !trigger_pending_from(&marker.after, walker),
+            "no Wildgrowth Walker trigger off a phased-out explorer"
+        );
+        let forest = marker.after.players[0]
+            .hand
+            .iter()
+            .find(|id| marker.after.objects[id].name == "Forest");
+        assert!(forest.is_some(), "the revealed Forest went to P0's hand");
+        assert_eq!(plus_one_counters(&recording.live, walker), 0);
+        assert_eq!(
+            recording.live.players[0].life,
+            recording.initial.players[0].life
+        );
+
+        recording.assert_replays(11);
+    }
+
+    /// F1 paired positive: the same board without Reality Ripple still
+    /// replays, and Walker triggers once.
+    #[test]
+    fn a_format_11_same_board_without_reality_ripple_replays() {
+        let (recording, branchwalker, walker) =
+            walker_land_recording_with_phasing(ExplorerPhasing::Untouched);
+        let marker = recording.first_step("Branchwalker's explore", |step| {
+            explore_counts(&step.events) == (1, 1)
+        });
+        let snapshot = explored_snapshot(marker);
+        assert_eq!(snapshot.identity.object_id, branchwalker);
+        assert!(explorer_unchanged(&marker.after, snapshot));
+        assert!(trigger_pending_from(&marker.after, walker));
+        assert_eq!(plus_one_counters(&recording.live, walker), 1);
+        assert_eq!(
+            recording.live.players[0].life - recording.initial.players[0].life,
+            3
+        );
+
+        recording.assert_replays(11);
+    }
+
+    /// Hardened Scales {G} Enchantment — verbatim Oracle text.
+    const HARDENED_SCALES: &str = "If one or more +1/+1 counters would be put on a creature \
+         you control, that many plus one +1/+1 counters are put on it instead.";
+    /// Branching Evolution {2}{G} Enchantment — verbatim Oracle text.
+    const BRANCHING_EVOLUTION: &str = "If one or more +1/+1 counters would be put on a creature \
+         you control, twice that many +1/+1 counters are put on that creature instead.";
+
+    /// Which +1/+1 counter replacements P0 controls.
+    #[derive(Clone, Copy)]
+    enum CounterReplacements {
+        HardenedScales,
+        HardenedScalesAndBranchingEvolution,
+    }
+
+    /// No observer, Grizzly Bears on top (put back), and `replacements` under
+    /// P0. Returns the recording and Branchwalker.
+    fn scales_nonland_recording(replacements: CounterReplacements) -> (ExploreRecording, ObjectId) {
+        use crate::game::scenario::P0;
+
+        let mut scenario = GameScenario::new();
+        scenario.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES);
+        match replacements {
+            CounterReplacements::HardenedScales => {}
+            CounterReplacements::HardenedScalesAndBranchingEvolution => {
+                scenario.add_enchantment_from_oracle(
+                    P0,
+                    "Branching Evolution",
+                    BRANCHING_EVOLUTION,
+                );
+            }
+        }
+        let (initial, branchwalker, _) = branchwalker_board(
+            scenario,
+            &[],
+            &[LibraryCard::GrizzlyBears],
+            GraveyardRedirects::Absent,
+        );
+        let mut recording = cast_branchwalker(initial, branchwalker);
+        recording.settle(DigAnswer::PutBack);
+        (recording, branchwalker)
+    }
+
+    /// F3 (CR 616.1 + CR 701.44b): with Hardened Scales and Branching
+    /// Evolution, the explore's +1/+1 counter now waits for their order before
+    /// the revealed card is dealt with; the format 11 writer dropped that
+    /// counter and opened the disposition prompt at the reveal. M10 rejects the
+    /// step that opens the order choice, with or without an observer.
+    #[test]
+    fn a_format_11_explore_counter_order_choice_is_rejected() {
+        let (recording, branchwalker) =
+            scales_nonland_recording(CounterReplacements::HardenedScalesAndBranchingEvolution);
+        let marker = recording.first_step("the explore counter's order choice", |step| {
+            explore_counter_choice_open(&step.after)
+        });
+        assert!(
+            marker
+                .events
+                .iter()
+                .any(|event| matches!(event, GameEvent::CardsRevealed { .. })),
+            "reach: the step reveals the Bears"
+        );
+        assert_eq!(explore_counts(&marker.events), (0, 0));
+        assert_eq!(explore_observers(&marker.before), ExploreObservers::Absent);
+        assert_eq!(plus_one_counters(&recording.live, branchwalker), 4);
+
+        recording.assert_rejected_at(marker.seq);
+        let mut player = recording.player(11);
+        let error = player.seek(recording.len()).expect_err("rejected");
+        assert!(
+            matches!(
+                &error,
+                ReplayError::Desync { message, .. } if message.contains("replacement effects modify")
+                    && message.contains("order")
+            ),
+            "{error:?}"
+        );
+        recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
+    }
+
+    /// F3 paired negative: with Hardened Scales alone no order is asked, so the
+    /// format 11 recording replays.
+    #[test]
+    fn a_format_11_explore_with_one_counter_replacement_replays() {
+        let (recording, branchwalker) =
+            scales_nonland_recording(CounterReplacements::HardenedScales);
+        assert_eq!(plus_one_counters(&recording.live, branchwalker), 2);
+        assert!(recording
+            .steps
+            .iter()
+            .all(|step| !explore_counter_choice_open(&step.after)));
+        recording.assert_replays(11);
+    }
+
+    /// V4: Wildgrowth Walker and Topography Tracker, a Forest on a Forest.
+    fn walker_tracker_land_recording() -> ExploreRecording {
+        branchwalker_recording(
+            &[WILDGROWTH_WALKER, TOPOGRAPHY_TRACKER],
+            &[LibraryCard::Forest, LibraryCard::Forest],
+            GraveyardRedirects::Absent,
+            DigAnswer::PutBack,
+        )
+        .0
+    }
+
+    /// V4b: V4's replaced explore resolved by a Resolve All boundary. The game
+    /// is passed until Branchwalker's ETB trigger is the stack top under P0's
+    /// priority; P0 begins a Resolve All (the legacy Ready-latch fixture of
+    /// `replay_player_reconstructs_a_legacy_atomic_resolve_all_boundary`) and
+    /// that state is checkpoint 0. P1's grant is recorded, then the boundary.
+    /// Returns the recording and the boundary's events.
+    fn walker_tracker_land_boundary_recording() -> (ExploreRecording, Vec<GameEvent>) {
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let (initial, branchwalker, _) = branchwalker_board(
+            GameScenario::new(),
+            &[WILDGROWTH_WALKER, TOPOGRAPHY_TRACKER],
+            &[LibraryCard::Forest, LibraryCard::Forest],
+            GraveyardRedirects::Absent,
+        );
+        let mut setup = cast_branchwalker(initial, branchwalker);
+        setup.drive(DigAnswer::PutBack, |state| {
+            matches!(state.waiting_for, WaitingFor::Priority { player } if player == PlayerId(0))
+                && state.stack.back().is_some_and(|entry| {
+                    entry.source_id == branchwalker
+                        && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                })
+        });
+        let mut initial = setup.live;
+        assert!(
+            initial.stack.back().is_some_and(|entry| {
+                entry.source_id == branchwalker
+                    && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+            }),
+            "reach: Branchwalker's ETB trigger is the stack top"
+        );
+        for player in [p0, p1] {
+            initial.auto_pass.insert(
+                player,
+                AutoPassMode::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                },
+            );
+        }
+        let begin = GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Shared,
+        };
+        apply(&mut initial, p0, begin).expect("P0 begins Resolve All consent");
+        let WaitingFor::ResolveAllConsent { epoch, .. } = initial.waiting_for else {
+            panic!(
+                "P1 should be asked for consent, got {:?}",
+                initial.waiting_for
+            );
+        };
+        let run = initial
+            .resolve_all_consent_run
+            .as_mut()
+            .expect("the consent prompt retains its private run");
+        run.auto_pass_baseline = None;
+        initial.auto_pass.remove(&p0);
+
+        let mut recording = ExploreRecording::new(initial);
+        recording.record(
+            p1,
+            GameAction::RespondResolveAllConsent {
+                epoch,
+                decision: ResolveAllConsentDecision::Grant,
+            },
+        );
+        assert!(matches!(
+            recording.live.waiting_for,
+            WaitingFor::ResolveAllReady { .. }
+        ));
+        let boundary = resolve_all_ready_prefix(&mut recording.live, p0)
+            .expect("the Resolve All prefix is representable");
+        recording.log.push_resolve_all_boundary(p0);
+        (recording, boundary.events)
+    }
+
+    /// V5: Wildgrowth Walker and Merfolk Branchwalker on the battlefield, a
+    /// Forest on top. Cackling Counterpart copies Branchwalker; with the token's
+    /// ETB explore trigger on the stack, Unsummon returns the token, which
+    /// ceases to exist, and the trigger then explores through its last known
+    /// information. Both spells' mana costs are zeroed. Returns the recording
+    /// and the token's id.
+    fn departed_explorer_recording() -> (ExploreRecording, ObjectId) {
+        use crate::game::scenario::P0;
+        use crate::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let (name, power, toughness, oracle) = WILDGROWTH_WALKER;
+        scenario.add_creature_from_oracle(P0, name, power, toughness, oracle);
+        let (name, power, toughness, oracle) = MERFOLK_BRANCHWALKER;
+        let branchwalker = scenario
+            .add_creature_from_oracle(P0, name, power, toughness, oracle)
+            .id();
+        scenario.add_land_to_library_top(P0, "Forest");
+        let counterpart = scenario
+            .add_spell_to_hand_from_oracle(P0, "Cackling Counterpart", true, CACKLING_COUNTERPART)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let unsummon = scenario
+            .add_spell_to_hand_from_oracle(P0, "Unsummon", true, UNSUMMON)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let mut recording = ExploreRecording::new(scenario.build().state().clone());
+
+        let cast_targeting = |recording: &mut ExploreRecording, spell: ObjectId, target| {
+            let card_id = recording.live.objects[&spell].card_id;
+            recording.record(
+                PlayerId(0),
+                GameAction::CastSpell {
+                    object_id: spell,
+                    card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
+            if let WaitingFor::TargetSelection { player, .. } = recording.live.waiting_for {
+                recording.record(
+                    player,
+                    GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(target)),
+                    },
+                );
+            }
+        };
+        let token_trigger = |state: &GameState| {
+            state.stack.iter().find_map(|entry| {
+                (matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                    && state
+                        .objects
+                        .get(&entry.source_id)
+                        .is_some_and(|object| object.is_token))
+                .then_some(entry.source_id)
+            })
+        };
+
+        cast_targeting(&mut recording, counterpart, branchwalker);
+        recording.drive(DigAnswer::PutBack, |state| {
+            matches!(state.waiting_for, WaitingFor::Priority { .. })
+                && token_trigger(state).is_some()
+        });
+        let token = token_trigger(&recording.live).expect("reach: the token's trigger waits");
+        cast_targeting(&mut recording, unsummon, token);
+        recording.settle(DigAnswer::PutBack);
+        (recording, token)
+    }
+
+    /// V6: Wildgrowth Walker, Grizzly Bears on top (put back), no replacement.
+    fn walker_nonland_recording() -> ExploreRecording {
+        branchwalker_recording(
+            &[WILDGROWTH_WALKER],
+            &[LibraryCard::GrizzlyBears],
+            GraveyardRedirects::Absent,
+            DigAnswer::PutBack,
+        )
+        .0
+    }
+
+    /// V7: V3 with Nicanzil, Current Conductor (its optional land placement
+    /// declined).
+    fn walker_nicanzil_land_recording() -> ExploreRecording {
+        branchwalker_recording(
+            &[WILDGROWTH_WALKER, NICANZIL_CURRENT_CONDUCTOR],
+            &[LibraryCard::Forest],
+            GraveyardRedirects::Absent,
+            DigAnswer::PutBack,
+        )
+        .0
+    }
+
+    /// V8: Topography Tracker and Enduring Scalelord under P0, Rest in Peace and
+    /// Leyline of the Void under P1, Lightning Bolt on Giant Growth, each
+    /// revealed card put into the graveyard (exiled instead). `Explores::Once`
+    /// is the one-explore negative with Lightning Bolt alone.
+    fn redirected_scalelord_recording(explores: Explores) -> ExploreRecording {
+        match explores {
+            Explores::TwiceUnderTracker => {
+                branchwalker_recording(
+                    &[TOPOGRAPHY_TRACKER, ENDURING_SCALELORD],
+                    &[LibraryCard::LightningBolt, LibraryCard::GiantGrowth],
+                    GraveyardRedirects::RestInPeaceAndLeyline,
+                    DigAnswer::Graveyard,
+                )
+                .0
+            }
+            Explores::Once => {
+                branchwalker_recording(
+                    &[ENDURING_SCALELORD],
+                    &[LibraryCard::LightningBolt],
+                    GraveyardRedirects::RestInPeaceAndLeyline,
+                    DigAnswer::Graveyard,
+                )
+                .0
+            }
+        }
+    }
+
+    /// V9: Topography Tracker under P0, two Grizzly Bears on top, recorded to
+    /// P0's first explore prompt; then `conceder` concedes.
+    fn explore_prompt_concession_recording(
+        scenario: GameScenario,
+        conceder: PlayerId,
+    ) -> ExploreRecording {
+        let (initial, branchwalker, _) = branchwalker_board(
+            scenario,
+            &[TOPOGRAPHY_TRACKER],
+            &[LibraryCard::GrizzlyBears, LibraryCard::GrizzlyBears],
+            GraveyardRedirects::Absent,
+        );
+        let mut recording = cast_branchwalker(initial, branchwalker);
+        recording.drive(DigAnswer::PutBack, explore_prompt_open);
+        assert!(
+            matches!(
+                recording.live.waiting_for,
+                WaitingFor::DigChoice { player, explore_completion: Some(_), .. }
+                    if player == PlayerId(0)
+            ),
+            "reach: P0's explore prompt is open, got {:?}",
+            recording.live.waiting_for
+        );
+        recording.record(
+            conceder,
+            GameAction::Concede {
+                player_id: conceder,
+            },
+        );
+        recording
+    }
+
+    /// V1 (CR 603.2g + CR 701.44b). Wildgrowth Walker ("Whenever a creature you
+    /// control explores, put a +1/+1 counter on this creature and you gain 3
+    /// life."), Topography Tracker ("If a creature you control would explore,
+    /// instead it explores, then it explores again.") and Merfolk Branchwalker
+    /// ("When this creature enters, it explores."), Grizzly Bears on top for
+    /// both explores. The older writer counted three Walker triggers (the
+    /// replaced explore's `EffectResolved` plus two); format 12 counts two. The
+    /// step that resolves Branchwalker's trigger is the first that diverges.
+    #[test]
+    fn a_format_11_explore_doubling_recording_is_rejected_at_the_reveal() {
+        let (recording, ids) = walker_tracker_nonland_recording();
+        let walker = ids[0];
+        let marker = recording.first_step("an unpaired explore completion", |step| {
+            let (completions, explored) = explore_counts(&step.events);
+            completions > explored
+        });
+        // Reach-guards: M1 and M3 hold on the marker step, and Walker is in the
+        // read-only observer scan (its positive control).
+        assert!(
+            explore_prompt_open(&marker.after),
+            "M3: the reveal opened the prompt"
+        );
+        assert_eq!(
+            explore_observers(&marker.before),
+            ExploreObservers::Unqualified
+        );
+        assert_eq!(
+            explore_observers(&marker.after),
+            ExploreObservers::Unqualified
+        );
+        // Format 12's count: two explores, two Walker triggers.
+        assert_eq!(plus_one_counters(&recording.live, walker), 2);
+        assert_eq!(
+            recording.live.players[0].life - recording.initial.players[0].life,
+            6
+        );
+
+        recording.assert_rejected_at(marker.seq);
+
+        recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
+        let mut current = recording.player(EXPLORE_COMPLETION_FORMAT_VERSION);
+        assert_eq!(
+            current.seek(marker.seq + 1).expect("format 12 replays"),
+            &marker.after
+        );
+    }
+
+    /// V2: Topography Tracker and Merfolk Branchwalker with Grizzly Bears on
+    /// top, and no explore observer. The marker step carries M1 and M3, so only
+    /// the observer gate keeps the format 11 recording replaying.
+    #[test]
+    fn a_format_11_explore_without_an_observer_replays() {
+        let recording = tracker_nonland_recording();
+        let marker = recording.first_step("an unpaired explore completion", |step| {
+            let (completions, explored) = explore_counts(&step.events);
+            completions > explored
+        });
+        assert!(explore_prompt_open(&marker.after));
+        for step in &recording.steps {
+            assert_eq!(explore_observers(&step.before), ExploreObservers::Absent);
+            assert_eq!(explore_observers(&step.after), ExploreObservers::Absent);
+        }
+
+        recording.assert_replays(11);
+    }
+
+    /// V3: Wildgrowth Walker ("Whenever a creature you control explores, put a
+    /// +1/+1 counter on this creature and you gain 3 life.") and Merfolk
+    /// Branchwalker revealing a Forest. A live explorer's land explore with an
+    /// unqualified observer publishes at the same step and matches the same
+    /// inputs under both writers, so the format 11 recording replays: the
+    /// predicate is narrower than "any explore with an observer".
+    #[test]
+    fn a_format_11_live_land_explore_with_walker_replays() {
+        let (recording, ids) = walker_land_recording();
+        let walker = ids[0];
+        let resolution = recording.first_step("an explore pair", |step| {
+            explore_counts(&step.events) == (1, 1)
+        });
+        let Some(GameEvent::Explored {
+            explorer: Some(snapshot),
+            ..
+        }) = resolution
+            .events
+            .iter()
+            .find(|event| matches!(event, GameEvent::Explored { .. }))
+        else {
+            panic!("the pair carries the explorer's snapshot");
+        };
+        assert!(explorer_unchanged(&resolution.after, snapshot));
+        assert!(!explore_prompt_open(&resolution.after));
+        assert_eq!(
+            explore_observers(&resolution.before),
+            ExploreObservers::Unqualified
+        );
+        assert_eq!(plus_one_counters(&recording.live, walker), 1);
+        assert_eq!(
+            recording.live.players[0].life - recording.initial.players[0].life,
+            3
+        );
+
+        recording.assert_replays(11);
+    }
+
+    /// V4 (CR 603.2g): V1 with a Forest on a Forest, so both explores reveal a
+    /// land and no prompt opens. Only M1 holds on the step that resolves
+    /// Branchwalker's trigger.
+    #[test]
+    fn a_format_11_replaced_land_explore_is_rejected() {
+        let recording = walker_tracker_land_recording();
+        let marker = recording.first_step("an unpaired explore completion", |step| {
+            let (completions, explored) = explore_counts(&step.events);
+            completions > explored
+        });
+        assert!(!explore_prompt_open(&marker.after));
+        assert!(marker.events.iter().all(|event| match event {
+            GameEvent::Explored {
+                explorer: Some(snapshot),
+                ..
+            } => explorer_unchanged(&marker.after, snapshot),
+            _ => true,
+        }));
+        assert_eq!(
+            explore_observers(&marker.before),
+            ExploreObservers::Unqualified
+        );
+
+        recording.assert_rejected_at(marker.seq);
+        recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
+    }
+
+    /// V4b (CR 603.2g): V4's replaced explore resolved inside a Resolve All
+    /// boundary instead of a recorded action. The marker is only in the
+    /// boundary's events, so the rejection is at the grant's index.
+    #[test]
+    fn a_format_11_replaced_explore_in_a_resolve_all_boundary_is_rejected() {
+        let (recording, boundary_events) = walker_tracker_land_boundary_recording();
+        let grant = &recording.steps[0];
+        assert_eq!(explore_counts(&grant.events), (0, 0));
+        assert!(matches!(
+            grant.after.waiting_for,
+            WaitingFor::ResolveAllReady { .. }
+        ));
+        assert_eq!(
+            explore_observers(&grant.after),
+            ExploreObservers::Unqualified
+        );
+        let (completions, explored) = explore_counts(&boundary_events);
+        assert_eq!(completions, explored + 1, "{boundary_events:?}");
+
+        recording.assert_rejected_at(grant.seq);
+        recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
+    }
+
+    /// V5 (CR 701.44c + CR 400.7): Cackling Counterpart ("Create a token that's
+    /// a copy of target creature you control.") copies Merfolk Branchwalker;
+    /// Unsummon ("Return target creature to its owner's hand.") returns the
+    /// token in response to its explore trigger. The explore publishes the
+    /// token's last known information while Wildgrowth Walker observes.
+    #[test]
+    fn a_format_11_departed_explorer_is_rejected() {
+        let (recording, token) = departed_explorer_recording();
+        let marker = recording.first_step("the token's explore", |step| {
+            step.events.iter().any(|event| {
+                matches!(
+                    event,
+                    GameEvent::Explored { explorer: Some(snapshot), .. }
+                        if snapshot.identity.object_id == token
+                )
+            })
+        });
+        // E1's first assertion: the explore carries the departed token's LKI.
+        assert!(!marker.after.objects.contains_key(&token));
+        assert_eq!(explore_counts(&marker.events), (1, 1));
+        assert!(!explore_prompt_open(&marker.after));
+        assert_eq!(
+            explore_observers(&marker.before),
+            ExploreObservers::Unqualified
+        );
+
+        recording.assert_rejected_at(marker.seq);
+    }
+
+    /// V5b (CR 701.44c + CR 400.7): Merfolk Branchwalker ("When this creature
+    /// enters, it explores.") with Grizzly Bears on top of P0's library and no
+    /// explore observer (no Wildgrowth Walker, Nicanzil or Topography Tracker).
+    /// With its ETB trigger on the stack, Cloudshift ("Exile target creature you
+    /// control, then return that card to the battlefield under your control.")
+    /// blinks it: the returned object at the same id explores first and gets
+    /// its counter, then the original trigger explores as the departed
+    /// incarnation's last known information (no counter). The older writer
+    /// explored that trigger with the returned object, putting a second counter
+    /// on it at the reveal, so the format 11 recording diverges at the step
+    /// that opens the original trigger's prompt, though nothing observes the
+    /// explore.
+    #[test]
+    fn a_format_11_returned_explorer_without_an_observer_is_rejected() {
+        use crate::game::scenario::P0;
+        use crate::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        let cloudshift = scenario
+            .add_spell_to_hand_from_oracle(P0, "Cloudshift", true, CLOUDSHIFT)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let (initial, branchwalker, _) = branchwalker_board(
+            scenario,
+            &[],
+            &[LibraryCard::GrizzlyBears],
+            GraveyardRedirects::Absent,
+        );
+        let mut recording = cast_branchwalker(initial, branchwalker);
+        let original_trigger_waits = |state: &GameState| {
+            matches!(state.waiting_for, WaitingFor::Priority { player } if player == PlayerId(0))
+                && state.stack.back().is_some_and(|entry| {
+                    entry.source_id == branchwalker
+                        && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                })
+        };
+        recording.drive(DigAnswer::PutBack, original_trigger_waits);
+        assert!(
+            original_trigger_waits(&recording.live),
+            "reach: Branchwalker's ETB trigger is the stack top"
+        );
+        let original = ObjectIncarnationRef::from_object(&recording.live.objects[&branchwalker]);
+
+        let card_id = recording.live.objects[&cloudshift].card_id;
+        recording.record(
+            PlayerId(0),
+            GameAction::CastSpell {
+                object_id: cloudshift,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+        if let WaitingFor::TargetSelection { player, .. } = recording.live.waiting_for {
+            recording.record(
+                player,
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(branchwalker)),
+                },
+            );
+        }
+        recording.settle(DigAnswer::PutBack);
+
+        let returned = &recording.live.objects[&branchwalker];
+        assert_eq!(returned.zone, Zone::Battlefield);
+        assert_eq!(returned.controller, PlayerId(0));
+        assert_ne!(
+            ObjectIncarnationRef::from_object(returned),
+            original,
+            "reach: a new incarnation holds the id"
+        );
+        let marker = recording.first_step("the original trigger's explore prompt", |step| {
+            matches!(
+                &step.after.waiting_for,
+                WaitingFor::DigChoice { explore_completion: Some(completion), .. }
+                    if completion.explorer == original
+            )
+        });
+        // Reach-guards: the marker reveals for the departed incarnation while
+        // the returned object holds the id, publishes nothing yet, and leaves
+        // the returned object with its own explore's counter only.
+        assert!(explorer_returned(&marker.after, original));
+        assert_eq!(explore_counts(&marker.events), (0, 0));
+        assert_eq!(plus_one_counters(&marker.after, branchwalker), 1);
+        let answer = recording.first_step("a returned explorer's explore", |step| {
+            step.events.iter().any(|event| {
+                matches!(
+                    event,
+                    GameEvent::Explored { explorer: Some(snapshot), .. }
+                        if explorer_returned(&step.after, snapshot.identity)
+                )
+            })
+        });
+        assert_eq!(answer.seq, marker.seq + 1, "the prompt's answer publishes");
+        let Some(GameEvent::Explored {
+            explorer: Some(snapshot),
+            ..
+        }) = answer
+            .events
+            .iter()
+            .find(|event| matches!(event, GameEvent::Explored { .. }))
+        else {
+            panic!("the answer carries the explorer's snapshot");
+        };
+        assert_eq!(snapshot.identity, original);
+        assert!(
+            recording.steps.iter().any(|step| step.seq < marker.seq
+                && step.events.iter().any(|event| matches!(
+                    event,
+                    GameEvent::Explored { explorer: Some(snapshot), .. }
+                        if snapshot.identity.object_id == branchwalker
+                            && snapshot.identity.is_current(&step.after)
+                ))),
+            "reach: the returned object's own explore replays earlier"
+        );
+        for step in &recording.steps {
+            assert_eq!(explore_observers(&step.before), ExploreObservers::Absent);
+            assert_eq!(explore_observers(&step.after), ExploreObservers::Absent);
+        }
+        assert_eq!(plus_one_counters(&recording.live, branchwalker), 1);
+
+        recording.assert_rejected_at(marker.seq);
+        recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
+    }
+
+    /// Whether Merfolk Branchwalker is returned to its owner's hand while its
+    /// ETB explore trigger waits.
+    #[derive(Clone, Copy)]
+    enum ExplorerDeparts {
+        Unsummoned,
+        Stays,
+    }
+
+    /// V5c: Topography Tracker and Twists and Turns on P0's battlefield, a
+    /// Forest on top, and no explore observer. P0 casts Merfolk Branchwalker;
+    /// with `departs` Unsummon ("Return target creature to its owner's hand.")
+    /// returns it while its ETB trigger waits. Recorded until the explore's
+    /// replacement choice opens. Returns the recording, Branchwalker's id, and
+    /// the incarnation its trigger explores with.
+    fn twists_tracker_choice_recording(
+        departs: ExplorerDeparts,
+    ) -> (ExploreRecording, ObjectId, ObjectIncarnationRef) {
+        use crate::game::scenario::P0;
+        use crate::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.add_enchantment_from_oracle(P0, "Twists and Turns", TWISTS_AND_TURNS);
+        let unsummon = scenario
+            .add_spell_to_hand_from_oracle(P0, "Unsummon", true, UNSUMMON)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let (initial, branchwalker, _) = branchwalker_board(
+            scenario,
+            &[TOPOGRAPHY_TRACKER],
+            &[LibraryCard::Forest],
+            GraveyardRedirects::Absent,
+        );
+        let mut recording = cast_branchwalker(initial, branchwalker);
+        let trigger_waits = |state: &GameState| {
+            matches!(state.waiting_for, WaitingFor::Priority { player } if player == PlayerId(0))
+                && state.stack.back().is_some_and(|entry| {
+                    entry.source_id == branchwalker
+                        && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                })
+        };
+        recording.drive(DigAnswer::PutBack, trigger_waits);
+        assert!(
+            trigger_waits(&recording.live),
+            "reach: Branchwalker's ETB trigger is the stack top"
+        );
+        let explorer = ObjectIncarnationRef::from_object(&recording.live.objects[&branchwalker]);
+        match departs {
+            ExplorerDeparts::Stays => {}
+            ExplorerDeparts::Unsummoned => {
+                let card_id = recording.live.objects[&unsummon].card_id;
+                recording.record(
+                    PlayerId(0),
+                    GameAction::CastSpell {
+                        object_id: unsummon,
+                        card_id,
+                        targets: vec![],
+                        payment_mode: CastPaymentMode::Auto,
+                    },
+                );
+                if let WaitingFor::TargetSelection { player, .. } = recording.live.waiting_for {
+                    recording.record(
+                        player,
+                        GameAction::ChooseTarget {
+                            target: Some(TargetRef::Object(branchwalker)),
+                        },
+                    );
+                }
+            }
+        }
+        recording.drive(DigAnswer::PutBack, |state| {
+            matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. })
+        });
+        (recording, branchwalker, explorer)
+    }
+
+    /// The explorer of the explore whose replacement choice is open, if any.
+    fn explore_choice_explorer(state: &GameState) -> Option<ObjectIncarnationRef> {
+        if !matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }) {
+            return None;
+        }
+        match state.pending_replacement.as_ref()?.proposed {
+            ProposedEvent::Explore { explorer, .. } => Some(explorer),
+            _ => None,
+        }
+    }
+
+    /// V5c (CR 701.44c + CR 616.1): Topography Tracker ("If a creature you
+    /// control would explore, instead it explores, then it explores again.")
+    /// and Twists and Turns ("If a creature you control would explore, instead
+    /// you scry 1, then that creature explores.") both apply to Merfolk
+    /// Branchwalker's explore, and nothing observes it. Unsummon returns
+    /// Branchwalker to P0's hand while its ETB trigger waits. The departed
+    /// explorer still explores, so P0 now orders the two replacements; the
+    /// older writer found no permanent at the id and prevented the explore. The
+    /// format 11 recording diverges at the step that opens the choice. With
+    /// Branchwalker left on the battlefield, the same choice for a current
+    /// explorer replays.
+    #[test]
+    fn a_format_11_departed_explorer_replacement_choice_is_rejected() {
+        let (recording, branchwalker, original) =
+            twists_tracker_choice_recording(ExplorerDeparts::Unsummoned);
+        let marker = recording.first_step("the explore's replacement choice", |step| {
+            explore_choice_explorer(&step.after).is_some()
+        });
+        assert_eq!(marker.seq + 1, recording.len(), "recorded to the choice");
+        // Reach-guards: the choice is P0's between both replacements, for the
+        // incarnation Unsummon returned to P0's hand, with no new object at
+        // the id.
+        assert_eq!(explore_choice_explorer(&marker.after), Some(original));
+        assert_eq!(marker.after.objects[&branchwalker].zone, Zone::Hand);
+        assert!(crate::game::effects::explore::explorer_departed(
+            &marker.after,
+            original
+        ));
+        assert!(!explorer_returned(&marker.after, original));
+        let WaitingFor::ReplacementChoice {
+            player,
+            ref candidates,
+            ..
+        } = marker.after.waiting_for
+        else {
+            unreachable!("explore_choice_explorer matched a ReplacementChoice");
+        };
+        assert_eq!(player, PlayerId(0));
+        assert_eq!(candidates.len(), 2, "{candidates:?}");
+        assert_eq!(explore_counts(&marker.events), (0, 0));
+        for step in &recording.steps {
+            assert_eq!(explore_observers(&step.before), ExploreObservers::Absent);
+            assert_eq!(explore_observers(&step.after), ExploreObservers::Absent);
+        }
+
+        recording.assert_rejected_at(marker.seq);
+        recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
+
+        let (stays, branchwalker, explorer) =
+            twists_tracker_choice_recording(ExplorerDeparts::Stays);
+        assert_eq!(explore_choice_explorer(&stays.live), Some(explorer));
+        assert_eq!(stays.live.objects[&branchwalker].zone, Zone::Battlefield);
+        assert!(explorer.is_current(&stays.live));
+        stays.assert_replays(11);
+    }
+
+    /// The explore replacement effect on the stolen-explorer board, and the
+    /// player who controls it.
+    #[derive(Clone, Copy)]
+    enum StolenBoardReplacement {
+        Absent,
+        TopographyTracker(PlayerId),
+        TwistsAndTurns(PlayerId),
+    }
+
+    /// V5d: Bribery ("Search target opponent's library for a creature card and
+    /// put that card onto the battlefield under your control. Then that player
+    /// shuffles.") and Unsummon in P0's hand (costs zeroed), Merfolk
+    /// Branchwalker on top of P1's library, two Forests on top of P0's library,
+    /// `replacement`, and no explore observer. P0 casts Bribery on P1 and puts
+    /// Branchwalker onto the battlefield under P0's control; with `departs`
+    /// Unsummon returns it to P1's hand while its ETB trigger waits. Settled.
+    /// Returns the recording, Branchwalker's id, and the incarnation Bribery
+    /// put onto the battlefield.
+    fn stolen_explorer_recording(
+        replacement: StolenBoardReplacement,
+        departs: ExplorerDeparts,
+    ) -> (ExploreRecording, ObjectId, ObjectIncarnationRef) {
+        use crate::game::scenario::{P0, P1};
+        use crate::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        match replacement {
+            StolenBoardReplacement::Absent => {}
+            StolenBoardReplacement::TopographyTracker(controller) => {
+                let (name, power, toughness, oracle) = TOPOGRAPHY_TRACKER;
+                scenario.add_creature_from_oracle(controller, name, power, toughness, oracle);
+            }
+            StolenBoardReplacement::TwistsAndTurns(controller) => {
+                scenario.add_enchantment_from_oracle(
+                    controller,
+                    "Twists and Turns",
+                    TWISTS_AND_TURNS,
+                );
+            }
+        }
+        let bribery = scenario
+            .add_spell_to_hand_from_oracle(P0, "Bribery", false, BRIBERY)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let unsummon = scenario
+            .add_spell_to_hand_from_oracle(P0, "Unsummon", true, UNSUMMON)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let (name, power, toughness, oracle) = MERFOLK_BRANCHWALKER;
+        let branchwalker = scenario
+            .add_creature_to_library_top(P1, name, power, toughness)
+            .from_oracle_text(oracle)
+            .id();
+        scenario.add_land_to_library_top(P0, "Forest");
+        scenario.add_land_to_library_top(P0, "Forest");
+        let mut recording = ExploreRecording::new(scenario.build().state().clone());
+
+        let cast = |recording: &mut ExploreRecording, spell: ObjectId, target: TargetRef| {
+            let card_id = recording.live.objects[&spell].card_id;
+            recording.record(
+                PlayerId(0),
+                GameAction::CastSpell {
+                    object_id: spell,
+                    card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
+            if let WaitingFor::TargetSelection { player, .. } = recording.live.waiting_for {
+                recording.record(
+                    player,
+                    GameAction::ChooseTarget {
+                        target: Some(target),
+                    },
+                );
+            }
+        };
+
+        cast(&mut recording, bribery, TargetRef::Player(P1));
+        recording.drive(DigAnswer::PutBack, |state| {
+            matches!(state.waiting_for, WaitingFor::SearchChoice { .. })
+        });
+        let WaitingFor::SearchChoice {
+            player, ref cards, ..
+        } = recording.live.waiting_for
+        else {
+            panic!(
+                "reach: Bribery searches, got {:?}",
+                recording.live.waiting_for
+            );
+        };
+        assert_eq!(player, P0, "Bribery's caster searches");
+        assert!(cards.contains(&branchwalker), "{cards:?}");
+        recording.record(
+            player,
+            GameAction::SelectCards {
+                cards: vec![branchwalker],
+            },
+        );
+        let trigger_waits = |state: &GameState| {
+            matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0)
+                && state.stack.back().is_some_and(|entry| {
+                    entry.source_id == branchwalker
+                        && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                })
+        };
+        recording.drive(DigAnswer::PutBack, trigger_waits);
+        assert!(
+            trigger_waits(&recording.live),
+            "reach: Branchwalker's ETB trigger is the stack top"
+        );
+        let taken = &recording.live.objects[&branchwalker];
+        assert_eq!(taken.zone, Zone::Battlefield);
+        assert_eq!(taken.controller, P0, "Bribery puts it under P0's control");
+        assert_eq!(taken.owner, P1);
+        let original = ObjectIncarnationRef::from_object(taken);
+        match departs {
+            ExplorerDeparts::Stays => {}
+            ExplorerDeparts::Unsummoned => {
+                cast(&mut recording, unsummon, TargetRef::Object(branchwalker));
+            }
+        }
+        recording.settle(DigAnswer::PutBack);
+        (recording, branchwalker, original)
+    }
+
+    /// How many explores `explorer` published across `steps`.
+    fn explores_by(steps: &[ExploreStep], explorer: ObjectIncarnationRef) -> usize {
+        steps
+            .iter()
+            .flat_map(|step| &step.events)
+            .filter(|event| {
+                matches!(
+                    event,
+                    GameEvent::Explored { explorer: Some(snapshot), .. }
+                        if snapshot.identity == explorer
+                )
+            })
+            .count()
+    }
+
+    /// The Forests in `player`'s hand.
+    fn forests_in_hand(state: &GameState, player: PlayerId) -> usize {
+        state
+            .objects
+            .values()
+            .filter(|object| {
+                object.zone == Zone::Hand && object.owner == player && object.name == "Forest"
+            })
+            .count()
+    }
+
+    /// The first step whose events publish an explore by `explorer`.
+    fn first_explore_by(
+        recording: &ExploreRecording,
+        explorer: ObjectIncarnationRef,
+    ) -> &ExploreStep {
+        recording.first_step("the original trigger's explore", |step| {
+            explores_by(std::slice::from_ref(step), explorer) > 0
+        })
+    }
+
+    /// Reach-guards shared by the stolen-explorer rows: Unsummon returned
+    /// Branchwalker to P1's hand (its controller there is P1), no new object
+    /// holds its id, and nothing observes an explore at any step.
+    fn assert_stolen_explorer_departed(
+        recording: &ExploreRecording,
+        branchwalker: ObjectId,
+        original: ObjectIncarnationRef,
+    ) {
+        let card = &recording.live.objects[&branchwalker];
+        assert_eq!(card.zone, Zone::Hand);
+        assert_eq!(card.controller, PlayerId(1));
+        assert!(crate::game::effects::explore::explorer_departed(
+            &recording.live,
+            original
+        ));
+        assert!(!explorer_returned(&recording.live, original));
+        for step in &recording.steps {
+            assert_eq!(explore_observers(&step.before), ExploreObservers::Absent);
+            assert_eq!(explore_observers(&step.after), ExploreObservers::Absent);
+        }
+    }
+
+    /// The M9 rejection names its class's reason as well as version 12.
+    fn assert_rejected_under_explore_replacement(recording: &ExploreRecording, seq: u32) {
+        recording.assert_rejected_at(seq);
+        let error = recording
+            .player(11)
+            .seek(recording.len())
+            .expect_err("the marker step is rejected");
+        assert!(
+            matches!(
+                error,
+                ReplayError::Desync { ref message, .. } if message.contains(
+                    ExploreCompletionDivergence::DepartedExplorerUnderExploreReplacement.reason()
+                )
+            ),
+            "{error:?}"
+        );
+    }
+
+    /// V5d (CR 701.44c + CR 614.1a): P0 controls Topography Tracker ("If a
+    /// creature you control would explore, instead it explores, then it
+    /// explores again."), steals P1's Merfolk Branchwalker ("When this creature
+    /// enters, it explores.") with Bribery, and Unsummon ("Return target
+    /// creature to its owner's hand.") returns it to P1's hand while its ETB
+    /// trigger waits. The explorer's last controller is P0, so the Tracker
+    /// applies and it explores twice, two Forests to P0's hand. The older
+    /// writer matched the card in P1's hand, which P0 does not control, and
+    /// explored once. Nothing observes the explore and Branchwalker did not
+    /// return, so only M9 rejects the format 11 recording, at the step that
+    /// resolves the trigger.
+    #[test]
+    fn a_format_11_stolen_departed_explorer_under_its_last_controllers_tracker_is_rejected() {
+        let (recording, branchwalker, original) = stolen_explorer_recording(
+            StolenBoardReplacement::TopographyTracker(PlayerId(0)),
+            ExplorerDeparts::Unsummoned,
+        );
+        assert_stolen_explorer_departed(&recording, branchwalker, original);
+        let marker = first_explore_by(&recording, original);
+        assert_eq!(explores_by(std::slice::from_ref(marker), original), 2);
+        assert_eq!(explores_by(&recording.steps, original), 2);
+        assert_eq!(forests_in_hand(&recording.live, PlayerId(0)), 2);
+        assert_eq!(
+            explore_replacements(&marker.before),
+            ExploreReplacements::Present
+        );
+
+        assert_rejected_under_explore_replacement(&recording, marker.seq);
+        recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
+    }
+
+    /// V5d mirror (CR 701.44c + CR 614.1a): P1 controls the Topography Tracker.
+    /// The explorer's last controller is P0, so P1's Tracker does not apply
+    /// and it explores once, a Forest to P0's hand. The older writer matched
+    /// the card in P1's hand, which P1 controls, and explored twice.
+    #[test]
+    fn a_format_11_stolen_departed_explorer_beside_its_owners_tracker_is_rejected() {
+        let (recording, branchwalker, original) = stolen_explorer_recording(
+            StolenBoardReplacement::TopographyTracker(PlayerId(1)),
+            ExplorerDeparts::Unsummoned,
+        );
+        assert_stolen_explorer_departed(&recording, branchwalker, original);
+        let marker = first_explore_by(&recording, original);
+        assert_eq!(explores_by(&recording.steps, original), 1);
+        assert_eq!(forests_in_hand(&recording.live, PlayerId(0)), 1);
+        assert_eq!(
+            explore_replacements(&marker.before),
+            ExploreReplacements::Present
+        );
+
+        assert_rejected_under_explore_replacement(&recording, marker.seq);
+        recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
+    }
+
+    /// V5d scry (CR 701.44c + CR 614.1a): P0 controls Twists and Turns ("If a
+    /// creature you control would explore, instead you scry 1, then that
+    /// creature explores."). It applies to the departed explorer, so the step
+    /// that resolves the trigger opens P0's scry and parks the explore behind
+    /// it, publishing no explore yet. The older writer did not apply Twists
+    /// and Turns and explored at that step, so that step is rejected.
+    #[test]
+    fn a_format_11_stolen_departed_explorer_parked_behind_a_scry_is_rejected() {
+        let (recording, branchwalker, original) = stolen_explorer_recording(
+            StolenBoardReplacement::TwistsAndTurns(PlayerId(0)),
+            ExplorerDeparts::Unsummoned,
+        );
+        assert_stolen_explorer_departed(&recording, branchwalker, original);
+        let marker = recording.first_step("the replacement's scry", |step| {
+            matches!(step.after.waiting_for, WaitingFor::ScryChoice { .. })
+        });
+        // The replaced explore's own record, and no published explore yet.
+        assert_eq!(explore_counts(&marker.events), (1, 0));
+        assert!(marker
+            .after
+            .resolution_stack
+            .ability_continuations()
+            .any(|pending| has_departed_replacement_explore(&marker.after, &pending.chain)));
+        let answer = first_explore_by(&recording, original);
+        assert_eq!(answer.seq, marker.seq + 1, "the scry's answer explores");
+        assert_eq!(explores_by(&recording.steps, original), 1);
+        assert_eq!(forests_in_hand(&recording.live, PlayerId(0)), 1);
+
+        assert_rejected_under_explore_replacement(&recording, marker.seq);
+        recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
+    }
+
+    /// V5d negatives: the same game with no explore replacement (the departed
+    /// explorer explores once, matched by nothing), and with P0's Tracker but
+    /// Branchwalker left on the battlefield (a current explorer, explored
+    /// twice) replay under format 11.
+    #[test]
+    fn a_format_11_stolen_explorer_without_a_replacement_or_departure_replays() {
+        let (recording, branchwalker, original) =
+            stolen_explorer_recording(StolenBoardReplacement::Absent, ExplorerDeparts::Unsummoned);
+        assert_stolen_explorer_departed(&recording, branchwalker, original);
+        let marker = first_explore_by(&recording, original);
+        assert!(departed_explorer_explores(&marker.after, &marker.events));
+        assert!(recording
+            .steps
+            .iter()
+            .all(
+                |step| explore_replacements(&step.before) == ExploreReplacements::Absent
+                    && explore_replacements(&step.after) == ExploreReplacements::Absent
+            ));
+        assert_eq!(explores_by(&recording.steps, original), 1);
+        assert_eq!(forests_in_hand(&recording.live, PlayerId(0)), 1);
+        recording.assert_replays(11);
+
+        let (stays, branchwalker, original) = stolen_explorer_recording(
+            StolenBoardReplacement::TopographyTracker(PlayerId(0)),
+            ExplorerDeparts::Stays,
+        );
+        assert_eq!(stays.live.objects[&branchwalker].zone, Zone::Battlefield);
+        assert!(original.is_current(&stays.live));
+        let marker = first_explore_by(&stays, original);
+        assert_eq!(
+            explore_replacements(&marker.before),
+            ExploreReplacements::Present
+        );
+        assert!(!departed_explorer_explores(&marker.after, &marker.events));
+        assert_eq!(explores_by(&stays.steps, original), 2);
+        stays.assert_replays(11);
+    }
+
+    /// V6 (CR 701.44b + CR 603.3b): Wildgrowth Walker with Grizzly Bears on top
+    /// and no replacement. The reveal step publishes nothing now; the older
+    /// writer published there.
+    #[test]
+    fn a_format_11_nonland_reveal_with_walker_is_rejected() {
+        let recording = walker_nonland_recording();
+        let marker = recording.first_step("the explore prompt", |step| {
+            explore_prompt_open(&step.after)
+        });
+        assert_eq!(explore_counts(&marker.events), (0, 0));
+
+        recording.assert_rejected_at(marker.seq);
+    }
+
+    /// V7: V3 with Nicanzil, Current Conductor ("Whenever a creature you
+    /// control explores a land card, you may put a land card from your hand
+    /// onto the battlefield tapped. Whenever a creature you control explores a
+    /// nonland card, put a +1/+1 counter on Nicanzil."). The live land explore
+    /// is otherwise V3's replaying shape; only M4 holds.
+    #[test]
+    fn a_format_11_explore_with_nicanzil_is_rejected() {
+        let recording = walker_nicanzil_land_recording();
+        let marker = recording.first_step("an explore pair", |step| {
+            explore_counts(&step.events) == (1, 1)
+        });
+        assert!(!explore_prompt_open(&marker.after));
+        assert!(marker.events.iter().all(|event| match event {
+            GameEvent::Explored {
+                explorer: Some(snapshot),
+                ..
+            } => explorer_unchanged(&marker.after, snapshot),
+            _ => true,
+        }));
+        assert_eq!(
+            explore_observers(&marker.before),
+            ExploreObservers::RevealQualified
+        );
+
+        recording.assert_rejected_at(marker.seq);
+    }
+
+    /// V8 (CR 603.2 + CR 603.3b): Topography Tracker and Enduring Scalelord
+    /// ("Whenever one or more +1/+1 counters are put on another creature you
+    /// control, you may put a +1/+1 counter on this creature.") under P0, Rest
+    /// in Peace and Leyline of the Void under P1. The first replacement answer
+    /// settles explore #1's exile and opens explore #2's prompt, collecting
+    /// Scalelord's trigger for explore #2's counter, which the older writer
+    /// lost. No explore observer is present.
+    #[test]
+    fn a_format_11_paused_answer_that_queues_observers_is_rejected() {
+        let recording = redirected_scalelord_recording(Explores::TwiceUnderTracker);
+        let marker = recording.first_step("a replacement answer", |step| {
+            matches!(
+                step.before.waiting_for,
+                WaitingFor::ReplacementChoice { .. }
+            )
+        });
+        assert!(marker
+            .before
+            .resolution_stack
+            .active_batch_delivery_or_post_replacement_child()
+            .is_some());
+        assert_eq!(marker.before.deferred_triggers.len(), 1);
+        assert!(explore_prompt_open(&marker.after));
+        assert_eq!(marker.after.deferred_triggers.len(), 2);
+        for step in &recording.steps {
+            assert_eq!(explore_observers(&step.before), ExploreObservers::Absent);
+            assert_eq!(explore_observers(&step.after), ExploreObservers::Absent);
+        }
+        // The replaced explore's unpaired record is gated off.
+        let unpaired = recording.first_step("the replaced explore's record", |step| {
+            let (completions, explored) = explore_counts(&step.events);
+            completions > explored
+        });
+        assert!(unpaired.seq < marker.seq);
+
+        recording.assert_rejected_at(marker.seq);
+        recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
+    }
+
+    /// V8 negative: Enduring Scalelord and Merfolk Branchwalker under P0, Rest
+    /// in Peace and Leyline of the Void under P1, Lightning Bolt on top, no
+    /// Topography Tracker. The replacement answer settles the only explore and
+    /// returns to priority, so the format 11 recording replays.
+    #[test]
+    fn a_format_11_staged_answer_that_settles_to_priority_replays() {
+        let recording = redirected_scalelord_recording(Explores::Once);
+        let answer = recording.first_step("a replacement answer", |step| {
+            matches!(
+                step.before.waiting_for,
+                WaitingFor::ReplacementChoice { .. }
+            )
+        });
+        assert!(answer
+            .before
+            .resolution_stack
+            .active_batch_delivery_or_post_replacement_child()
+            .is_some());
+        assert_eq!(answer.before.deferred_triggers.len(), 1);
+        assert!(matches!(
+            answer.after.waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(answer.after.deferred_triggers.len(), 0);
+
+        recording.assert_replays(11);
+    }
+
+    /// V9a (CR 104.3a + CR 608.2m + CR 800.4a): three players; P0 concedes at
+    /// its own explore prompt under Topography Tracker, and the game goes on.
+    #[test]
+    fn a_format_11_explore_chooser_concession_is_rejected() {
+        let recording =
+            explore_prompt_concession_recording(GameScenario::new_n_player(3, 7), PlayerId(0));
+        let concession = recording.steps.last().expect("the concession is recorded");
+        // E3's first assertions: the chooser left and the game continues.
+        assert!(!players::is_alive(&concession.after, PlayerId(0)));
+        assert!(concession.after.game_end.is_none());
+        assert!(!explore_prompt_open(&concession.after));
+
+        recording.assert_rejected_at(concession.seq);
+        recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
+    }
+
+    /// V9b: V9a's board, where the bystander P2 concedes instead. The chooser
+    /// stays and the prompt stays open, so the format 11 recording replays.
+    #[test]
+    fn a_format_11_bystander_concession_at_an_explore_prompt_replays() {
+        let recording =
+            explore_prompt_concession_recording(GameScenario::new_n_player(3, 7), PlayerId(2));
+        let concession = recording.steps.last().expect("the concession is recorded");
+        assert!(players::is_alive(&concession.after, PlayerId(0)));
+        assert!(explore_prompt_open(&concession.after));
+
+        recording.assert_replays(11);
+    }
+
+    /// V9c (CR 104.1): two players; the chooser's concession ends the game, so
+    /// the format 11 recording replays.
+    #[test]
+    fn a_format_11_explore_chooser_concession_that_ends_the_game_replays() {
+        let recording = explore_prompt_concession_recording(GameScenario::new(), PlayerId(0));
+        let concession = recording.steps.last().expect("the concession is recorded");
+        assert!(!players::is_alive(&concession.after, PlayerId(0)));
+        assert!(concession.after.game_end.is_some());
+
+        recording.assert_replays(11);
+    }
+
+    /// V9d (CR 810.8a + CR 810.1 + CR 104.2a): Two-Headed Giant. P0's teammate
+    /// P1 concedes at P0's explore prompt, which folds P0 out with its team and
+    /// ends the game. The departure-keyed chooser test holds on this step; only
+    /// the ended game keeps the format 11 recording replaying.
+    #[test]
+    fn a_format_11_two_headed_giant_teammate_concession_at_an_explore_prompt_replays() {
+        let recording = explore_prompt_concession_recording(
+            GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 7),
+            PlayerId(1),
+        );
+        let concession = recording.steps.last().expect("the concession is recorded");
+        assert_eq!(
+            players::teammates(&concession.before, PlayerId(0)),
+            vec![PlayerId(1)]
+        );
+        assert!(crate::game::topology::has_shared_life(
+            &concession.before,
+            PlayerId(0)
+        ));
+        let context = ExploreStepContext::capture(Some(11), &concession.before)
+            .expect("an older recording captures the context");
+        assert_eq!(context.prompt_chooser, Some(PlayerId(0)));
+        assert!(!players::is_alive(&concession.after, PlayerId(0)));
+        assert!(concession.after.game_end.is_some());
+        assert!(matches!(
+            concession.after.waiting_for,
+            WaitingFor::GameOver { .. }
+        ));
+
+        recording.assert_replays(11);
+    }
+
+    /// V10: every explore recording above, stamped 12, replays to its live game.
+    #[test]
+    fn format_12_replays_every_explore_recording() {
+        let recordings = [
+            walker_tracker_nonland_recording().0,
+            tracker_nonland_recording(),
+            walker_land_recording().0,
+            walker_tracker_land_recording(),
+            walker_tracker_land_boundary_recording().0,
+            departed_explorer_recording().0,
+            walker_nonland_recording(),
+            walker_nicanzil_land_recording(),
+            redirected_scalelord_recording(Explores::TwiceUnderTracker),
+            redirected_scalelord_recording(Explores::Once),
+            explore_prompt_concession_recording(GameScenario::new_n_player(3, 7), PlayerId(0)),
+            explore_prompt_concession_recording(GameScenario::new_n_player(3, 7), PlayerId(2)),
+            explore_prompt_concession_recording(GameScenario::new(), PlayerId(0)),
+            explore_prompt_concession_recording(
+                GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 7),
+                PlayerId(1),
+            ),
+        ];
+        for recording in &recordings {
+            recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
+        }
     }
 }

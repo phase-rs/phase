@@ -982,7 +982,7 @@ function modalCast(key: string, name: string, color: string[], lands: Array<"Pla
       // Under the mobile breakpoint a hand card takes no double click: cast at a desktop width.
       await page.setViewportSize({ width: 1280, height: 800 });
       // The engine starts and restores the save before the board shows.
-      await expect(page.getByRole("button", { name: "Begin Combat", exact: true })).toBeVisible({ timeout: 60_000 });
+      await expect(page.getByRole("button", { name: "Go to Combat", exact: true })).toBeVisible({ timeout: 60_000 });
       const held = page.locator('[data-hand-card][data-object-id="301"]');
       const mode = card.modal
         ? page.getByRole("dialog").getByRole("button").filter({ hasText: modeStart(card.modal.mode_descriptions[0]!) })
