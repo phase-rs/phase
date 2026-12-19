@@ -3,11 +3,9 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{
-    GameState, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization, WaitingFor,
-};
+use engine::types::game_state::{PersistedRestoreError, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 use engine::types::{PlayerId, TargetRef};
@@ -15,10 +13,13 @@ use serde_json::{json, Value};
 
 use crate::support::{
     arcbound_hybrid, arcbound_worker, assert_complete, assert_parsed_zabaz_line2, bolt,
-    ornithopter, p1p1, pass_until_prompt, zabaz,
+    ornithopter, p1p1, pass_until_prompt, restore, save, zabaz, zabaz_applications,
 };
 
 const SCAR: &str = "Put a -1/-1 counter on target creature.";
+const QUASIDUPLICATE: &str = "Create a token that's a copy of target creature you control.\nJump-start (You may cast this card from your graveyard by discarding a card in addition to paying its other costs. Then exile this card.)";
+const CLONE: &str =
+    "You may have this creature enter as a copy of any creature on the battlefield.";
 const STRIONIC_RESONATOR: &str = "{2}, {T}: Copy target triggered ability you control. You may choose new targets for the copy. (A triggered ability uses the words \"when,\" \"whenever,\" or \"at.\")";
 
 fn scenario() -> GameScenario {
@@ -43,15 +44,6 @@ fn scar(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
             generic: 0,
         })
         .id()
-}
-
-fn zabaz_applications(events: &[GameEvent], zabaz: ObjectId) -> usize {
-    events
-        .iter()
-        .filter(|event| {
-            matches!(event, GameEvent::ReplacementApplied { source_id, .. } if *source_id == zabaz)
-        })
-        .count()
 }
 
 /// CR 603.3d: answer a Modular dies trigger's single target slot. The
@@ -391,25 +383,16 @@ fn zabaz_does_not_manufacture_counters_from_a_zero_count_transfer() {
     assert_eq!(zabaz_applications(&events, zabaz), 0);
 }
 
-/// The game as the current writer saves it.
-fn save(runner: &GameRunner) -> Value {
-    let save = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
-        .expect("the game serializes");
-    assert!(
-        save.get("state").is_some(),
-        "reach: the save is the trusted envelope"
-    );
-    save
-}
-
 /// `save` as v0.147.1 wrote it: `AbilityTag::Modular` did not exist then, so
 /// no released writer could emit it anywhere. Every `"ability_tag"` key whose
 /// value is `{"type":"Modular"}` is removed from every JSON object — the
 /// `SpellContext` of every resolved ability (journal copies included), the
-/// trigger definitions on objects, and any counter-placement payload. Zabaz's
-/// origin-gated replacement stays: production replaces object definitions in
-/// rehydration, which runs after the refusal point. Returns the stripped copy
-/// and how many keys it removed.
+/// trigger definitions on objects and copy payloads, and any counter-placement
+/// payload. Zabaz's origin-gated replacement stays. The persisted decode
+/// restores the origin of every saved Modular trigger *definition*
+/// (`migrate_legacy_modular_trigger_origins`), so after `restore` only
+/// abilities that had already triggered stay untagged, and those are refused.
+/// Returns the stripped copy and how many keys it removed.
 fn legacy(save: &Value) -> (Value, usize) {
     fn strip(value: &mut Value) -> usize {
         match value {
@@ -429,15 +412,6 @@ fn legacy(save: &Value) -> (Value, usize) {
     let mut legacy = save.clone();
     let removed = strip(&mut legacy);
     (legacy, removed)
-}
-
-/// Load a saved game through the production restore authority, before any
-/// card-data rehydration.
-fn restore(json: &Value) -> Result<GameState, PersistedRestoreError> {
-    serde_json::from_value::<PersistedGameState>(json.clone())
-        .expect("the saved game decodes")
-        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)?
-        .finalize_after_rehydration(|_| Ok(()))
 }
 
 /// The saved `ability_tag` of `entry`'s resolved ability (`Value::Null` when
@@ -564,4 +538,197 @@ fn legacy_save_at_the_modular_you_may_prompt_is_refused() {
     assert_eq!(zabaz_applications(&events, zabaz), 1);
 
     assert_refused(&legacy, hybrid);
+}
+
+/// Blue mana for the copy spells; the scenario pool is red.
+fn with_blue(scenario: &mut GameScenario, count: usize) {
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); count],
+    );
+}
+
+/// The battlefield copy of Arcbound Hybrid other than `original`.
+fn hybrid_copy(runner: &GameRunner, original: ObjectId) -> ObjectId {
+    let copies: Vec<ObjectId> = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| *id != original && runner.state().objects[id].name == "Arcbound Hybrid")
+        .collect();
+    assert_eq!(copies.len(), 1, "exactly one copy of Arcbound Hybrid");
+    copies[0]
+}
+
+/// CR 702.43a + CR 614.1a: from `save`, Bolt `copy`; its Modular dies trigger
+/// targets `hybrid` and the transfer is answered with `accept`. Returns how
+/// many counters `hybrid` gained and how often Zabaz applied.
+fn kill_copy_from(
+    save: &serde_json::Value,
+    accept: bool,
+    (zabaz, thopter, hybrid, copy, bolt): (ObjectId, ObjectId, ObjectId, ObjectId, ObjectId),
+) -> (u32, usize) {
+    let mut runner = GameRunner::from_state(restore(save).expect("the save restores"));
+    let before = p1p1(runner.state(), hybrid);
+    let mut cast = runner.cast(bolt).target_object(copy).commit();
+    cast.act(GameAction::PassPriority)
+        .expect("P0 passes on Bolt");
+    pass_until_prompt(&mut runner);
+    // CR 704.5g + CR 704.5d: the copy died (a token copy then ceases to exist).
+    assert!(!runner.state().battlefield.contains(&copy), "the copy died");
+    target_modular_trigger(&mut runner, P0, hybrid, &[thopter, zabaz]);
+    let events = decide_modular(&mut runner, P0, accept);
+    pass_until_prompt(&mut runner);
+    assert_complete(runner.state());
+    (
+        p1p1(runner.state(), hybrid) - before,
+        zabaz_applications(&events, zabaz),
+    )
+}
+
+/// The number of Modular origins the current writer records for the game
+/// `save` restores to.
+fn modular_origins_after_restore(save: &Value) -> usize {
+    let runner = GameRunner::from_state(restore(save).expect("the save restores"));
+    legacy(&crate::support::save(&runner)).1
+}
+
+/// Shared F1 body: `copy` is a copy of `hybrid` made before the save, so its
+/// Modular dies-transfer definition is its own (a token's base, or a Clone's
+/// copy payload). A v0.147.1-shaped save restores with the copy's definition
+/// carrying its keyword origin again, so Zabaz sees the copy's dies trigger
+/// exactly as in the current save.
+fn assert_legacy_copy_keeps_modular_origin(
+    runner: &GameRunner,
+    ids: (ObjectId, ObjectId, ObjectId, ObjectId, ObjectId),
+) {
+    let save = save(runner);
+    let (legacy, removed) = legacy(&save);
+    assert!(removed > 0, "reach: the save carries a modular origin");
+
+    // Positive control: the current save.
+    assert_eq!(
+        kill_copy_from(&save, true, ids),
+        (3, 1),
+        "current save: the copy's Modular 2 under Zabaz places 2 + 1"
+    );
+    // The v0.147.1-shaped save restores and plays the same way.
+    assert_eq!(
+        kill_copy_from(&legacy, true, ids),
+        (3, 1),
+        "older save: the copy's Modular 2 is still a modular triggered ability"
+    );
+    // CR 603.5: declining places nothing.
+    assert_eq!(kill_copy_from(&legacy, false, ids), (0, 0));
+    // Every carrier the current writer tags is tagged after the legacy load.
+    assert_eq!(
+        modular_origins_after_restore(&legacy),
+        modular_origins_after_restore(&save),
+        "the legacy load restores every saved Modular origin"
+    );
+}
+
+/// F1 — CR 702.43a + CR 707.2 + CR 111.1 + CR 614.1a: Quasiduplicate makes a
+/// token copy of Arcbound Hybrid (it enters with its own two Modular
+/// counters). A save from before `AbilityTag::Modular` existed holds the
+/// token's dies-transfer definition untagged, and card-data rehydration never
+/// refreshes a token. Loading it still gives Hybrid 2 + 1 counters when the
+/// token dies.
+#[test]
+fn legacy_token_copy_of_a_modular_creature_restores_with_its_modular_origin() {
+    let mut scenario = scenario();
+    let zabaz = zabaz(&mut scenario, P0);
+    let thopter = ornithopter(&mut scenario, P0);
+    let hybrid = arcbound_hybrid(&mut scenario, P0);
+    let bolt = bolt(&mut scenario, P0);
+    let quasiduplicate = scenario
+        .add_spell_to_hand_from_oracle(P0, "Quasiduplicate", false, QUASIDUPLICATE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{U}{U}"))
+        .id();
+    with_blue(&mut scenario, 3);
+    let mut runner = scenario.build();
+    assert_parsed_zabaz_line2(runner.state(), zabaz);
+
+    runner.cast(quasiduplicate).target_object(hybrid).resolve();
+    pass_until_prompt(&mut runner);
+    assert_complete(runner.state());
+    let token = hybrid_copy(&runner, hybrid);
+    assert!(
+        runner.state().objects[&token].is_token,
+        "reach: a token copy"
+    );
+    assert_eq!(
+        p1p1(runner.state(), token),
+        2,
+        "reach: the token copy enters with its Modular 2 counters"
+    );
+
+    assert_legacy_copy_keeps_modular_origin(&runner, (zabaz, thopter, hybrid, token, bolt));
+}
+
+/// F1 — CR 702.43a + CR 707.2 + CR 614.12 + CR 614.1a: Clone enters as a copy
+/// of Arcbound Hybrid (with its own two Modular counters). Its dies-transfer
+/// definition lives in the copy effect's copiable values, which card-data
+/// rehydration never refreshes. A save from before `AbilityTag::Modular`
+/// existed still gives Hybrid 2 + 1 counters when Clone dies.
+#[test]
+fn legacy_clone_copy_of_a_modular_creature_restores_with_its_modular_origin() {
+    let mut scenario = scenario();
+    let zabaz = zabaz(&mut scenario, P0);
+    let thopter = ornithopter(&mut scenario, P0);
+    let hybrid = arcbound_hybrid(&mut scenario, P0);
+    let bolt = bolt(&mut scenario, P0);
+    let clone = scenario
+        .add_creature_to_hand_from_oracle(P0, "Clone", 0, 0, CLONE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}{U}"))
+        .id();
+    with_blue(&mut scenario, 1);
+    let mut runner = scenario.build();
+    assert_parsed_zabaz_line2(runner.state(), zabaz);
+
+    let mut cast = runner.cast(clone).commit();
+    cast.act(GameAction::PassPriority)
+        .expect("P0 passes on Clone");
+    pass_until_prompt(&mut runner);
+    // CR 614.1c + CR 707.2: accept "you may have this creature enter as a
+    // copy" and copy Arcbound Hybrid.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "Clone offers its copy entry, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("accept the copy entry");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::CopyTargetChoice { .. }
+        ),
+        "Clone asks what to copy, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(hybrid)),
+        })
+        .expect("copy Arcbound Hybrid");
+    pass_until_prompt(&mut runner);
+    assert_complete(runner.state());
+    assert_eq!(hybrid_copy(&runner, hybrid), clone);
+    assert!(
+        !runner.state().objects[&clone].is_token,
+        "reach: a card copy"
+    );
+    assert_eq!(
+        p1p1(runner.state(), clone),
+        2,
+        "reach: Clone enters with the copied Modular 2 counters"
+    );
+
+    assert_legacy_copy_keeps_modular_origin(&runner, (zabaz, thopter, hybrid, clone, bolt));
 }

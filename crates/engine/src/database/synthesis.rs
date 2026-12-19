@@ -8167,7 +8167,13 @@ fn is_modular_etb_replacement(replacement: &ReplacementDefinition, expected_n: u
 /// trigger. True iff `trigger` is a dies trigger (Battlefield → Graveyard) on
 /// `SelfRef` whose execute body is `Effect::PutCounter` placing P1P1 counters
 /// on an artifact-creature target with an LKI-counter-count quantity ref.
-fn is_modular_dies_transfer_trigger(t: &TriggerDefinition) -> bool {
+///
+/// CR 702.43a: also the shape authority the legacy-save migration
+/// (`migrate_legacy_modular_trigger_origins` in `types/game_state.rs`) uses to
+/// recognize a saved Modular dies-transfer definition that predates its
+/// `AbilityTag::Modular` origin, so the stamp it restores is exactly the one
+/// `synthesize_modular` writes.
+pub(crate) fn is_modular_dies_transfer_trigger(t: &TriggerDefinition) -> bool {
     if !matches!(t.mode, TriggerMode::ChangesZone)
         || t.origin != Some(Zone::Battlefield)
         || t.destination != Some(Zone::Graveyard)

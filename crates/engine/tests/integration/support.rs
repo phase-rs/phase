@@ -33,7 +33,7 @@ use engine::types::counter::{CounterMatch, CounterType};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
     CastPaymentMode, GameState, NamedChoiceSource, NamedChoiceSourceBinding, PendingTriggerSummary,
-    WaitingFor,
+    PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard};
@@ -740,4 +740,34 @@ pub fn pass_until_prompt(runner: &mut GameRunner) {
         "priority passing did not reach a prompt: {:?}",
         runner.state().waiting_for
     );
+}
+
+/// The `ReplacementApplied` events `zabaz` emitted.
+pub fn zabaz_applications(events: &[GameEvent], zabaz: ObjectId) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(event, GameEvent::ReplacementApplied { source_id, .. } if *source_id == zabaz)
+        })
+        .count()
+}
+
+/// The game as the current writer saves it.
+pub fn save(runner: &GameRunner) -> Value {
+    let save = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the game serializes");
+    assert!(
+        save.get("state").is_some(),
+        "reach: the save is the trusted envelope"
+    );
+    save
+}
+
+/// Load a saved game through the production restore authority, before any
+/// card-data rehydration.
+pub fn restore(json: &Value) -> Result<GameState, PersistedRestoreError> {
+    serde_json::from_value::<PersistedGameState>(json.clone())
+        .expect("the saved game decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)?
+        .finalize_after_rehydration(|_| Ok(()))
 }

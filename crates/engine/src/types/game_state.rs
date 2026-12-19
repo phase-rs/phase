@@ -26765,6 +26765,9 @@ impl GameState {
     /// whether or not a modular-origin replacement is on the battlefield at
     /// save time: one can begin to apply before the trigger resolves (a Zabaz
     /// entering, a copy effect), and this check runs before rehydration.
+    /// Saved trigger *definitions* are not refused: the persisted decode
+    /// restores their origin (`migrate_legacy_modular_trigger_origins`), so
+    /// only abilities already triggered reach this check untagged.
     fn refuse_legacy_untagged_modular_trigger(&self) -> Result<(), PersistedRestoreError> {
         use crate::database::synthesis::is_modular_dies_transfer_effect;
 
@@ -27485,7 +27488,7 @@ pub enum PersistedRestoreError {
     LegacyTriggerPlacementNotRestorable,
     #[error("RESTORE_INCOMPATIBLE_ESCAPE_ENTRY: This saved game was paused while a permanent cast with Escape was entering. The earlier version could apply both counter amounts. Load a save from before the cast or start a new game.")]
     LegacyEscapeEntryNotRestorable,
-    /// CR 702.43a + CR 614.1a: a save written before the Modular dies trigger carried its keyword origin (`AbilityTag::Modular`) holds a modular triggered ability (on the stack, waiting to be put there, or resolving) without it. A replacement that applies only to "a modular triggered ability" (Zabaz, the Glimmerwasp) cannot see it, so loading would place the wrong number of counters.
+    /// CR 702.43a + CR 614.1a: a save written before the Modular dies trigger carried its keyword origin (`AbilityTag::Modular`) holds a modular triggered ability (on the stack, waiting to be put there, or resolving) without it. A replacement that applies only to "a modular triggered ability" (Zabaz, the Glimmerwasp) cannot see it, so loading would place the wrong number of counters. Saved Modular trigger definitions (a token or Clone copy of a Modular creature included) are not a reason for this error: the persisted decode restores their origin.
     #[error("RESTORE_INCOMPATIBLE_MODULAR_TRIGGER: This saved game contains a modular triggered ability from {object_id:?} made by an earlier version of the game that did not record that it is a modular ability. Effects that change what modular abilities do could not see it, so the game cannot be continued. Load a save from before that permanent died or start a new game.")]
     LegacyModularTriggerNotRestorable { object_id: ObjectId },
     /// CR 701.61a: an older writer offered a different player's graveyard
@@ -39948,13 +39951,20 @@ const SERIALIZED_TRIGGER_DEFINITION_CORE_FIELDS: &[&str] = &[
     "condition",
 ];
 
+/// Structural recognizer for a serialized `TriggerDefinition`: every core
+/// field it always writes is present. Shared by the legacy trigger-definition
+/// migrations, which then narrow by mode or typed shape.
+fn is_serialized_trigger_definition(object: &serde_json::Map<String, serde_json::Value>) -> bool {
+    SERIALIZED_TRIGGER_DEFINITION_CORE_FIELDS
+        .iter()
+        .all(|field| object.contains_key(*field))
+}
+
 fn is_serialized_exploited_trigger_definition(
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> bool {
     object.get("mode").and_then(serde_json::Value::as_str) == Some("Exploited")
-        && SERIALIZED_TRIGGER_DEFINITION_CORE_FIELDS
-            .iter()
-            .all(|field| object.contains_key(*field))
+        && is_serialized_trigger_definition(object)
 }
 
 pub(crate) fn contains_ambiguous_serialized_exploited_trigger_definition(
@@ -40010,6 +40020,95 @@ fn migrate_legacy_exploited_trigger_roles(value: &mut serde_json::Value) {
         | serde_json::Value::Number(_)
         | serde_json::Value::String(_) => {}
     }
+}
+
+/// CR 702.43a: restores the keyword origin (`AbilityTag::Modular`) on every
+/// saved Modular dies-transfer `TriggerDefinition` written before the origin
+/// existed, wherever the save carries one.
+///
+/// CR 707.2 + CR 111.1: a copy acquires the original's rules text, so a token
+/// copy (Quasiduplicate on Arcbound Hybrid) or a Clone that copied a Modular
+/// creature carries its own dies-transfer definition — on the token's base,
+/// in a layer-1 `CopyValues` payload, in last-known copiable values, in
+/// zone-change records, in a payment checkpoint's nested state. Card-data
+/// rehydration refreshes only non-token printed objects, so without this an
+/// older save loads those copies with a definition that "a modular triggered
+/// ability" replacement (Zabaz, the Glimmerwasp) cannot see. After this
+/// migration a legacy non-token Modular permanent's base definitions equal its
+/// card face, so rehydration leaves its base-set generation unchanged.
+///
+/// A definition is migrated rather than refused (unlike an in-flight
+/// ability, see `PersistedGameState::refuse_legacy_untagged_modular_trigger`):
+/// its keyword origin is fully determined by its shape, which
+/// [`crate::database::synthesis::is_modular_dies_transfer_trigger`] — the
+/// synthesis idempotency predicate — recognizes, and the stamp is the one the
+/// sole producer (`synthesize_modular`) writes. Nothing has been proposed
+/// from a definition yet, so no placement needs attributing. Idempotent; a
+/// definition that already records an origin is left alone. A candidate that
+/// does not decode as a `TriggerDefinition` is left untouched for the full
+/// decode to report.
+fn migrate_legacy_modular_trigger_origins(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(values) => {
+            for value in values {
+                migrate_legacy_modular_trigger_origins(value);
+            }
+        }
+        serde_json::Value::Object(object) => {
+            if is_untagged_serialized_modular_dies_transfer_trigger(object) {
+                if let Some(execute) = object
+                    .get_mut("execute")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    execute.insert(
+                        "ability_tag".to_string(),
+                        serde_json::to_value(super::ability::AbilityTag::Modular)
+                            .expect("a unit ability tag serializes"),
+                    );
+                }
+            }
+            for value in object.values_mut() {
+                migrate_legacy_modular_trigger_origins(value);
+            }
+        }
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
+    }
+}
+
+/// A serialized `TriggerDefinition` whose `execute` records no keyword origin
+/// and whose typed shape is the Modular dies transfer. The JSON checks
+/// (`ChangesZone` mode, a `PutCounter` body) are cheap necessary conditions
+/// that keep the typed decode off every other definition; the typed predicate
+/// stays the authority.
+fn is_untagged_serialized_modular_dies_transfer_trigger(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    if !is_serialized_trigger_definition(object)
+        || object.get("mode").and_then(serde_json::Value::as_str) != Some("ChangesZone")
+    {
+        return false;
+    }
+    let Some(execute) = object.get("execute").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    if !execute
+        .get("ability_tag")
+        .is_none_or(serde_json::Value::is_null)
+        || execute
+            .get("effect")
+            .and_then(|effect| effect.get("type"))
+            .and_then(serde_json::Value::as_str)
+            != Some("PutCounter")
+    {
+        return false;
+    }
+    serde_json::from_value::<TriggerDefinition>(serde_json::Value::Object(object.clone()))
+        .is_ok_and(|definition| {
+            crate::database::synthesis::is_modular_dies_transfer_trigger(&definition)
+        })
 }
 
 /// Rejects a snapshot that still carries the removed `deferred_spell_delivery` record.
@@ -42470,6 +42569,7 @@ impl GameStateDecode {
         reject_legacy_pending_shortcut_take(&value)?;
         migrate_legacy_batched_zone_change_trigger_fired(&mut value)?;
         migrate_legacy_unrecognized_static_conditions(&mut value);
+        migrate_legacy_modular_trigger_origins(&mut value);
         migrate_legacy_pending_cast_timing(&mut value);
         migrate_legacy_remove_counters_choice(&mut value);
         flag_legacy_unmarked_placement_queue(&mut value);
@@ -89932,5 +90032,139 @@ mod legacy_modular_trigger_restore_tests {
     fn untagged_non_modular_counter_trigger_is_kept() {
         let state = with_pending_trigger(pending(single_counter(), None));
         assert_eq!(state.refuse_legacy_untagged_modular_trigger(), Ok(()));
+    }
+
+    /// A serialized "when this dies, you may `effect`" trigger definition in
+    /// the shape `synthesize_modular` writes, with `tag` as its keyword origin
+    /// (`None` is how a writer from before `AbilityTag::Modular` saved it).
+    fn dies_trigger_definition(effect: Effect, tag: Option<AbilityTag>) -> serde_json::Value {
+        use crate::types::ability::{AbilityDefinition, AbilityKind};
+        use crate::types::triggers::TriggerMode;
+
+        let mut execute = AbilityDefinition::new(AbilityKind::Spell, effect).optional();
+        execute.ability_tag = tag;
+        let definition = TriggerDefinition::new(TriggerMode::ChangesZone)
+            .origin(Zone::Battlefield)
+            .destination(Zone::Graveyard)
+            .valid_card(TargetFilter::SelfRef)
+            .execute(execute);
+        serde_json::to_value(definition).expect("a trigger definition serializes")
+    }
+
+    /// CR 702.43a + CR 707.2 + CR 111.1: every persisted carrier of a Modular
+    /// dies-transfer definition written before its keyword origin existed —
+    /// live and base definitions, a token's back face, a layer-1 copy payload,
+    /// last-known copiable values, zone-change records and a payment
+    /// checkpoint's nested state — gets `AbilityTag::Modular` back, while
+    /// non-Modular definitions, tagged ones and in-flight abilities are left
+    /// byte-identical.
+    #[test]
+    fn legacy_modular_origin_migration_visits_every_persisted_definition_carrier() {
+        let legacy = || dies_trigger_definition(modular_transfer(), None);
+        // Reach: the legacy definition records no origin, and is a definition
+        // the shape authority recognizes.
+        let untagged = legacy();
+        assert!(untagged["execute"]
+            .get("ability_tag")
+            .is_none_or(serde_json::Value::is_null));
+        assert!(
+            crate::database::synthesis::is_modular_dies_transfer_trigger(
+                &serde_json::from_value::<TriggerDefinition>(untagged.clone())
+                    .expect("the legacy definition decodes")
+            )
+        );
+
+        let fixed_count = dies_trigger_definition(single_counter(), None);
+        let tagged = dies_trigger_definition(modular_transfer(), Some(AbilityTag::Modular));
+        let mut in_flight =
+            ResolvedAbility::new(modular_transfer(), Vec::new(), HYBRID, PlayerId(0));
+        in_flight.context.ability_tag = None;
+        let in_flight = serde_json::to_value(in_flight).expect("a resolved ability serializes");
+        let mut exploited = TriggerDefinition::new(crate::types::triggers::TriggerMode::Exploited);
+        exploited.description = Some("exploited".to_string());
+        let exploited =
+            serde_json::to_value(exploited).expect("an exploited definition serializes");
+
+        let mut tree = serde_json::json!({
+            "objects": {
+                "1": {
+                    "trigger_definitions": [{ "definition": legacy() }],
+                    "base_trigger_definitions": [legacy()],
+                    "back_face": { "base_triggers": [legacy()] }
+                }
+            },
+            "transient_continuous_effects": [{
+                "modifications": [{
+                    "type": "CopyValues",
+                    "values": { "trigger_definitions": [legacy()] }
+                }]
+            }],
+            "lki_copiable_values": { "7": { "trigger_definitions": [legacy()] } },
+            "zone_change_record": {
+                "trigger_definitions": [{ "definition": legacy() }],
+                "trigger_source_context": {
+                    "trigger_entries": [{ "definition": legacy() }]
+                }
+            },
+            "payment_transaction": {
+                "recovered": {
+                    "state": {
+                        "objects": { "2": { "base_trigger_definitions": [legacy()] } }
+                    }
+                }
+            },
+            "decoys": {
+                "fixed_count": fixed_count.clone(),
+                "tagged": tagged.clone(),
+                "in_flight": in_flight.clone(),
+                "exploited": exploited.clone()
+            }
+        });
+
+        migrate_legacy_modular_trigger_origins(&mut tree);
+
+        let modular = serde_json::to_value(AbilityTag::Modular).expect("a tag serializes");
+        assert_eq!(modular, serde_json::json!({ "type": "Modular" }));
+        for pointer in [
+            "/objects/1/trigger_definitions/0/definition",
+            "/objects/1/base_trigger_definitions/0",
+            "/objects/1/back_face/base_triggers/0",
+            "/transient_continuous_effects/0/modifications/0/values/trigger_definitions/0",
+            "/lki_copiable_values/7/trigger_definitions/0",
+            "/zone_change_record/trigger_definitions/0/definition",
+            "/zone_change_record/trigger_source_context/trigger_entries/0/definition",
+            "/payment_transaction/recovered/state/objects/2/base_trigger_definitions/0",
+        ] {
+            let definition = tree
+                .pointer(pointer)
+                .unwrap_or_else(|| panic!("fixture contains {pointer}"));
+            assert_eq!(
+                definition["execute"]["ability_tag"], modular,
+                "{pointer} gets its Modular origin back"
+            );
+            // The migrated definition is exactly the one the current writer saves.
+            assert_eq!(definition, &tagged, "{pointer}");
+        }
+        assert_eq!(tree["decoys"]["fixed_count"], fixed_count);
+        assert_eq!(tree["decoys"]["tagged"], tagged);
+        assert_eq!(tree["decoys"]["in_flight"], in_flight);
+        assert_eq!(tree["decoys"]["exploited"], exploited);
+
+        // The shared structural recognizer still admits an Exploited
+        // definition for its own migration, and a Modular one only for this.
+        let object = |value: &serde_json::Value| value.as_object().cloned().expect("an object");
+        assert!(is_serialized_exploited_trigger_definition(&object(
+            &exploited
+        )));
+        assert!(!is_serialized_exploited_trigger_definition(&object(
+            &untagged
+        )));
+        assert!(is_serialized_trigger_definition(&object(&untagged)));
+        assert!(!is_serialized_trigger_definition(&object(&in_flight)));
+
+        // Idempotent.
+        let once = tree.clone();
+        migrate_legacy_modular_trigger_origins(&mut tree);
+        assert_eq!(tree, once);
     }
 }

@@ -20,7 +20,7 @@ use engine::types::{PlayerId, TargetRef};
 
 use crate::support::{
     arcbound_hybrid, assert_complete, assert_parsed_zabaz_line2, bolt, ornithopter, p1p1,
-    pass_until_prompt, zabaz, ARCBOUND_HYBRID, ARCBOUND_WORKER,
+    pass_until_prompt, restore, save, zabaz, zabaz_applications, ARCBOUND_HYBRID, ARCBOUND_WORKER,
 };
 
 const BATTLEGROWTH: &str = "Put a +1/+1 counter on target creature.";
@@ -265,6 +265,58 @@ fn doubling_season(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
         .id()
 }
 
+/// CR 616.1: the affected object's controller (P0) is asked to order exactly
+/// `expected` applicable replacements, and the paused counter placement on
+/// `recipient` carries the `origin` keyword tag. Returns the offered sources in
+/// prompt order.
+fn assert_parked_ordering_choice(
+    state: &GameState,
+    expected: &[ObjectId],
+    recipient: ObjectId,
+    origin: AbilityTag,
+) -> Vec<ObjectId> {
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "a CR 616.1 ordering prompt must be raised, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    let sources: Vec<ObjectId> = candidates.iter().map(|c| c.source_id).collect();
+    assert_eq!(
+        sources.len(),
+        expected.len(),
+        "exactly the expected candidates: {sources:?}"
+    );
+    assert!(
+        expected.iter().all(|source| sources.contains(source)),
+        "every expected candidate is offered: {sources:?}"
+    );
+    let pending = state
+        .pending_replacement
+        .as_ref()
+        .expect("the ordering choice parks the placement");
+    assert!(
+        matches!(
+            &pending.proposed,
+            ProposedEvent::AddCounter {
+                placement: CounterPlacement::Object {
+                    object_id,
+                    ability_tag: Some(tag),
+                    ..
+                },
+                ..
+            } if *object_id == recipient && *tag == origin
+        ),
+        "the parked placement keeps its {origin:?} origin: {:?}",
+        pending.proposed
+    );
+    sources
+}
+
 /// R-2c — CR 616.1 + CR 616.1e + CR 616.1f + CR 614.16 + CR 702.43a: Doubling
 /// Season and Zabaz do not commute on the modular placement, so P0 is asked to
 /// order them. The choice pauses the placement in `pending_replacement`; after
@@ -272,7 +324,8 @@ fn doubling_season(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
 /// *modified* event, which must still carry the modular origin for Zabaz to
 /// apply. Choosing Doubling Season first gives 2 × 2 + 1 = 5; choosing Zabaz
 /// first gives (2 + 1) × 2 = 6. Had the origin been dropped, Zabaz would never
-/// be a candidate: no prompt, and a delta of 4.
+/// be a candidate: no prompt, and a delta of 4. The game is saved and loaded at
+/// the prompt, and the loaded placement must still carry the origin.
 #[test]
 fn modular_placement_keeps_origin_through_doubling_season_ordering_choice() {
     for (choose_doubling_season, expected_delta) in [(true, 5), (false, 6)] {
@@ -288,45 +341,25 @@ fn modular_placement_keeps_origin_through_doubling_season_ordering_choice() {
         kill_hybrid_and_target(&mut runner, bolt, hybrid, thopter, Some(zabaz));
         let before = p1p1(runner.state(), thopter);
         accept_modular(&mut runner);
-
-        // CR 616.1: the affected object's controller orders the two applicable
-        // replacements.
-        let WaitingFor::ReplacementChoice {
-            player, candidates, ..
-        } = &runner.state().waiting_for
-        else {
-            panic!(
-                "Doubling Season and Zabaz must raise a CR 616.1 ordering prompt, got {:?}",
-                runner.state().waiting_for
-            );
-        };
-        assert_eq!(*player, P0);
-        let sources: Vec<ObjectId> = candidates.iter().map(|c| c.source_id).collect();
-        assert_eq!(sources.len(), 2, "exactly two candidates: {sources:?}");
-        assert!(
-            sources.contains(&zabaz) && sources.contains(&season),
-            "both Zabaz and Doubling Season are offered: {sources:?}"
+        assert_parked_ordering_choice(
+            runner.state(),
+            &[zabaz, season],
+            thopter,
+            AbilityTag::Modular,
         );
-        // The paused placement carries the modular origin.
-        let pending = runner
-            .state()
-            .pending_replacement
-            .as_ref()
-            .expect("the ordering choice parks the placement");
-        assert!(
-            matches!(
-                &pending.proposed,
-                ProposedEvent::AddCounter {
-                    placement: CounterPlacement::Object {
-                        object_id,
-                        ability_tag: Some(AbilityTag::Modular),
-                        ..
-                    },
-                    ..
-                } if *object_id == thopter
-            ),
-            "the parked placement keeps its modular origin: {:?}",
-            pending.proposed
+
+        // The paused ordering choice survives a save and load: the restored
+        // prompt offers the same two effects, and the restored placement still
+        // carries its modular origin, so Zabaz stays a candidate afterwards.
+        let saved = save(&runner);
+        runner = GameRunner::from_state(
+            restore(&saved).expect("a save at the ordering prompt restores"),
+        );
+        let sources = assert_parked_ordering_choice(
+            runner.state(),
+            &[zabaz, season],
+            thopter,
+            AbilityTag::Modular,
         );
 
         let chosen = if choose_doubling_season {
@@ -398,8 +431,9 @@ fn modular_entry_counters_are_not_boosted_by_zabaz() {
     assert_eq!(p1p1(runner.state(), worker), 2);
 }
 
-/// R-4 — CR 702.100a: an Evolve trigger's placement carries a sibling keyword
-/// origin and is not boosted by a modular-gated replacement.
+/// R-4 — CR 702.100a: an Evolve trigger's placement is not boosted by a
+/// modular-gated replacement. That the placement carries its Evolve origin is
+/// observed in `evolve_placement_keeps_its_origin_through_an_ordering_choice_and_zabaz_ignores_it`.
 #[test]
 fn evolve_trigger_placement_is_not_boosted_by_zabaz() {
     let mut scenario = scenario();
@@ -436,6 +470,89 @@ fn evolve_trigger_placement_is_not_boosted_by_zabaz() {
         delta, 1,
         "an evolve trigger is not a modular triggered ability"
     );
+}
+
+/// R-4b — CR 702.100a + CR 616.1 + CR 616.1e + CR 616.1f + CR 614.16: Ornithopter
+/// (0/2) enters under Experiment One (1/1), so evolve puts a +1/+1 counter on
+/// Experiment One. Doubling Season and Hardened Scales don't commute on it, so
+/// P0 orders them; the parked placement carries `AbilityTag::Evolve`, and Zabaz,
+/// whose replacement applies only to a modular triggered ability, is not a
+/// candidate and never applies. Doubling Season first: 1 × 2 + 1 = 3; Hardened
+/// Scales first: (1 + 1) × 2 = 4.
+#[test]
+fn evolve_placement_keeps_its_origin_through_an_ordering_choice_and_zabaz_ignores_it() {
+    for (choose_doubling_season, expected_delta) in [(true, 3), (false, 4)] {
+        let mut scenario = scenario();
+        let zabaz = zabaz(&mut scenario, P0);
+        let experiment = scenario
+            .add_creature(P0, "Experiment One", 1, 1)
+            .with_subtypes(vec!["Human", "Ooze"])
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green],
+                generic: 0,
+            })
+            .from_oracle_text_with_keywords(&["Evolve"], EXPERIMENT_ONE)
+            .id();
+        let season = doubling_season(&mut scenario, P0);
+        let scales = hardened_scales(&mut scenario, P0);
+        let thopter = scenario
+            .add_creature_to_hand(P0, "Ornithopter", 0, 2)
+            .as_artifact_creature()
+            .with_subtypes(vec!["Thopter"])
+            .with_mana_cost(ManaCost::generic(0))
+            .from_oracle_text_with_keywords(&["Flying"], crate::support::ORNITHOPTER)
+            .id();
+        let mut runner = scenario.build();
+        assert_parsed_zabaz_line2(runner.state(), zabaz);
+
+        let before = p1p1(runner.state(), experiment);
+        let mut cast = runner.cast(thopter).commit();
+        cast.act(GameAction::PassPriority)
+            .expect("P0 passes on Ornithopter");
+        pass_until_prompt(&mut runner);
+        assert_eq!(runner.state().objects[&thopter].zone, Zone::Battlefield);
+        let sources = assert_parked_ordering_choice(
+            runner.state(),
+            &[season, scales],
+            experiment,
+            AbilityTag::Evolve,
+        );
+        assert!(
+            !sources.contains(&zabaz),
+            "Zabaz is not a candidate for an evolve placement: {sources:?}"
+        );
+
+        let chosen = if choose_doubling_season {
+            season
+        } else {
+            scales
+        };
+        let index = sources
+            .iter()
+            .position(|source| *source == chosen)
+            .expect("chosen candidate offered");
+        let events = runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("answer the ordering prompt")
+            .events;
+        assert!(
+            !matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { .. }
+            ),
+            "one remaining replacement needs no prompt: {:?}",
+            runner.state().waiting_for
+        );
+        pass_until_prompt(&mut runner);
+        assert_complete(runner.state());
+        assert_eq!(
+            p1p1(runner.state(), experiment) - before,
+            expected_delta,
+            "Doubling Season first: 1*2+1 = 3; Hardened Scales first: (1+1)*2 = 4"
+        );
+        assert_eq!(zabaz_applications(&events, zabaz), 0);
+        assert_eq!(p1p1(runner.state(), zabaz), 1, "Zabaz itself is untouched");
+    }
 }
 
 fn reach_of(state: &GameState, entry_id: ObjectId) -> Vec<TargetRef> {
