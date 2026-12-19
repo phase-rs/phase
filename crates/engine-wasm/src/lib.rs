@@ -1758,15 +1758,21 @@ fn best_of_three_ceiling_or_bo1(format: Option<GameFormat>) -> MatchType {
 }
 
 /// Project controls from a counter removal prompt's public bounds and draft amounts.
+/// An omitted `min_total` is zero.
 #[wasm_bindgen(js_name = amountAssignmentControls)]
 pub fn amount_assignment_controls(
     rows: JsValue,
     max_total: Option<u32>,
+    min_total: Option<u32>,
 ) -> Result<JsValue, JsValue> {
     let rows: Vec<(u32, u32)> = serde_wasm_bindgen::from_value(rows)
         .map_err(|error| JsValue::from_str(&error.to_string()))?;
     Ok(to_js(
-        &engine::game::interaction::project_amount_assignment_controls(&rows, max_total),
+        &engine::game::interaction::project_amount_assignment_controls(
+            &rows,
+            min_total.unwrap_or(0),
+            max_total,
+        ),
     ))
 }
 

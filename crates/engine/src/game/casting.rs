@@ -4576,7 +4576,9 @@ pub(crate) fn castable_from_current_zone(
         // still in its real origin zone — the one disjunct carrying no zone test.
         || (has_during_resolution_alt_cost_permission(state, obj, player) && normal_cost_route())
         // CR 715.3a + CR 601.3: this object grant authorizes the Adventure
-        // proposal from the grantee's graveyard.
+        // proposal from the grantee's graveyard. The Adventure face's own
+        // permission is admitted below, as the swapped-in face's graveyard
+        // static (`graveyard_permission_source`).
         || (variant_override == Some(CastingVariant::Adventure)
             && graveyard_adventure_permission_index(state, obj, player).is_some())
         // CR 109.5: the would-be caster of a hand-origin alternative-cost grant is the player
@@ -5397,6 +5399,89 @@ fn has_collection_counter(obj: &crate::game::game_object::GameObject) -> bool {
         .copied()
         .unwrap_or(0)
         > 0
+}
+
+/// CR 601.3 + CR 715.3a: whether some permission lets `player` cast this card's
+/// Adventure face from their graveyard — an object grant
+/// ([`graveyard_adventure_permission_index`]) or the face's own text
+/// ([`adventure_face_own_graveyard_permission`]).
+fn graveyard_adventure_cast_permitted(
+    state: &GameState,
+    obj: &GameObject,
+    player: PlayerId,
+) -> bool {
+    graveyard_adventure_permission_index(state, obj, player).is_some()
+        || adventure_face_own_graveyard_permission(state, obj, player)
+}
+
+/// CR 715.3a + CR 113.6f + CR 601.3: whether the Adventure face's own ability
+/// lets its owner cast it as an Adventure from their graveyard (Dark Tutor:
+/// "Cast only from your graveyard.").
+///
+/// In the graveyard the card has only its normal characteristics (CR 715.4),
+/// so the face's permission is not among the object's functioning statics and
+/// `graveyard_permission_sources` never sees it. But when the card is cast as
+/// an Adventure, only the alternative characteristics are evaluated to see if
+/// it can be cast (CR 715.3a), and an object's ability that modifies what zones
+/// that object can be cast from functions everywhere (CR 113.6f). The face's
+/// zone restriction travels with the same characteristics and is checked at
+/// announcement once the face is in use.
+///
+/// Fails closed: only the face's own unconditional, unlimited, rider-free
+/// permission naming the graveyard counts. This route applies no rider, so a
+/// permission carrying one must not authorize a cast through it.
+fn adventure_face_own_graveyard_permission(
+    state: &GameState,
+    obj: &GameObject,
+    player: PlayerId,
+) -> bool {
+    // CR 109.5 + CR 400.1: "your graveyard" is the caster's own; each player
+    // has their own graveyard.
+    obj.owner == player
+        && state.object_in_players_zone(obj, Zone::Graveyard, player)
+        && alternative_spell_layout(obj) == Some(LayoutKind::Adventure)
+        // CR 715.3a: the stored face's definitions are the characteristics
+        // evaluated for the Adventure cast; no functioning gate applies to them
+        // until the face is in use.
+        && obj.back_face.as_ref().is_some_and(|face| {
+            face.static_definitions.iter_all().any(|definition| {
+                definition
+                    .own_unlimited_cast_permission_zones()
+                    .is_some_and(|(zones, _)| zones.contains(&Zone::Graveyard))
+            })
+        })
+        // CR 113.6 + CR 604.1: the permission is the card's own ability, so an
+        // effect removing graveyard cards' abilities stops it.
+        && !graveyard_abilities_removed(state, obj)
+}
+
+/// CR 113.6 + CR 604.1: whether a functioning effect strips the abilities of
+/// the card `obj` in the graveyard (Yixlid Jailer: "Cards in graveyards lose
+/// all abilities."), so an ability of the card's own can't authorize a cast.
+fn graveyard_abilities_removed(state: &GameState, obj: &GameObject) -> bool {
+    obj.zone == Zone::Graveyard
+        && super::functioning_abilities::battlefield_active_statics(state).any(
+            |(source, definition)| {
+                matches!(definition.mode, StaticMode::Continuous)
+                    && definition
+                        .modifications
+                        .contains(&ContinuousModification::RemoveAllAbilities)
+                    && definition.affected.as_ref().is_some_and(|filter| {
+                        // CR 109.2: an unzoned filter (Humility) reaches only the
+                        // battlefield, never a graveyard card.
+                        super::layers::continuous_effect_reaches_zone(
+                            state,
+                            filter,
+                            Zone::Graveyard,
+                        ) && super::filter::matches_target_filter(
+                            state,
+                            obj.id,
+                            filter,
+                            &super::filter::FilterContext::from_source(state, source.id),
+                        )
+                    })
+            },
+        )
 }
 
 /// CR 601.3 + CR 715.3a: Select the standing permission for this object's
@@ -7246,6 +7331,9 @@ fn graveyard_permission_sources(
             };
             source_belongs_to_player.then_some(obj)
         })
+        // CR 113.6 + CR 604.1: a graveyard card's own permission is an ability
+        // of that card, which an ability-removing effect (Yixlid Jailer) strips.
+        .filter(|obj| !graveyard_abilities_removed(state, obj))
         .flat_map(|obj| {
             let source_id = obj.id;
             // CR 109.5: a graveyard-resident permission is cast by its would-be
@@ -19251,9 +19339,10 @@ fn cast_face_choice_offered_from_zone(
         || (state.format_config.command_zone && obj.zone == Zone::Command && obj.is_commander)
 }
 
-/// CR 715.3a: A graveyard Adventure grant opens the alternative spell face.
+/// CR 715.3a: A graveyard Adventure grant, or the Adventure face's own
+/// graveyard permission, opens the alternative spell face.
 fn graveyard_adventure_face_offered(state: &GameState, obj: &GameObject, player: PlayerId) -> bool {
-    graveyard_adventure_permission_index(state, obj, player).is_some()
+    graveyard_adventure_cast_permitted(state, obj, player)
         && alternative_spell_layout(obj) == Some(LayoutKind::Adventure)
 }
 
@@ -40538,7 +40627,7 @@ fn clear_cast_scoped_creature_type_choice(state: &mut GameState, object_id: Obje
 pub fn handle_cancel_cast(
     state: &mut GameState,
     pending: &PendingCast,
-    _events: &mut Vec<GameEvent>,
+    events: &mut Vec<GameEvent>,
 ) {
     use crate::types::game_state::ForeignLibraryLookAction;
 
@@ -40744,6 +40833,26 @@ pub fn handle_cancel_cast(
             if source.zone == Zone::Battlefield {
                 source.prepared = Some(PreparedState);
             }
+        }
+    }
+
+    // CR 601.2 + CR 733.1: Emit the cancellation once, after every restore step,
+    // to report the cast's origin before any enclosing effect resumes. Activated abilities
+    // have no card to return and emit nothing. The origin comes from
+    // `spell_cast_provenance`, the single authority for where a spell is cast
+    // from: a copy created outside the game (CR 707.13, Garth One-Eye) is only
+    // staged in exile, and "outside the game is not a zone" (CR 400.11), so it
+    // reports no zone to return to.
+    if pending.activation_ability_index.is_none() {
+        if let Some(provenance) = spell_cast_provenance(state, pending.object_id) {
+            events.push(GameEvent::SpellCastCancelled {
+                player_id: pending.ability.controller,
+                object_id: pending.object_id,
+                returned_to: match provenance {
+                    CastProvenance::Zone(zone) => Some(zone),
+                    CastProvenance::OutsideGame => None,
+                },
+            });
         }
     }
 }

@@ -551,6 +551,9 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             | GameEvent::ResolutionHalted { .. }
             | GameEvent::ShortcutRepetition { .. }
             | GameEvent::SpellCountered { .. }
+            // Cast rollback updates the stack and invalidates affected layers.
+            // This notification needs no additional display invalidation.
+            | GameEvent::SpellCastCancelled { .. }
             | GameEvent::EffectResolved { .. }
             | GameEvent::Attached { .. }
             | GameEvent::Unattached { .. }

@@ -3137,6 +3137,7 @@ fn amount_assignment_projection(
         WaitingFor::RemoveCountersChoice {
             available,
             max_total,
+            min_total,
             optionality,
             ..
         } => {
@@ -3156,7 +3157,9 @@ fn amount_assignment_projection(
                         available: row.count,
                     })
                     .collect(),
-                min_total: 0,
+                // CR 608.2d: the prompt's published minimum, the same value the
+                // reducer enforces.
+                min_total: *min_total,
                 max_total: max_total.unwrap_or(available_total),
                 exact_total: None,
                 action: AmountAssignmentAction::RemoveCounters {
@@ -12476,7 +12479,7 @@ fn amount_assignment_capacity(
     Ok((total, remaining))
 }
 
-/// Control state for an amount editor with a zero minimum and optional shared cap.
+/// Control state for an amount editor with a shared minimum and optional shared cap.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AmountAssignmentControls {
@@ -12493,20 +12496,23 @@ pub struct AmountAssignmentRowControls {
     pub can_decrement: bool,
 }
 
-/// Project the controls against the published row limits and shared cap.
-/// Both the opaque amount interaction and the raw removal prompt carry these
-/// bounds. This stateless projection never submits or mutates a game action.
+/// Project the controls against the published row limits, shared minimum and
+/// shared cap. Both the opaque amount interaction and the raw removal prompt
+/// carry these bounds. A draft below `min_total` stays editable but is not
+/// confirmable. This stateless projection never submits or mutates a game action.
 pub fn project_amount_assignment_controls(
     rows: &[(u32, u32)],
+    min_total: u32,
     max_total: Option<u32>,
 ) -> AmountAssignmentControls {
-    let capacity = amount_assignment_capacity(
+    let assigned = amount_assignment_capacity(
         rows.iter().map(|(_, amount)| *amount),
         max_total.unwrap_or(u32::MAX),
     )
-    .ok()
-    .map(|(_, remaining)| remaining);
-    let confirmable = capacity.is_some() && rows.iter().all(|(max, amount)| amount <= max);
+    .ok();
+    let capacity = assigned.map(|(_, remaining)| remaining);
+    let within_limits = capacity.is_some() && rows.iter().all(|(max, amount)| amount <= max);
+    let confirmable = within_limits && assigned.is_some_and(|(total, _)| total >= min_total);
     let remaining = max_total.and(capacity);
     AmountAssignmentControls {
         remaining,
@@ -12515,7 +12521,7 @@ pub fn project_amount_assignment_controls(
         rows: rows
             .iter()
             .map(|(max, amount)| AmountAssignmentRowControls {
-                can_increment: confirmable && *amount < *max && capacity.is_some_and(|n| n > 0),
+                can_increment: within_limits && *amount < *max && capacity.is_some_and(|n| n > 0),
                 can_decrement: *amount > 0,
             })
             .collect(),
@@ -14964,6 +14970,7 @@ mod counter_removal_projection_tests {
                 })
                 .collect(),
             max_total: Some(3),
+            min_total: 0,
             optionality: Default::default(),
             result_producer: None,
             pending_effect: Box::new(ResolvedAbility::new(
