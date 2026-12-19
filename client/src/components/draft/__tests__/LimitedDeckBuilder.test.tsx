@@ -1,5 +1,5 @@
 import { StrictMode, useRef, useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import type { DeckColorDistributionEntry } from "../../../services/deckCompatibility";
@@ -210,6 +210,14 @@ vi.mock("../../../hooks/useDeckCardData", async (importOriginal) => {
     },
   };
 });
+
+// The Inspector reads a card's engine face; the WASM card database cannot load
+// here, so a test registers the faces it inspects.
+const engineFaces = vi.hoisted(() => new Map<string, unknown>());
+vi.mock("../../../hooks/useEngineCardData", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../hooks/useEngineCardData")>(),
+  useEngineCardData: (name: string | null) => (name === null ? null : engineFaces.get(name) ?? null),
+}));
 
 vi.mock("../../card/HoverCardPreview", () => ({
   HoverCardPreview: ({ card }: { card: { name: string } | null }) => (
@@ -1121,6 +1129,88 @@ describe("LimitedDeckBuilder", () => {
     fireEvent.click(pool.querySelector<HTMLButtonElement>('[data-instance-id="bears"] > button')!);
     expect(changes.mock.lastCall?.[0].placements.bears.zone).toBe("deck");
     expect(within(section("Creatures")).getByRole("button", { name: "Move Grizzly Bears to Pool" })).toBeInTheDocument();
+  });
+
+  it("inspects the hovered Pool or Deck card in the Inspector panel above the Deck's two-column list", async () => {
+    const drake = { ...TEST_VIEW.pool[0] };
+    const bears = { ...TEST_VIEW.pool[0], instance_id: "card-2", name: "Grizzly Bears", colors: ["G"], cmc: 2, type_line: "Creature - Bear" };
+    const view = {
+      ...TEST_VIEW,
+      pool: [drake, bears],
+      pool_groups: {
+        ...TEST_VIEW.pool_groups,
+        cmc_groups: [
+          { kind: "mana_value2", total: 1, cards: [{ card: bears, count: 1, instance_ids: ["card-2"] }] },
+          { kind: "mana_value3", total: 1, cards: [{ card: drake, count: 1, instance_ids: ["card-1"] }] },
+        ],
+        workspace_row_classification: { creature_instance_ids: ["card-1", "card-2"], noncreature_instance_ids: [] },
+      },
+    } as BuilderView;
+    for (const name of ["Grizzly Bears", "Wind Drake"]) {
+      engineFaces.set(name, {
+        name,
+        card_type: { supertypes: [], core_types: ["Creature"], subtypes: [] },
+        oracle_text: "Flying",
+        keywords: [], abilities: [], triggers: [], static_abilities: [], replacements: [],
+      });
+    }
+    onTestFinished(() => engineFaces.clear());
+    const { container } = render(
+      <LimitedDeckBuilder
+        local={{
+          view,
+          workspace: {
+            schemaVersion: 1,
+            placements: {
+              "card-1": { zone: "deck", row: 0, column: 0, order: 0 },
+              "card-2": { zone: "sideboard", row: 0, column: 0, order: 0 },
+            },
+            virtualBasics: [],
+          },
+          preferences: { ...createDefaultDraftWorkspacePreferences(), builderLayout: "inspector" },
+          interactionLocked: false,
+          onWorkspaceChange: () => {},
+          onPreferencesChange: () => {},
+          onSubmitDeck: () => {},
+          onWorkspaceTransaction: acceptTransaction,
+          onAddBasicLand: () => {},
+          onRemoveBasicLand: () => {},
+        }}
+        responsiveLayout="desktop"
+      />,
+    );
+    await settleWorkspaceAnalysis();
+
+    const panel = screen.getByRole("complementary", { name: "Card and Deck" });
+    expect(within(panel).getByText("Hover or focus a card to inspect it.")).toBeInTheDocument();
+    // A hovered Pool card fills the inspector and stays after the pointer leaves.
+    const poolCard = container.querySelector<HTMLButtonElement>('[data-zone="sideboard"] [data-instance-id="card-2"] > button')!;
+    fireEvent.mouseEnter(poolCard);
+    fireEvent.mouseLeave(poolCard);
+    const inspected = panel.querySelector("[data-card-inspector]")!;
+    expect(inspected).toHaveAttribute("data-card-inspector", "Grizzly Bears");
+    expect(within(inspected as HTMLElement).getByRole("heading", { name: "Grizzly Bears" })).toBeInTheDocument();
+    expect(inspected).toHaveTextContent("Flying");
+    // No floating preview while the panel shows the card.
+    for (const preview of screen.getAllByTestId("hover-preview")) expect(preview).toBeEmptyDOMElement();
+
+    // The Deck tab lists the Deck in two columns; hovering a row inspects it.
+    const deckTab = within(panel).getByRole("tab", { name: "Deck (1 card)" });
+    expect(deckTab).toHaveAttribute("aria-selected", "true");
+    const tabPanel = within(panel).getByRole("tabpanel");
+    expect(tabPanel.querySelector("ul")).toHaveClass("grid-cols-2");
+    fireEvent.mouseEnter(within(tabPanel).getByRole("button", { name: "Move Wind Drake to Pool" }));
+    expect(panel.querySelector("[data-card-inspector]")).toHaveAttribute("data-card-inspector", "Wind Drake");
+    // The Stats tab shows the Deck's curve and statistics in its place.
+    fireEvent.click(within(panel).getByRole("tab", { name: "Stats" }));
+    expect(within(panel).getByRole("tab", { name: "Stats" })).toHaveAttribute("aria-selected", "true");
+    expect(within(panel).getByRole("tabpanel").querySelector("[data-mana-curve]")).toBeInTheDocument();
+    expect(within(panel).queryByRole("button", { name: "Move Wind Drake to Pool" })).toBeNull();
+    // The footer keeps the status and Submit; the filters stand in their own rail.
+    const footer = panel.querySelector<HTMLElement>("[data-deck-side-rail-footer]")!;
+    expect(within(footer).getByRole("button", { name: "Submit Deck" })).toBeInTheDocument();
+    expect(footer.querySelector("[data-deck-status]")).toBeInTheDocument();
+    expect(screen.getByRole("complementary", { name: "Filters" })).toBeInTheDocument();
   });
 
   it("fills a scrolling desktop page column with the editable builder at its content height", () => {

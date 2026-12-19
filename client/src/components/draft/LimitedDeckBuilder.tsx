@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useDeckCardData } from "../../hooks/useDeckCardData";
@@ -37,6 +37,7 @@ import { ManaCurve } from "./ManaCurve";
 import { AverageManaCost, DeckStatistics } from "./DeckStatistics";
 import { DraftWorkspace } from "./workspace/DraftWorkspace";
 import { DeckTextList, type DeckTextListRow, type DeckTextListSection } from "./workspace/DeckTextList";
+import { CardInspector } from "./workspace/CardInspector";
 import type { WorkspaceOrderingSnapshot } from "./workspace/usePoolOrdering";
 import { useDraftWorkspaceDrag } from "./workspace/useDraftWorkspaceDrag";
 import { workspaceStatesEqual, type DraftWorkspaceState, type WorkspaceEditBaseline } from "./workspace/types";
@@ -50,6 +51,7 @@ import {
 } from "./workspace/workspacePlacement";
 import {
   DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX,
+  resolveDraftBuilderLayout,
   type DraftWorkspacePreferences,
   type ResponsiveDraftLayout,
 } from "./workspace/workspacePreferences";
@@ -847,6 +849,11 @@ function WorkspaceDeckBuilder({
     && (editableController.capabilities?.suggestions ?? true);
 
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
+  // The Inspector keeps the last card hovered or focused, so it never blinks
+  // empty while the pointer crosses the gap between two cards.
+  const [inspectedCard, setInspectedCard] = useState<CardHoverInfo | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<"deck" | "stats">("deck");
+  const inspectorTabsId = useId();
   const [localSubmissionError, setLocalSubmissionError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [snowCovered, setSnowCovered] = useState(false);
@@ -1073,6 +1080,8 @@ function WorkspaceDeckBuilder({
   const phoneLayout = responsiveLayout === "phone-portrait" || responsiveLayout === "phone-landscape";
   const tabletLayout = responsiveLayout === "tablet-portrait" || responsiveLayout === "tablet-landscape";
   const tabletLandscapeLayout = responsiveLayout === "tablet-landscape";
+  const inspectorLayout = resolveDraftBuilderLayout(preferences.builderLayout, responsiveLayout, poolChangesEnabled)
+    === "inspector";
 
   const displayedSubmissionError = submissionError ?? localSubmissionError;
   const dragController = useDraftWorkspaceDrag({
@@ -1097,6 +1106,7 @@ function WorkspaceDeckBuilder({
 
   const handleHover = (info: CardHoverInfo | null) => {
     setHoveredCard(info);
+    if (info !== null) setInspectedCard(info);
     onCardHover?.(info);
   };
 
@@ -1586,6 +1596,64 @@ function WorkspaceDeckBuilder({
       {!tabletLayout && desktopSubmitControl}
     </div>
   );
+  const inspectorTabs = [
+    { key: "deck", label: t("workspace.count.deck", { count: deckNames.length }) },
+    { key: "stats", label: t("workspace.inspector.stats") },
+  ] as const;
+  const inspectorRail = editableController && (
+    <>
+      <CardInspector card={inspectedCard} emptyLabel={t("workspace.inspector.empty")} />
+      <div role="tablist" aria-label={t("workspace.inspector.rail")} className="grid shrink-0 grid-cols-2 overflow-hidden rounded-[8px] border border-hairline">
+        {inspectorTabs.map(({ key, label }, index) => (
+          <button
+            key={key}
+            id={`${inspectorTabsId}-tab-${key}`}
+            type="button"
+            role="tab"
+            aria-selected={inspectorTab === key}
+            aria-controls={`${inspectorTabsId}-panel`}
+            tabIndex={inspectorTab === key ? 0 : -1}
+            onClick={() => setInspectorTab(key)}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+              event.preventDefault();
+              const next = inspectorTabs[(index + 1) % inspectorTabs.length];
+              setInspectorTab(next.key);
+              document.getElementById(`${inspectorTabsId}-tab-${next.key}`)?.focus();
+            }}
+            className={`min-h-8 px-2 text-xs font-medium ${inspectorTab === key ? "bg-jade/15 text-jade-text" : "text-fg-muted hover:bg-white/[0.06] hover:text-fg"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div
+        id={`${inspectorTabsId}-panel`}
+        role="tabpanel"
+        aria-labelledby={`${inspectorTabsId}-tab-${inspectorTab}`}
+        className="flex flex-col gap-3"
+      >
+        {inspectorTab === "deck" ? (
+          <DeckTextList sections={deckListSections} columns={2} disabled={interactionLocked} onCardHover={handleHover} />
+        ) : (
+          <>
+            <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="compact" />
+            <DeckStatistics analysis={displayedAnalysis} unavailableLabel={statisticsLabel} />
+          </>
+        )}
+      </div>
+    </>
+  );
+  // Tablet keeps its curve and Submit in its dock.
+  const inspectorRailFooter = editableController && (
+    <div data-inspector-rail-summary className="flex flex-col gap-2">
+      {tabletLayout && clearFeedback}
+      <span className="text-sm">
+        <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} compact />
+      </span>
+      {!tabletLayout && desktopSubmitControl}
+    </div>
+  );
   const stacksRail = editableController && (
     <>
       <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} />
@@ -1664,6 +1732,8 @@ function WorkspaceDeckBuilder({
       stacksRail={stacksRail}
       listRail={listRail}
       listRailFooter={listRailFooter}
+      inspectorRail={inspectorRail}
+      inspectorRailFooter={inspectorRailFooter}
       stacksRailFooter={!tabletLayout && editableController && desktopSubmitControl}
       deckLandIds={deckLandIds}
       deckBoardStatus={<>
@@ -1826,7 +1896,8 @@ function WorkspaceDeckBuilder({
             : "flex h-full flex-col gap-4"}
     >
       <HoverCardPreview
-        card={hoveredCard}
+        // The Inspector shows the card in its panel instead of a floating preview.
+        card={inspectorLayout ? null : hoveredCard}
         mode={draftCardPreviewMode}
         hoverDelayMs={0}
         mobileLayout="compact"

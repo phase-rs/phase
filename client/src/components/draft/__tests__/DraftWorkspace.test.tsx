@@ -321,6 +321,8 @@ function StatefulWorkspace({
   stacksRailFooter,
   listRail,
   listRailFooter,
+  inspectorRail,
+  inspectorRailFooter,
   deckLandIds,
 }: {
   cards: readonly DraftCardInstance[];
@@ -340,6 +342,8 @@ function StatefulWorkspace({
   stacksRailFooter?: ReactNode;
   listRail?: ReactNode;
   listRailFooter?: ReactNode;
+  inspectorRail?: ReactNode;
+  inspectorRailFooter?: ReactNode;
   deckLandIds?: ReadonlySet<string>;
 }) {
   const [workspace, setWorkspace] = useState(initialWorkspace);
@@ -361,6 +365,8 @@ function StatefulWorkspace({
       stacksRailFooter={stacksRailFooter}
       listRail={listRail}
       listRailFooter={listRailFooter}
+      inspectorRail={inspectorRail}
+      inspectorRailFooter={inspectorRailFooter}
       deckLandIds={deckLandIds}
       onWorkspaceChange={(next) => {
         workspaceChanges(next);
@@ -3949,7 +3955,9 @@ describe("builder Boards layout", () => {
       expect(container.querySelector("[data-builder-deck-rail]")).toContainElement(builderLayoutControl());
     });
 
-  it.each([["Boards", "boards"], ["Columns", "columns"], ["Stacks", "stacks"], ["List", "list"]] as const)(
+  it.each([
+    ["Boards", "boards"], ["Columns", "columns"], ["Stacks", "stacks"], ["List", "list"], ["Inspector", "inspector"],
+  ] as const)(
     "keeps the chosen %s layout through a save and a remount", (label, layout) => {
       localStorage.clear();
       const first = render(<StatefulWorkspace
@@ -4414,7 +4422,7 @@ describe("builder List layout", () => {
       // The Layout choice is a compact menu of every layout.
       fireEvent.click(shownBuilderLayout());
       expect(screen.getAllByRole("option").map((option) => option.textContent))
-        .toEqual(["Deck rail", "Boards", "Columns", "Stacks", "List"]);
+        .toEqual(["Deck rail", "Boards", "Columns", "Stacks", "List", "Inspector"]);
       fireEvent.click(screen.getByRole("option", { name: "List" }));
       expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({ builderLayout: "list" }));
       expect(shownBuilderLayout()).toHaveTextContent("List");
@@ -4438,6 +4446,69 @@ describe("builder List layout", () => {
       expect(within(scroll.nextElementSibling as HTMLElement).getByRole("button", { name: "Submit Deck" })).toBeInTheDocument();
 
       // A Pool click sends a copy into the Deck.
+      fireEvent.click(container.querySelector<HTMLButtonElement>('[data-zone="sideboard"] [data-instance-id="first"] > button')!);
+      expect(lastWorkspaceChange(workspaceChanges).placements.first.zone).toBe("deck");
+    });
+});
+
+describe("builder Inspector layout", () => {
+  const cards = [card("first", "Grizzly Bears"), card("second", "Wind Drake")];
+  const initialWorkspace = state({
+    first: { zone: "sideboard", row: 0, column: 0, order: 0 },
+    second: { zone: "deck", row: 0, column: 0, order: 0 },
+  });
+
+  it.each(["desktop", "tablet-landscape"] as const)(
+    "lays the %s builder out as a filter rail, the Pool board and the inspector panel", async (responsiveLayout) => {
+      const filter = vi.spyOn(DraftAdapter.prototype, "filterPoolListing").mockResolvedValue([]);
+      const onCardHover = vi.fn();
+      const workspaceChanges = vi.fn();
+      const { container } = render(<StatefulWorkspace
+        cards={cards} initialWorkspace={initialWorkspace}
+        initialPreferences={createDefaultDraftWorkspacePreferences()}
+        workspaceChanges={workspaceChanges} onCardHover={onCardHover}
+        responsiveLayout={responsiveLayout} responsiveContext="builder" poolFirst
+        inspectorRail={<div data-testid="inspector-content">Card and Deck</div>}
+        inspectorRailFooter={<button type="button">Submit Deck</button>}
+      />);
+      chooseBuilderLayout("Inspector");
+      expect(shownBuilderLayout()).toHaveTextContent("Inspector");
+
+      const inspector = container.querySelector<HTMLElement>('[data-workspace-composition="pool-first"]')!;
+      expect(inspector).toHaveAttribute("data-builder-layout", "inspector");
+      const filters = within(inspector).getByRole("complementary", { name: "Filters" });
+      const pool = within(inspector).getByRole("region", { name: "Pool" });
+      const panel = within(inspector).getByRole("complementary", { name: "Card and Deck" });
+      expect([...inspector.children]).toEqual([filters, pool, panel]);
+      expect(inspector.querySelector('[data-zone="deck"]')).toBeNull();
+      // The Pool's filters stand in their rail, stacked, instead of behind a button.
+      expect(filters.querySelector('[data-pool-filters="column"]')).toBeInTheDocument();
+      expect(within(filters).getByRole("searchbox", { name: "Search card names" })).toBeInTheDocument();
+      expect(within(filters).getByRole("group", { name: "Colors" })).toBeInTheDocument();
+      expect(within(filters).getByRole("button", { name: "Reset" })).toBeInTheDocument();
+      expect(within(pool).queryByRole("button", { name: "Filters" })).toBeNull();
+      expect(within(panel).getByTestId("inspector-content")).toBeInTheDocument();
+      expect(panel.querySelector("[data-deck-side-rail-footer]")).toContainElement(
+        within(panel).getByRole("button", { name: "Submit Deck" }),
+      );
+      expect(panel).toHaveClass(responsiveLayout === "desktop" ? "w-[360px]" : "w-[260px]");
+
+      // A Pool card hovered or focused goes to the panel, with no floating preview.
+      const poolCard = container.querySelector<HTMLButtonElement>('[data-zone="sideboard"] [data-instance-id="first"] > button')!;
+      fireEvent.mouseEnter(poolCard);
+      expect(onCardHover).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Grizzly Bears" }));
+      expect(previewProps.values.at(-1)).toMatchObject({ mode: "none" });
+      fireEvent.focus(poolCard);
+      expect(onCardHover).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Grizzly Bears" }));
+
+      // The filter rail narrows the Pool board through the engine.
+      fireEvent.click(within(within(filters).getByRole("group", { name: "Colors" })).getByRole("button", { name: "Blue" }));
+      await waitFor(() => expect(filter).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ colors: ["blue"] })));
+      await waitFor(() => expect(pool.querySelector('[data-instance-id="first"]')).toBeNull());
+
+      // A click still sends a Pool copy to the Deck.
+      fireEvent.click(within(filters).getByRole("button", { name: "Reset" }));
+      await waitFor(() => expect(pool.querySelector('[data-instance-id="first"]')).toBeInTheDocument());
       fireEvent.click(container.querySelector<HTMLButtonElement>('[data-zone="sideboard"] [data-instance-id="first"] > button')!);
       expect(lastWorkspaceChange(workspaceChanges).placements.first.zone).toBe("deck");
     });

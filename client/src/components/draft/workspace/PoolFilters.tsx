@@ -13,6 +13,11 @@ interface PoolFiltersProps {
   disabled: boolean;
   onChange(filter: PoolFilter): void;
   onReset(): void;
+  /**
+   * "row" wraps the filters along a toolbar; "column" stacks them, each axis
+   * under its own title, for a filter rail beside the board.
+   */
+  orientation?: "row" | "column";
 }
 
 const MANA_VALUES = [0, 1, 2, 3, 4, 5, 6, 7];
@@ -69,8 +74,9 @@ export function PoolFilterChips({ groups, filter, axis, disabled, onChange }: {
 }
 
 export function PoolFilters({
-  groups, filter, shown, total, disabled, onChange, onReset,
+  groups, filter, shown, total, disabled, onChange, onReset, orientation = "row",
 }: PoolFiltersProps) {
+  const column = orientation === "column";
   const { t } = useTranslation("draft");
   const min = filter.mana_value?.min ?? 0;
   const max = filter.mana_value?.max ?? 7;
@@ -88,7 +94,10 @@ export function PoolFilters({
     <div
       role="group"
       aria-label={t("workspace.filters.label")}
-      className="flex max-h-[40vh] shrink-0 flex-wrap items-center gap-2 overflow-y-auto border-b border-hairline p-2"
+      data-pool-filters={orientation}
+      className={column
+        ? "flex flex-col items-stretch gap-3 p-3"
+        : "flex max-h-[40vh] shrink-0 flex-wrap items-center gap-2 overflow-y-auto border-b border-hairline p-2"}
     >
       <input
         className={inputClass}
@@ -99,10 +108,17 @@ export function PoolFilters({
         disabled={disabled}
         onChange={(event) => onChange({ ...filter, query: event.target.value })}
       />
-      {(["colors", "types", "rarities"] as const).map((axis) => (
+      {(["colors", "types", "rarities"] as const).map((axis) => column ? (
+        <div key={axis} className="flex flex-col gap-1">
+          <h3 aria-hidden="true" className="text-[11px] font-semibold uppercase tracking-wide text-fg-muted">
+            {t(`workspace.filters.${axis}`)}
+          </h3>
+          <PoolFilterChips groups={groups} filter={filter} axis={axis} disabled={disabled} onChange={onChange} />
+        </div>
+      ) : (
         <PoolFilterChips key={axis} groups={groups} filter={filter} axis={axis} disabled={disabled} onChange={onChange} />
       ))}
-      <label className="flex items-center gap-1 text-xs text-fg-muted">
+      <label className={`flex items-center gap-1 text-xs text-fg-muted ${column ? "justify-between" : ""}`}>
         {t("workspace.filters.min")}
         <select
           className={inputClass}
@@ -116,7 +132,7 @@ export function PoolFilters({
           {options}
         </select>
       </label>
-      <label className="flex items-center gap-1 text-xs text-fg-muted">
+      <label className={`flex items-center gap-1 text-xs text-fg-muted ${column ? "justify-between" : ""}`}>
         {t("workspace.filters.max")}
         <select
           className={inputClass}

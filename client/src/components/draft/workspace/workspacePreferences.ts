@@ -71,8 +71,10 @@ export type DraftBoardRows = "one" | "two";
  *   other spells, beside a rail with its lands, curve and Submit, over a
  *   collapsible tray of Pool cards.
  * - list: the Pool board as the main area beside the Deck as a text list.
+ * - inspector: the Pool's filters down the left, the Pool board in the middle,
+ *   and on the right the hovered or focused card above the Deck's text list.
  */
-export const DRAFT_BUILDER_LAYOUTS = ["rail", "boards", "columns", "stacks", "list"] as const;
+export const DRAFT_BUILDER_LAYOUTS = ["rail", "boards", "columns", "stacks", "list", "inspector"] as const;
 export type DraftBuilderLayout = typeof DRAFT_BUILDER_LAYOUTS[number];
 export type DraftCardPreviewMode = "none" | CardPreviewMode;
 
@@ -440,6 +442,24 @@ export function getResponsiveDraftLayout(
     return viewportWidth > viewportHeight ? "phone-landscape" : "tablet-portrait";
   }
   return viewportWidth > viewportHeight ? "tablet-landscape" : "tablet-portrait";
+}
+
+/**
+ * Whether the builder offers its layouts: the wide builder (desktop and tablet
+ * landscape) over a pool the player can change. Phones keep their tabs, tablet
+ * portrait its Deck bar, and the between-games editor its own layout.
+ */
+export function draftBuilderLayoutsOffered(responsiveLayout: ResponsiveDraftLayout, editablePool: boolean): boolean {
+  return editablePool && (responsiveLayout === "desktop" || responsiveLayout === "tablet-landscape");
+}
+
+/** The layout the builder shows: the saved choice where it offers layouts, the Deck rail elsewhere. */
+export function resolveDraftBuilderLayout(
+  saved: DraftBuilderLayout,
+  responsiveLayout: ResponsiveDraftLayout,
+  editablePool: boolean,
+): DraftBuilderLayout {
+  return draftBuilderLayoutsOffered(responsiveLayout, editablePool) ? saved : "rail";
 }
 
 export function resolveDraftWorkspaceVisualColumnCap(

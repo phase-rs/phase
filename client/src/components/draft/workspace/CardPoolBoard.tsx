@@ -10,6 +10,7 @@ import {
 import { useTranslation } from "react-i18next";
 
 import type { DraftCardInstance, DraftPoolGroups } from "../../../adapter/draft-adapter";
+import type { CardHoverInfo } from "../../card/CardPreview";
 import { HoverCardPreview } from "../../card/HoverCardPreview";
 import { CardPoolColumn, CardPoolColumnHeader } from "./CardPoolColumn";
 import { DraftWorkspaceToolbar } from "./DraftWorkspaceToolbar";
@@ -124,6 +125,8 @@ export interface CardPoolBoardProps {
   /** Shown between the toolbar and the cards, such as the pool filters. */
   toolbarPanel?: ReactNode;
   onResort?(next: DraftBoardOrdering): void;
+  /** Told which card the pointer or focus is on, as an inspector shows it; null when it leaves. */
+  onCardHover?(card: CardHoverInfo | null): void;
   onWorkspaceChange(next: DraftWorkspaceState): void | boolean;
   onPreferencesChange(next: DraftBoardPreferences): void;
 }
@@ -231,6 +234,7 @@ export function CardPoolBoard({
   hiddenInstanceIds,
   toolbarPanel,
   onResort,
+  onCardHover,
   onWorkspaceChange,
   onPreferencesChange,
 }: CardPoolBoardProps) {
@@ -585,6 +589,10 @@ export function CardPoolBoard({
     }
   };
 
+  const hoverCard = (card: WorkspaceCardEntryModel | null) => {
+    setPreviewCard(card);
+    onCardHover?.(card?.preview ?? null);
+  };
   const renderColumn = (column: WorkspaceBoardModel["columns"][number]) => (
     <CardPoolColumn
       key={column.key}
@@ -611,7 +619,7 @@ export function CardPoolBoard({
         else headerRefs.current.set(columnNumber, element);
       }}
       onRemoveColumn={removeColumn}
-      onCardHover={(card) => setPreviewCard(card)}
+      onCardHover={hoverCard}
       onCardActivate={activateCard}
       onCardKeyDown={handleCardKeyDown}
     />
@@ -670,7 +678,7 @@ export function CardPoolBoard({
                       if (element === null) cardRefs.current.delete(card.key);
                       else cardRefs.current.set(card.key, element);
                     }}
-                    onHover={(hovered) => setPreviewCard(hovered)}
+                    onHover={hoverCard}
                     onActivate={activateCard}
                     onKeyDown={handleCardKeyDown}
                     interactionLocked={interactionLocked}

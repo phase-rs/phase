@@ -809,7 +809,13 @@
       "boards": "面板",
       "columns": "列",
       "stacks": "牌堆",
-      "list": "列表"
+      "list": "列表",
+      "inspector": "检视"
+    },
+    "inspector": {
+      "rail": "卡牌与套牌",
+      "stats": "统计",
+      "empty": "悬停或聚焦一张牌以查看。"
     },
     "stacks": {
       "rail": "套牌概览",

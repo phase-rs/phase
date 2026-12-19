@@ -492,6 +492,8 @@ test("Sealed List layout lists the Deck by the engine's sections and moves copie
   expect(poolBox.x + poolBox.width).toBeLessThanOrEqual(railBox.x);
   await expect(list.locator('[data-zone="deck"]')).toHaveCount(0);
   await expect(rail.getByRole("button", { name: "Submit Deck", exact: true })).toBeInViewport({ ratio: 1 });
+  // The Pool board opens at the top of its cards, column headers in view.
+  await expect(pool.locator("[data-board-column] header").first()).toBeInViewport({ ratio: 1 });
 
   // A Pool click adds a row in its section: every spell here is a creature.
   const named = (name: string | RegExp) => pool.locator("[data-instance-id]")
@@ -518,6 +520,54 @@ test("Sealed List layout lists the Deck by the engine's sections and moves copie
   await expect(rail.getByRole("region", { name: "Creatures" })).toHaveCount(0);
   await expect(named(creatureName)).toBeVisible();
   const draftPage = page.locator(".shell-content > .menu-scene").filter({ has: list });
+  expect(await draftPage.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+});
+
+test("Sealed Inspector layout inspects the hovered card, filters from its rail and moves copies by click", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startBuilder(page, "Sealed", "mouse");
+  await chooseBuilderLayout(page, "Inspector");
+
+  const inspector = page.locator('[data-workspace-composition="pool-first"][data-builder-layout="inspector"]');
+  const filters = inspector.getByRole("complementary", { name: "Filters" });
+  const pool = inspector.locator(':scope > [data-zone="sideboard"]');
+  const panel = inspector.getByRole("complementary", { name: "Card and Deck" });
+  const [filtersBox, poolBox, panelBox] = await Promise.all([filters.boundingBox(), pool.boundingBox(), panel.boundingBox()]);
+  if (!filtersBox || !poolBox || !panelBox) throw new Error("The filter rail, Pool board and panel must render");
+  expect(filtersBox.x + filtersBox.width).toBeLessThanOrEqual(poolBox.x);
+  expect(poolBox.x + poolBox.width).toBeLessThanOrEqual(panelBox.x);
+  await expect(panel.getByRole("button", { name: "Submit Deck", exact: true })).toBeInViewport({ ratio: 1 });
+
+  // Hovering a Pool card inspects it in the panel, with no floating preview.
+  const creature = pool.locator("[data-instance-id]")
+    .filter({ has: page.getByRole("img", { name: new RegExp(`^(${SPELLS.join("|")})$`) }) }).first();
+  const name = await creature.getByRole("img").first().evaluate(
+    (image) => image.getAttribute("alt") ?? image.getAttribute("aria-label") ?? "",
+  );
+  await creature.locator("button").hover({ position: { x: 12, y: 6 } });
+  await expect(panel.locator("[data-card-inspector]")).toHaveAttribute("data-card-inspector", name);
+  await expect(panel.locator("[data-card-inspector]").getByRole("heading", { name, exact: true })).toBeVisible();
+  await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+
+  // A click adds it to the Deck tab's list; a row click returns it.
+  await creature.locator("button").click({ position: { x: 12, y: 6 } });
+  const row = panel.getByRole("tabpanel").getByRole("button", { name: `Move ${name} to Pool`, exact: true });
+  await expect(row).toBeVisible();
+  await expect(panel.getByRole("tab", { name: "Deck (1 card)", exact: true })).toHaveAttribute("aria-selected", "true");
+  await panel.getByRole("tab", { name: "Stats", exact: true }).click();
+  await expect(panel.getByRole("tabpanel").locator("[data-mana-curve]")).toBeVisible();
+  await panel.getByRole("tab", { name: "Deck (1 card)", exact: true }).click();
+  await row.click();
+  await expect(row).toHaveCount(0);
+
+  // The filter rail narrows the Pool board through the engine, and Reset restores it.
+  const before = await pool.locator("[data-instance-id]").count();
+  await filters.getByRole("searchbox", { name: "Search card names" }).fill(NONBASIC);
+  await expect.poll(() => pool.locator("[data-instance-id]").count()).toBeLessThan(before);
+  await expect(pool.locator("[data-instance-id]").first().getByRole("img", { name: NONBASIC, exact: true })).toBeVisible();
+  await filters.getByRole("button", { name: "Reset", exact: true }).click();
+  await expect.poll(() => pool.locator("[data-instance-id]").count()).toBe(before);
+  const draftPage = page.locator(".shell-content > .menu-scene").filter({ has: inspector });
   expect(await draftPage.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
 });
 

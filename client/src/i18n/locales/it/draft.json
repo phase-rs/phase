@@ -297,7 +297,8 @@
     "compact": { "sideboardRegion": "Pool compatto" },
     "toolbar": { "label": "Disposizione del tabellone" },
     "layout": { "label": "Layout", "columns": "Colonne", "maxPerRow": "Massimo di colonne per riga", "decreaseMaxPerRow": "Riduci massimo di colonne per riga", "increaseMaxPerRow": "Aumenta massimo di colonne per riga", "sort": "Ordina" },
-    "builderLayout": { "label": "Layout", "rail": "Mazzo laterale", "boards": "Tavole", "columns": "Colonne", "stacks": "Pile", "list": "Elenco" },
+    "builderLayout": { "label": "Layout", "rail": "Mazzo laterale", "boards": "Tavole", "columns": "Colonne", "stacks": "Pile", "list": "Elenco", "inspector": "Ispettore" },
+    "inspector": { "rail": "Carta e mazzo", "stats": "Statistiche", "empty": "Passa sopra o seleziona una carta per esaminarla." },
     "stacks": { "rail": "Riepilogo del mazzo", "otherLands": "Altre terre" },
     "filters": {
       "label": "Filtri",

@@ -331,7 +331,13 @@
       "boards": "ボード",
       "columns": "列",
       "stacks": "スタック",
-      "list": "リスト"
+      "list": "リスト",
+      "inspector": "インスペクター"
+    },
+    "inspector": {
+      "rail": "カードとデッキ",
+      "stats": "統計",
+      "empty": "カードにカーソルを合わせるかフォーカスすると表示されます。"
     },
     "stacks": {
       "rail": "デッキの概要",
