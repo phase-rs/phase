@@ -175,7 +175,6 @@ face = [
   { key = "behold the sinister six!", class = "dropped_qualifier", clauses = ["Return up to six target creature cards with different names from your graveyard to the battlefield."] },
   { key = "belisarius cawl", class = "wrong_count", clauses = ["Put the rest on the bottom of your library in a random order."] },
   { key = "benefaction of rhonas", class = "wrong_count", clauses = ["You may put a creature card and/or an enchantment card from among them into your hand."] },
-  { key = "benthic biomancer", class = "trigger_wrong", clauses = ["Whenever one or more +1/+1 counters are put on this creature, draw a card, then discard a card."] },
   { key = "berserk", class = "condition_wrong", clauses = ["Target creature gains trample and gets +X/+0 until end of turn, where X is its power.", "At the beginning of the next end step, destroy that creature if it attacked this turn."] },
   { key = "bicycle elemental", class = "wrong_object", clauses = ["Each card in your hand with the chosen word in its name, type line, and/or rules text has cycling {2}."] },
   { key = "bigger on the inside", class = "wrong_duration", clauses = ["The next spell they cast this turn has cascade.\""] },
