@@ -1,4 +1,4 @@
-import { type RefObject, useLayoutEffect, useRef } from "react";
+import { type RefObject, useInsertionEffect, useLayoutEffect, useRef } from "react";
 
 import { controlMotionMs, easeControlMotion } from "../../animation/controlMotion.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
@@ -238,6 +238,15 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
   const shown = useRef(new Map<string, Shown>());
   const pictures = useRef(new Map<string, Picture>());
   const width = useRef(0);
+  /** Ends the stand-down of the buttons' colour transition once the movement is over. */
+  const movingTimer = useRef(0);
+
+  // Every insertion effect runs before any layout effect reads the page, so the buttons' new colours resolve with their
+  // own transition standing down; the pass below keeps it down for a movement and lets it back otherwise.
+  useInsertionEffect(() => {
+    const panel = panelRef.current;
+    if (panel) panel.dataset.cornerMoving = "";
+  });
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -270,10 +279,30 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
     const changed = before.size !== now.size
       || elements.some((el) => before.get(el.dataset.cornerSlot!)?.face !== el.dataset.cornerFace);
     if (!changed) {
+      // No movement: the buttons' own colour transition is back, unless a movement is still running.
+      if (!movingTimer.current) delete panel.dataset.cornerMoving;
       // The same buttons, perhaps drawn anew (the attention glow, the board's size): the next change starts from these.
       for (const [slot, el] of now) Object.assign(before.get(slot)!, { el, ...placeOf(el, panel), copy: pictureOf(el) });
       width.current = panel.offsetWidth;
       return;
+    }
+    // The movement draws every change of a button's colour (its old picture fades out over it), so for as long as it runs
+    // the buttons' own colour transition stays down (set by the insertion effect above): each change is one motion. One
+    // started all the same is stopped before it paints.
+    window.clearTimeout(movingTimer.current);
+    movingTimer.current = 0;
+    if (!motionOn) delete panel.dataset.cornerMoving;
+    if (motionOn) {
+      panel.dataset.cornerMoving = "";
+      movingTimer.current = window.setTimeout(() => {
+        movingTimer.current = 0;
+        delete panel.dataset.cornerMoving;
+      }, controlMotionMs(pace));
+      if (typeof CSSTransition !== "undefined") {
+        for (const el of elements) {
+          for (const running of el.getAnimations?.() ?? []) if (running instanceof CSSTransition) running.cancel();
+        }
+      }
     }
 
     // The first buttons just appear, and so do the next ones after the screen changed size: the old places are gone.
@@ -518,6 +547,7 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
         labelMoves.get(picture.fade)?.cancel();
       }
       active.clear();
+      window.clearTimeout(movingTimer.current);
     };
   }, [panelRef]);
 }

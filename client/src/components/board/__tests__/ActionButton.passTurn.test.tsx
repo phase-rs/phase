@@ -523,6 +523,7 @@ describe("End turn while its own look is still fading", () => {
       finished: new Promise<Animation>(() => {}),
       effect: { getComputedTiming: () => ({ progress: 0.25 }) },
     }) as unknown as Animation);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
       useAnimationStore.setState({ pace: null });
       usePreferencesStore.setState({ priorityPassingMode: "Standard", animationSpeedMultiplier: 1 });
@@ -531,8 +532,10 @@ describe("End turn while its own look is still fading", () => {
       const pictures = () => Array.from(document.querySelectorAll<HTMLElement>(".corner-action-fading > *"))
         .filter((picture) => picture.textContent?.includes("End turn"));
 
-      // An action goes to the server, so End turn dims, and the answer comes while the first picture still shows.
+      // An action goes to the server and stays out longer than the panel's hold, so End turn dims, and the answer
+      // comes while the first picture still shows.
       act(() => useMultiplayerStore.setState({ actionPending: true }));
+      act(() => { vi.advanceTimersByTime(200); });
       const [first] = pictures();
       expect(first).toBeDefined();
       act(() => useMultiplayerStore.setState({ actionPending: false }));
@@ -547,6 +550,40 @@ describe("End turn while its own look is still fading", () => {
       fireEvent.click(endTurn, { detail: 1 });
       expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]);
     } finally {
+      vi.useRealTimers();
+      animate.mockRestore();
+      usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+      useAnimationStore.setState({ pace });
+    }
+  });
+
+  it("moves once when the server answers within the panel's hold", () => {
+    const speed = usePreferencesStore.getState().animationSpeedMultiplier;
+    const pace = useAnimationStore.getState().pace;
+    const animate = vi.spyOn(Element.prototype, "animate").mockImplementation(() => ({
+      playState: "running",
+      cancel: vi.fn(),
+      finished: new Promise<Animation>(() => {}),
+      effect: { getComputedTiming: () => ({ progress: 0.25 }) },
+    }) as unknown as Animation);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      useAnimationStore.setState({ pace: null });
+      usePreferencesStore.setState({ priorityPassingMode: "Standard", animationSpeedMultiplier: 1 });
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+      const pictures = () => document.querySelectorAll(".corner-action-fading > *").length;
+
+      // A press that the server answers a few frames later draws nothing in between: the dimmed look never commits.
+      act(() => useMultiplayerStore.setState({ actionPending: true }));
+      act(() => { vi.advanceTimersByTime(40); });
+      expect(pictures()).toBe(0);
+      expect(screen.getByRole("button", { name: "End turn" })).toBeEnabled();
+      act(() => useMultiplayerStore.setState({ actionPending: false }));
+      act(() => { vi.advanceTimersByTime(200); });
+      expect(pictures()).toBe(0);
+    } finally {
+      vi.useRealTimers();
       animate.mockRestore();
       usePreferencesStore.setState({ animationSpeedMultiplier: speed });
       useAnimationStore.setState({ pace });
