@@ -193,6 +193,26 @@ it("paints simultaneous Classic flights with one frame callback", () => {
   }
 });
 
+it("passes an opponent's flight under their life plate, and leaves the viewer's own flight alone", () => {
+  const { advance } = drawFrames();
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute("data-player-hud") ? new DOMRect(100, 20, 200, 60) : new DOMRect(0, 0, 0, 0);
+  });
+  const { unmount } = render(<>
+    <div data-player-hud="4" />
+    <HandDrawAnimation draw={drawFixture({ ownerId: 4 })} />
+  </>);
+  try {
+    advance(500);
+    const layer = screen.getByText("Card back").closest("[data-hand-draw-flight]")!.parentElement!;
+    // The plate's box is cut out of the layer the card paints in.
+    expect(layer.style.clipPath).toContain("100px 20px");
+    expect(layer.style.clipPath).toContain("300px 80px");
+  } finally {
+    unmount();
+  }
+});
+
 it("cancels only the rejected snapshot's projections", () => {
   const first = vi.fn();
   const second = vi.fn();

@@ -118,4 +118,25 @@ describe("useFixedVisualImage", () => {
     }));
     await waitFor(() => expect(result.current.src).toBe("fresh-remote"));
   });
+  it("shows a fixed visual that was already resolved on the first render of a later mount", async () => {
+    const resolve = vi.fn(async () => ({
+      revision: "0",
+      sources: [{ kind: "remote" as const, src: "remote-back" }, { kind: "fallback" as const, src: null }],
+    }));
+    vi.doMock("../../services/visualPacks/repository.ts", () => ({
+      visualPackRepository: { currentRevision: () => "0", subscribe: () => () => {}, resolve },
+    }));
+    const { cardBackCandidate } = await import("../../services/visualPacks/candidateKeys.ts");
+    const { useFixedVisualImage } = await import("../useFixedVisualImage.ts");
+    const first = renderHook(() => useFixedVisualImage(cardBackCandidate(), "remote-back"));
+    await waitFor(() => expect(first.result.current.src).toBe("remote-back"));
+
+    // A card back mounted for a flight must not start as the placeholder.
+    const rendered: Array<{ src: string | null; isLoading: boolean }> = [];
+    renderHook(() => {
+      const { src, isLoading } = useFixedVisualImage(cardBackCandidate(), "remote-back");
+      rendered.push({ src, isLoading });
+    });
+    expect(rendered[0]).toEqual({ src: "remote-back", isLoading: false });
+  });
 });
