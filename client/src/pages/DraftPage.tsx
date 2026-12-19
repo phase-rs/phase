@@ -34,6 +34,7 @@ import {
   repairDraftWorkspacePackScale,
   saveDraftWorkspacePreferences,
   setArrivingCardBoardPreferences,
+  withBuilderLayoutChoices,
   type DraftWorkspacePreferences,
   type ResponsiveDraftLayout,
 } from "../components/draft/workspace/workspacePreferences";
@@ -587,7 +588,12 @@ export function DraftPage() {
   }, [navigate, resumeProblem?.draftId]);
 
   const handleWorkspacePreferencesChange = useCallback((next: DraftWorkspacePreferences) => {
-    if (useDraftStore.getState().pickInteractionLocked) return;
+    if (useDraftStore.getState().pickInteractionLocked) {
+      // Builder layout choices made in Settings move no card and are saved
+      // already: a pick in flight defers every other change, never these.
+      setWorkspacePreferences((current) => withBuilderLayoutChoices(current, next));
+      return;
+    }
     setWorkspacePreferences(next);
     saveDraftWorkspacePreferences(next);
     // SYNCHRONOUSLY, not from an effect. An effect runs after commit, and an

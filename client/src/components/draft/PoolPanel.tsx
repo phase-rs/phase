@@ -7,14 +7,15 @@ import type { PoolSortMode } from "../../stores/draftStore";
 import type {
   DraftCardInstance,
   DraftPoolColorCounts,
-  DraftPoolGroup,
   DraftPoolGroups,
   DraftPlayerView,
+  PoolListingProjection,
 } from "../../adapter/draft-adapter";
 import type { CardHoverInfo } from "../card/CardPreview";
 import { POOL_GROUP_LABEL_KEYS } from "./poolGroupLabels";
 import {
   activateWorkspaceInstance,
+  deliveredGroupsProjection,
   resolveAvailableBoardSort,
 } from "./workspace/workspacePlacement";
 import type {
@@ -23,7 +24,7 @@ import type {
   DraftZone,
 } from "./workspace/types";
 import { PoolOrderingControls } from "./workspace/PoolOrderingControls";
-import type { DraftBoardOrdering, DraftBoardPreferences, DraftBoardSort } from "./workspace/workspacePreferences";
+import type { DraftBoardOrdering, DraftBoardPreferences } from "./workspace/workspacePreferences";
 
 const EMPTY_COLOR_COUNTS: DraftPoolColorCounts = {
   white: 0,
@@ -101,8 +102,12 @@ export interface ControlledWorkspacePool {
   onFilterChange(filter: DraftWorkspaceFilter): void;
   /** Re-sorts by a new grouping and order; absent = the list offers no grouping or order controls. */
   onResort?(ordering: DraftBoardOrdering): void;
-  /** The engine's order of the physical copies by the secondary key; absent = group order. */
-  permutation?: ReadonlyMap<string, number>;
+  /**
+   * The engine's projection of the pool for the list's grouping and order
+   * (`project_pool_listing`); absent while it is pending, when the engine's
+   * delivered groups show in their own order.
+   */
+  projection?: PoolListingProjection;
   /** The physical copies a pool filter shows; virtual basics always show. Absent = no filter. */
   visiblePoolIds?: ReadonlySet<string>;
   interactionLocked?: boolean;
@@ -124,15 +129,6 @@ interface PoolPanelProps {
   onCardHover?: (info: CardHoverInfo | null) => void;
   view?: DraftPlayerView | null;
   controlledWorkspace?: ControlledWorkspacePool;
-}
-
-function groupsForSort(sort: DraftBoardSort, groups: DraftPoolGroups): readonly DraftPoolGroup[] {
-  switch (sort) {
-    case "cmc": return groups.cmc_groups;
-    case "color": return groups.color_groups;
-    case "rarity": return groups.rarity_groups;
-    case "type": return groups.type_groups;
-  }
 }
 
 /** The phone builder's two zone tabs, Pool first. */
@@ -178,21 +174,20 @@ function ControlledPoolPanel({
   )));
   const zoneEmpty = countFor(value.filter) === 0;
   const seenIds = new Set<string>();
-  const ranks = value.permutation;
-  const compareRank = (left: string, right: string) =>
-    (ranks?.get(left) ?? Number.MAX_SAFE_INTEGER) - (ranks?.get(right) ?? Number.MAX_SAFE_INTEGER);
-  const renderedGroups = groupsForSort(effectiveSort, value.poolGroups).flatMap((group) => {
-    const cards = group.cards.flatMap((entry) => entry.instance_ids.flatMap((instanceId) => {
+  // The engine's groups in their final order; the list shows the copies of its
+  // zone the filter keeps, in exactly that order.
+  const engineGroups = (value.projection ?? deliveredGroupsProjection(effectiveSort, value.poolGroups)).groups;
+  const renderedGroups = engineGroups.flatMap((group) => {
+    const cards = group.instance_ids.flatMap((instanceId) => {
       const card = liveCards.get(instanceId);
       if (card === undefined || !visibleIds.has(instanceId) || seenIds.has(instanceId)) return [];
       seenIds.add(instanceId);
       return [card];
-    }));
-    if (ranks !== undefined) cards.sort((left, right) => compareRank(left.instance_id, right.instance_id));
+    });
     return cards.length === 0 ? [] : [{ key: group.kind, label: t(POOL_GROUP_LABEL_KEYS[group.kind]), cards }];
   });
+  // Virtual additions, which the engine does not group, after the groups.
   const supplemental = [...visibleIds].filter((instanceId) => !seenIds.has(instanceId));
-  if (ranks !== undefined) supplemental.sort(compareRank);
 
   // APG tablist with automatic activation: Left/Right move selection and
   // focus together, wrapping at either end.

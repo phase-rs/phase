@@ -6,6 +6,8 @@ export interface DeckTextListRow {
   key: string;
   name: string;
   count: number;
+  /** The row's copies, so a keyboard move into the Deck can focus the row that holds its copy. */
+  instanceIds: readonly string[];
   /** The color bar's class, from the card's colors (or a basic land's color). */
   colorClass: string;
   /** The card's printed mana cost in brace notation, when the card data has it. */
@@ -20,14 +22,16 @@ export interface DeckTextListRow {
 export interface DeckTextListSection {
   key: string;
   label: string;
+  /** The section's copy count, shown beside its title; absent shows none. */
+  count?: number;
   rows: readonly DeckTextListRow[];
 }
 
 /**
  * The Deck as a text list: sections of rows, each row a quantity, a color bar,
  * the card's name and its mana cost. A row is one button that moves one copy
- * out of the Deck. The caller decides the sections, their order and what a
- * row does; the list only lays them out.
+ * out of the Deck. The caller supplies the engine's sections, rows and counts
+ * and what a row does; the list only lays them out.
  */
 export function DeckTextList({
   sections, emptyLabel, columns = 1, rowAction = "row", disabled = false, onCardHover,
@@ -69,7 +73,7 @@ export function DeckTextList({
       {shown.map((section) => (
         <section key={section.key} data-deck-text-list-section={section.key} aria-label={section.label}>
           <h3 className="mb-1 px-1 text-[11px] font-semibold uppercase tracking-wide text-fg-muted">
-            {section.label} ({section.rows.reduce((total, row) => total + row.count, 0)})
+            {section.count === undefined ? section.label : `${section.label} (${section.count})`}
           </h3>
           <ul className={columns === 2 ? "grid grid-cols-2 gap-1" : "flex flex-col gap-0.5"}>
             {section.rows.map((row) => (
@@ -78,6 +82,7 @@ export function DeckTextList({
                   <button
                     type="button"
                     data-deck-text-row={row.name}
+                    data-deck-row-instance-ids={row.instanceIds.join(" ")}
                     disabled={disabled}
                     aria-label={row.actionLabel}
                     title={row.actionLabel}
@@ -101,6 +106,7 @@ export function DeckTextList({
                     </button>
                     <button
                       type="button"
+                      data-deck-row-instance-ids={row.instanceIds.join(" ")}
                       disabled={disabled}
                       aria-label={row.actionLabel}
                       title={row.actionLabel}

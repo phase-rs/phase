@@ -1,15 +1,16 @@
 import { useTranslation } from "react-i18next";
 
-import type { DraftPoolGroups, PoolFilter } from "../../../adapter/draft-adapter";
+import type { PoolFilter, PoolFilterOptions, PoolListingProjection } from "../../../adapter/draft-adapter";
 import { toggleKind } from "../../../viewmodel/limitedPoolFilter";
 import { menuButtonClass } from "../../menu/buttonStyles";
 import { POOL_GROUP_LABEL_KEYS } from "../poolGroupLabels";
 
 interface PoolFiltersProps {
-  groups: DraftPoolGroups;
+  /** The engine's options for each axis. */
+  options: PoolFilterOptions;
   filter: PoolFilter;
-  shown: number;
-  total: number;
+  /** The engine's matching and total counts of the filtered listing; absent while its answer is pending. */
+  counts?: Pick<PoolListingProjection, "matching" | "total">;
   disabled: boolean;
   onChange(filter: PoolFilter): void;
   onReset(): void;
@@ -22,16 +23,9 @@ interface PoolFiltersProps {
 
 const MANA_VALUES = [0, 1, 2, 3, 4, 5, 6, 7];
 
-type PoolFilterAxis = "colors" | "types" | "rarities";
+/** A filter axis: the same name in the filter and in the engine's options. */
+type PoolFilterAxis = keyof PoolFilterOptions & keyof PoolFilter;
 
-/** The kinds a pool filter axis offers, in the engine's order. */
-function axisKinds(groups: DraftPoolGroups, axis: PoolFilterAxis) {
-  return axis === "colors"
-    ? groups.color_filter_options ?? []
-    : axis === "types"
-      ? groups.type_filter_options ?? []
-      : groups.workspace_capabilities.rarity_group_order ?? [];
-}
 
 /** The pool's name search, shared by the Filters panel and the toolbars that show it inline. */
 export function PoolSearchInput({ filter, disabled, onChange, className = "" }: {
@@ -59,15 +53,15 @@ export function PoolSearchInput({ filter, disabled, onChange, className = "" }: 
  * selecting or clearing its kind. Shared by the Filters panel and the toolbars
  * that show one axis inline.
  */
-export function PoolFilterChips({ groups, filter, axis, disabled, onChange }: {
-  groups: DraftPoolGroups;
+export function PoolFilterChips({ options, filter, axis, disabled, onChange }: {
+  options: PoolFilterOptions;
   filter: PoolFilter;
   axis: PoolFilterAxis;
   disabled: boolean;
   onChange(filter: PoolFilter): void;
 }) {
   const { t } = useTranslation("draft");
-  const kinds = axisKinds(groups, axis);
+  const kinds = options[axis];
   if (kinds.length === 0) return null;
   return (
     <div role="group" aria-label={t(`workspace.filters.${axis}`)} className="flex flex-wrap gap-1">
@@ -95,7 +89,7 @@ export function PoolFilterChips({ groups, filter, axis, disabled, onChange }: {
 }
 
 export function PoolFilters({
-  groups, filter, shown, total, disabled, onChange, onReset, orientation = "row",
+  options, filter, counts, disabled, onChange, onReset, orientation = "row",
 }: PoolFiltersProps) {
   const column = orientation === "column";
   const { t } = useTranslation("draft");
@@ -106,7 +100,7 @@ export function PoolFilters({
     mana_value: lower === 0 && upper === 7 ? null : { min: lower, max: upper === 7 ? null : upper },
   });
   const inputClass = "min-h-8 rounded-md border border-hairline bg-slate-950/72 px-2 text-sm text-fg";
-  const options = MANA_VALUES.map((value) => (
+  const manaValueOptions = MANA_VALUES.map((value) => (
     <option key={value} value={value}>
       {value === 7 ? t("workspace.filters.sevenPlus") : value}
     </option>
@@ -126,10 +120,10 @@ export function PoolFilters({
           <h3 aria-hidden="true" className="text-[11px] font-semibold uppercase tracking-wide text-fg-muted">
             {t(`workspace.filters.${axis}`)}
           </h3>
-          <PoolFilterChips groups={groups} filter={filter} axis={axis} disabled={disabled} onChange={onChange} />
+          <PoolFilterChips options={options} filter={filter} axis={axis} disabled={disabled} onChange={onChange} />
         </div>
       ) : (
-        <PoolFilterChips key={axis} groups={groups} filter={filter} axis={axis} disabled={disabled} onChange={onChange} />
+        <PoolFilterChips key={axis} options={options} filter={filter} axis={axis} disabled={disabled} onChange={onChange} />
       ))}
       <label className={`flex items-center gap-1 text-xs text-fg-muted ${column ? "justify-between" : ""}`}>
         {t("workspace.filters.min")}
@@ -142,7 +136,7 @@ export function PoolFilters({
             setRange(lower, Math.max(lower, max));
           }}
         >
-          {options}
+          {manaValueOptions}
         </select>
       </label>
       <label className={`flex items-center gap-1 text-xs text-fg-muted ${column ? "justify-between" : ""}`}>
@@ -156,10 +150,12 @@ export function PoolFilters({
             setRange(Math.min(min, upper), upper);
           }}
         >
-          {options}
+          {manaValueOptions}
         </select>
       </label>
-      <output className="text-xs text-fg-muted" aria-live="polite">{t("workspace.filters.showing", { shown, total })}</output>
+      <output className="text-xs text-fg-muted" aria-live="polite">
+        {counts !== undefined && t("workspace.filters.showing", { shown: counts.matching, total: counts.total })}
+      </output>
       <button type="button" disabled={disabled} onClick={onReset} className={menuButtonClass({ tone: "neutral", size: "xs" })}>
         {t("workspace.filters.reset")}
       </button>

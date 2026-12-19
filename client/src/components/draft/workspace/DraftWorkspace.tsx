@@ -2,16 +2,29 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
   type ReactNode,
+  type Ref,
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { DraftCardInstance, DraftPoolGroups, PoolFilter } from "../../../adapter/draft-adapter";
+import type {
+  DraftCardInstance,
+  DraftPoolGroups,
+  PoolFilter,
+  PoolFilterOptions,
+  PoolListingProjection,
+} from "../../../adapter/draft-adapter";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
-import { EMPTY_POOL_FILTER, filterPoolListing, poolFilterActive } from "../../../viewmodel/limitedPoolFilter";
+import {
+  EMPTY_POOL_FILTER,
+  fetchPoolFilterOptions,
+  poolFilterActive,
+  projectPoolListing,
+} from "../../../viewmodel/limitedPoolFilter";
 import { menuButtonClass } from "../../menu/buttonStyles";
 import { MenuSelect } from "../../ui/MenuSelect";
 import { SettingsIcon } from "../../icons/SettingsIcon";
@@ -36,8 +49,6 @@ import type {
 import type { WorkspaceDropPlaceholderTarget, WorkspaceLiftedSource } from "./WorkspaceCard";
 import {
   normalizeWorkspaceForBoardGeometry,
-  rebuildWorkspaceZone,
-  rebuildWorkspaceZoneRows,
   resolveWorkspaceRow,
 } from "./workspacePlacement";
 import type { DraftWorkspaceFilter, DraftWorkspaceState, DraftZone, WorkspaceEditBaseline } from "./types";
@@ -53,7 +64,6 @@ import {
   DEFAULT_BOARD_ORDERING,
   DRAFT_BUILDER_LAYOUTS,
   DRAFT_PHONE_BUILDER_LAYOUTS,
-  resolveBoardOrdering,
   DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX,
   draftBuilderLayoutsOffered,
   resolveDraftBuilderLayout,
@@ -87,6 +97,62 @@ interface VisualColumnCapDescriptor {
   maximum: number;
   orientation: VisualColumnCapOrientation;
   target: VisualColumnCapPreferenceTarget;
+}
+
+/**
+ * The engine's filtered projection of `listing` (`project_pool_listing`): which
+ * copies the filter keeps and how many of the listing's copies match. Only the
+ * matching ids and the counts are read, so any grouping serves. The answer is
+ * returned only for exactly this listing and filter: while a newer request is
+ * pending, or after it failed, there is none.
+ */
+function useFilteredListing(
+  listing: readonly DraftCardInstance[],
+  filter: PoolFilter,
+  enabled: boolean,
+): PoolListingProjection | undefined {
+  const key = listing.map((card) => card.instance_id).join("\u0000");
+  const listingRef = useRef(listing);
+  const [answer, setAnswer] = useState<{ key: string; filter: PoolFilter; projection: PoolListingProjection }>();
+  useLayoutEffect(() => { listingRef.current = listing; });
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    let current = true;
+    projectPoolListing(listingRef.current, { grouping: "color", order: null, filter }).then((projection) => {
+      if (current) setAnswer({ key, filter, projection });
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [enabled, filter, key]);
+  return answer?.key === key && answer.filter === filter ? answer.projection : undefined;
+}
+
+/**
+ * The filter controls' options: the engine's lists delivered with the pool
+ * groups. A view that predates those lists delivers them empty (a current view
+ * always offers at least one type and one color bucket for a non-empty pool:
+ * CR 205.2b and CR 105.2 classifications are total), so its color and type
+ * options come from the engine's stateless path instead
+ * (`pool_filter_options`), kept only for the pool that produced them.
+ */
+function usePoolFilterOptions(pool: readonly DraftCardInstance[], groups: DraftPoolGroups): PoolFilterOptions {
+  const legacy = pool.length > 0 && groups.type_filter_options.length === 0 && groups.color_filter_options.length === 0;
+  const [fetched, setFetched] = useState<{ pool: readonly DraftCardInstance[]; options: PoolFilterOptions }>();
+  useEffect(() => {
+    if (!legacy) return;
+    let current = true;
+    fetchPoolFilterOptions(pool).then((options) => {
+      if (current) setFetched({ pool, options });
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [legacy, pool]);
+  const delivered: PoolFilterOptions = {
+    types: groups.type_filter_options,
+    colors: groups.color_filter_options,
+    rarities: groups.workspace_capabilities.rarity_group_order ?? [],
+  };
+  return legacy && fetched?.pool === pool
+    ? { ...delivered, types: fetched.options.types, colors: fetched.options.colors }
+    : delivered;
 }
 
 export function shouldShowDraftWorkspaceDeck(
@@ -156,6 +222,11 @@ export interface DraftWorkspaceProps {
   listRailFooter?: ReactNode;
   /** Opens the Settings popup at its Deck builder section; absent hides the link. */
   onOpenLayoutSettings?(): void;
+  /**
+   * Holds whichever Settings button is on screen, so focus can return to it
+   * after the popup closes even when a layout chosen there moved the button.
+   */
+  layoutSettingsButtonRef?: Ref<HTMLButtonElement>;
   /** The Inspector layout's right panel: the inspected card above the Deck's list. */
   inspectorRail?: ReactNode;
   /** Pinned below the Inspector panel: its counts and Submit. */
@@ -165,6 +236,19 @@ export interface DraftWorkspaceProps {
    * its spell stacks; its rail shows them instead.
    */
   deckLandIds?: ReadonlySet<string>;
+  /**
+   * Whether `deckLandIds` still awaits the engine's reading of this workspace:
+   * a keyboard move into the Stacks Deck waits for it before deciding whether
+   * a stack or the rail takes focus.
+   */
+  deckLandIdsPending?: boolean;
+  /**
+   * Takes focus for a copy a keyboard move sent into the Deck when no Deck
+   * board shows it (the List, Inspector and Drawer layouts list the Deck as
+   * text; Stacks keeps lands in its rail): its list row, land control or the
+   * Drawer's toggle.
+   */
+  onDeckFocusFallback?(instanceId: string): void;
   tabletDeckBarStatus?: ReactNode;
   phoneActions?: ReactNode;
   phoneDeckSection?: ReactNode;
@@ -212,7 +296,10 @@ export function DraftWorkspace({
   inspectorRail,
   inspectorRailFooter,
   onOpenLayoutSettings,
+  layoutSettingsButtonRef,
   deckLandIds,
+  deckLandIdsPending = false,
+  onDeckFocusFallback,
   tabletDeckBarStatus,
   phoneActions,
   phoneDeckSection,
@@ -250,24 +337,8 @@ export function DraftWorkspace({
   // ("list:all") has no ordering, so its Reset only clears the filters.
   const [filterTarget, setFilterTarget] = useState<OrderingSource | "list:all">("board:deck");
   const [poolFilter, setPoolFilter] = useState<PoolFilter>(EMPTY_POOL_FILTER);
-  const [filtered, setFiltered] = useState<{
-    pool: readonly DraftCardInstance[];
-    filter: PoolFilter;
-    ids: ReadonlySet<string>;
-  }>();
-  useLayoutEffect(() => {
-    if (!poolFilterActive(poolFilter)) return;
-    let current = true;
-    filterPoolListing(pool, poolFilter).then((ids) => {
-      if (current) setFiltered({ pool, filter: poolFilter, ids: new Set(ids) });
-    }).catch(() => {});
-    return () => { current = false; };
-  }, [pool, poolFilter]);
-  // A result belongs to the exact pool and filter that produced it: while a newer
-  // request is pending or after it failed, the unfiltered pool shows.
-  const visiblePoolIds = poolFilterActive(poolFilter) && filtered?.pool === pool && filtered.filter === poolFilter
-    ? filtered.ids
-    : undefined;
+  const filterActive = poolFilterActive(poolFilter);
+  const filterOptions = usePoolFilterOptions(pool, poolGroups);
   const filterCount = Number(poolFilter.query.trim() !== "") + Number(poolFilter.types.length > 0)
     + Number(poolFilter.colors.length > 0) + Number(poolFilter.rarities.length > 0)
     + Number(poolFilter.mana_value != null);
@@ -627,17 +698,37 @@ export function DraftWorkspace({
   const filterTargetShown = filterTarget === "list:all"
     ? !workspaceHidden && compactListShown && filter === "combined"
     : orderingSources.has(filterTarget);
-  // The panel belongs to the controls that opened it and closes with them.
+  // The panel belongs to the controls that opened it and closes with them. The
+  // Inspector keeps its filters open in their own rail, so entering it closes
+  // the inline panel rather than show the filters twice.
+  const inlineFiltersShown = filterTargetShown && !inspectorLayout;
   useEffect(() => {
-    if (filterOpen && !filterTargetShown) setFilterOpen(false);
-  }, [filterOpen, filterTargetShown]);
+    if (filterOpen && !inlineFiltersShown) setFilterOpen(false);
+  }, [filterOpen, inlineFiltersShown]);
+  // The filter controls show the engine's counts of the listing they narrow:
+  // the Pool-first builder's Pool copies; the other workspaces filter both
+  // zones, so the whole pool. Virtual basics are never filtered or counted.
+  const filterCountsShown = (filterOpen && inlineFiltersShown) || inspectorLayout;
+  // The whole pool's matching copies decide what shows: a move between zones
+  // never changes which copies match.
+  const filteredPool = useFilteredListing(pool, poolFilter, filterActive || (filterCountsShown && !editableBuilder));
+  const poolZoneCopies = pool.filter((card) => normalized.placements[card.instance_id]?.zone === "sideboard");
+  const filteredPoolZone = useFilteredListing(poolZoneCopies, poolFilter, filterCountsShown && editableBuilder);
+  // A result belongs to the exact pool and filter that produced it: while a newer
+  // request is pending or after it failed, the unfiltered pool shows.
+  const visiblePoolIds = useMemo(
+    () => filterActive && filteredPool !== undefined
+      ? new Set(filteredPool.groups.flatMap((group) => group.instance_ids))
+      : undefined,
+    [filteredPool, filterActive],
+  );
   // A re-sort never fights a lifted card: the zone it left, the zone it is over
   // and the zone it lands in all hold their layout until the drag ends.
   const dragZones = new Set<DraftZone>();
   if (liftedDrag?.source.kind === "workspace") dragZones.add(liftedDrag.source.canonicalTarget.zone);
   if (liftedDrag?.landing) dragZones.add(liftedDrag.landing.zone);
   if (dragController?.activeTarget) dragZones.add(dragController.activeTarget.zone);
-  const { resortZone, compactRanks, publishWorkspace, publishPreferences } = usePoolOrdering({
+  const { resortZone, compactProjection, publishWorkspace, publishPreferences } = usePoolOrdering({
     sources: orderingSources,
     pool,
     groups: poolGroups,
@@ -669,31 +760,22 @@ export function DraftWorkspace({
       {filterCount > 0 && <span className="ml-1 rounded-full bg-jade/15 px-1.5 text-jade-text">{filterCount}</span>}
     </button>
   );
-  // The Pool-first builder counts the Pool's physical copies; the other
-  // workspaces filter both zones and count the whole pool. Virtual basics are
-  // never filtered or counted.
-  const filterTotalIds = editableBuilder
-    ? pool.filter((card) => normalized.placements[card.instance_id]?.zone === "sideboard").map((card) => card.instance_id)
-    : pool.map((card) => card.instance_id);
+  const filterCounts = editableBuilder ? filteredPoolZone : filteredPool;
   const renderPoolFilters = (target: OrderingSource | "list:all", orientation: "row" | "column") => (
     <PoolFilters
       orientation={orientation}
-      groups={poolGroups}
+      options={filterOptions}
       filter={poolFilter}
-      shown={visiblePoolIds === undefined
-        ? filterTotalIds.length
-        : filterTotalIds.filter((instanceId) => visiblePoolIds.has(instanceId)).length}
-      total={filterTotalIds.length}
+      counts={filterCounts}
       disabled={interactionLocked}
       onChange={setPoolFilter}
       onReset={() => {
-        setFiltered(undefined);
         setPoolFilter(EMPTY_POOL_FILTER);
         if (target !== "list:all") void resortZone(target, DEFAULT_BOARD_ORDERING);
       }}
     />
   );
-  const poolFiltersPanel = filterOpen && filterTargetShown ? renderPoolFilters(filterTarget, "row") : null;
+  const poolFiltersPanel = filterOpen && inlineFiltersShown ? renderPoolFilters(filterTarget, "row") : null;
 
   const setBoardPreferences = (zone: DraftZone, next: DraftBoardPreferences) => {
     if (interactionLocked) return;
@@ -710,8 +792,12 @@ export function DraftWorkspace({
     }
     onPreferencesChange({ ...preferences, sideboardCollapsed: !sideboardCollapsed });
   };
+  // Stacks leaves lands to its rail, so a copy sent into its Deck waits for the
+  // engine to say whether it is a land.
+  const deckFocusWaiting = moveFocus?.zone === "deck" && stacksLayout && deckLandIdsPending;
   const boardFocus = (zone: DraftZone) => ({
     focusInstanceId: moveFocus?.zone === zone && normalized.placements[moveFocus.instanceId]?.zone === zone
+      && !(zone === "deck" && deckFocusWaiting)
       ? moveFocus.instanceId
       : undefined,
     onCrossZoneFocus: (destination: DraftZone, instanceId: string) => {
@@ -724,11 +810,27 @@ export function DraftWorkspace({
     },
     onFocusRestored: () => setMoveFocus(null),
   });
+  // Whether a Deck board shows a copy placed in the Deck: the text-list layouts
+  // and the phone Drawer show no Deck board, and Stacks leaves lands to its rail.
+  const deckBoardMounted = renderedView === "board"
+    && !(editableBuilder && (deckAsText || phoneDrawer))
+    && (!portraitBuilder || builderDeckOpen);
+  const deckBoardShows = (instanceId: string) => deckBoardMounted && !(stacksLayout && deckLandIds?.has(instanceId));
+  const movedCopyZone = moveFocus === null ? undefined : normalized.placements[moveFocus.instanceId]?.zone;
+  const movedCopyOnDeckBoard = moveFocus !== null && deckBoardShows(moveFocus.instanceId);
   useLayoutEffect(() => {
-    if (moveFocus !== null && normalized.placements[moveFocus.instanceId]?.zone !== moveFocus.zone) {
+    if (moveFocus === null) return;
+    if (movedCopyZone !== moveFocus.zone) {
+      setMoveFocus(null);
+      return;
+    }
+    // No board takes this focus: the surface that lists the copy does, and the
+    // request is spent at once.
+    if (moveFocus.zone === "deck" && !deckFocusWaiting && !movedCopyOnDeckBoard) {
+      onDeckFocusFallback?.(moveFocus.instanceId);
       setMoveFocus(null);
     }
-  }, [moveFocus, normalized]);
+  }, [deckFocusWaiting, moveFocus, movedCopyOnDeckBoard, movedCopyZone, onDeckFocusFallback]);
   const landscapeBuilder = editableBuilder && tabletLandscapeLayout;
   // Boards and Stacks put the Pool below the Deck, Columns above it, and the
   // rail sits beside it.
@@ -746,48 +848,52 @@ export function DraftWorkspace({
     }
     return true;
   };
-  const chooseBuilderLayout = (layout: DraftBuilderLayout, base: DraftWorkspacePreferences = preferences) => {
-    if (interactionLocked || base.builderLayout === layout) return;
-    if (layout !== "stacks") {
-      publishPreferences({ ...base, builderLayout: layout });
+  const chooseBuilderLayout = (layout: DraftBuilderLayout) => {
+    if (interactionLocked || preferences.builderLayout === layout) return;
+    publishPreferences({ ...preferences, builderLayout: layout });
+  };
+  // Stacks shows the Deck as one stack per engine mana-value group in two rows,
+  // creatures above the other spells. Whenever Stacks becomes the layout on
+  // screen -- chosen here or in Settings, restored on a fresh mount, or back
+  // after a viewport change -- a Deck not already arranged that way is laid out
+  // as its own Group by, rows and columns would, through the engine's
+  // projection. Inside Stacks the player's own Sort choices stand.
+  const stacksSettled = useRef(false);
+  const resortZoneRef = useRef(resortZone);
+  useLayoutEffect(() => { resortZoneRef.current = resortZone; });
+  const deckDragged = dragZones.has("deck");
+  const deckBoardShown = orderingSources.has(orderingSource("board", "deck"));
+  const deckArrangedAsStacks = preferences.deck.sort === "cmc"
+    && preferences.deck.rows === "two"
+    && preferences.deck.columnCount === STACKS_DECK_COLUMN_COUNT;
+  const deckOrder = preferences.deck.order;
+  useEffect(() => {
+    if (!stacksLayout) {
+      stacksSettled.current = false;
       return;
     }
-    // Stacks shows the Deck as one stack per mana value in two rows, creatures
-    // above the other spells: choosing it arranges the Deck that way, as its
-    // own Group by and rows would, then orders each stack through the engine.
-    const deckOrdering = resolveBoardOrdering(
-      { sort: "cmc", order: base.deck.order },
-      poolGroups.workspace_capabilities.rarity_group_order !== null,
-    );
-    const next = {
-      ...base,
-      builderLayout: layout,
-      deck: { ...base.deck, ...deckOrdering, rows: "two" as const, columnCount: STACKS_DECK_COLUMN_COUNT },
-    };
-    // Rows first, by the engine's creature classification; then the stacks.
-    const arranged = rebuildWorkspaceZone(
-      rebuildWorkspaceZoneRows(normalized, "deck", poolGroups, next.deck),
-      "deck",
-      pool,
-      poolGroups,
-      next.deck,
-    );
-    if (publishWorkspace(arranged) === false) return;
-    publishPreferences(next);
-    void resortZone("board:deck", deckOrdering);
-  };
+    if (stacksSettled.current || interactionLocked || deckDragged || !deckBoardShown) return;
+    stacksSettled.current = true;
+    if (deckArrangedAsStacks) return;
+    void resortZoneRef.current("board:deck", {
+      sort: "cmc",
+      order: deckOrder,
+      rows: "two",
+      columnCount: STACKS_DECK_COLUMN_COUNT,
+    }).then((arranged) => {
+      // A refused arrangement (the Deck changed meanwhile) is tried again.
+      if (!arranged) stacksSettled.current = false;
+    });
+  }, [deckArrangedAsStacks, deckBoardShown, deckDragged, deckOrder, interactionLocked, stacksLayout]);
   // Layout choices saved elsewhere (the Settings popup's Deck builder section)
   // reach the owner's preferences here, so it never saves its older copy over
   // them. A wide layout the builder offers is chosen as its own control would.
+  // A locked workspace adopts them too: they move no card, and the Stacks
+  // arrangement above waits for the lock to lift.
   const adoptSavedLayouts = (choices: DraftBuilderLayoutChoices) => {
     if (choices.builderLayout === preferences.builderLayout
       && choices.phoneBuilderLayout === preferences.phoneBuilderLayout) return;
-    const base = { ...preferences, phoneBuilderLayout: choices.phoneBuilderLayout };
-    if (choices.builderLayout !== preferences.builderLayout && builderLayoutSwitchShown && !interactionLocked) {
-      chooseBuilderLayout(choices.builderLayout, base);
-      return;
-    }
-    publishPreferences({ ...base, builderLayout: choices.builderLayout });
+    publishPreferences({ ...preferences, ...choices });
   };
   const adoptSavedLayoutsRef = useRef(adoptSavedLayouts);
   useLayoutEffect(() => { adoptSavedLayoutsRef.current = adoptSavedLayouts; });
@@ -795,6 +901,7 @@ export function DraftWorkspace({
   // Opens the Settings popup at its Deck builder section, beside each layout choice.
   const layoutSettingsButton = onOpenLayoutSettings === undefined ? null : (
     <button
+      ref={layoutSettingsButtonRef}
       type="button"
       aria-label={t("workspace.builderLayout.settings")}
       title={t("workspace.builderLayout.settings")}
@@ -958,7 +1065,7 @@ export function DraftWorkspace({
                 preferences: boardPreferences,
                 filter,
                 ordering: preferences[compactListZone],
-                permutation: compactRanks(compactListZone),
+                projection: compactProjection(compactListZone),
                 visiblePoolIds,
                 interactionLocked,
                 onResort: filter === "combined"
@@ -1004,7 +1111,7 @@ export function DraftWorkspace({
                 preferences: boardPreferences,
                 filter,
                 ordering: preferences[compactListZone],
-                permutation: compactRanks(compactListZone),
+                projection: compactProjection(compactListZone),
                 visiblePoolIds,
                 interactionLocked,
                 onResort: filter === "combined"
@@ -1056,7 +1163,7 @@ export function DraftWorkspace({
         trailingControls={<>
           {stacksLayout && (
             <PoolFilterChips
-              groups={poolGroups}
+              options={filterOptions}
               filter={poolFilter}
               axis="colors"
               disabled={interactionLocked}
@@ -1320,7 +1427,7 @@ export function DraftWorkspace({
         </div>
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
-            <PoolFilterChips groups={poolGroups} filter={poolFilter} axis="colors" disabled={interactionLocked} onChange={setPoolFilter} />
+            <PoolFilterChips options={filterOptions} filter={poolFilter} axis="colors" disabled={interactionLocked} onChange={setPoolFilter} />
           </div>
           {filterControl("board:sideboard")}
         </div>
@@ -1376,7 +1483,7 @@ export function DraftWorkspace({
           filter: compactZone,
           // Each tab shows its own zone's grouping and order; filters belong to the Pool.
           ordering: preferences[compactZone],
-          permutation: compactRanks(compactZone),
+          projection: compactProjection(compactZone),
           visiblePoolIds: compactZone === "sideboard" ? visiblePoolIds : undefined,
           interactionLocked,
           onResort: (next) => { void resortZone(orderingSource("list", compactZone), next); },

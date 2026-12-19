@@ -9,7 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DraftAdapter, draftViewPrompt, type DraftCardInstance, type DraftPlayerView } from "../../adapter/draft-adapter";
 import { DRAFT_WORKSPACE_PREFERENCES_KEY } from "../../constants/storage";
-import { createDefaultDraftWorkspacePreferences } from "../../components/draft/workspace/workspacePreferences";
+import {
+  createDefaultDraftWorkspacePreferences,
+  saveDraftBuilderLayoutChoices,
+} from "../../components/draft/workspace/workspacePreferences";
+import { projectPoolListingFake } from "../../test/helpers/draftWorkspaceEngineFake";
 import type { LocalDeckBuilderController } from "../../components/draft/LimitedDeckBuilder";
 import type { PackDisplayController, PackDisplayPresentation } from "../../components/draft/PackDisplay";
 import { DraftWorkspace } from "../../components/draft/workspace/DraftWorkspace";
@@ -356,14 +360,16 @@ describe("DraftPage local deckbuilding wiring", () => {
     const original = useDraftStore.getState().workspaceState;
     let finishOrder!: (ids: string[]) => void;
     const ordering = new Promise<string[]>((resolve) => { finishOrder = resolve; });
-    const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockReturnValue(ordering);
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(
+      (listing, request) => ordering.then((ids) => projectPoolListingFake({ order: ids })(listing, request)),
+    );
     const chooseName = () => {
       fireEvent.click(screen.getByRole("button", { name: "Then order by" }));
       fireEvent.click(screen.getByRole("option", { name: "Name" }));
     };
     try {
       chooseName();
-      expect(order).toHaveBeenCalledWith([beta, alpha], "name");
+      expect(order).toHaveBeenCalledWith([beta, alpha], expect.objectContaining({ order: "name" }));
 
       let failValidation!: (error: Error) => void;
       formatGate.evaluate.mockReturnValueOnce(new Promise((_resolve, reject) => { failValidation = reject; }));
@@ -423,8 +429,10 @@ describe("DraftPage local deckbuilding wiring", () => {
       />,
     );
     let finishOrder!: (ids: string[]) => void;
-    vi.spyOn(DraftAdapter.prototype, "orderPoolListing")
-      .mockReturnValue(new Promise<string[]>((resolve) => { finishOrder = resolve; }));
+    const ordering = new Promise<string[]>((resolve) => { finishOrder = resolve; });
+    vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(
+      (listing, request) => ordering.then((ids) => projectPoolListingFake({ order: ids })(listing, request)),
+    );
     const pool = container.querySelector<HTMLElement>('[data-workspace-composition="pool-first"] section[data-zone="sideboard"]')!;
     fireEvent.click(within(pool).getByRole("button", { name: "Then order by" }));
     fireEvent.click(screen.getByRole("option", { name: "Name" }));
@@ -772,6 +780,25 @@ describe("DraftPage local deckbuilding wiring", () => {
           fillEmbeddedHeight={fillEmbeddedHeight}
           embeddedOverflow={desktopDeckbuilding ? "grow" : "contain"}
         >`);
+  });
+
+  it("keeps a Settings layout choice made while a pick holds the lock, and saves it after", async () => {
+    localStorage.setItem(DRAFT_WORKSPACE_PREFERENCES_KEY, JSON.stringify(createDefaultDraftWorkspacePreferences()));
+    wasm.start_quick_draft.mockReturnValue(started({ current_pack: [card("c1")] }));
+    await act(async () => useDraftStore.getState().startDraft("pool", "TST", "Test", 2));
+    render(<MemoryRouter><DraftPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    act(() => { useDraftStore.setState({ pickInteractionLocked: true }); });
+
+    // The Settings popup saves the choice and tells the mounted draft workspace;
+    // the page's guarded owner keeps it although a pick holds the lock.
+    act(() => { saveDraftBuilderLayoutChoices({ builderLayout: "list", phoneBuilderLayout: "drawer" }); });
+    act(() => { useDraftStore.setState({ pickInteractionLocked: false }); });
+    await act(async () => captured.presentation!.setPackScale(1.2));
+
+    // The page's next save carries the newer choice instead of its older copy.
+    const saved = JSON.parse(localStorage.getItem(DRAFT_WORKSPACE_PREFERENCES_KEY)!);
+    expect(saved).toMatchObject({ packScale: 1.2, builderLayout: "list", phoneBuilderLayout: "drawer" });
   });
 
   it("repairs_and_persists_scale_through_the_quick_page_setter", async () => {

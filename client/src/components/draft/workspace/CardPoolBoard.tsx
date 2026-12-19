@@ -19,9 +19,9 @@ import {
   activateWorkspaceInstance,
   moveWorkspaceInstance,
   normalizeWorkspaceMoveTarget,
-  rebuildWorkspaceZone,
   rebuildWorkspaceZoneRows,
   resolveAvailableBoardSort,
+  resolveWorkspaceArrangedDestination,
   type WorkspaceBoardModel,
   type WorkspaceCardEntryModel,
   type WorkspaceDropState,
@@ -29,7 +29,7 @@ import {
 } from "./workspacePlacement";
 import type { DraftWorkspaceState, DraftZone } from "./types";
 import { resolveBoardOrdering } from "./workspacePreferences";
-import type { DraftBoardOrdering, DraftBoardPreferences, DraftCardPreviewMode } from "./workspacePreferences";
+import type { DraftBoardPreferences, DraftCardPreviewMode } from "./workspacePreferences";
 import type {
   DraftWorkspaceDragController,
   WorkspaceDragPreviewImage,
@@ -129,7 +129,12 @@ export interface CardPoolBoardProps {
   hiddenInstanceIds?: ReadonlySet<string>;
   /** Shown between the toolbar and the cards, such as the pool filters. */
   toolbarPanel?: ReactNode;
-  onResort?(next: DraftBoardOrdering): void;
+  /**
+   * Arranges the board through the engine for a new grouping, order or column
+   * count; the preferences are saved together with the layout it accepts.
+   * Absent = the board offers no such change.
+   */
+  onResort?(next: Partial<DraftBoardPreferences>): void;
   /** Told which card the pointer or focus is on, as an inspector shows it; null when it leaves. */
   onCardHover?(card: InspectedCardInfo | null): void;
   onWorkspaceChange(next: DraftWorkspaceState): void | boolean;
@@ -184,6 +189,27 @@ function crossRowCard(
   for (const column of columns) {
     const stack = model.columns[column].rows[targetRow]?.cards ?? [];
     if (stack.length > 0) return stack[Math.min(source.index, stack.length - 1)];
+  }
+  return null;
+}
+
+/**
+ * The card the board shows nearest a slot: the first card of that column's
+ * row, else of its other row, else of the nearest column holding any.
+ */
+function nearestShownCard(
+  model: WorkspaceBoardModel,
+  column: number,
+  row: number,
+): WorkspaceCardEntryModel | null {
+  const columns = model.columns
+    .map((entry) => entry.column)
+    .sort((left, right) => Math.abs(left - column) - Math.abs(right - column) || left - right);
+  for (const candidate of columns) {
+    const rows = model.columns[candidate].rows;
+    const preferred = rows[row]?.cards ?? [];
+    const card = preferred[0] ?? rows.flatMap((entry) => entry.cards)[0];
+    if (card !== undefined) return card;
   }
   return null;
 }
@@ -252,6 +278,7 @@ export function CardPoolBoard({
   const minusRef = useRef<HTMLButtonElement>(null);
   const pendingCardFocus = useRef<string | null>(null);
   const pendingHeaderFocus = useRef<number | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const resolvedPreferences = {
     ...preferences,
     ...resolveBoardOrdering(preferences, poolGroups.workspace_capabilities.rarity_group_order !== null),
@@ -299,13 +326,6 @@ export function CardPoolBoard({
     [zone]: resolvedPreferences,
     [oppositeZone]: resolvedOppositeZonePreferences,
   } as Readonly<Record<DraftZone, DraftBoardPreferences>>;
-  const oppositeModel = buildCardPoolBoardModel(
-    oppositeZone,
-    pool,
-    poolGroups,
-    workspace,
-    resolvedOppositeZonePreferences,
-  );
   const visualColumnGroups = visualColumnCap === undefined
     ? [visibleModel.columns]
     : Array.from(
@@ -344,13 +364,27 @@ export function CardPoolBoard({
     if (card !== null) cardRefs.current.get(card.key)?.focus();
   };
 
+  // The model the board shows, read when a focus request finds its card hidden.
+  const visibleModelRef = useRef(visibleModel);
+  useLayoutEffect(() => { visibleModelRef.current = visibleModel; });
   useLayoutEffect(() => {
     if (focusInstanceId === undefined) return;
     const element = cardRefs.current.get(focusInstanceId);
-    if (element === undefined) return;
-    element.focus();
+    if (element !== undefined) {
+      element.focus();
+    } else {
+      const placement = workspace.placements[focusInstanceId];
+      if (placement?.zone !== zone) return;
+      // Placed here but not shown (a filter or another surface holds it): the
+      // nearest card the board shows takes focus, else the board's first
+      // control, so focus never falls to the page. The request is spent either way.
+      const fallback = nearestShownCard(visibleModelRef.current, placement.column, placement.row);
+      (fallback === null
+        ? rootRef.current?.querySelector<HTMLElement>("button:not(:disabled)")
+        : cardRefs.current.get(fallback.key))?.focus();
+    }
     onFocusRestored?.();
-  }, [focusInstanceId, onFocusRestored]);
+  }, [focusInstanceId, onFocusRestored, workspace, zone]);
 
   const dispatchMove = (card: WorkspaceCardEntryModel, target: WorkspaceMoveTarget, keyboard = false): boolean => {
     if (interactionLocked) return false;
@@ -467,24 +501,22 @@ export function CardPoolBoard({
 
   const handlePreferencesChange = (next: DraftBoardPreferences) => {
     if (interactionLocked) return;
-    const requiresRebuild = next.sort !== resolvedPreferences.sort
-      || next.order !== resolvedPreferences.order
-      || next.rows !== resolvedPreferences.rows
-      || next.columnCount !== resolvedPreferences.columnCount;
     if (next.columnCount < resolvedPreferences.columnCount) {
       setAnnouncement(t("workspace.announcement.columnRemoved", {
         column: resolvedPreferences.columnCount,
       }));
     }
+    // A new grouping, order or column count lays the zone out again through
+    // the engine, keeping the selected order.
+    if (next.sort !== resolvedPreferences.sort
+      || next.order !== resolvedPreferences.order
+      || next.columnCount !== resolvedPreferences.columnCount) {
+      onResort?.(next);
+      return;
+    }
     onPreferencesChange(next);
-    if (requiresRebuild) {
-      const onlyRowsChanged = next.rows !== resolvedPreferences.rows
-        && next.sort === resolvedPreferences.sort
-        && next.order === resolvedPreferences.order
-        && next.columnCount === resolvedPreferences.columnCount;
-      onWorkspaceChange(onlyRowsChanged
-        ? rebuildWorkspaceZoneRows(workspace, zone, poolGroups, next)
-        : rebuildWorkspaceZone(workspace, zone, pool, poolGroups, next));
+    if (next.rows !== resolvedPreferences.rows) {
+      onWorkspaceChange(rebuildWorkspaceZoneRows(workspace, zone, poolGroups, next));
     }
   };
 
@@ -517,19 +549,13 @@ export function CardPoolBoard({
       const towardDeck = crossZoneDirection === "horizontal"
         ? "ArrowRight"
         : crossZoneDirection === "vertical-pool-above" ? "ArrowDown" : "ArrowUp";
-      if (event.key === towardPool && zone === "deck") {
-        moveTarget = {
-          zone: "sideboard",
-          column: Math.min(location.column, oppositeModel.columnCount - 1),
-          beforeInstanceId: null,
-        };
-      } else if (event.key === towardDeck && zone === "sideboard") {
-        moveTarget = {
-          zone: "deck",
-          column: Math.min(location.column, oppositeModel.columnCount - 1),
-          beforeInstanceId: null,
-        };
-      }
+      // A move across zones lands where the destination's grouping puts the copy.
+      const across = (destination: DraftZone): WorkspaceMoveTarget => ({
+        ...resolveWorkspaceArrangedDestination(workspace, pool, poolGroups, allPreferences, card.instanceId, destination),
+        beforeInstanceId: null,
+      });
+      if (event.key === towardPool && zone === "deck") moveTarget = across("sideboard");
+      else if (event.key === towardDeck && zone === "sideboard") moveTarget = across("deck");
     } else if (event.ctrlKey) {
       if (event.key === "ArrowUp" && location.index > 0) {
         moveTarget = { zone, column: location.column, beforeInstanceId: stack[location.index - 1].instanceId };
@@ -725,7 +751,7 @@ export function CardPoolBoard({
   };
 
   return (
-    <div className={`${cardAreaScroll
+    <div ref={rootRef} className={`${cardAreaScroll
       ? "flex min-h-0 flex-1 flex-col overflow-clip"
       : desktopCardAreaMinHeight ? "overflow-visible" : "overflow-clip"} rounded-card border border-hairline bg-black/18 text-fg shadow-[0_10px_26px_rgba(0,0,0,0.2)]`}>
       <DraftWorkspaceToolbar

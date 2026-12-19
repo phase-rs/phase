@@ -219,14 +219,29 @@ vi.mock("../../../hooks/useEngineCardData", async (importOriginal) => ({
   useEngineCardData: (name: string | null) => (name === null ? null : engineFaces.get(name) ?? null),
 }));
 
-// The real Settings popup has its own tests; here it only records where the builder opens it.
-vi.mock("../../settings/PreferencesModal", () => ({
-  PreferencesModal: ({ initialTab, highlight, onClose }: { initialTab?: string; highlight?: string; onClose(): void }) => (
-    <div role="dialog" aria-label="Settings" data-initial-tab={initialTab} data-highlight={highlight}>
-      <button type="button" onClick={onClose}>Close settings</button>
-    </div>
-  ),
-}));
+// The real Settings popup has its own tests; here it records where the builder
+// opens it, saves a layout as its Deck builder section does, and returns focus
+// to its target when it closes, as its focus scope does.
+vi.mock("../../settings/PreferencesModal", async () => {
+  const { useEffect } = await import("react");
+  const { saveDraftBuilderLayoutChoices } = await import("../workspace/workspacePreferences");
+  return {
+    PreferencesModal: ({ initialTab, highlight, onClose, returnFocusRef }: {
+      initialTab?: string;
+      highlight?: string;
+      onClose(): void;
+      returnFocusRef?: { current: HTMLElement | SVGElement | null };
+    }) => {
+      useEffect(() => () => { returnFocusRef?.current?.focus(); }, [returnFocusRef]);
+      return (
+        <div role="dialog" aria-label="Settings" data-initial-tab={initialTab} data-highlight={highlight}>
+          <button type="button" onClick={() => saveDraftBuilderLayoutChoices({ builderLayout: "boards" })}>Choose Boards</button>
+          <button type="button" onClick={onClose}>Close settings</button>
+        </div>
+      );
+    },
+  };
+});
 
 vi.mock("../../card/HoverCardPreview", () => ({
   HoverCardPreview: ({ card }: { card: { name: string } | null }) => (
@@ -1109,7 +1124,7 @@ describe("LimitedDeckBuilder", () => {
     const section = (name: string) => within(rail).getByRole("region", { name });
     await waitFor(() => expect(within(section("Lands")).getByRole("button", { name: "Remove Plains" })).toBeInTheDocument());
     expect([...rail.querySelectorAll("[data-deck-text-list-section]")].map((element) => element.getAttribute("data-deck-text-list-section")))
-      .toEqual(["creatures", "spells", "lands"]);
+      .toEqual(["creatures", "noncreature_spells", "lands"]);
     expect(within(section("Creatures")).getByRole("button", { name: "Move Grizzly Bears to Pool" })).toBeInTheDocument();
     expect(within(section("Noncreature spells")).getByRole("button", { name: "Move Shock to Pool" })).toBeInTheDocument();
     expect(within(section("Lands")).getByRole("button", { name: "Move Evolving Wilds to Pool" })).toBeInTheDocument();
@@ -1132,12 +1147,13 @@ describe("LimitedDeckBuilder", () => {
       .querySelector("[data-deck-text-row-count]")).toHaveTextContent("1"));
     fireEvent.click(within(section("Creatures")).getByRole("button", { name: "Move Grizzly Bears to Pool" }));
     expect(changes.mock.lastCall?.[0].placements.bears.zone).toBe("sideboard");
-    expect(within(rail).queryByRole("region", { name: "Creatures" })).toBeNull();
+    await waitFor(() => expect(within(rail).queryByRole("region", { name: "Creatures" })).toBeNull());
     // The Pool board shows it, and a click there sends it back to the list.
     const pool = container.querySelector<HTMLElement>("[data-builder-layout='list'] [data-zone='sideboard']")!;
     fireEvent.click(pool.querySelector<HTMLButtonElement>('[data-instance-id="bears"] > button')!);
     expect(changes.mock.lastCall?.[0].placements.bears.zone).toBe("deck");
-    expect(within(section("Creatures")).getByRole("button", { name: "Move Grizzly Bears to Pool" })).toBeInTheDocument();
+    await waitFor(() => expect(within(section("Creatures")).getByRole("button", { name: "Move Grizzly Bears to Pool" }))
+      .toBeInTheDocument());
   });
 
   it("inspects the hovered Pool or Deck card in the Inspector panel above the Deck's two-column list", async () => {
@@ -1283,7 +1299,8 @@ describe("LimitedDeckBuilder", () => {
 
     fireEvent.click(minus);
     expect(changes.mock.lastCall?.[0].placements["card-1"].zone).toBe("sideboard");
-    expect(within(sheet).queryByRole("button", { name: "Move Wind Drake to Pool" })).toBeNull();
+    // The engine's listing of the new Deck no longer holds it.
+    await waitFor(() => expect(within(sheet).queryByRole("button", { name: "Move Wind Drake to Pool" })).toBeNull());
 
     // Escape closes it and returns focus to its toggle.
     fireEvent.keyDown(sheet, { key: "Escape" });
@@ -5721,5 +5738,167 @@ describe("implementation review round: picker queue, breakdown and card data", (
     expect(added.mock.lastCall![0].virtualBasics.map(({ name }: { name: string }) => name).sort())
       .toEqual(["Forest", "Forest", "Snow-Covered Forest", "Walking Corpse"]);
     expect(screen.queryByRole("dialog", { name: "Add Cards" })).toBeNull();
+  });
+});
+
+describe("review: the builder's layouts read the engine's Deck listing", () => {
+  afterEach(() => localStorage.clear());
+  const drake = TEST_VIEW.pool[0];
+  const seat = { ...drake, instance_id: "seat", name: "Seat of the Synod", colors: [], cmc: 0, type_line: "Artifact Land" };
+  const arbor = { ...drake, instance_id: "arbor", name: "Dryad Arbor", colors: ["G"], cmc: 0, type_line: "Land Creature — Forest Dryad" };
+  const bears = { ...drake, instance_id: "bears", name: "Grizzly Bears", colors: ["G"], cmc: 2, type_line: "Creature — Bear" };
+  const wilds = { ...drake, instance_id: "wilds", name: "Evolving Wilds", colors: [], cmc: 0, type_line: "Land" };
+  const entry = (card: typeof drake) => ({ card, count: 1, instance_ids: [card.instance_id] });
+  // The engine's pool groups: its EXCLUSIVE type groups put an artifact land
+  // under Artifact and a land creature under Creature.
+  const view: BuilderView = {
+    ...TEST_VIEW,
+    pool: [drake, seat, arbor, bears, wilds],
+    pool_groups: {
+      ...TEST_VIEW.pool_groups,
+      type_groups: [
+        { kind: "creature", total: 3, cards: [entry(drake), entry(arbor), entry(bears)] },
+        { kind: "artifact", total: 1, cards: [entry(seat)] },
+        { kind: "land", total: 1, cards: [entry(wilds)] },
+      ],
+      workspace_row_classification: {
+        creature_instance_ids: ["card-1", "arbor", "bears"],
+        noncreature_instance_ids: ["seat", "wilds"],
+      },
+    },
+  };
+  const stacksPreferences = () => {
+    const defaults = createDefaultDraftWorkspacePreferences();
+    return {
+      ...defaults,
+      builderLayout: "stacks" as const,
+      deck: { ...defaults.deck, sort: "cmc" as const, order: "color" as const, rows: "two" as const, columnCount: 7 },
+    };
+  };
+  function Builder({ placements, preferences, responsiveLayout = "desktop" }: {
+    placements: DraftWorkspaceState["placements"];
+    preferences: ReturnType<typeof createDefaultDraftWorkspacePreferences>;
+    responsiveLayout?: "desktop" | "phone-portrait";
+  }) {
+    const [workspace, setWorkspace] = useState<DraftWorkspaceState>({ schemaVersion: 1, placements, virtualBasics: [] });
+    const [layout, setLayout] = useState(preferences);
+    return (
+      <LimitedDeckBuilder
+        local={{
+          view,
+          workspace,
+          preferences: layout,
+          interactionLocked: false,
+          onWorkspaceChange: setWorkspace,
+          onPreferencesChange: setLayout,
+          onSubmitDeck: () => {},
+          onWorkspaceTransaction: (next) => { setWorkspace(next); return next; },
+          onAddBasicLand: () => {},
+          onRemoveBasicLand: () => {},
+        }}
+        responsiveLayout={responsiveLayout}
+      />
+    );
+  }
+  const placed = (deck: readonly string[]) => Object.fromEntries(view.pool.map(({ instance_id }, order) => [
+    instance_id,
+    { zone: deck.includes(instance_id) ? "deck" as const : "sideboard" as const, row: 0, column: 0, order },
+  ]));
+  const rowFor = (container: HTMLElement, instanceId: string) => [
+    ...container.querySelectorAll<HTMLElement>("[data-deck-row-instance-ids]"),
+  ].find((element) => element.dataset.deckRowInstanceIds?.split(" ").includes(instanceId));
+
+  it("lists a multi-type land among the lands in every layout, never among the spells", async () => {
+    const deck = ["seat", "arbor", "bears"];
+    const { container, unmount } = render(<Builder
+      placements={placed(deck)}
+      preferences={{ ...createDefaultDraftWorkspacePreferences(), builderLayout: "list" }}
+    />);
+    await settleWorkspaceAnalysis();
+    const rail = screen.getByRole("complementary", { name: "Deck" });
+    const section = (name: string) => within(rail).getByRole("region", { name });
+    // CR 300.2a: an artifact land and a land creature are played only as lands.
+    expect(within(section("Lands")).getByRole("button", { name: "Move Seat of the Synod to Pool" })).toBeInTheDocument();
+    expect(within(section("Lands")).getByRole("button", { name: "Move Dryad Arbor to Pool" })).toBeInTheDocument();
+    expect(within(section("Creatures")).queryByRole("button", { name: "Move Dryad Arbor to Pool" })).toBeNull();
+    expect(within(rail).queryByRole("region", { name: "Noncreature spells" })).toBeNull();
+    expect(section("Lands")).toHaveTextContent("Lands (2)");
+    expect(container.querySelector("[data-builder-layout='list'] [data-zone='deck']")).toBeNull();
+    unmount();
+
+    // Stacks keeps them out of its spell stacks and lists them in its rail.
+    const stacks = render(<Builder placements={placed(deck)} preferences={stacksPreferences()} />);
+    await settleWorkspaceAnalysis();
+    const board = stacks.container.querySelector<HTMLElement>("[data-builder-layout='stacks'] [data-zone='deck']")!;
+    expect(board.querySelector('[data-instance-id="seat"]')).toBeNull();
+    expect(board.querySelector('[data-instance-id="arbor"]')).toBeNull();
+    expect(board.querySelector('[data-instance-id="bears"]')).toBeInTheDocument();
+    const otherLands = stacks.container.querySelector<HTMLElement>("[data-stacks-other-lands]")!;
+    expect(within(otherLands).getByRole("button", { name: "Move Seat of the Synod to Pool" })).toBeInTheDocument();
+    expect(within(otherLands).getByRole("button", { name: "Move Dryad Arbor to Pool" })).toBeInTheDocument();
+  });
+
+  it("gives a copy moved into the List Deck by keyboard its list row's focus", async () => {
+    const { container } = render(<Builder
+      placements={placed(["bears"])}
+      preferences={{ ...createDefaultDraftWorkspacePreferences(), builderLayout: "list" }}
+    />);
+    await settleWorkspaceAnalysis();
+    const card = container.querySelector<HTMLButtonElement>('[data-zone="sideboard"] [data-instance-id="card-1"] > button')!;
+    card.focus();
+    fireEvent.keyDown(card, { key: "ArrowRight", ctrlKey: true, shiftKey: true });
+    await settleWorkspaceAnalysis();
+    expect(rowFor(container, "card-1")).toHaveAccessibleName("Move Wind Drake to Pool");
+    expect(rowFor(container, "card-1")).toHaveFocus();
+  });
+
+  it("gives a land moved into the Stacks Deck by keyboard its rail row's focus", async () => {
+    const { container } = render(<Builder placements={placed(["bears"])} preferences={stacksPreferences()} />);
+    await settleWorkspaceAnalysis();
+    const land = container.querySelector<HTMLButtonElement>('[data-zone="sideboard"] [data-instance-id="wilds"] > button')!;
+    land.focus();
+    fireEvent.keyDown(land, { key: "ArrowUp", ctrlKey: true, shiftKey: true });
+    await settleWorkspaceAnalysis();
+    expect(container.querySelector('[data-zone="deck"] [data-instance-id="wilds"]')).toBeNull();
+    const row = rowFor(container, "wilds");
+    expect(container.querySelector("[data-stacks-other-lands]")).toContainElement(row!);
+    expect(row).toHaveFocus();
+  });
+
+  it("gives a copy moved into the phone Drawer's Deck by keyboard the drawer toggle's focus", async () => {
+    const { container } = render(<Builder
+      placements={placed(["bears"])}
+      preferences={{ ...createDefaultDraftWorkspacePreferences(), phoneBuilderLayout: "drawer" }}
+      responsiveLayout="phone-portrait"
+    />);
+    await settleWorkspaceAnalysis();
+    const card = container.querySelector<HTMLButtonElement>('[data-zone="sideboard"] [data-instance-id="card-1"] > button')!;
+    card.focus();
+    fireEvent.keyDown(card, { key: "ArrowUp", ctrlKey: true, shiftKey: true });
+    await settleWorkspaceAnalysis();
+    expect(container.querySelector('[data-zone="sideboard"] [data-instance-id="card-1"]')).toBeNull();
+    expect(screen.getByRole("button", { name: "View deck" })).toHaveFocus();
+  });
+
+  it("returns focus to the Settings button on screen after a layout chosen in Settings moved it", async () => {
+    render(<Builder placements={placed(["bears"])} preferences={createDefaultDraftWorkspacePreferences()} />);
+    await settleWorkspaceAnalysis();
+    const opener = screen.getByRole("button", { name: "Layout settings" });
+    opener.focus();
+    fireEvent.click(opener);
+    fireEvent.click(screen.getByRole("button", { name: "Choose Boards" }));
+    expect(document.querySelector("[data-builder-layout='boards']")).toBeInTheDocument();
+    expect(opener.isConnected).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Layout settings" })).toHaveFocus();
+  });
+
+  it("shows Clear's feedback and Undo once in the desktop Stacks layout", async () => {
+    render(<Builder placements={placed(["card-1", "bears"])} preferences={stacksPreferences()} />);
+    await settleWorkspaceAnalysis();
+    fireEvent.click(screen.getByRole("button", { name: "Clear deck" }));
+    expect(screen.getAllByRole("button", { name: "Undo" })).toHaveLength(1);
+    expect(screen.getAllByText(/returned 2 cards to pool/i)).toHaveLength(1);
   });
 });

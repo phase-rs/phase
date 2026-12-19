@@ -578,6 +578,45 @@ pub struct DraftWorkspaceDeckStatistics {
     pub color_pips: [usize; 5],
 }
 
+/// A section of the Deck's listing, in display order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftWorkspaceDeckSectionKind {
+    Creatures,
+    NoncreatureSpells,
+    /// CR 300.2a + CR 305.9: an object that is both a land and another card
+    /// type can be played only as a land, never cast as a spell, so an
+    /// artifact land or a land creature lists here, as the statistics count it.
+    Lands,
+    /// Copies the card database could not classify.
+    Unresolved,
+}
+
+/// Every copy of one name in one section of the Deck.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftWorkspaceDeckRow {
+    pub name: String,
+    /// The row's copies: physical copies in request order, then virtual ones.
+    pub instance_ids: Vec<String>,
+    /// How many copies the row holds.
+    pub count: usize,
+    /// CR 202.3d + CR 709.4b + CR 712.8a: the whole card's off-stack mana
+    /// value; `None` for an unresolved row.
+    pub mana_value: Option<u32>,
+    /// CR 205.4c: a land with the Basic supertype.
+    pub basic_land: bool,
+}
+
+/// One section of the Deck's listing: its rows in order and its copy count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftWorkspaceDeckSection {
+    pub kind: DraftWorkspaceDeckSectionKind,
+    /// Rows by mana value, then name (an unresolved section by name).
+    pub rows: Vec<DraftWorkspaceDeckRow>,
+    /// Copies across the section's rows.
+    pub count: usize,
+}
+
 /// The engine's reading of a workspace's Deck.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DraftWorkspaceDeckAnalysis {
@@ -598,6 +637,13 @@ pub struct DraftWorkspaceDeckAnalysis {
     pub unresolved_ids: Vec<String>,
     /// `None` whenever a Deck instance is unresolved.
     pub statistics: Option<DraftWorkspaceDeckStatistics>,
+    /// The Deck's copies (physical and virtual) in the builder's sections, in
+    /// display order; empty sections are left out. Every layout that lists
+    /// the Deck renders exactly these rows and counts.
+    pub sections: Vec<DraftWorkspaceDeckSection>,
+    /// CR 205.2b + CR 300.2a: every Deck copy that is a land, whatever its
+    /// other card types: the copies a layout shows among its lands.
+    pub land_ids: Vec<String>,
 }
 
 /// The builder's type rows, in display order.
@@ -726,6 +772,12 @@ pub fn analyze_workspace_deck(
         .collect();
 
     let statistics = deck_resolved.then(|| deck_statistics(&resolved_deck));
+    let land_ids = deck
+        .iter()
+        .filter(|(_, name)| lookup(name).is_some_and(ResolvedCard::is_land))
+        .map(|(instance_id, _)| instance_id.to_string())
+        .collect();
+    let sections = deck_sections(&deck, lookup);
 
     DraftWorkspaceDeckAnalysis {
         additions,
@@ -735,7 +787,80 @@ pub fn analyze_workspace_deck(
         removable_virtual_ids,
         unresolved_ids,
         statistics,
+        sections,
+        land_ids,
     }
+}
+
+/// The section a resolved card lists in.
+fn deck_section_kind(card: &ResolvedCard) -> DraftWorkspaceDeckSectionKind {
+    // CR 300.2a + CR 305.9: a land of any other type too is played only as a
+    // land, so the Land type decides first.
+    if card.is_land() {
+        DraftWorkspaceDeckSectionKind::Lands
+    } else if card.card_type.core_types.contains(&CoreType::Creature) {
+        DraftWorkspaceDeckSectionKind::Creatures
+    } else {
+        DraftWorkspaceDeckSectionKind::NoncreatureSpells
+    }
+}
+
+/// The Deck's `(instance id, name)` copies, physical then virtual, grouped
+/// into sections of one row per name, each section's rows by mana value and
+/// then name.
+fn deck_sections<'a>(
+    deck: &[(&str, &'a str)],
+    lookup: impl Fn(&str) -> Option<&'a ResolvedCard>,
+) -> Vec<DraftWorkspaceDeckSection> {
+    const ORDER: [DraftWorkspaceDeckSectionKind; 4] = [
+        DraftWorkspaceDeckSectionKind::Creatures,
+        DraftWorkspaceDeckSectionKind::NoncreatureSpells,
+        DraftWorkspaceDeckSectionKind::Lands,
+        DraftWorkspaceDeckSectionKind::Unresolved,
+    ];
+    let mut rows: BTreeMap<(usize, &str), DraftWorkspaceDeckRow> = BTreeMap::new();
+    for &(instance_id, name) in deck {
+        let card = lookup(name);
+        let kind = card.map_or(DraftWorkspaceDeckSectionKind::Unresolved, deck_section_kind);
+        let section = ORDER
+            .iter()
+            .position(|candidate| *candidate == kind)
+            .expect("the section order lists every kind");
+        let row = rows
+            .entry((section, name))
+            .or_insert_with(|| DraftWorkspaceDeckRow {
+                name: name.to_string(),
+                instance_ids: Vec::new(),
+                count: 0,
+                mana_value: card.map(|card| card.mana_value),
+                basic_land: card.is_some_and(ResolvedCard::is_basic_land),
+            });
+        row.instance_ids.push(instance_id.to_string());
+        row.count += 1;
+    }
+    ORDER
+        .iter()
+        .enumerate()
+        .filter_map(|(section, &kind)| {
+            let mut section_rows: Vec<DraftWorkspaceDeckRow> = rows
+                .range((section, "")..(section + 1, ""))
+                .map(|(_, row)| row.clone())
+                .collect();
+            if section_rows.is_empty() {
+                return None;
+            }
+            section_rows.sort_by(|left, right| {
+                left.mana_value
+                    .cmp(&right.mana_value)
+                    .then_with(|| left.name.cmp(&right.name))
+            });
+            Some(DraftWorkspaceDeckSection {
+                kind,
+                count: section_rows.iter().map(|row| row.count).sum(),
+                rows: section_rows,
+            })
+        })
+        .collect()
 }
 
 fn deck_statistics(deck: &[&ResolvedCard]) -> DraftWorkspaceDeckStatistics {
@@ -1560,6 +1685,112 @@ mod tests {
         assert_eq!(analysis.nonbasic_physical_deck_ids, names(&["elves"]));
         assert_eq!(analysis.removable_virtual_ids, names(&["ruins", "corpse"]));
         assert!(analysis.unresolved_ids.is_empty());
+    }
+
+    /// CR 205.2b + CR 300.2a + CR 305.9: the Deck lists in the engine's
+    /// sections, one row per name with its copies; a multi-type land -- Seat
+    /// of the Synod (Artifact Land), Dryad Arbor (Land Creature) -- is a land,
+    /// never a spell, and an added basic sits among the lands with the drafted
+    /// ones. Real cards, through the engine's off-stack authority.
+    #[test]
+    fn the_deck_lists_in_sections_with_multi_type_lands_among_the_lands() {
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("integration fixture loads");
+        let analysis = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                physical_deck: vec![
+                    physical("seat", "Seat of the Synod", "Artifact Land"),
+                    physical("bears-1", "Grizzly Bears", "Creature — Bear"),
+                    physical("arbor", "Dryad Arbor", "Land Creature — Forest Dryad"),
+                    physical("bolt", "Lightning Bolt", "Instant"),
+                    physical("thopter", "Ornithopter", "Artifact Creature — Thopter"),
+                    physical("bears-2", "Grizzly Bears", "Creature — Bear"),
+                    physical("island-1", "Island", "Basic Land — Island"),
+                    physical("mystery", "Not A Real Card", ""),
+                ],
+                virtual_deck: vec![
+                    copy("island-v", "Island", DraftWorkspaceZone::Deck),
+                    copy("fire", "Fire", DraftWorkspaceZone::Deck),
+                ],
+                authorized_addition_names: Vec::new(),
+            },
+        );
+        // A section's kind, copy count, and each row's name with its copies.
+        type Listed<'a> = (
+            DraftWorkspaceDeckSectionKind,
+            usize,
+            Vec<(&'a str, Vec<&'a str>)>,
+        );
+        let sections: Vec<Listed<'_>> = analysis
+            .sections
+            .iter()
+            .map(|section| {
+                (
+                    section.kind,
+                    section.count,
+                    section
+                        .rows
+                        .iter()
+                        .map(|row| {
+                            assert_eq!(row.count, row.instance_ids.len());
+                            (
+                                row.name.as_str(),
+                                row.instance_ids.iter().map(String::as_str).collect(),
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sections,
+            [
+                (
+                    DraftWorkspaceDeckSectionKind::Creatures,
+                    3,
+                    vec![
+                        ("Ornithopter", vec!["thopter"]),
+                        ("Grizzly Bears", vec!["bears-1", "bears-2"]),
+                    ],
+                ),
+                (
+                    DraftWorkspaceDeckSectionKind::NoncreatureSpells,
+                    2,
+                    // CR 202.3d + CR 709.4b: Fire // Ice by its combined mana value 4.
+                    vec![("Lightning Bolt", vec!["bolt"]), ("Fire", vec!["fire"])],
+                ),
+                (
+                    DraftWorkspaceDeckSectionKind::Lands,
+                    4,
+                    vec![
+                        ("Dryad Arbor", vec!["arbor"]),
+                        ("Island", vec!["island-1", "island-v"]),
+                        ("Seat of the Synod", vec!["seat"]),
+                    ],
+                ),
+                (
+                    DraftWorkspaceDeckSectionKind::Unresolved,
+                    1,
+                    vec![("Not A Real Card", vec!["mystery"])],
+                ),
+            ]
+        );
+        let lands = &analysis.sections[2].rows;
+        assert_eq!(
+            lands
+                .iter()
+                .map(|row| (row.basic_land, row.mana_value))
+                .collect::<Vec<_>>(),
+            [(false, Some(0)), (true, Some(0)), (false, Some(0))]
+        );
+        assert_eq!(analysis.sections[1].rows[1].mana_value, Some(4));
+        assert_eq!(analysis.sections[3].rows[0].mana_value, None);
+        // The lands any layout shows among its lands, multi-type lands included.
+        assert_eq!(
+            analysis.land_ids,
+            names(&["seat", "arbor", "island-1", "island-v"])
+        );
     }
 
     #[test]

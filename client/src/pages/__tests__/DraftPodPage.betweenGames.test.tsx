@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DraftPodPage } from "../DraftPodPage";
 import { DraftAdapter } from "../../adapter/draft-adapter";
+import { projectPoolListingFake } from "../../test/helpers/draftWorkspaceEngineFake";
 import { DraftWorkspace } from "../../components/draft/workspace/DraftWorkspace";
 import { NO_DECK_ONLY_IDS } from "../../components/draft/workspace/workspacePlacement";
 import type { WorkspaceDeckBuilderController } from "../../components/draft/LimitedDeckBuilder";
@@ -211,10 +212,12 @@ describe("DraftPodPage betweenGames", () => {
     const original = draftState.intergameWorkspaceState;
     let finishOrder!: (ids: string[]) => void;
     const ordering = new Promise<string[]>((resolve) => { finishOrder = resolve; });
-    const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockReturnValue(ordering);
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(
+      (listing, request) => ordering.then((ids) => projectPoolListingFake({ order: ids })(listing, request)),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Then order by" }));
     fireEvent.click(screen.getByRole("option", { name: "Name" }));
-    expect(order).toHaveBeenCalledWith([playerView.pool[0]], "name");
+    expect(order).toHaveBeenCalledWith([playerView.pool[0]], expect.objectContaining({ order: "name" }));
     expect(controller.readLatestWorkspace?.()?.workspace).toBe(original);
 
     draftState.phase = "matchInProgress";

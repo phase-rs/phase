@@ -12,7 +12,14 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DraftAdapter, type DraftCardInstance, type DraftPoolGroups } from "../../../adapter/draft-adapter";
+import {
+  DraftAdapter,
+  type DraftCardInstance,
+  type DraftPoolGroups,
+  type PoolListingProjection,
+  type PoolListingRequest,
+} from "../../../adapter/draft-adapter";
+import { projectPoolListingFake } from "../../../test/helpers/draftWorkspaceEngineFake";
 import { useMultiplayerDraftStore } from "../../../stores/multiplayerDraftStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { CompactSideboard } from "../workspace/CompactSideboard";
@@ -242,6 +249,27 @@ function preferences(
 function lastWorkspaceChange(mock: ReturnType<typeof vi.fn>): DraftWorkspaceState {
   return mock.mock.calls[mock.mock.calls.length - 1][0] as DraftWorkspaceState;
 }
+
+/**
+ * A held engine answer: `resolve(ids)` answers with the projection that ranks
+ * `ids` first (and keeps exactly them under an active filter).
+ */
+function heldProjection() {
+  let resolve!: (ids: string[]) => void;
+  let reject!: (error: Error) => void;
+  const ids = new Promise<string[]>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  const answer = (listing: readonly DraftCardInstance[], request: PoolListingRequest): Promise<PoolListingProjection> =>
+    ids.then((order) => projectPoolListingFake({ order, kept: order })(listing, request));
+  return { answer, resolve, reject };
+}
+
+/** The request a re-sort asks the engine for, by its secondary order. */
+const ordered = (order: string | null) => expect.objectContaining({ order });
+/** A filter request, by the filter fields it sends. */
+const filtered = (fields: Record<string, unknown>) => expect.objectContaining({ filter: expect.objectContaining(fields) });
 
 function mockDragController(
   overrides: Partial<DraftWorkspaceDragController> = {},
@@ -2225,7 +2253,8 @@ describe("draft workspace shell", () => {
     expect(screen.getByText("No cards in this view")).toBeInTheDocument();
   });
 
-  it("resolves_restored_rarity_to_color_for_cube_board_ui_order_and_mutations", () => {
+  it("resolves_restored_rarity_to_color_for_cube_board_ui_order_and_mutations", async () => {
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake());
     const cards = [
       card("low", "Low Cost", "CUB", "1", 1),
       card("high", "High Cost", "CUB", "2", 3),
@@ -2263,9 +2292,10 @@ describe("draft workspace shell", () => {
     fireEvent.click(sortSelect);
     fireEvent.click(screen.getByRole("option", { name: "Type" }));
     expect(sortSelect).toHaveFocus();
-    expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({
+    await waitFor(() => expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({
       deck: expect.objectContaining({ sort: "type" }),
-    }));
+    })));
+    expect(order).toHaveBeenLastCalledWith(cards, expect.objectContaining({ grouping: "type", order: null }));
     expect(screen.queryByRole("option", { name: "Rarity" })).not.toBeInTheDocument();
 
     const twoRows = within(deck).getByRole("button", { name: "Two rows" });
@@ -3062,15 +3092,7 @@ describe("editable Pool-first board", () => {
 });
 
 describe("explicit workspace ordering and filters", () => {
-  function pendingOrder() {
-    let resolve!: (value: string[]) => void;
-    let reject!: (error: Error) => void;
-    const promise = new Promise<string[]>((yes, no) => {
-      resolve = yes;
-      reject = no;
-    });
-    return { promise, resolve, reject };
-  }
+  const pendingOrder = heldProjection;
 
   const cards = [card("a", "Alpha"), card("b", "Beta"), card("side", "Side")];
   const initial = state({
@@ -3102,29 +3124,30 @@ describe("explicit workspace ordering and filters", () => {
   }
 
   it("commits a same-key re-sort and Reset from defaults", async () => {
-    const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockResolvedValue(["b", "a"]);
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake({ order: ["b", "a"] }));
     const { deck, preferenceChanges, workspaceChanges } = setup();
     fireEvent.click(deck.getByRole("button", { name: "Then order by" }));
     fireEvent.click(screen.getByRole("option", { name: "Mana value" }));
     await waitFor(() => expect(preferenceChanges).toHaveBeenCalledTimes(1));
-    expect(order).toHaveBeenLastCalledWith(cards.slice(0, 2), "mana_value");
+    expect(order).toHaveBeenLastCalledWith(cards.slice(0, 2), ordered("mana_value"));
     expect(lastWorkspaceChange(workspaceChanges).placements.b.order).toBe(0);
 
     fireEvent.click(deck.getByRole("button", { name: "Filters" }));
     fireEvent.click(screen.getByRole("button", { name: "Reset" }));
     await waitFor(() => expect(preferenceChanges).toHaveBeenCalledTimes(2));
-    expect(order).toHaveBeenCalledTimes(2);
+    // Two arrangements; the open panel's count request carries no order.
+    expect(order.mock.calls.filter(([, request]) => request.order !== null)).toHaveLength(2);
     expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ sort: "color", order: "cmc" });
   });
 
-  it("swaps the axes on collisions and skips the engine when order is None", async () => {
-    const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockResolvedValue(["b", "a"]);
+  it("swaps the axes on collisions and lays out None through the engine's group order", async () => {
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake({ order: ["b", "a"] }));
     const { deck, preferenceChanges, workspaceChanges } = setup();
     fireEvent.click(deck.getByRole("button", { name: "Group by" }));
     fireEvent.click(screen.getByRole("option", { name: "Mana value" }));
     await waitFor(() => expect(preferenceChanges.mock.lastCall?.[0].deck)
       .toMatchObject({ sort: "cmc", order: "color" }));
-    expect(order).toHaveBeenLastCalledWith(cards.slice(0, 2), "color");
+    expect(order).toHaveBeenLastCalledWith(cards.slice(0, 2), ordered("color"));
 
     fireEvent.click(deck.getByRole("button", { name: "Swap grouping and order" }));
     await waitFor(() => expect(preferenceChanges.mock.lastCall?.[0].deck)
@@ -3133,8 +3156,9 @@ describe("explicit workspace ordering and filters", () => {
 
     fireEvent.click(deck.getByRole("button", { name: "Then order by" }));
     fireEvent.click(screen.getByRole("option", { name: "None" }));
-    expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ sort: "color", order: "none" });
-    expect(order).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ sort: "color", order: "none" }));
+    expect(order).toHaveBeenCalledTimes(3);
+    expect(order).toHaveBeenLastCalledWith(cards.slice(0, 2), ordered(null));
     expect(lastWorkspaceChange(workspaceChanges).placements.a.order).toBe(0);
   });
 
@@ -3142,8 +3166,8 @@ describe("explicit workspace ordering and filters", () => {
     const old = pendingOrder();
     const current = pendingOrder();
     const last = pendingOrder();
-    const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing")
-      .mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise).mockReturnValueOnce(last.promise);
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
+      .mockImplementationOnce(old.answer).mockImplementationOnce(current.answer).mockImplementationOnce(last.answer);
     const { deck, preferenceChanges, workspaceChanges, unmount } = setup();
     const chooseOrder = (name: string) => {
       fireEvent.click(deck.getByRole("button", { name: "Then order by" }));
@@ -3166,29 +3190,37 @@ describe("explicit workspace ordering and filters", () => {
 
   it.each(["card move", "column edit", "rejection"] as const)("discards a pending re-sort after %s", async (edit) => {
     const request = pendingOrder();
-    vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockReturnValue(request.promise);
+    vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(request.answer);
     const { deck, preferenceChanges, workspaceChanges } = setup();
     fireEvent.click(deck.getByRole("button", { name: "Then order by" }));
     fireEvent.click(screen.getByRole("option", { name: "Name" }));
     if (edit === "card move") {
       fireEvent.keyDown(deck.getByRole("button", { name: "Inspect Beta" }), { key: "ArrowLeft", ctrlKey: true });
     } else if (edit === "column edit") {
+      // A column edit is itself a newer arrangement of the zone.
       fireEvent.click(deck.getByRole("button", { name: "Add column" }));
     }
-    if (edit !== "rejection") expect(workspaceChanges).toHaveBeenCalled();
+    if (edit === "card move") expect(workspaceChanges).toHaveBeenCalled();
     const writes = workspaceChanges.mock.calls.length;
     const settings = preferenceChanges.mock.calls.length;
     await act(async () => {
       if (edit === "rejection") request.reject(new Error("ordering unavailable"));
       else request.resolve(["b", "a"]);
     });
+    if (edit === "column edit") {
+      // Only the newer arrangement commits: the new column count, without the discarded Name order.
+      expect(workspaceChanges).toHaveBeenCalledTimes(writes + 1);
+      expect(preferenceChanges).toHaveBeenCalledTimes(settings + 1);
+      expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ columnCount: 5, order: "cmc" });
+      return;
+    }
     expect(workspaceChanges).toHaveBeenCalledTimes(writes);
     expect(preferenceChanges).toHaveBeenCalledTimes(settings);
   });
 
   it("preserves an opposite-zone edit when a pending re-sort resolves", async () => {
     const request = pendingOrder();
-    vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockReturnValue(request.promise);
+    vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(request.answer);
     const { deck, sideboard, workspaceChanges, preferenceChanges } = setup();
     fireEvent.click(deck.getByRole("button", { name: "Then order by" }));
     fireEvent.click(screen.getByRole("option", { name: "Name" }));
@@ -3204,7 +3236,7 @@ describe("explicit workspace ordering and filters", () => {
 
   it.each(["deck", "sideboard"] as const)("checks an authoritative %s edit before React renders it", async (zone) => {
     const request = pendingOrder();
-    vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockReturnValue(request.promise);
+    vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(request.answer);
     const poolGroups = groups(cards);
     const workspaceChanges = vi.fn();
     const preferenceChanges = vi.fn();
@@ -3240,18 +3272,18 @@ describe("explicit workspace ordering and filters", () => {
   });
 
   it("routes a compact popover choice through the engine and renders its permutation", async () => {
-    const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockResolvedValue(["b", "a", "side"]);
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake({ order: ["b", "a", "side"] }));
     const { deck } = setup(true);
     fireEvent.click(deck.getByRole("button", { name: "Group by" }));
     const menu = screen.getByRole("dialog", { name: "Group by" });
     fireEvent.click(within(within(menu).getByRole("group", { name: "Then order by" })).getByRole("button", { name: "Name" }));
     await waitFor(() => expect(deck.getAllByRole("button", { name: /^(Alpha|Beta)$/ })
       .map((button) => button.textContent)).toEqual(["Beta", "Alpha"]));
-    expect(order).toHaveBeenLastCalledWith(cards, "name");
+    expect(order).toHaveBeenLastCalledWith(cards, ordered("name"));
   });
 
   it("sends the selected filters and counts only physical cards in both zones", async () => {
-    const filter = vi.spyOn(DraftAdapter.prototype, "filterPoolListing").mockResolvedValue(["b", "side"]);
+    const filter = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake({ kept: ["b", "side"] }));
     const workspaceChanges = vi.fn();
     const { container } = render(
       <StatefulWorkspace
@@ -3271,7 +3303,7 @@ describe("explicit workspace ordering and filters", () => {
     fireEvent.click(filters.getByRole("button", { name: "Common" }));
     fireEvent.click(filters.getByRole("button", { name: "Creature" }));
     fireEvent.change(filters.getByRole("combobox", { name: "Minimum mana value" }), { target: { value: "7" } });
-    expect(filter).toHaveBeenLastCalledWith(cards, expect.objectContaining({
+    expect(filter).toHaveBeenLastCalledWith(cards, filtered({
       colors: ["blue"], rarities: ["common"], types: ["creature"], mana_value: { min: 7, max: null },
     }));
     expect(await screen.findByText("Showing 2 of 3")).toBeInTheDocument();
@@ -3281,8 +3313,11 @@ describe("explicit workspace ordering and filters", () => {
 
   it("shows the unfiltered pool while a replacement filter is pending or rejected", async () => {
     const replacement = pendingOrder();
-    const filter = vi.spyOn(DraftAdapter.prototype, "filterPoolListing")
-      .mockResolvedValueOnce(["a"]).mockReturnValueOnce(replacement.promise);
+    const filter = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation((listing, request) => (
+      request.filter.query === "Beta"
+        ? replacement.answer(listing, request)
+        : projectPoolListingFake({ kept: ["a"] })(listing, request)
+    ));
     const { deck } = setup();
     fireEvent.click(deck.getByRole("button", { name: "Filters" }));
     const search = screen.getByRole("searchbox", { name: "Search card names" });
@@ -3291,13 +3326,13 @@ describe("explicit workspace ordering and filters", () => {
     expect(deck.queryByRole("button", { name: "Inspect Beta" })).not.toBeInTheDocument();
 
     const expectUnfiltered = () => {
-      expect(screen.getByText("Showing 3 of 3")).toBeInTheDocument();
-      expect(screen.queryByText("Showing 1 of 3")).not.toBeInTheDocument();
+      // No engine count for the pending filter yet, and never the older one's.
+      expect(screen.queryByText(/^Showing /)).not.toBeInTheDocument();
       expect(deck.getByRole("button", { name: "Inspect Alpha" })).toBeInTheDocument();
       expect(deck.getByRole("button", { name: "Inspect Beta" })).toBeInTheDocument();
     };
     fireEvent.change(search, { target: { value: "Beta" } });
-    expect(filter).toHaveBeenLastCalledWith(cards, expect.objectContaining({ query: "Beta" }));
+    expect(filter).toHaveBeenLastCalledWith(cards, filtered({ query: "Beta" }));
     expectUnfiltered();
     await act(async () => { replacement.reject(new Error("filter unavailable")); });
     expectUnfiltered();
@@ -3306,8 +3341,13 @@ describe("explicit workspace ordering and filters", () => {
   it("ignores stale filter projections and keeps an edited placement", async () => {
     const old = pendingOrder();
     const current = pendingOrder();
-    const filter = vi.spyOn(DraftAdapter.prototype, "filterPoolListing")
-      .mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+    const filter = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation((listing, request) => (
+      request.filter.query === "Alpha"
+        ? old.answer(listing, request)
+        : request.filter.query === "Beta"
+          ? current.answer(listing, request)
+          : projectPoolListingFake()(listing, request)
+    ));
     const { deck, workspaceChanges } = setup();
     fireEvent.keyDown(deck.getByRole("button", { name: "Inspect Beta" }), { key: "ArrowLeft", ctrlKey: true });
     expect(lastWorkspaceChange(workspaceChanges).placements.b.column).toBe(1);
@@ -3317,7 +3357,7 @@ describe("explicit workspace ordering and filters", () => {
     fireEvent.change(search, { target: { value: "Alpha" } });
     fireEvent.change(search, { target: { value: "Beta" } });
     await act(async () => current.resolve(["b"]));
-    expect(filter).toHaveBeenLastCalledWith(cards, expect.objectContaining({ query: "Beta" }));
+    expect(filter).toHaveBeenLastCalledWith(cards, filtered({ query: "Beta" }));
     expect(screen.getByText("Showing 1 of 3")).toBeInTheDocument();
     expect(deck.queryByRole("button", { name: "Inspect Alpha" })).not.toBeInTheDocument();
     await act(async () => old.resolve(["a"]));
@@ -3335,11 +3375,7 @@ describe("Pool-first builder ordering and filters", () => {
     d: { zone: "deck", column: 0, row: 0, order: 0 },
   });
 
-  function pending() {
-    let resolve!: (value: string[]) => void;
-    const promise = new Promise<string[]>((yes) => { resolve = yes; });
-    return { promise, resolve };
-  }
+  const pending = heldProjection;
 
   function setup(responsiveLayout: "desktop" | "phone-portrait" = "desktop", dragController?: DraftWorkspaceDragController) {
     const workspaceChanges = vi.fn();
@@ -3361,7 +3397,7 @@ describe("Pool-first builder ordering and filters", () => {
   }
 
   it("re-sorts the Pool board by the Pool's own keys and copies", async () => {
-    const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockResolvedValue(["b", "a"]);
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake({ order: ["b", "a"] }));
     const { container, workspaceChanges, preferenceChanges } = setup();
     const pool = within(container.querySelector<HTMLElement>('section[data-zone="sideboard"]')!);
     expect(pool.getByRole("button", { name: "Group by" })).toHaveTextContent("Color");
@@ -3369,7 +3405,7 @@ describe("Pool-first builder ordering and filters", () => {
     fireEvent.click(pool.getByRole("button", { name: "Then order by" }));
     fireEvent.click(screen.getByRole("option", { name: "Name" }));
     await waitFor(() => expect(preferenceChanges).toHaveBeenCalledTimes(1));
-    expect(order).toHaveBeenLastCalledWith(cards.slice(0, 2), "name");
+    expect(order).toHaveBeenLastCalledWith(cards.slice(0, 2), ordered("name"));
     const next = preferenceChanges.mock.lastCall?.[0] as DraftWorkspacePreferences;
     expect(next.sideboard).toMatchObject({ sort: "color", order: "name" });
     expect(next.deck).toEqual(createDefaultDraftWorkspacePreferences().deck);
@@ -3379,7 +3415,7 @@ describe("Pool-first builder ordering and filters", () => {
   });
 
   it("gives the desktop Deck rail its own order in the Layout dialog, without filters", async () => {
-    const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockResolvedValue(["d"]);
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake({ order: ["d"] }));
     const { container, preferenceChanges } = setup();
     const deck = within(container.querySelector<HTMLElement>('section[data-zone="deck"]')!);
     expect(deck.queryByRole("button", { name: "Filters" })).not.toBeInTheDocument();
@@ -3387,21 +3423,23 @@ describe("Pool-first builder ordering and filters", () => {
     const dialog = within(screen.getByRole("dialog", { name: "Layout" }));
     fireEvent.click(within(dialog.getByRole("group", { name: "Then order by" })).getByRole("button", { name: "Name" }));
     await waitFor(() => expect(preferenceChanges).toHaveBeenCalledTimes(1));
-    expect(order).toHaveBeenLastCalledWith([cards[2]], "name");
+    expect(order).toHaveBeenLastCalledWith([cards[2]], ordered("name"));
     expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ order: "name" });
     expect(preferenceChanges.mock.lastCall?.[0].sideboard).toEqual(createDefaultDraftWorkspacePreferences().sideboard);
   });
 
   it("filters only the Pool board and counts the Pool's copies", async () => {
     // Delta is in the Deck and outside the result: the Deck is not filtered.
-    const filter = vi.spyOn(DraftAdapter.prototype, "filterPoolListing").mockResolvedValue(["a"]);
+    const filter = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake({ kept: ["a"] }));
     const { container, workspaceChanges } = setup();
     const pool = within(container.querySelector<HTMLElement>('section[data-zone="sideboard"]')!);
     const deck = within(container.querySelector<HTMLElement>('section[data-zone="deck"]')!);
     fireEvent.click(pool.getByRole("button", { name: "Filters" }));
     const panel = within(pool.getByRole("group", { name: "Filters" }));
     fireEvent.change(panel.getByRole("combobox", { name: "Maximum mana value" }), { target: { value: "3" } });
-    expect(filter).toHaveBeenLastCalledWith(cards, expect.objectContaining({ mana_value: { min: 0, max: 3 } }));
+    // What shows comes from the whole pool; the counts from the Pool's copies.
+    expect(filter).toHaveBeenCalledWith(cards, filtered({ mana_value: { min: 0, max: 3 } }));
+    expect(filter).toHaveBeenCalledWith(cards.slice(0, 2), filtered({ mana_value: { min: 0, max: 3 } }));
     expect(await panel.findByText("Showing 1 of 2")).toBeInTheDocument();
     expect(pool.getByRole("button", { name: "Inspect Alpha" })).toBeInTheDocument();
     expect(pool.queryByRole("button", { name: "Inspect Beta" })).not.toBeInTheDocument();
@@ -3412,7 +3450,7 @@ describe("Pool-first builder ordering and filters", () => {
 
   it("discards a pending Pool re-sort when a card is lifted from the Pool", async () => {
     const request = pending();
-    vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockReturnValue(request.promise);
+    vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(request.answer);
     const idle = mockDragController();
     const { container, rerender, workspaceChanges, preferenceChanges } = setup("desktop", idle);
     const pool = within(container.querySelector<HTMLElement>('section[data-zone="sideboard"]')!);
@@ -3442,7 +3480,7 @@ describe("Pool-first builder ordering and filters", () => {
   });
 
   it("shows each phone tab's own grouping, with filters on the Pool tab", async () => {
-    const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockResolvedValue(["d", "b", "a"]);
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake({ order: ["d", "b", "a"] }));
     const { container, preferenceChanges } = setup("phone-portrait");
     const names = () => [...container.querySelectorAll<HTMLElement>("[data-instance-id] > button:first-child")]
       .map((button) => button.textContent);
@@ -3454,7 +3492,7 @@ describe("Pool-first builder ordering and filters", () => {
       .toHaveAttribute("aria-pressed", "true");
     fireEvent.click(within(menu.getByRole("group", { name: "Then order by" })).getByRole("button", { name: "Name" }));
     await waitFor(() => expect(names()).toEqual(["Beta", "Alpha"]));
-    expect(order).toHaveBeenLastCalledWith(cards, "name");
+    expect(order).toHaveBeenLastCalledWith(cards, ordered("name"));
     expect(preferenceChanges.mock.lastCall?.[0].sideboard).toMatchObject({ order: "name" });
 
     fireEvent.click(container.querySelector<HTMLElement>('[data-pool-tab="deck"]')!);
@@ -3475,15 +3513,15 @@ describe("Pool-first compact order and phone tabs", () => {
     d: { zone: "deck", column: 0, row: 0, order: 0 },
   });
   // The engine stand-in orders copies by descending instance id, unlike the group order.
-  const descending = (listing: readonly DraftCardInstance[]) => Promise.resolve(
-    listing.map((entry) => entry.instance_id).sort().reverse(),
-  );
+  const descending = (listing: readonly DraftCardInstance[], request: PoolListingRequest) => projectPoolListingFake({
+    order: listing.map((entry) => entry.instance_id).sort().reverse(),
+  })(listing, request);
   const listedNames = (container: HTMLElement) => [
     ...container.querySelectorAll<HTMLElement>("[data-instance-id] > button:first-child"),
   ].map((button) => button.textContent);
 
   it("renders a desktop re-sort's order after switching to the phone list, without a new layout", async () => {
-    const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockImplementation(descending);
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(descending);
     const workspaceChanges = vi.fn();
     const preferenceChanges = vi.fn();
     const pool = groups(cards);
@@ -3506,13 +3544,13 @@ describe("Pool-first compact order and phone tabs", () => {
 
     rerender(<Harness layout="phone-portrait" />);
     await waitFor(() => expect(listedNames(container)).toEqual(["Beta", "Alpha"]));
-    expect(order).toHaveBeenLastCalledWith(cards, "name");
+    expect(order).toHaveBeenLastCalledWith(cards, ordered("name"));
     expect(workspaceChanges).toHaveBeenCalledTimes(writes);
     expect(preferenceChanges).toHaveBeenCalledTimes(1);
   });
 
   it("restores a saved order on a remounted phone list without a new layout", async () => {
-    vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockImplementation(descending);
+    vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(descending);
     const defaults = createDefaultDraftWorkspacePreferences();
     const workspaceChanges = vi.fn();
     const preferenceChanges = vi.fn();
@@ -3530,10 +3568,12 @@ describe("Pool-first compact order and phone tabs", () => {
   });
 
   it("discards a held phone re-sort once its tab is left", async () => {
-    let finish!: (ids: string[]) => void;
-    const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing")
-      .mockImplementation(descending)
-      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const held = heldProjection();
+    const finish = held.resolve;
+    // The list's own projections answer at once; the Name re-sort is held.
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation((listing, request) => (
+      request.order === "name" ? held.answer(listing, request) : descending(listing, request)
+    ));
     const workspaceChanges = vi.fn();
     const preferenceChanges = vi.fn();
     const defaults = createDefaultDraftWorkspacePreferences();
@@ -3552,7 +3592,7 @@ describe("Pool-first compact order and phone tabs", () => {
     fireEvent.click(screen.getByRole("button", { name: "Group by" }));
     const menu = within(screen.getByRole("dialog", { name: "Group by" }));
     fireEvent.click(within(menu.getByRole("group", { name: "Then order by" })).getByRole("button", { name: "Name" }));
-    expect(order).toHaveBeenCalledTimes(1);
+    expect(order.mock.calls.filter(([, request]) => request.order === "name")).toHaveLength(1);
     fireEvent.click(container.querySelector<HTMLElement>('[data-pool-tab="deck"]')!);
     await act(async () => finish(["b", "a", "d"]));
     expect(workspaceChanges).not.toHaveBeenCalled();
@@ -3570,8 +3610,10 @@ describe("Pool-first compact order restore", () => {
     // order puts Low first.
     const cards = [card("high", "High", "CUB", "2", 3), card("low", "Low", "CUB", "1", 1)];
     // Stand-in engine orders: Rarity and Mana value give different sequences.
-    const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockImplementation(
-      (_listing, key) => Promise.resolve(key === "rarity" ? ["high", "low"] : ["low", "high"]),
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(
+      (listing, request) => projectPoolListingFake({
+        order: request.order === "rarity" ? ["high", "low"] : ["low", "high"],
+      })(listing, request),
     );
     const defaults = createDefaultDraftWorkspacePreferences();
     const { container } = render(
@@ -3591,8 +3633,8 @@ describe("Pool-first compact order restore", () => {
     );
     expect(listedNames(container)).toEqual(["High", "Low"]);
     await waitFor(() => expect(listedNames(container)).toEqual(["Low", "High"]));
-    // Only the Pool asks, and it asks for its fallback key.
-    expect(order.mock.calls.map(([, key]) => key)).toEqual(["mana_value"]);
+    // The Pool asks for its fallback key; the Deck's list asks for its own grouping without an order.
+    expect(order.mock.calls.map(([, request]) => request.order)).toEqual([null, "mana_value"]);
     fireEvent.click(screen.getByRole("button", { name: "Group by" }));
     const menu = within(screen.getByRole("dialog", { name: "Group by" }));
     expect(within(menu.getByRole("group", { name: "Then order by" })).getByRole("button", { name: "Mana value" }))
@@ -3603,9 +3645,17 @@ describe("Pool-first compact order restore", () => {
     "retries a %s restore when the compact list shows again",
     async (failure) => {
       const cards = [card("a", "Alpha"), card("b", "Beta")];
-      const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockResolvedValue(["b", "a"]);
-      if (failure === "rejected") order.mockRejectedValueOnce(new Error("ordering unavailable"));
-      else order.mockResolvedValueOnce(["b"]);
+      // The Pool's first Name projection fails; every other request answers.
+      let failures = 1;
+      const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation((listing, request) => {
+        if (request.order === "name" && failures > 0) {
+          failures -= 1;
+          return failure === "rejected"
+            ? Promise.reject(new Error("ordering unavailable"))
+            : Promise.resolve({ groups: [{ kind: "blue", instance_ids: ["b"] }], matching: 1, total: 2 });
+        }
+        return projectPoolListingFake({ order: ["b", "a"] })(listing, request);
+      });
       const defaults = createDefaultDraftWorkspacePreferences();
       const pool = groups(cards);
       function Harness({ layout }: { layout: "desktop" | "phone-portrait" }) {
@@ -3626,14 +3676,14 @@ describe("Pool-first compact order restore", () => {
         );
       }
       const { container, rerender } = render(<Harness layout="phone-portrait" />);
-      await waitFor(() => expect(order).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(order.mock.calls.filter(([, request]) => request.order === "name")).toHaveLength(1));
       await act(async () => {});
       expect(listedNames(container)).toEqual(["Alpha", "Beta"]);
 
       rerender(<Harness layout="desktop" />);
       rerender(<Harness layout="phone-portrait" />);
       await waitFor(() => expect(listedNames(container)).toEqual(["Beta", "Alpha"]));
-      expect(order).toHaveBeenCalledTimes(2);
+      expect(order.mock.calls.filter(([, request]) => request.order === "name")).toHaveLength(2);
     },
   );
 });
@@ -3641,9 +3691,11 @@ describe("Pool-first compact order restore", () => {
 describe("phone draft overlay ordering", () => {
   it("discards a held re-sort once the overlay is hidden", async () => {
     const cards = [card("a", "Alpha"), card("b", "Beta")];
-    let finish!: (ids: string[]) => void;
-    const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing")
-      .mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const held = heldProjection();
+    const finish = held.resolve;
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation((listing, request) => (
+      request.order === "name" ? held.answer(listing, request) : projectPoolListingFake()(listing, request)
+    ));
     const workspaceChanges = vi.fn();
     const preferenceChanges = vi.fn();
     const pool = groups(cards);
@@ -3667,7 +3719,7 @@ describe("phone draft overlay ordering", () => {
     fireEvent.click(screen.getByRole("button", { name: "Group by" }));
     const menu = within(screen.getByRole("dialog", { name: "Group by" }));
     fireEvent.click(within(menu.getByRole("group", { name: "Then order by" })).getByRole("button", { name: "Name" }));
-    expect(order).toHaveBeenCalledTimes(1);
+    expect(order.mock.calls.filter(([, request]) => request.order === "name")).toHaveLength(1);
 
     rerender(<DraftWorkspace {...props} mobileWorkspaceOpen={false} />);
     await act(async () => finish(["b", "a"]));
@@ -3719,9 +3771,9 @@ describe("compact list ordering follows the zone it shows", () => {
   }
 
   it("re-sorts the Pool, not the Deck, from the phone draft list showing the Pool", async () => {
-    vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockImplementation(
-      (listing) => Promise.resolve(listing.map((entry) => entry.instance_id).sort().reverse()),
-    );
+    vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation((listing, request) => projectPoolListingFake({
+      order: listing.map((entry) => entry.instance_id).sort().reverse(),
+    })(listing, request));
     const workspaceChanges = vi.fn();
     const preferenceChanges = vi.fn();
     render(<OverlayHarness workspaceChanges={workspaceChanges} preferenceChanges={preferenceChanges} />);
@@ -3777,8 +3829,7 @@ describe("ordering requests belong to the controls that launched them", () => {
   });
 
   it("resets a filter from the combined list without re-sorting either zone", async () => {
-    const filter = vi.spyOn(DraftAdapter.prototype, "filterPoolListing").mockResolvedValue(["d1"]);
-    const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing");
+    const filter = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake({ kept: ["d1"] }));
     const workspaceChanges = vi.fn();
     const preferenceChanges = vi.fn();
     function TrackedHarness() {
@@ -3811,14 +3862,15 @@ describe("ordering requests belong to the controls that launched them", () => {
     fireEvent.click(screen.getByRole("button", { name: "Filters" }));
     const panel = within(screen.getByRole("group", { name: "Filters" }));
     fireEvent.change(panel.getByRole("searchbox", { name: "Search card names" }), { target: { value: "Deck" } });
-    expect(filter).toHaveBeenLastCalledWith(cards, expect.objectContaining({ query: "Deck" }));
+    expect(filter).toHaveBeenLastCalledWith(cards, filtered({ query: "Deck" }));
     await waitFor(() => expect(listed()).toEqual(["Deck One"]));
 
     fireEvent.click(panel.getByRole("button", { name: "Reset" }));
     await waitFor(() => expect(listed()).toHaveLength(3));
     expect(panel.getByRole("searchbox", { name: "Search card names" })).toHaveValue("");
     await act(async () => {});
-    expect(order).not.toHaveBeenCalled();
+    // Only filter requests: Reset re-sorts neither zone.
+    expect(filter.mock.calls.every(([, request]) => request.order === null)).toBe(true);
     expect(workspaceChanges).toHaveBeenCalledTimes(writes);
     expect(preferenceChanges).not.toHaveBeenCalled();
   });
@@ -3839,9 +3891,9 @@ describe("ordering requests belong to the controls that launched them", () => {
     ["list:sideboard", false],
     ["board:sideboard", true],
   ] as const)("a pending %s request commits only while its control stays: %s", async (source, commits) => {
-    let finish!: (ids: string[]) => void;
-    vi.spyOn(DraftAdapter.prototype, "orderPoolListing")
-      .mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const held = heldProjection();
+    const finish = held.resolve;
+    vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(held.answer);
     const workspaceChanges = vi.fn();
     const preferenceChanges = vi.fn();
     const poolGroups = groups(cards);
@@ -3864,7 +3916,7 @@ describe("ordering requests belong to the controls that launched them", () => {
       return null;
     }
     const { rerender } = render(<HookHarness sources={new Set(["board:sideboard", "list:sideboard"])} />);
-    let pending!: Promise<void>;
+    let pending!: Promise<boolean>;
     act(() => { pending = resort(source, { sort: "cmc", order: "name" }); });
     rerender(<HookHarness sources={new Set(["board:sideboard"])} />);
     await act(async () => { finish(["s2", "s1"]); await pending; });
@@ -4267,7 +4319,7 @@ describe("builder Stacks layout", () => {
   const creature = card("creature", "Grizzly Bears");
   const spell = { ...card("spell", "Shock"), type_line: "Instant" };
   const land = { ...card("land", "Evolving Wilds"), cmc: 0, type_line: "Land" };
-  const pooled = card("pooled", "Wind Drake");
+  const pooled = { ...card("pooled", "Wind Drake"), cmc: 3 };
   const cards = [creature, spell, land, pooled];
   // The engine's classification: one creature, the rest noncreature.
   const stackGroups = (): DraftPoolGroups => ({
@@ -4308,16 +4360,16 @@ describe("builder Stacks layout", () => {
 
   it.each(["desktop", "tablet-landscape"] as const)(
     "arranges the %s Deck as two rows of mana-value stacks beside its rail, above the Pool tray", async (responsiveLayout) => {
-      const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing")
-        .mockImplementation(async (listing) => listing.map((entry) => entry.instance_id));
+      const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
+        .mockImplementation(projectPoolListingFake());
       const { container, preferenceChanges, workspaceChanges } = renderStacks(responsiveLayout);
       chooseBuilderLayout("Stacks");
       // Choosing Stacks groups the Deck by mana value in two rows, one stack per value.
-      expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({
+      await waitFor(() => expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({
         builderLayout: "stacks",
         deck: expect.objectContaining({ sort: "cmc", rows: "two", columnCount: 7 }),
-      }));
-      await waitFor(() => expect(order).toHaveBeenCalled());
+      })));
+      expect(order).toHaveBeenCalledWith([creature, spell, land], expect.objectContaining({ grouping: "mana_value" }));
       // It arranges the Deck's copies; none changes zone.
       for (const [workspace] of workspaceChanges.mock.calls) {
         expect(Object.fromEntries(Object.entries((workspace as DraftWorkspaceState).placements)
@@ -4377,8 +4429,10 @@ describe("builder Stacks layout", () => {
       deck: { ...createDefaultDraftWorkspacePreferences().deck, sort: "cmc", order: "color", rows: "two", columnCount: 7 },
     });
     fireEvent.click(copyIn(container, "sideboard", "pooled")!);
-    expect(lastWorkspaceChange(workspaceChanges).placements.pooled.zone).toBe("deck");
-    expect(container.querySelector('[data-zone="deck"] [data-board-row="0"] [data-instance-id="pooled"]')).toBeInTheDocument();
+    // A click sends the copy to the stack of its mana value, in the creature row.
+    expect(lastWorkspaceChange(workspaceChanges).placements.pooled).toMatchObject({ zone: "deck", column: 3, row: 0 });
+    expect(container.querySelector('[data-zone="deck"] [data-board-column="3"] [data-board-row="0"] [data-instance-id="pooled"]'))
+      .toBeInTheDocument();
     fireEvent.click(copyIn(container, "deck", "spell")!);
     expect(lastWorkspaceChange(workspaceChanges).placements.spell.zone).toBe("sideboard");
     expect(container.querySelector('[data-board-strip] [data-instance-id="spell"]')).toBeInTheDocument();
@@ -4394,12 +4448,12 @@ describe("builder Stacks layout", () => {
   });
 
   it("narrows the tray by color through the engine filter", async () => {
-    const filter = vi.spyOn(DraftAdapter.prototype, "filterPoolListing").mockResolvedValue([]);
+    const filter = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake({ kept: [] }));
     const { container } = renderStacks("desktop", { ...createDefaultDraftWorkspacePreferences(), builderLayout: "stacks" });
     const colors = within(screen.getByRole("region", { name: "Pool" })).getByRole("group", { name: "Colors" });
     fireEvent.click(within(colors).getByRole("button", { name: "Blue" }));
     expect(within(colors).getByRole("button", { name: "Blue" })).toHaveAttribute("aria-pressed", "true");
-    await waitFor(() => expect(filter).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ colors: ["blue"] })));
+    await waitFor(() => expect(filter).toHaveBeenCalledWith(expect.anything(), filtered({ colors: ["blue"] })));
     await waitFor(() => expect(container.querySelector('[data-board-strip] [data-instance-id="pooled"]')).toBeNull());
   });
 });
@@ -4464,7 +4518,7 @@ describe("builder Inspector layout", () => {
 
   it.each(["desktop", "tablet-landscape"] as const)(
     "lays the %s builder out as a filter rail, the Pool board and the inspector panel", async (responsiveLayout) => {
-      const filter = vi.spyOn(DraftAdapter.prototype, "filterPoolListing").mockResolvedValue([]);
+      const filter = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake({ kept: [] }));
       const onCardHover = vi.fn();
       const workspaceChanges = vi.fn();
       const { container } = render(<StatefulWorkspace
@@ -4507,7 +4561,7 @@ describe("builder Inspector layout", () => {
 
       // The filter rail narrows the Pool board through the engine.
       fireEvent.click(within(within(filters).getByRole("group", { name: "Colors" })).getByRole("button", { name: "Blue" }));
-      await waitFor(() => expect(filter).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ colors: ["blue"] })));
+      await waitFor(() => expect(filter).toHaveBeenCalledWith(expect.anything(), filtered({ colors: ["blue"] })));
       await waitFor(() => expect(pool.querySelector('[data-instance-id="first"]')).toBeNull());
 
       // A click still sends a Pool copy to the Deck.
@@ -4612,8 +4666,8 @@ describe("builder layouts chosen in Settings", () => {
   afterEach(() => localStorage.clear());
 
   it("follows a wide layout saved in Settings while the builder is open, Stacks arranging the Deck", async () => {
-    vi.spyOn(DraftAdapter.prototype, "orderPoolListing")
-      .mockImplementation(async (listing) => listing.map((entry) => entry.instance_id));
+    vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
+      .mockImplementation(projectPoolListingFake());
     const preferenceChanges = vi.fn();
     const { container } = render(<StatefulWorkspace
       cards={cards} initialWorkspace={initialWorkspace}
@@ -4628,11 +4682,11 @@ describe("builder layouts chosen in Settings", () => {
     // Stacks from Settings arranges the Deck exactly as its own Layout choice does.
     act(() => { saveDraftBuilderLayoutChoices({ builderLayout: "stacks" }); });
     expect(composition()).toHaveAttribute("data-builder-layout", "stacks");
-    expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({
+    await waitFor(() => expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({
       builderLayout: "stacks",
       deck: expect.objectContaining({ sort: "cmc", rows: "two", columnCount: 7 }),
-    }));
-    await waitFor(() => expect(DraftAdapter.prototype.orderPoolListing).toHaveBeenCalled());
+    })));
+    await waitFor(() => expect(DraftAdapter.prototype.projectPoolListing).toHaveBeenCalled());
   });
 
   it("follows a phone layout saved in Settings, and a draft workspace keeps both choices", () => {
@@ -4686,5 +4740,200 @@ describe("builder layouts chosen in Settings", () => {
     expect(within(toolbar).queryByRole("group", { name: "Board columns" })).toBeNull();
     fireEvent.click(within(toolbar).getByRole("button", { name: "Sort" }));
     expect(within(screen.getByRole("dialog", { name: "Sort" })).getByRole("group", { name: "Board columns" })).toBeInTheDocument();
+  });
+});
+
+describe("the engine arranges, orders and counts the workspace", () => {
+  const cards = [card("a", "Alpha"), card("b", "Beta"), card("side", "Side")];
+  const initial = state({
+    a: { zone: "deck", column: 2, row: 0, order: 0 },
+    b: { zone: "deck", column: 2, row: 0, order: 1 },
+    side: { zone: "sideboard", column: 0, row: 0, order: 0 },
+  });
+  afterEach(() => localStorage.clear());
+
+  function setup(poolGroups?: DraftPoolGroups, pool: readonly DraftCardInstance[] = cards) {
+    const workspaceChanges = vi.fn();
+    const preferenceChanges = vi.fn();
+    const rendered = render(
+      <StatefulWorkspace
+        cards={pool}
+        poolGroups={poolGroups}
+        initialWorkspace={initial}
+        initialPreferences={preferences({ deck: { ...preferences().deck, sort: "color", order: "cmc" } })}
+        workspaceChanges={workspaceChanges}
+        preferenceChanges={preferenceChanges}
+        responsiveLayout="desktop"
+      />,
+    );
+    const deck = within(rendered.container.querySelector<HTMLElement>('[data-zone="deck"]')!);
+    return { ...rendered, deck, workspaceChanges, preferenceChanges };
+  }
+
+  it("keeps the selected order when the column count changes", async () => {
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
+      .mockImplementation(projectPoolListingFake({ order: ["b", "a"] }));
+    const { deck, preferenceChanges } = setup();
+    const shown = () => deck.getAllByRole("button", { name: /^Inspect (Alpha|Beta)$/ });
+    fireEvent.click(deck.getByRole("button", { name: "Then order by" }));
+    fireEvent.click(screen.getByRole("option", { name: "Name" }));
+    await waitFor(() => expect(preferenceChanges).toHaveBeenCalledTimes(1));
+    expect(shown()).toEqual([deck.getByRole("button", { name: "Inspect Beta" }), deck.getByRole("button", { name: "Inspect Alpha" })]);
+
+    fireEvent.click(deck.getByRole("button", { name: "Add column" }));
+    await waitFor(() => expect(preferenceChanges.mock.lastCall?.[0].deck).toMatchObject({ columnCount: 5, order: "name" }));
+    // The new columns are laid out through the engine with the selected order.
+    expect(order).toHaveBeenLastCalledWith(cards.slice(0, 2), expect.objectContaining({ grouping: "color", order: "name" }));
+    expect(shown()).toEqual([deck.getByRole("button", { name: "Inspect Beta" }), deck.getByRole("button", { name: "Inspect Alpha" })]);
+  });
+
+  it("shows the engine's matching and total counts for the filtered listing", async () => {
+    vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
+      .mockResolvedValue({ groups: [{ kind: "blue", instance_ids: ["b"] }], matching: 7, total: 9 });
+    const { deck } = setup();
+    fireEvent.click(deck.getByRole("button", { name: "Filters" }));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search card names" }), { target: { value: "Beta" } });
+    expect(await screen.findByText("Showing 7 of 9")).toBeInTheDocument();
+  });
+
+  it("offers a legacy view's color and type filters through the engine's stateless options", async () => {
+    // A view normalized from a frame that predates the option lists: empty
+    // lists, no rarity capability, physical cards in the pool.
+    const legacy = (pool: readonly DraftCardInstance[]): DraftPoolGroups => ({
+      ...groups(pool),
+      rarity_groups: [],
+      type_filter_options: [],
+      color_filter_options: [],
+      workspace_capabilities: { rarity_group_order: null },
+      workspace_row_classification: { creature_instance_ids: [], noncreature_instance_ids: [] },
+    });
+    let finishStale!: (value: { types: never[]; colors: Array<"green">; rarities: never[] }) => void;
+    const options = vi.spyOn(DraftAdapter.prototype, "poolFilterOptions")
+      .mockImplementationOnce(() => new Promise((resolve) => { finishStale = resolve; }))
+      .mockResolvedValueOnce({ types: ["creature", "artifact"], colors: ["white", "blue", "multicolor"], rarities: ["common"] });
+    const { deck, rerender } = setup(legacy(cards));
+    // The pool changes before the first answer arrives.
+    const nextPool = [...cards];
+    rerender(
+      <StatefulWorkspace
+        cards={nextPool}
+        poolGroups={legacy(nextPool)}
+        initialWorkspace={initial}
+        initialPreferences={preferences({ deck: { ...preferences().deck, sort: "color", order: "cmc" } })}
+        responsiveLayout="desktop"
+      />,
+    );
+    fireEvent.click(deck.getByRole("button", { name: "Filters" }));
+    const colors = await screen.findByRole("group", { name: "Colors" });
+    expect(within(colors).getAllByRole("button").map((button) => button.textContent)).toEqual(["White", "Blue", "Multicolor"]);
+    expect(within(screen.getByRole("group", { name: "Types" })).getAllByRole("button").map((button) => button.textContent))
+      .toEqual(["Creature", "Artifact"]);
+    expect(options).toHaveBeenLastCalledWith(nextPool);
+    // The older pool's late answer never replaces the current one.
+    await act(async () => finishStale({ types: [], colors: ["green"], rarities: [] }));
+    expect(within(screen.getByRole("group", { name: "Colors" })).queryByRole("button", { name: "Green" })).toBeNull();
+    // Rarity stays the engine's capability: a legacy view offers none.
+    expect(screen.queryByRole("group", { name: "Rarities" })).toBeNull();
+  });
+
+  it("restores focus to a shown Pool card when a Deck card moves into a filtered Pool", async () => {
+    vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake({ kept: ["a"] }));
+    const poolCards = [card("a", "Alpha"), card("b", "Beta"), card("d", "Delta")];
+    const workspaceChanges = vi.fn();
+    const { container } = render(
+      <StatefulWorkspace
+        cards={poolCards}
+        initialWorkspace={state({
+          a: { zone: "sideboard", column: 0, row: 0, order: 0 },
+          b: { zone: "sideboard", column: 0, row: 0, order: 1 },
+          d: { zone: "deck", column: 0, row: 0, order: 0 },
+        })}
+        initialPreferences={createDefaultDraftWorkspacePreferences()}
+        workspaceChanges={workspaceChanges}
+        responsiveLayout="desktop" responsiveContext="builder" poolFirst
+      />,
+    );
+    const pool = container.querySelector<HTMLElement>('section[data-zone="sideboard"]')!;
+    const inPool = (id: string) => pool.querySelector<HTMLButtonElement>(`[data-instance-id="${id}"] > button`);
+    fireEvent.click(within(pool).getByRole("button", { name: /^Filters/ }));
+    fireEvent.change(within(pool).getByRole("searchbox", { name: "Search card names" }), { target: { value: "Alpha" } });
+    await waitFor(() => expect(inPool("b")).toBeNull());
+
+    const delta = container.querySelector<HTMLButtonElement>('[data-zone="deck"] [data-instance-id="d"] > button')!;
+    delta.focus();
+    fireEvent.keyDown(delta, { key: "ArrowLeft", ctrlKey: true, shiftKey: true });
+    expect(lastWorkspaceChange(workspaceChanges).placements.d.zone).toBe("sideboard");
+    // The filter hides Delta in the Pool: focus goes to the card shown nearest it.
+    expect(inPool("d")).toBeNull();
+    expect(inPool("a")).toHaveFocus();
+
+    // The request was spent: showing Delta later does not pull focus to it.
+    fireEvent.click(within(pool).getByRole("button", { name: "Reset" }));
+    await waitFor(() => expect(inPool("d")).toBeInTheDocument());
+    expect(inPool("a")).toHaveFocus();
+  });
+
+  it("closes the inline Pool filters on entering the Inspector, leaving only its rail's", () => {
+    const { container } = render(
+      <StatefulWorkspace
+        cards={cards}
+        initialWorkspace={state({
+          a: { zone: "sideboard", column: 0, row: 0, order: 0 },
+          b: { zone: "sideboard", column: 0, row: 0, order: 1 },
+          side: { zone: "deck", column: 0, row: 0, order: 0 },
+        })}
+        initialPreferences={createDefaultDraftWorkspacePreferences()}
+        responsiveLayout="desktop" responsiveContext="builder" poolFirst
+      />,
+    );
+    const pool = () => container.querySelector<HTMLElement>('section[data-zone="sideboard"]')!;
+    fireEvent.click(within(pool()).getByRole("button", { name: /^Filters/ }));
+    expect(container.querySelectorAll("[data-pool-filters]")).toHaveLength(1);
+    chooseBuilderLayout("Inspector");
+    const panels = container.querySelectorAll("[data-pool-filters]");
+    expect(panels).toHaveLength(1);
+    expect(panels[0]).toHaveAttribute("data-pool-filters", "column");
+    // Back in a layout with the inline control, the panel stays closed until asked for.
+    chooseBuilderLayout("Deck rail");
+    expect(container.querySelectorAll("[data-pool-filters]")).toHaveLength(0);
+  });
+
+  it("arranges the Deck as stacks on a fresh mount from a layout saved in Settings", async () => {
+    const creature = card("creature", "Grizzly Bears");
+    const spell = { ...card("spell", "Shock"), type_line: "Instant", cmc: 1 };
+    const stackCards = [creature, spell];
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake());
+    saveDraftBuilderLayoutChoices({ builderLayout: "stacks" });
+    const saved = loadDraftWorkspacePreferences();
+    expect(saved.builderLayout).toBe("stacks");
+    expect(saved.deck).not.toMatchObject({ sort: "cmc", rows: "two" });
+    const workspaceChanges = vi.fn();
+    const preferenceChanges = vi.fn();
+    render(
+      <StatefulWorkspace
+        cards={stackCards}
+        poolGroups={{
+          ...groups(stackCards),
+          workspace_row_classification: { creature_instance_ids: ["creature"], noncreature_instance_ids: ["spell"] },
+        }}
+        initialWorkspace={state({
+          creature: { zone: "deck", column: 0, row: 0, order: 0 },
+          spell: { zone: "deck", column: 0, row: 0, order: 1 },
+        })}
+        initialPreferences={saved}
+        workspaceChanges={workspaceChanges}
+        preferenceChanges={preferenceChanges}
+        responsiveLayout="desktop" responsiveContext="builder" poolFirst
+      />,
+    );
+    await waitFor(() => expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({
+      builderLayout: "stacks",
+      deck: expect.objectContaining({ sort: "cmc", rows: "two", columnCount: 7 }),
+    })));
+    expect(order).toHaveBeenCalledWith(stackCards, expect.objectContaining({ grouping: "mana_value" }));
+    // One stack per mana value, creatures above the other spells.
+    const placements = lastWorkspaceChange(workspaceChanges).placements;
+    expect(placements.creature).toMatchObject({ zone: "deck", column: 2, row: 0 });
+    expect(placements.spell).toMatchObject({ zone: "deck", column: 1, row: 1 });
   });
 });

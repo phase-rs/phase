@@ -412,6 +412,21 @@ export function saveDraftBuilderLayoutChoices(patch: Partial<DraftBuilderLayoutC
   return choices;
 }
 
+/**
+ * `current` with `next`'s builder layout choices: what an owner whose drafting
+ * interaction is locked still adopts. They move no card and the Settings popup
+ * has already saved them, so a lock that defers every other preference never
+ * drops these, and the owner never later saves its older copy over them.
+ */
+export function withBuilderLayoutChoices(
+  current: DraftWorkspacePreferences,
+  next: DraftBuilderLayoutChoices,
+): DraftWorkspacePreferences {
+  return current.builderLayout === next.builderLayout && current.phoneBuilderLayout === next.phoneBuilderLayout
+    ? current
+    : { ...current, builderLayout: next.builderLayout, phoneBuilderLayout: next.phoneBuilderLayout };
+}
+
 /** Hears layout choices saved by `saveDraftBuilderLayoutChoices`; returns the unsubscribe. */
 export function subscribeDraftBuilderLayoutChoices(listener: (choices: DraftBuilderLayoutChoices) => void): () => void {
   builderLayoutListeners.add(listener);

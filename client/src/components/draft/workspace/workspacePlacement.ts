@@ -17,6 +17,8 @@ import {
   type DraftWorkspacePolicyRequest,
   type DraftWorkspaceSuggestionMode,
   type DraftWorkspaceZone,
+  type PoolGroupingKey,
+  type PoolListingProjection,
 } from "../../../adapter/draft-adapter";
 import type { SourcePrinting } from "../../../hooks/useCardImage";
 import type { CardHoverInfo } from "../../card/CardPreview";
@@ -720,8 +722,7 @@ function clampedPreferences(
 }
 
 interface AllocatableGroup {
-  group: DraftPoolGroup;
-  bundles: string[][];
+  kind: DraftPoolGroupKind;
   columns: number[];
 }
 
@@ -789,10 +790,31 @@ function allocatorCouldShareColumn(
 }
 
 /**
- * Lays out one zone by its grouping. With a `permutation` (the engine's order of
- * the zone's physical copies by the secondary key), each column keeps the cards
- * the grouping gives it and orders them by group, then by that permutation;
- * supplemental entries and virtual basics keep their slots.
+ * The engine's delivered pool groups for `sort` as a projection: the engine's
+ * order without a secondary key (`project_pool_listing` returns the same), and
+ * what a list shows while its requested projection is pending.
+ */
+export function deliveredGroupsProjection(sort: DraftBoardSort, poolGroups: DraftPoolGroups): PoolListingProjection {
+  const groups = axisGroups(sort, poolGroups).map((group) => ({
+    kind: group.kind,
+    instance_ids: group.cards.flatMap((entry) => entry.instance_ids),
+  }));
+  const total = groups.reduce((count, group) => count + group.instance_ids.length, 0);
+  return { groups, matching: total, total };
+}
+
+/** The board grouping a projection request asks the engine for. */
+export function projectionGrouping(sort: DraftBoardSort): PoolGroupingKey {
+  return sort === "cmc" ? "mana_value" : sort;
+}
+
+/**
+ * Lays out one zone from the engine's projection of its physical copies
+ * (`project_pool_listing` for the zone's grouping and secondary order). The
+ * engine decides every copy's group and final order; this only maps groups to
+ * columns (mana value straight onto its column, any other axis through the
+ * column allocator) and keeps virtual additions, which the engine does not
+ * project, in the last column.
  */
 export function rebuildWorkspaceZone(
   state: DraftWorkspaceState,
@@ -800,10 +822,9 @@ export function rebuildWorkspaceZone(
   pool: readonly DraftCardInstance[],
   poolGroups: DraftPoolGroups,
   preferences: DraftBoardPreferences,
-  permutation?: ReadonlyMap<string, number>,
+  projection: PoolListingProjection,
 ): DraftWorkspaceState {
   const effective = clampedPreferences(preferences, poolGroups.workspace_capabilities);
-  const poolIds = new Set(pool.map((card) => card.instance_id));
   const poolById = new Map(pool.map((card) => [card.instance_id, card]));
   const affectedIds = new Set(
     Object.entries(state.placements)
@@ -818,47 +839,22 @@ export function rebuildWorkspaceZone(
     : Math.min(1, Math.max(0, state.placements[instanceId]?.row ?? 0));
   const { recordedSortLayouts, ...workspace } = state;
   const nextLayouts = { ...recordedSortLayouts };
-  const sortColumns = new Map<DraftPoolGroupKind, number[]>();
   const { sort, columnCount } = effective;
-  // A column shared by several groups keeps the engine's group order; the
-  // permutation orders cards only within their group.
-  const groupRanks = new Map<string, number>();
-  if (permutation !== undefined) {
-    axisGroups(sort, poolGroups).forEach((group, index) => {
-      for (const entry of group.cards) {
-        for (const id of entry.instance_ids) groupRanks.set(id, index);
-      }
-    });
-  }
-  const writeColumn = (instanceIds: readonly string[], column: number, row: number) => {
-    let ordered = instanceIds;
-    if (permutation !== undefined) {
-      const physical = instanceIds.filter((id) => permutation.has(id));
-      const rank = (id: string) => groupRanks.get(id) ?? groupRanks.size;
-      physical.sort((left, right) =>
-        rank(left) - rank(right) || (permutation.get(left) ?? 0) - (permutation.get(right) ?? 0));
-      let index = 0;
-      ordered = instanceIds.map((id) => permutation.has(id) ? physical[index++] : id);
-    }
-    ordered.forEach((instanceId, order) => {
-      nextPlacements[instanceId] = { zone, row, column, order };
-    });
-  };
+  // The engine's groups, holding only the zone's live physical copies.
+  const groups = projection.groups.flatMap((group) => {
+    const ids = group.instance_ids.filter((instanceId) => poolById.has(instanceId) && affectedIds.has(instanceId));
+    return ids.length === 0 ? [] : [{ kind: group.kind, ids }];
+  });
+  const projectedIds = new Set(groups.flatMap((group) => group.ids));
+  const virtualIds = new Set(state.virtualBasics.map((basic) => basic.instanceId));
+  const groupColumns = new Map<DraftPoolGroupKind, number>();
   if (sort !== "cmc") {
-    const boardGroups = axisGroups(sort, poolGroups).flatMap((group) => {
-      const bundles = group.cards.flatMap((entry) => {
-        const ids = entry.instance_ids.filter((instanceId) => (
-          poolIds.has(instanceId) && affectedIds.has(instanceId)
-        ));
-        return ids.length === 0 ? [] : [ids];
-      });
-      return bundles.length === 0 ? [] : [{ group, bundles, columns: [] }];
-    });
-    allocateGroups(boardGroups, columnCount);
+    const allocatable: AllocatableGroup[] = groups.map((group) => ({ kind: group.kind, columns: [] }));
+    allocateGroups(allocatable, columnCount);
     const columns: Partial<Record<DraftPoolGroupKind, number>> = {};
-    for (const { group, columns: allocated } of boardGroups) {
-      sortColumns.set(group.kind, allocated);
-      if (SORT_GROUP_KINDS[sort].has(group.kind)) columns[group.kind] = allocated[0];
+    for (const { kind, columns: [column] } of allocatable) {
+      groupColumns.set(kind, column);
+      if (SORT_GROUP_KINDS[sort].has(kind)) columns[kind] = column;
     }
     nextLayouts[zone] = { sort, columnCount, columns };
   } else {
@@ -866,57 +862,31 @@ export function rebuildWorkspaceZone(
   }
 
   for (let row = 0; row < rowCount; row += 1) {
-    const rowIds = new Set([...affectedIds].filter((instanceId) => rowFor(instanceId) === row));
-    if (effective.sort === "cmc") {
-      const columnIds = Array.from({ length: effective.columnCount }, () => [] as string[]);
-      [...rowIds]
-        .sort((left, right) => compareInstanceIds(left, right, ranks))
-        .forEach((instanceId) => {
-          const card = poolById.get(instanceId);
-          const column = card === undefined
-            ? effective.columnCount - 1
-            : manaValueColumn(card.cmc, effective.columnCount);
-          columnIds[column].push(instanceId);
-        });
-      columnIds.forEach((instanceIds, column) => writeColumn(instanceIds, column, row));
-      continue;
+    const columnIds = Array.from({ length: columnCount }, () => [] as string[]);
+    for (const group of groups) {
+      for (const instanceId of group.ids) {
+        if (rowFor(instanceId) !== row) continue;
+        const column = sort === "cmc"
+          ? manaValueColumn(poolById.get(instanceId)!.cmc, columnCount)
+          : groupColumns.get(group.kind)!;
+        columnIds[column].push(instanceId);
+      }
     }
-    const assignedIds = new Set<string>();
-    const allocatable: AllocatableGroup[] = axisGroups(effective.sort, poolGroups).flatMap((group) => {
-      const bundles = group.cards.flatMap((entry) => {
-        const ids = entry.instance_ids.filter((instanceId) => (
-          poolIds.has(instanceId) && rowIds.has(instanceId)
-        ));
-        ids.forEach((instanceId) => assignedIds.add(instanceId));
-        return ids.length === 0 ? [] : [ids];
-      });
-      return bundles.length === 0 ? [] : [{ group, bundles, columns: [] }];
-    });
-    allocatable.forEach(({ group, columns }) => {
-      columns.push(...(sortColumns.get(group.kind) ?? []));
-    });
-
-    const columnIds = Array.from({ length: effective.columnCount }, () => [] as string[]);
-    for (const { bundles, columns } of allocatable) {
-      const quotient = Math.floor(bundles.length / columns.length);
-      const remainder = bundles.length % columns.length;
-      columns.forEach((column, localColumn) => {
-        const count = quotient + (localColumn < remainder ? 1 : 0);
-        const offset = localColumn * quotient + Math.min(localColumn, remainder);
-        for (const bundle of bundles.slice(offset, offset + count)) columnIds[column].push(...bundle);
-      });
-    }
-
-    const missingAdapterIds = [...rowIds]
-      .filter((instanceId) => poolIds.has(instanceId) && !assignedIds.has(instanceId))
+    // A physical copy the projection did not cover (it reached the zone after
+    // the request), then the virtual additions: the last column, as placed.
+    const residualIds = [...affectedIds]
+      .filter((instanceId) => (
+        rowFor(instanceId) === row
+        && !projectedIds.has(instanceId)
+        && (poolById.has(instanceId) || virtualIds.has(instanceId))
+      ))
       .sort((left, right) => compareInstanceIds(left, right, ranks));
-    const virtualIds = state.virtualBasics
-      .map((basic) => basic.instanceId)
-      .filter((instanceId) => rowIds.has(instanceId))
-      .sort((left, right) => compareInstanceIds(left, right, ranks));
-    columnIds[effective.columnCount - 1].push(...missingAdapterIds, ...virtualIds);
-
-    columnIds.forEach((instanceIds, column) => writeColumn(instanceIds, column, row));
+    columnIds[columnCount - 1].push(...residualIds);
+    columnIds.forEach((instanceIds, column) => {
+      instanceIds.forEach((instanceId, order) => {
+        nextPlacements[instanceId] = { zone, row, column, order };
+      });
+    });
   }
   return {
     ...workspace,
@@ -1167,17 +1137,36 @@ export function activateWorkspaceInstance(
   const source = state.placements[instanceId];
   if (source === undefined || !pool.some((card) => card.instance_id === instanceId)) return state;
   const targetZone: DraftZone = source.zone === "deck" ? "sideboard" : "deck";
-  const targetPreferences = clampedPreferences(
-    preferences[targetZone],
-    poolGroups.workspace_capabilities,
-  );
   // Only a physical instance reaches this move (a virtual one was removed
   // above), and no physical instance is ever Deck-only.
   return moveWorkspaceInstance(state, pool, poolGroups, preferences, instanceId, {
-    zone: targetZone,
-    column: Math.min(source.column, targetPreferences.columnCount - 1),
+    ...resolveWorkspaceArrangedDestination(state, pool, poolGroups, preferences, instanceId, targetZone),
     beforeInstanceId: null,
   }, NO_DECK_ONLY_IDS);
+}
+
+/**
+ * Where an automatic move (a click, Enter, or a keyboard move across zones)
+ * puts a pool copy in `zone`: the column the zone's grouping gives the
+ * engine's group for that copy, and the row of the engine's creature
+ * classification, exactly as an arriving pick is placed.
+ */
+export function resolveWorkspaceArrangedDestination(
+  state: DraftWorkspaceState,
+  pool: readonly DraftCardInstance[],
+  poolGroups: DraftPoolGroups,
+  preferences: Readonly<Record<DraftZone, DraftBoardPreferences>>,
+  instanceId: string,
+  zone: DraftZone,
+): Pick<WorkspaceMoveTarget, "zone" | "column" | "row"> {
+  const card = pool.find((entry) => entry.instance_id === instanceId);
+  const zonePreferences = clampedPreferences(preferences[zone], poolGroups.workspace_capabilities);
+  if (card === undefined) {
+    // A virtual addition is not grouped by the engine: the zone's last column.
+    return { zone, column: zonePreferences.columnCount - 1 };
+  }
+  const { column, row } = resolveWorkspacePickPlacement(card, zone, pool, poolGroups, state, zonePreferences);
+  return { zone, column, row };
 }
 
 /** No Deck-only copies: the capability of a workspace whose phase offers no grants. */
@@ -1435,16 +1424,18 @@ export function resolveWorkspaceSortColumn(
   if (model.effectiveSort === "cmc") {
     return manaValueColumn(card.cmc, model.columnCount);
   }
-  const groupKind = cardSortGroup(card, model.effectiveSort);
   const axis = axisGroups(model.effectiveSort, poolGroups);
   const axisKinds = axis.map((group) => group.kind);
-  // Which columns the zone's cards of each group occupy, the card being placed
-  // aside. A group the player has spread over several columns was not laid
-  // out as a unit, so no shared column built from it is trusted.
   const kindOf = new Map<string, DraftPoolGroupKind>();
   axis.forEach((group) => group.cards.forEach((entry) => (
     entry.instance_ids.forEach((instanceId) => kindOf.set(instanceId, group.kind))
   )));
+  // The engine's group for a pool copy; only a pack card the pool does not hold
+  // yet is read from its printed fields.
+  const groupKind = kindOf.get(card.instance_id) ?? cardSortGroup(card, model.effectiveSort);
+  // Which columns the zone's cards of each group occupy, the card being placed
+  // aside. A group the player has spread over several columns was not laid
+  // out as a unit, so no shared column built from it is trusted.
   const groupColumns = new Map<DraftPoolGroupKind, Set<number>>();
   for (const [instanceId, placement] of Object.entries(workspace.placements)) {
     const kind = kindOf.get(instanceId);

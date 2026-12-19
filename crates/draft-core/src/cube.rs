@@ -2,9 +2,9 @@ use rand::seq::SliceRandom;
 use serde::Serialize;
 
 use engine::database::CardDatabase;
+use engine::game::deck_loading::DeckEntry;
 use engine::parser::oracle::draft_effect_from_oracle_text;
-use engine::types::card::CardFace;
-use engine::types::card_type::CoreType;
+use engine::types::card_type::{CardType, CoreType};
 use engine::types::mana::ManaColor;
 
 use crate::pack_source::PackSource;
@@ -127,8 +127,9 @@ pub fn cube_cards_from_entries(
             continue;
         };
 
+        let entry_card = DeckEntry::from_resolved_face(db, face, 1);
         for copy in 0..entry.count {
-            cards.push(card_instance_from_face(face, cards.len(), copy));
+            cards.push(card_instance_from_entry(&entry_card, cards.len(), copy));
         }
     }
 
@@ -172,7 +173,14 @@ pub fn resolve_addable_cards(
     }
 }
 
-fn card_instance_from_face(face: &CardFace, index: usize, copy: u32) -> DraftCardInstance {
+/// CR 712.8a + CR 202.3d + CR 709.4b + CR 709.4c: a Cube copy carries the
+/// whole card's characteristics off the battlefield and stack, read through
+/// the engine's one off-stack authority (`DeckEntry::from_resolved_face`):
+/// a double-faced, flip or adventurer card listed by any face is its front
+/// face (name, type line, rules text), and a split card's mana value is the
+/// combined value of both halves, with the card types of either half.
+fn card_instance_from_entry(entry: &DeckEntry, index: usize, copy: u32) -> DraftCardInstance {
+    let face = entry.off_stack_face();
     DraftCardInstance {
         instance_id: format!("cube-source-{index}-{copy}"),
         name: face.name.clone(),
@@ -180,9 +188,15 @@ fn card_instance_from_face(face: &CardFace, index: usize, copy: u32) -> DraftCar
         collector_number: format!("{}", index + 1),
         printing: None,
         rarity: "cube".to_string(),
-        colors: face.color_identity.iter().map(mana_color_letter).collect(),
-        cmc: face.mana_cost.mana_value().min(u32::from(u8::MAX)) as u8,
-        type_line: type_line(face),
+        // CR 903.4d: the color identity the card data records covers the
+        // whole card, a double-faced card's back face included; WUBRG order.
+        colors: ManaColor::ALL
+            .iter()
+            .filter(|color| face.color_identity.contains(color))
+            .map(mana_color_letter)
+            .collect(),
+        cmc: u8::try_from(entry.off_stack_mana_value()).unwrap_or(u8::MAX),
+        type_line: type_line(entry.off_stack_card_type()),
         draft_effect: face
             .oracle_text
             .as_deref()
@@ -201,18 +215,17 @@ fn mana_color_letter(color: &ManaColor) -> String {
     .to_string()
 }
 
-fn type_line(face: &CardFace) -> String {
-    let core = face
-        .card_type
+fn type_line(card_type: &CardType) -> String {
+    let core = card_type
         .core_types
         .iter()
         .map(core_type_name)
         .collect::<Vec<_>>()
         .join(" ");
-    if face.card_type.subtypes.is_empty() {
+    if card_type.subtypes.is_empty() {
         core
     } else {
-        format!("{} — {}", core, face.card_type.subtypes.join(" "))
+        format!("{} — {}", core, card_type.subtypes.join(" "))
     }
 }
 
@@ -432,6 +445,51 @@ mod tests {
         assert_eq!(
             source.booster_pack_pool(),
             Some(vec!["Spider-Woman, Stunning Savior".to_string(); 3])
+        );
+    }
+
+    /// CR 202.3d + CR 709.4b + CR 709.4c + CR 712.8a: a Cube copy reports the
+    /// whole card off the stack, whichever face the list names: a split card's
+    /// combined mana value under either half's name, and a double-faced card
+    /// named by its back face as its front face.
+    #[test]
+    fn cube_import_reads_off_stack_characteristics_of_real_split_and_double_faced_cards() {
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("integration fixture loads");
+        let list = parse_cube_list(
+            "1 Fire\n1 Ice\n1 Bala Ged Sanctuary\n1 Bala Ged Recovery\n1 Seat of the Synod\n",
+        )
+        .unwrap();
+        let cards = cube_cards_from_entries(&list, &db).unwrap();
+        let summary: Vec<(&str, u8, &str)> = cards
+            .iter()
+            .map(|card| (card.name.as_str(), card.cmc, card.type_line.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("Fire", 4, "Instant"),
+                ("Ice", 4, "Instant"),
+                ("Bala Ged Recovery", 3, "Sorcery"),
+                ("Bala Ged Recovery", 3, "Sorcery"),
+                ("Seat of the Synod", 0, "Artifact Land"),
+            ]
+        );
+        // CR 903.4d: color identity covers the whole card.
+        assert_eq!(cards[0].colors, ["U", "R"]);
+        assert_eq!(cards[1].colors, ["U", "R"]);
+
+        // The Pool's ordering and mana-value filter read those values.
+        let filter = crate::view::PoolFilter {
+            mana_value: Some(crate::view::ManaValueRange {
+                min: 4,
+                max: Some(4),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::view::filter_pool_listing(&cards, &filter),
+            ["cube-source-0-0", "cube-source-1-0"]
         );
     }
 

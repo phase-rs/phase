@@ -6,6 +6,7 @@ import type {
   DraftCardInstance,
   DraftPoolGroupKind,
   DraftPoolGroups,
+  PoolListingProjection,
 } from "../../../adapter/draft-adapter";
 import { resolveWorkspacePolicyFake } from "../../../test/helpers/draftWorkspaceEngineFake";
 import {
@@ -14,6 +15,7 @@ import {
   applyWorkspaceSuggestion,
   createDraftWorkspaceState,
   clearWorkspaceDeck,
+  deliveredGroupsProjection,
   moveWorkspaceInstance,
   NO_DECK_ONLY_IDS,
   projectWorkspaceRegistration,
@@ -23,6 +25,7 @@ import {
   resolveWorkspacePickPlacement,
   rebuildWorkspaceZone,
   reconcileWorkspaceState,
+  resolveAvailableBoardSort,
   updateWorkspacePlacement,
 } from "../workspace/workspacePlacement";
 import { MAX_MATERIALIZED_VIRTUAL_BASICS, type DraftWorkspaceState, type DraftZone } from "../workspace/types";
@@ -59,6 +62,24 @@ function card(instanceId: string, name = "Shared Name"): DraftCardInstance {
     cmc: 1,
     type_line: "Card",
   };
+}
+
+/** The engine's projection by group, each group's copies in final order. */
+function projectionOf(groups: ReadonlyArray<[DraftPoolGroupKind, string[]]>): PoolListingProjection {
+  const total = groups.reduce((count, [, ids]) => count + ids.length, 0);
+  return { groups: groups.map(([kind, ids]) => ({ kind, instance_ids: ids })), matching: total, total };
+}
+
+/** Lays a zone out from the engine's delivered groups: its projection without a secondary order. */
+function arrange(
+  state: DraftWorkspaceState,
+  zone: DraftZone,
+  pool: readonly DraftCardInstance[],
+  poolGroups: DraftPoolGroups,
+  preferences: DraftBoardPreferences,
+): DraftWorkspaceState {
+  const sort = resolveAvailableBoardSort(preferences.sort, poolGroups.workspace_capabilities);
+  return rebuildWorkspaceZone(state, zone, pool, poolGroups, preferences, deliveredGroupsProjection(sort, poolGroups));
 }
 
 function groups(): DraftPoolGroups {
@@ -98,7 +119,7 @@ describe("workspace placement", () => {
           pool.map((entry) => [entry.instance_id, { zone: "sideboard", row: 0, column: 0, order: 0 }]),
         ),
       };
-      const rebuilt = rebuildWorkspaceZone(
+      const rebuilt = arrange(
         state,
         "sideboard",
         pool,
@@ -143,7 +164,7 @@ describe("workspace placement", () => {
           pool.map((entry) => [entry.instance_id, { zone: "sideboard", row: 0, column: 0, order: 0 }]),
         ),
       };
-      const rebuilt = rebuildWorkspaceZone(state, "sideboard", pool, poolGroups, preferences);
+      const rebuilt = arrange(state, "sideboard", pool, poolGroups, preferences);
       return Object.fromEntries(pool.map((entry) => [
         entry.name,
         [
@@ -206,7 +227,7 @@ describe("workspace placement", () => {
           pool.map((entry) => [entry.instance_id, { zone, row: 0, column: 0, order: 0 }]),
         ),
       };
-      return { pool, poolGroups, preferences, rebuilt: rebuildWorkspaceZone(state, zone, pool, poolGroups, preferences) };
+      return { pool, poolGroups, preferences, rebuilt: arrange(state, zone, pool, poolGroups, preferences) };
     }
 
     function groupsFor(
@@ -344,7 +365,7 @@ describe("workspace placement", () => {
           id, { zone, row: 0, column: 0, order: 0 },
         ])),
       };
-      state = rebuildWorkspaceZone(state, "deck", pool, poolGroups, preferences);
+      state = arrange(state, "deck", pool, poolGroups, preferences);
       return { pool, poolGroups, preferences, state };
     }
     const pickFor = (
@@ -438,7 +459,7 @@ describe("workspace placement", () => {
       const zonePreferences = { deck: preferences, sideboard: preferences };
       const basic = { instanceId: "workspace-basic:plains", name: "Plains" };
       const withBasic = addVirtualBasic(board.state, pool, basic);
-      const sorted = rebuildWorkspaceZone(withBasic, "deck", pool, poolGroups, preferences);
+      const sorted = arrange(withBasic, "deck", pool, poolGroups, preferences);
       expect([column(sorted, "satyr"), column(sorted, "manalith"), column(sorted, basic.instanceId)])
         .toEqual([5, 5, 5]);
 
@@ -468,8 +489,8 @@ describe("workspace placement", () => {
       const board = colorBoard([
         ["pacifism", "white", "deck"], ["manalith", "colorless", "sideboard"],
       ], 2);
-      const both = rebuildWorkspaceZone(board.state, "sideboard", board.pool, board.poolGroups, board.preferences);
-      const resorted = rebuildWorkspaceZone(both, "deck", board.pool, board.poolGroups, {
+      const both = arrange(board.state, "sideboard", board.pool, board.poolGroups, board.preferences);
+      const resorted = arrange(both, "deck", board.pool, board.poolGroups, {
         ...board.preferences, sort: "cmc",
       });
 
@@ -999,16 +1020,16 @@ describe("secondary workspace order", () => {
     },
   };
 
-  it("retains the original CMC layout with no secondary order", () => {
-    expect(rebuildWorkspaceZone(initial, "deck", pool, poolGroups, {
+  it("lays a CMC board out in the engine's group order with no secondary order", () => {
+    expect(arrange(initial, "deck", pool, poolGroups, {
       sort: "cmc", order: "none", columnCount: 3, rows: "one", showHeaders: true,
     })).toEqual({
       ...initial,
       placements: {
-        eight: { zone: "deck", column: 2, row: 0, order: 0 },
+        two: { zone: "deck", column: 2, row: 0, order: 0 },
         six: { zone: "deck", column: 2, row: 0, order: 1 },
         seven: { zone: "deck", column: 2, row: 0, order: 2 },
-        two: { zone: "deck", column: 2, row: 0, order: 3 },
+        eight: { zone: "deck", column: 2, row: 0, order: 3 },
         basic: { zone: "deck", column: 2, row: 0, order: 4 },
       },
     });
@@ -1025,17 +1046,19 @@ describe("secondary workspace order", () => {
         seven: { ...initial.placements.seven, row: rows === "two" ? 1 : 0 },
       },
     };
-    const baseline = rebuildWorkspaceZone(workspace, "deck", pool, poolGroups, configured);
+    const baseline = arrange(workspace, "deck", pool, poolGroups, configured);
     const ranked = rebuildWorkspaceZone(workspace, "deck", pool, poolGroups, configured,
-      new Map(["six", "eight", "seven", "two"].map((id, index) => [id, index])));
+      projectionOf([["mana_value6_plus", ["six", "eight", "seven"]], ["mana_value2", ["two"]]]));
     for (const id of Object.keys(initial.placements)) {
       expect(ranked.placements[id]).toMatchObject({
         column: baseline.placements[id].column, row: baseline.placements[id].row,
       });
     }
     expect(ranked.placements.basic).toEqual(baseline.placements.basic);
-    expect(ranked.placements.two.order).toBe(0);
+    // Exactly the engine's final order: its groups first, then within each.
+    expect(ranked.placements.six.order).toBe(0);
     expect(ranked.placements.six.order).toBeLessThan(ranked.placements.eight.order);
+    expect(ranked.placements.eight.order).toBeLessThan(ranked.placements.two.order);
   });
 
   it("ranks a shared mana-value column by the engine's mana-value groups", () => {
@@ -1059,7 +1082,7 @@ describe("secondary workspace order", () => {
     };
     const sorted = rebuildWorkspaceZone(workspace, "sideboard", [early, late], projection, {
       sort: "cmc", order: "name", columnCount: 2, rows: "one", showHeaders: true,
-    }, new Map([["early", 0], ["late", 1]]));
+    }, deliveredGroupsProjection("cmc", projection));
     // Both mana values share the last column, as the column allocator puts them.
     expect(sorted.placements.early.column).toBe(1);
     expect(sorted.placements.late.column).toBe(1);
@@ -1089,10 +1112,13 @@ describe("secondary workspace order", () => {
     };
     const preferences: DraftBoardPreferences = { sort: "type", order: "name", columnCount: 2, rows: "one", showHeaders: true };
     const projection = { ...groups(), type_groups: typeGroups };
-    const baseline = rebuildWorkspaceZone(workspace, "sideboard", entries, projection, preferences);
+    const baseline = arrange(workspace, "sideboard", entries, projection, preferences);
     for (const order of ["name", "cmc", "rarity", "color"] as const) {
-      const ranks = new Map(["land-b", "land-a", "creature-b", "creature-a", "instant"].map((id, index) => [id, index]));
-      const sorted = rebuildWorkspaceZone(workspace, "sideboard", entries, projection, { ...preferences, order }, ranks);
+      // The engine's final order: its type groups first, each ordered by the key.
+      const engineOrder = projectionOf([
+        ["creature", ["creature-b", "creature-a"]], ["instant", ["instant"]], ["land", ["land-b", "land-a"]],
+      ]);
+      const sorted = rebuildWorkspaceZone(workspace, "sideboard", entries, projection, { ...preferences, order }, engineOrder);
       for (const { instance_id } of entries) {
         expect(sorted.placements[instance_id].column).toBe(baseline.placements[instance_id].column);
       }

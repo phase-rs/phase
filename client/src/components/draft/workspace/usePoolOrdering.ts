@@ -1,17 +1,25 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import {
-  DraftAdapter,
-  type DraftCardInstance,
-  type DraftPoolGroups,
-  type PoolOrderKey,
+import type {
+  DraftCardInstance,
+  DraftPoolGroups,
+  PoolListingProjection,
+  PoolListingRequest,
+  PoolOrderKey,
 } from "../../../adapter/draft-adapter";
+import { EMPTY_POOL_FILTER, projectPoolListing } from "../../../viewmodel/limitedPoolFilter";
 import type { DraftWorkspaceState, DraftZone, WorkspaceEditBaseline } from "./types";
-import { normalizeWorkspaceForBoardGeometry, rebuildWorkspaceZone } from "./workspacePlacement";
+import {
+  normalizeWorkspaceForBoardGeometry,
+  projectionGrouping,
+  rebuildWorkspaceZone,
+  rebuildWorkspaceZoneRows,
+} from "./workspacePlacement";
 import {
   resolveBoardOrdering,
   type DraftBoardOrder,
   type DraftBoardOrdering,
+  type DraftBoardPreferences,
   type DraftWorkspacePreferences,
   type DraftWorkspaceView,
 } from "./workspacePreferences";
@@ -53,26 +61,37 @@ interface OrderingInput extends WorkspaceOrderingSnapshot {
   onPreferencesChange(next: DraftWorkspacePreferences): void;
 }
 
-/** The engine's order of one pool by one key. */
-interface PoolOrder {
+/** The engine's projection of one pool for one grouping and order. */
+interface PoolProjection {
   pool: readonly DraftCardInstance[];
-  ranks: ReadonlyMap<string, number>;
+  projection: PoolListingProjection;
 }
 
-function orderKey(order: Exclude<DraftBoardOrder, "none">): PoolOrderKey {
+function orderKey(order: DraftBoardOrder): PoolOrderKey | null {
+  if (order === "none") return null;
   return order === "cmc" ? "mana_value" : order;
 }
 
-/** Asks the engine to order `listing` by `key`; undefined unless it returns every copy exactly once. */
-async function requestRanks(
+/** The unfiltered request that arranges a board by `ordering`. */
+function arrangementRequest(ordering: DraftBoardOrdering): PoolListingRequest {
+  return { grouping: projectionGrouping(ordering.sort), order: orderKey(ordering.order), filter: EMPTY_POOL_FILTER };
+}
+
+function requestKey(request: PoolListingRequest): string {
+  return `${request.grouping}:${request.order ?? "none"}`;
+}
+
+/** Asks the engine to arrange `listing`; undefined unless the projection holds every copy exactly once. */
+async function requestArrangement(
   listing: readonly DraftCardInstance[],
-  key: PoolOrderKey,
-): Promise<ReadonlyMap<string, number> | undefined> {
-  const ids = await new DraftAdapter().orderPoolListing(listing, key);
-  const ranks = new Map(ids.map((id, index) => [id, index]));
-  return ranks.size === listing.length && ids.length === listing.length
-    && listing.every((card) => ranks.has(card.instance_id))
-    ? ranks
+  request: PoolListingRequest,
+): Promise<PoolListingProjection | undefined> {
+  const projection = await projectPoolListing(listing, request);
+  const ids = projection.groups.flatMap((group) => group.instance_ids);
+  const projected = new Set(ids);
+  return projected.size === listing.length && ids.length === listing.length
+    && listing.every((card) => projected.has(card.instance_id))
+    ? projection
     : undefined;
 }
 
@@ -96,13 +115,14 @@ function zoneChanged(before: OrderingInput, after: OrderingInput, zone: DraftZon
 }
 
 /**
- * The explicit re-sort of one zone: the only path that applies a secondary
- * order. It asks the engine for the order (`order_pool_listing`), then lays the
- * zone out from the owner's latest workspace and commits that layout together
- * with the new grouping and order. Any edit to the zone, drag through it or
- * lock while the engine call is pending discards the result, so the player's
- * newer edit wins; edits to the other zone survive because only this zone is
- * rebuilt. Preferences are saved only when the owner accepts the layout.
+ * The explicit arrangement of one zone: the only path that lays a zone out by
+ * its grouping, secondary order and column count. It asks the engine for its
+ * projection of the zone (`project_pool_listing`), then lays the zone out from
+ * the owner's latest workspace and commits that layout together with the new
+ * board preferences. Any edit to the zone, drag through it or lock while the
+ * engine call is pending discards the result, so the player's newer edit wins;
+ * edits to the other zone survive because only this zone is rebuilt.
+ * Preferences are saved only when the owner accepts the layout.
  */
 export function usePoolOrdering(input: OrderingInput) {
   const live = useRef(input);
@@ -112,12 +132,12 @@ export function usePoolOrdering(input: OrderingInput) {
   // cannot commit even if the control comes back or another control of the
   // same zone stays visible.
   const sourceGenerations = useRef(new Map<OrderingSource, number>());
-  // A compact list renders by group and then by the zone's saved order, so it
-  // needs the engine's order of the whole pool for that key. It is kept per key
-  // and pool, across view changes, and requested again after a remount; it
-  // never touches saved placements.
-  const [poolOrders, setPoolOrders] = useState<Partial<Record<PoolOrderKey, PoolOrder>>>({});
-  const requestedOrders = useRef(new Map<PoolOrderKey, readonly DraftCardInstance[]>());
+  // A compact list renders the engine's projection of the whole pool for its
+  // zone's grouping and order. It is kept per request and pool, across view
+  // changes, and requested again after a remount; it never touches saved
+  // placements.
+  const [poolProjections, setPoolProjections] = useState<Partial<Record<string, PoolProjection>>>({});
+  const requestedProjections = useRef(new Map<string, readonly DraftCardInstance[]>());
 
   const update = (next: OrderingInput) => {
     for (const zone of ["deck", "sideboard"] as const) {
@@ -148,97 +168,107 @@ export function usePoolOrdering(input: OrderingInput) {
 
   useLayoutEffect(() => { update(input); });
 
-  // The order a zone's controls show: a key the pool does not offer (Rarity in
-  // a Cube) falls back exactly as the controls do.
+  // The grouping and order a zone's controls show: a key the pool does not
+  // offer (Rarity in a Cube) falls back exactly as the controls do.
   const hasRarity = input.groups.workspace_capabilities.rarity_group_order !== null;
-  const shownOrder = (zone: DraftZone) => resolveBoardOrdering(input.preferences[zone], hasRarity).order;
-  const deckOrder = shownOrder("deck");
-  const sideboardOrder = shownOrder("sideboard");
+  const shownRequest = (zone: DraftZone) => arrangementRequest(resolveBoardOrdering(input.preferences[zone], hasRarity));
+  const deckKey = requestKey(shownRequest("deck"));
+  const sideboardKey = requestKey(shownRequest("sideboard"));
   const compactView = input.view === "compact";
   const pool = input.pool;
   useEffect(() => {
     if (!compactView) return;
-    for (const order of new Set([deckOrder, sideboardOrder])) {
-      if (order === "none") continue;
-      const key = orderKey(order);
-      if (requestedOrders.current.get(key) === pool) continue;
-      requestedOrders.current.set(key, pool);
+    for (const zone of ["deck", "sideboard"] as const) {
+      const request = arrangementRequest(resolveBoardOrdering(live.current.preferences[zone], hasRarity));
+      const key = requestKey(request);
+      if (requestedProjections.current.get(key) === pool) continue;
+      requestedProjections.current.set(key, pool);
       // A failed request is forgotten, so showing the compact list again retries it.
       const forget = () => {
-        if (requestedOrders.current.get(key) === pool) requestedOrders.current.delete(key);
+        if (requestedProjections.current.get(key) === pool) requestedProjections.current.delete(key);
       };
-      requestRanks(pool, key).then((ranks) => {
-        if (ranks === undefined) forget();
-        else if (mounted.current) setPoolOrders((orders) => ({ ...orders, [key]: { pool, ranks } }));
+      requestArrangement(pool, request).then((projection) => {
+        if (projection === undefined) forget();
+        else if (mounted.current) setPoolProjections((known) => ({ ...known, [key]: { pool, projection } }));
       }).catch(forget);
     }
-  }, [compactView, deckOrder, pool, sideboardOrder]);
+  }, [compactView, deckKey, hasRarity, pool, sideboardKey]);
 
-  /** Re-sorts the zone `source` shows; the request lives only while that control does. */
-  async function resortZone(source: OrderingSource, requested: DraftBoardOrdering) {
+  /**
+   * Arranges the zone `source` shows by `requested` (its grouping, order, rows
+   * and column count over the zone's current preferences); resolves whether
+   * the owner accepted the layout. The request lives only while that control does.
+   */
+  async function resortZone(source: OrderingSource, requested: Partial<DraftBoardPreferences>): Promise<boolean> {
     const before = live.current;
     const zone = SOURCE_ZONE[source];
-    if (!before.sources.has(source) || before.locked || before.dragZones.has(zone)) return;
+    if (!before.sources.has(source) || before.locked || before.dragZones.has(zone)) return false;
     const revision = ++revisions.current[zone];
     const generation = sourceGenerations.current.get(source) ?? 0;
-    const ordering = resolveBoardOrdering(requested, before.groups.workspace_capabilities.rarity_group_order !== null);
-    let ranks: ReadonlyMap<string, number> | undefined;
-    const key = ordering.order === "none" ? undefined : orderKey(ordering.order);
-    // A compact list renders every copy by group, so it orders the whole pool.
+    const merged = { ...before.preferences[zone], ...requested };
+    const zonePreferences: DraftBoardPreferences = {
+      ...merged,
+      ...resolveBoardOrdering(merged, before.groups.workspace_capabilities.rarity_group_order !== null),
+    };
+    const request = arrangementRequest(zonePreferences);
+    // A compact list renders every copy by group, so it projects the whole pool.
     const wholePool = before.view === "compact";
+    let projection: PoolListingProjection | undefined;
     try {
-      if (key !== undefined) {
-        const listing = wholePool ? before.pool : before.pool.filter(
-          (card) => before.workspace.placements[card.instance_id]?.zone === zone,
-        );
-        ranks = await requestRanks(listing, key);
-        if (ranks === undefined) return;
-      }
+      const listing = wholePool ? before.pool : before.pool.filter(
+        (card) => before.workspace.placements[card.instance_id]?.zone === zone,
+      );
+      projection = await requestArrangement(listing, request);
+      if (projection === undefined) return false;
     } catch {
-      return;
+      return false;
     }
 
     // Apply to the latest workspace so edits in the other zone survive.
     const current = live.current;
     if (!mounted.current || current.locked || revision !== revisions.current[zone]
-      || !current.sources.has(source) || generation !== (sourceGenerations.current.get(source) ?? 0)) return;
+      || !current.sources.has(source) || generation !== (sourceGenerations.current.get(source) ?? 0)) return false;
     const snapshot = current.readLatest?.();
     if (current.readLatest !== undefined && (
       snapshot === undefined || snapshot.locked || snapshot.pool !== before.pool || snapshot.groups !== before.groups
-    )) return;
+    )) return false;
     const latest = snapshot === undefined ? current : {
       ...current,
       workspace: normalizeWorkspaceForBoardGeometry(snapshot.workspace, snapshot.pool, snapshot.groups, current.preferences),
     };
-    if (zoneChanged(before, latest, zone)) return;
-    const nextPreferences = { ...latest.preferences, [zone]: { ...latest.preferences[zone], ...ordering } };
-    const nextWorkspace = rebuildWorkspaceZone(latest.workspace, zone, latest.pool, latest.groups, nextPreferences[zone], ranks);
+    if (zoneChanged(before, latest, zone)) return false;
+    const nextPreferences = { ...latest.preferences, [zone]: zonePreferences };
+    // Rows first, by the engine's creature classification; then the columns.
+    const rowsArranged = zonePreferences.rows === latest.preferences[zone].rows
+      ? latest.workspace
+      : rebuildWorkspaceZoneRows(latest.workspace, zone, latest.groups, zonePreferences);
+    const nextWorkspace = rebuildWorkspaceZone(rowsArranged, zone, latest.pool, latest.groups, zonePreferences, projection);
     // The owner can reject a layout (an exclusive operation such as a deck
     // submission, or an ended sideboarding prompt). Publish the matching
     // preferences only after the layout is accepted.
     // The layout was rebuilt from the snapshot, so it commits against the
     // snapshot's identity rather than the last rendered one.
-    if (latest.onWorkspaceChange(nextWorkspace, snapshot?.baseline) === false) return;
+    if (latest.onWorkspaceChange(nextWorkspace, snapshot?.baseline) === false) return false;
     update({ ...latest, workspace: nextWorkspace, preferences: nextPreferences });
     latest.onPreferencesChange(nextPreferences);
-    if (key !== undefined && wholePool && ranks !== undefined) {
-      const ordered = ranks;
-      requestedOrders.current.set(key, before.pool);
-      setPoolOrders((orders) => ({ ...orders, [key]: { pool: before.pool, ranks: ordered } }));
+    if (wholePool) {
+      const key = requestKey(request);
+      const known = projection;
+      requestedProjections.current.set(key, before.pool);
+      setPoolProjections((projections) => ({ ...projections, [key]: { pool: before.pool, projection: known } }));
     }
+    return true;
   }
 
-  /** The engine order a compact list of `zone` renders: the zone's saved order over the current pool. */
-  const compactRanks = (zone: DraftZone): ReadonlyMap<string, number> | undefined => {
-    const order = shownOrder(zone);
-    if (order === "none") return undefined;
-    const known = poolOrders[orderKey(order)];
-    return known?.pool === input.pool ? known.ranks : undefined;
+  /** The engine's projection a compact list of `zone` renders: the whole pool by the zone's grouping and order. */
+  const compactProjection = (zone: DraftZone): PoolListingProjection | undefined => {
+    const known = poolProjections[requestKey(shownRequest(zone))];
+    return known?.pool === input.pool ? known.projection : undefined;
   };
 
   return {
     resortZone,
-    compactRanks,
+    compactProjection,
     publishWorkspace(next: DraftWorkspaceState) {
       const latest = live.current;
       const accepted = latest.onWorkspaceChange(next);

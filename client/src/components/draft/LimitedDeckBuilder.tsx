@@ -29,6 +29,8 @@ import {
   type DraftPlayerView,
   type DraftWorkspaceDeckAnalysis,
   type DraftWorkspaceDeckRequest,
+  type DraftWorkspaceDeckRow,
+  type DraftWorkspaceDeckSectionKind,
   type DraftWorkspaceVirtualCopy,
 } from "../../adapter/draft-adapter";
 import type { CardHoverInfo } from "../card/CardPreview";
@@ -82,6 +84,14 @@ const COLOR_BAR_CLASSES: Record<string, string> = {
   R: "bg-red-500",
   G: "bg-green-500",
 };
+
+/** The title of each engine Deck section. */
+const DECK_SECTION_LABEL_KEYS = {
+  creatures: "limitedDeck.list.creatures",
+  noncreature_spells: "limitedDeck.list.spells",
+  lands: "limitedDeck.list.lands",
+  unresolved: "workspace.headers.unclassified",
+} as const satisfies Record<DraftWorkspaceDeckSectionKind, string>;
 
 const DECKBUILDING_INTERACTION = {
   interactionGeneration: 0,
@@ -859,9 +869,15 @@ function WorkspaceDeckBuilder({
   const [drawerOpen, setDrawerOpen] = useState(false);
   // The Settings popup, opened at its Deck builder section from a layout control.
   const [layoutSettingsOpen, setLayoutSettingsOpen] = useState(false);
-  const layoutSettingsReturnRef = useRef<HTMLElement | null>(null);
+  // Whichever Settings button the builder shows: focus returns there when the
+  // popup closes, even after a layout chosen in it moved the button.
+  const layoutSettingsButtonRef = useRef<HTMLButtonElement | null>(null);
   const drawerId = useId();
   const drawerToggleRef = useRef<HTMLButtonElement>(null);
+  const builderRootRef = useRef<HTMLDivElement>(null);
+  // A copy a keyboard move sent into a Deck no board shows, waiting for the
+  // engine's listing of this workspace to name its row.
+  const [deckFocusRequest, setDeckFocusRequest] = useState<string | null>(null);
   const [localSubmissionError, setLocalSubmissionError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [snowCovered, setSnowCovered] = useState(false);
@@ -1258,19 +1274,9 @@ function WorkspaceDeckBuilder({
       {[...phoneBasicCounts.keys()].map((name) => basicLandRow(name, editableController))}
     </section>
   );
-  // The Deck's lands by the engine's classification: drafted copies in its
-  // exclusive Land type group, and every copy it resolved as a basic land or a
-  // land addition. The Stacks layout shows them in its rail, not its stacks.
-  const poolLandIds = new Set(view.pool_groups.type_groups
-    .filter((group) => group.kind === "land")
-    .flatMap((group) => group.cards.flatMap((entry) => entry.instance_ids)));
-  const deckLandIds = new Set([
-    ...deckCards.filter(({ instance_id }) => poolLandIds.has(instance_id)).map(({ instance_id }) => instance_id),
-    ...basicLandIds,
-    ...deckVirtualBasics
-      .filter(({ name }) => additionsByName.get(name)?.land === true)
-      .map(({ instanceId }) => instanceId),
-  ]);
+  // The Deck's lands by the engine's classification (CR 205.2b: whatever their
+  // other card types). The Stacks layout shows them in its rail, not its stacks.
+  const deckLandIds = new Set(displayedAnalysis?.land_ids ?? []);
   // The engine's authorized basics, so each has a stepper even at zero copies;
   // snow basics join once the Deck holds one (the Add Lands picker offers them).
   const stepperBasicNames = [...new Set([
@@ -1280,75 +1286,84 @@ function WorkspaceDeckBuilder({
     }),
     ...phoneBasicCounts.keys(),
   ])];
-  // The List layout's Deck rows, in the engine's sections: its lands as above,
-  // then creatures by its row classification (an addition by its card type),
-  // and every other spell. Rows follow the engine's mana-value groups, with
-  // additions after; each row holds every copy of one name in its section.
-  const creatureIds = new Set(view.pool_groups.workspace_row_classification.creature_instance_ids);
-  const deckListSectionOf = (instanceId: string, name: string, virtual: boolean) => (
-    deckLandIds.has(instanceId)
-      ? "lands"
-      : (virtual
-        ? additionsByName.get(name)?.card_type?.core_types.includes("Creature") === true
-        : creatureIds.has(instanceId))
-        ? "creatures"
-        : "spells"
-  );
+  // The Deck's rows, sections and counts exactly as the engine lists them
+  // (`analyze_workspace_deck`): every layout that lists the Deck -- List,
+  // Inspector, the Stacks rail's lands and the phone Drawer -- renders these.
   const poolById = new Map(pool.map((card) => [card.instance_id, card]));
-  const deckListRows = new Map<string, { section: string; name: string; ids: string[]; card?: DraftCardInstance }>();
-  // A drafted copy the groups do not (yet) hold still lists, after the grouped ones.
-  for (const instanceId of new Set([
-    ...view.pool_groups.cmc_groups.flatMap((group) => group.cards.flatMap((entry) => entry.instance_ids)),
-    ...deckCards.map(({ instance_id }) => instance_id),
-    ...deckVirtualBasics.map(({ instanceId }) => instanceId),
-  ])) {
-    if (workspace.placements[instanceId]?.zone !== "deck") continue;
-    const card = poolById.get(instanceId);
-    const name = card?.name ?? deckVirtualBasics.find((basic) => basic.instanceId === instanceId)?.name;
-    if (name === undefined) continue;
-    const section = deckListSectionOf(instanceId, name, card === undefined);
-    const key = `${section}:${name}`;
-    const row = deckListRows.get(key) ?? { section, name, ids: [], card };
-    row.ids.push(instanceId);
-    deckListRows.set(key, row);
-  }
-  const deckListSections: DeckTextListSection[] = (["creatures", "spells", "lands"] as const).map((section) => ({
-    key: section,
-    label: t(`limitedDeck.list.${section}`),
-    rows: [...deckListRows].filter(([, row]) => row.section === section).map(([key, row]): DeckTextListRow => {
-      // A click takes the last copy: an addition before a drafted copy.
-      const instanceId = row.ids[row.ids.length - 1];
-      const virtual = !poolById.has(instanceId);
-      const colors = row.card?.colors ?? [];
-      return {
-        key,
+  const deckTextRow = (row: DraftWorkspaceDeckRow, section: DraftWorkspaceDeckSectionKind): DeckTextListRow => {
+    // A click takes the last copy still in the Deck: an addition before a drafted copy.
+    const instanceId = [...row.instance_ids].reverse().find((id) => workspace.placements[id]?.zone === "deck")
+      ?? row.instance_ids[row.instance_ids.length - 1];
+    const virtual = !poolById.has(instanceId);
+    const printed = row.instance_ids.map((id) => poolById.get(id)).find((card) => card !== undefined);
+    const colors = printed?.colors ?? [];
+    return {
+      key: `${section}:${row.name}`,
+      name: row.name,
+      count: row.count,
+      instanceIds: row.instance_ids,
+      colorClass: section === "lands"
+        ? landColor(row.name)
+        : colors.length > 1 ? "bg-amber-400" : COLOR_BAR_CLASSES[colors[0] ?? ""] ?? "bg-slate-500",
+      manaCost: cardDataCache.get(row.name)?.mana_cost,
+      preview: {
         name: row.name,
-        count: row.ids.length,
-        colorClass: section === "lands"
-          ? landColor(row.name)
-          : colors.length > 1 ? "bg-amber-400" : COLOR_BAR_CLASSES[colors[0] ?? ""] ?? "bg-slate-500",
-        manaCost: cardDataCache.get(row.name)?.mana_cost,
-        preview: {
-          name: row.name,
-          sourcePrinting: row.card === undefined
-            ? undefined
-            : { setCode: row.card.set_code, collectorNumber: row.card.collector_number },
-        },
-        actionLabel: virtual
-          ? t("limitedDeck.removeCard", { name: row.name })
-          : t("workspace.card.moveToZone", { card: row.name, zone: t("workspace.zone.sideboard") }),
-        onActivate: () => handleWorkspaceChange(activateWorkspaceInstance(
+        sourcePrinting: printed === undefined
+          ? undefined
+          : { setCode: printed.set_code, collectorNumber: printed.collector_number },
+      },
+      actionLabel: virtual
+        ? t("limitedDeck.removeCard", { name: row.name })
+        : t("workspace.card.moveToZone", { card: row.name, zone: t("workspace.zone.sideboard") }),
+      onActivate: () => {
+        if (workspace.placements[instanceId]?.zone !== "deck") return;
+        handleWorkspaceChange(activateWorkspaceInstance(
           workspace, pool, view.pool_groups, preferences, instanceId,
-        )),
-      };
-    }),
+        ));
+      },
+    };
+  };
+  const deckSections = displayedAnalysis?.sections ?? [];
+  const deckListSections: DeckTextListSection[] = deckSections.map((section) => ({
+    key: section.kind,
+    label: t(DECK_SECTION_LABEL_KEYS[section.kind]),
+    count: section.count,
+    rows: section.rows.map((row) => deckTextRow(row, section.kind)),
   }));
-  const otherDeckLands = [
-    ...deckCards.filter(({ instance_id }) => deckLandIds.has(instance_id) && !basicLandIds.has(instance_id))
-      .map(({ instance_id, name }) => ({ instanceId: instance_id, name, virtual: false })),
-    ...deckVirtualBasics.filter(({ instanceId }) => deckLandIds.has(instanceId) && !basicLandIds.has(instanceId))
-      .map(({ instanceId, name }) => ({ instanceId, name, virtual: true })),
-  ];
+  // The Stacks rail's other lands: the engine's land rows that are not basics,
+  // which have their own steppers.
+  const otherLandRows = (deckSections.find((section) => section.kind === "lands")?.rows ?? [])
+    .filter((row) => !row.basic_land);
+  // Focus for a copy moved into the Deck by keyboard where no board shows it: a
+  // closed Drawer's toggle at once; otherwise, once the engine has listed this
+  // workspace, the row that holds the copy, else (a basic in the Stacks rail)
+  // its land control.
+  const requestDeckFocus = (instanceId: string) => {
+    if (phoneDrawer && !drawerOpen) {
+      drawerToggleRef.current?.focus();
+      return;
+    }
+    setDeckFocusRequest(instanceId);
+  };
+  useLayoutEffect(() => {
+    if (deckFocusRequest === null || deckAnalysis === null) return;
+    const root = builderRootRef.current;
+    const row = [...root?.querySelectorAll<HTMLElement>("[data-deck-row-instance-ids]") ?? []]
+      .find((element) => element.dataset.deckRowInstanceIds?.split(" ").includes(deckFocusRequest));
+    const name = deckAnalysis.sections
+      .flatMap((section) => section.rows)
+      .find((candidate) => candidate.instance_ids.includes(deckFocusRequest))?.name;
+    const landControl = [...root?.querySelectorAll<HTMLElement>("[data-land-row]") ?? []]
+      .find((element) => element.dataset.landRow === name)
+      ?.querySelector<HTMLElement>("button:not(:disabled)");
+    (row ?? landControl)?.focus();
+    setDeckFocusRequest(null);
+  }, [deckAnalysis, deckFocusRequest]);
+  const otherLandsSection: DeckTextListSection = {
+    key: "other-lands",
+    label: t("workspace.stacks.otherLands"),
+    rows: otherLandRows.map((row) => deckTextRow(row, "lands")),
+  };
   // Clear acts only on the engine's classification of THIS workspace; while it
   // is pending (or unavailable) Clear waits rather than guessing.
   const canClear = deckAnalysis !== null && (
@@ -1678,29 +1693,13 @@ function WorkspaceDeckBuilder({
         <h3 className="text-xs font-semibold text-fg">{t("limitedDeck.basicLandsCount", { count: phoneDeckBasicIds.size })}</h3>
         {stepperBasicNames.map((name) => basicLandRow(name, editableController))}
       </section>
-      {otherDeckLands.length > 0 && (
-        <section data-stacks-other-lands className="space-y-1">
-          <h3 className="text-xs font-semibold text-fg">{t("workspace.stacks.otherLands")}</h3>
-          {otherDeckLands.map(({ instanceId, name, virtual }) => (
-            <button
-              key={instanceId}
-              type="button"
-              disabled={interactionLocked}
-              aria-label={virtual
-                ? t("limitedDeck.removeCard", { name })
-                : t("workspace.card.moveToZone", { card: name, zone: t("workspace.zone.sideboard") })}
-              onClick={() => handleWorkspaceChange(activateWorkspaceInstance(
-                workspace, pool, view.pool_groups, preferences, instanceId,
-              ))}
-              className="flex min-h-8 w-full items-center gap-2 rounded-[6px] px-2 text-left text-sm text-white/70 hover:bg-white/[0.06] hover:text-white disabled:opacity-40"
-            >
-              <span className="min-w-0 flex-1 truncate">{name}</span>
-              <span aria-hidden="true" className="text-fg-muted">−</span>
-            </button>
-          ))}
-        </section>
+      {otherLandRows.length > 0 && (
+        <div data-stacks-other-lands>
+          <DeckTextList sections={[otherLandsSection]} disabled={interactionLocked} onCardHover={handleHover} />
+        </div>
       )}
-      {clearFeedback}
+      {/* Desktop shows the Clear feedback with the Deck board's controls. */}
+      {tabletLayout && clearFeedback}
     </>
   );
   const submissionAlert = displayedSubmissionError && (
@@ -1746,12 +1745,12 @@ function WorkspaceDeckBuilder({
       listRailFooter={listRailFooter}
       inspectorRail={inspectorRail}
       inspectorRailFooter={inspectorRailFooter}
-      onOpenLayoutSettings={() => {
-        layoutSettingsReturnRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        setLayoutSettingsOpen(true);
-      }}
+      onOpenLayoutSettings={() => setLayoutSettingsOpen(true)}
+      layoutSettingsButtonRef={layoutSettingsButtonRef}
       stacksRailFooter={!tabletLayout && editableController && desktopSubmitControl}
       deckLandIds={deckLandIds}
+      deckLandIdsPending={deckAnalysisState.status === "pending"}
+      onDeckFocusFallback={requestDeckFocus}
       deckBoardStatus={<>
         {/* Tablet keeps Submit in its dock; its Clear feedback has no rail to sit in. */}
         {tabletLayout && clearFeedback}
@@ -1897,6 +1896,7 @@ function WorkspaceDeckBuilder({
 
   return (
     <div
+      ref={builderRootRef}
       data-responsive-builder-layout={responsiveLayout}
       style={{
         "--collapsed-sideboard-card-width": `${DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX}px`,
@@ -1916,7 +1916,7 @@ function WorkspaceDeckBuilder({
           initialTab="visual"
           highlight="deck-builder"
           onClose={() => setLayoutSettingsOpen(false)}
-          returnFocusRef={layoutSettingsReturnRef}
+          returnFocusRef={layoutSettingsButtonRef}
         />
       )}
       <HoverCardPreview

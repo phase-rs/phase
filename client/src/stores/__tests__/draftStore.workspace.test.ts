@@ -25,6 +25,7 @@ import type {
 } from "../../services/quickDraftPersistence";
 import {
   createDraftWorkspaceState,
+  deliveredGroupsProjection,
   makeInteractiveVirtualBasicInstanceId,
   rebuildWorkspaceZone,
   resolveWorkspacePickPlacement,
@@ -739,6 +740,7 @@ describe("draft store workspace authority", () => {
     const previous = useDraftStore.getState();
     previous.setWorkspaceState(rebuildWorkspaceZone(
       previous.workspaceState!, "deck", pool, previousView.pool_groups, preferences,
+      deliveredGroupsProjection(preferences.sort, previousView.pool_groups),
     ));
     expect(useDraftStore.getState().workspaceState!.placements["old-manalith"].column).toBe(2);
 

@@ -10,6 +10,7 @@ import {
   activateWorkspaceInstance,
   buildCardPoolBoardModel,
   createDraftWorkspaceState,
+  deliveredGroupsProjection,
   moveWorkspaceInstance,
   normalizeWorkspaceForBoardGeometry,
   rebuildWorkspaceZone,
@@ -18,7 +19,7 @@ import {
   resolveWorkspaceSortColumn,
   NO_DECK_ONLY_IDS,
 } from "../workspace/workspacePlacement";
-import type { DraftWorkspaceState } from "../workspace/types";
+import type { DraftWorkspaceState, DraftZone } from "../workspace/types";
 import type { DraftBoardPreferences } from "../workspace/workspacePreferences";
 import { CardPoolBoard } from "../workspace/CardPoolBoard";
 import { WorkspaceCard } from "../workspace/WorkspaceCard";
@@ -80,6 +81,19 @@ afterEach(() => {
   workspaceImageState.advanceFailedSource.mockReset();
   workspaceAlternateFaceState.values = {};
 });
+
+
+/** Lays a zone out from the engine's delivered groups: its projection without a secondary order. */
+function arrange(
+  state: DraftWorkspaceState,
+  zone: DraftZone,
+  pool: readonly DraftCardInstance[],
+  poolGroups: DraftPoolGroups,
+  preferences: DraftBoardPreferences,
+): DraftWorkspaceState {
+  const sort = resolveAvailableBoardSort(preferences.sort, poolGroups.workspace_capabilities);
+  return rebuildWorkspaceZone(state, zone, pool, poolGroups, preferences, deliveredGroupsProjection(sort, poolGroups));
+}
 
 function card(instanceId: string): DraftCardInstance {
   return {
@@ -526,7 +540,7 @@ describe("card pool board primitives", () => {
       placements: { deck: deckPlacement, sideboard: sideboardPlacement },
     };
 
-    const rebuilt = rebuildWorkspaceZone(
+    const rebuilt = arrange(
       state,
       "deck",
       [card("deck"), card("sideboard")],
@@ -755,7 +769,7 @@ describe("card pool board primitives", () => {
         { kind: "blue" as const, total: 2, cards: ids.slice(5).map((instanceId) => ({ card: card(instanceId), count: 1, instance_ids: [instanceId] })) },
       ],
     };
-    const rebuilt = rebuildWorkspaceZone(
+    const rebuilt = arrange(
       placedState(ids),
       "deck",
       ids.map(card),
@@ -808,7 +822,7 @@ describe("card pool board primitives", () => {
       "gold-spell": { zone: "deck", row: 1, column: 1, order: 0 },
     };
 
-    const rebuilt = rebuildWorkspaceZone(
+    const rebuilt = arrange(
       workspace,
       "deck",
       pool,
@@ -853,7 +867,7 @@ describe("card pool board primitives", () => {
       third: { zone: "deck", row: 1, column: 1, order: 1 },
     };
 
-    const rebuilt = rebuildWorkspaceZone(
+    const rebuilt = arrange(
       workspace,
       "deck",
       pool,
@@ -934,7 +948,7 @@ describe("card pool board primitives", () => {
       cardWithCmc("two", 2),
       cardWithCmc("seven", 7),
     ];
-    const next = rebuildWorkspaceZone(
+    const next = arrange(
       placedState(pool.map((card) => card.instance_id)),
       "deck",
       pool,
@@ -958,7 +972,7 @@ describe("card pool board primitives", () => {
         cards: [{ card: card(instanceId), count: 1, instance_ids: [instanceId] }],
       })),
     };
-    const next = rebuildWorkspaceZone(
+    const next = arrange(
       placedState(ids),
       "deck",
       ids.map(card),
@@ -980,7 +994,7 @@ describe("card pool board primitives", () => {
         cards: ids.map((instanceId) => ({ card: card(instanceId), count: 1, instance_ids: [instanceId] })),
       }],
     };
-    const next = rebuildWorkspaceZone(
+    const next = arrange(
       placedState(ids),
       "deck",
       ids.map(card),
@@ -1134,6 +1148,7 @@ describe("card pool board primitives", () => {
     const poolGroups = groups(["first"]);
     const workspace = placedState(["first"]);
     const onPreferencesChange = vi.fn();
+    const onResort = vi.fn();
     const rendered = render(
       <CardPoolBoard
         deckOnlyIds={NO_DECK_ONLY_IDS}
@@ -1145,12 +1160,15 @@ describe("card pool board primitives", () => {
         cardPreviewMode="none"
         cardPreviewHoverDelayMs={0}
         onWorkspaceChange={vi.fn()}
+        onResort={onResort}
         onPreferencesChange={onPreferencesChange}
       />,
     );
 
+    // A new column count is laid out through the engine, with the board's order.
     fireEvent.click(screen.getByRole("button", { name: "Add column" }));
-    expect(onPreferencesChange).toHaveBeenCalledWith({ ...preferences, columnCount: 20 });
+    expect(onResort).toHaveBeenCalledWith({ ...preferences, columnCount: 20 });
+    expect(onPreferencesChange).not.toHaveBeenCalled();
 
     rendered.rerender(
       <CardPoolBoard
@@ -1311,7 +1329,7 @@ describe("card pool board primitives", () => {
         cards: [{ card: card("spell"), count: 1, instance_ids: ["spell"] }],
       }],
     };
-    const next = rebuildWorkspaceZone(
+    const next = arrange(
       placedState(["spell"]),
       "deck",
       [card("spell")],
@@ -1361,7 +1379,7 @@ describe("card pool board primitives", () => {
           }}
           onResort={(ordering) => {
             const next = { ...layout, ...ordering };
-            const rebuilt = rebuildWorkspaceZone(workspace, "deck", pool, poolGroups, next);
+            const rebuilt = arrange(workspace, "deck", pool, poolGroups, next);
             workspaceChanges(rebuilt);
             setWorkspace(rebuilt);
             setLayout(next);

@@ -1229,31 +1229,23 @@ pub fn get_view() -> Result<JsValue, JsValue> {
     with_draft(|session| to_js(&filter_for_player(session, 0)))
 }
 
-/// Narrow a limited-pool listing through the ENGINE's filtering authority
-/// (#7546 review): the display sends the listing and a typed `PoolFilter`;
-/// it renders exactly the returned instance ids. Each instance is classified
-/// inside draft-core, so wire-delivered groups (of any protocol vintage) are
-/// not an input. Stateless — usable by P2P guests.
+/// Project a limited-pool listing for one display request through the
+/// ENGINE's ordering and filtering authority
+/// (`draft_core::view::project_pool_listing`): the display sends the physical
+/// copies it lists and what it asks for (primary grouping, secondary order,
+/// typed filter); it renders exactly the returned groups, order and counts.
+/// Each instance is classified inside draft-core, so wire-delivered groups (of
+/// any protocol vintage) are not an input. Stateless — usable by P2P guests
+/// without a draft session.
 #[wasm_bindgen]
-pub fn filter_pool_listing(listing_json: &str, filter_json: &str) -> Result<JsValue, JsValue> {
+pub fn project_pool_listing(listing_json: &str, request_json: &str) -> Result<JsValue, JsValue> {
     let listing: Vec<draft_core::types::DraftCardInstance> = serde_json::from_str(listing_json)
         .map_err(|e| JsValue::from_str(&format!("Failed to parse pool listing: {}", e)))?;
-    let filter: draft_core::view::PoolFilter = serde_json::from_str(filter_json)
-        .map_err(|e| JsValue::from_str(&format!("Failed to parse pool filter: {}", e)))?;
-    Ok(to_js(&draft_core::view::filter_pool_listing(
-        &listing, &filter,
+    let request: draft_core::view::PoolListingRequest = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Failed to parse pool listing request: {}", e)))?;
+    Ok(to_js(&draft_core::view::project_pool_listing(
+        &listing, &request,
     )))
-}
-
-/// Return a limited-pool listing's instance ids in the requested engine order.
-/// Stateless — usable by P2P guests without a draft session.
-#[wasm_bindgen]
-pub fn order_pool_listing(listing_json: &str, key_json: &str) -> Result<JsValue, JsValue> {
-    let listing: Vec<draft_core::types::DraftCardInstance> = serde_json::from_str(listing_json)
-        .map_err(|e| JsValue::from_str(&format!("Failed to parse pool listing: {}", e)))?;
-    let key: draft_core::view::PoolOrderKey = serde_json::from_str(key_json)
-        .map_err(|e| JsValue::from_str(&format!("Failed to parse pool order key: {}", e)))?;
-    Ok(to_js(&draft_core::view::order_pool_listing(&listing, key)))
 }
 
 /// CR 702.139a + CR 100.4b: whether `companion` is backed by a drafted pool
