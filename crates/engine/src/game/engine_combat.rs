@@ -464,8 +464,12 @@ pub(super) fn handle_declare_blockers(
 
     // CR 509.1a-c: Validate the submitted whole declaration before quoting a
     // cost. A tax prompt must never bless an illegal or incomplete proposal.
-    super::combat::validate_blockers_for_player(state, player, assignments)
+    let acceptance = super::combat::judge_block_declaration_for_apply(state, player, assignments)
         .map_err(EngineError::InvalidAction)?;
+    // CR 509.1c + CR 805.10d: `apply` takes the declaration here (it lands now
+    // or once its block tax is settled), so this is where a last-resort
+    // acceptance is recorded; read-only checks of the same declaration are not.
+    super::combat::record_block_acceptance(player, assignments, acceptance);
 
     // CR 509.1c + CR 509.1d: Enumerate UnlessPay block-tax static abilities after
     // finalizing the blocker declaration. Defending player pays or declines the
@@ -482,7 +486,7 @@ pub(super) fn handle_declare_blockers(
             },
         });
     }
-    super::combat::declare_blockers_for_player(state, player, assignments, events)
+    super::combat::declare_blockers_for_player_validated(state, player, assignments, events)
         .map_err(EngineError::InvalidAction)?;
 
     next_blocker_or_finish_declaration(state, events)
@@ -650,9 +654,8 @@ fn maybe_reopen_block_declaration_on_tax_decline(
         return Ok(false);
     }
     // A tax-free way forward means the decline was a choice, not a
-    // strand: the helper proves empty legal first (no subset table), else
-    // the O1 fallback finds a tax-free witness past the subset cap gate,
-    // and full validation confirms it end to end.
+    // strand: the helper checks the empty declaration first, else searches
+    // for a tax-free declaration, and full validation confirms it.
     let can_advance = super::combat::block_tax_decline_can_advance(state, player);
     // B6 soft landing: inside a staged-split replay the intercept's peek
     // already decided advance (peek/replay disagreement is deterministically

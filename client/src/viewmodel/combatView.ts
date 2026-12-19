@@ -1,8 +1,9 @@
 import type { AttackerInfo, CombatState, ObjectId } from "../adapter/types";
 
 /**
- * CR 509.1h: an attacking creature that was blocked stays blocked for the rest
- * of combat even after every blocker has left. The engine records that on the
+ * CR 509.1h: an attacking creature that was blocked stays blocked after every
+ * blocker has left, until it leaves combat, an effect says it becomes
+ * unblocked, or the combat phase ends. The engine records that on the
  * attacker itself (`AttackerInfo.blocked` in `crates/engine/src/game/combat.rs`),
  * so the live `blocker_assignments` list is NOT the authority: it loses the
  * entry once the attacker's blockers are gone.

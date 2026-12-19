@@ -33,18 +33,19 @@ use crate::types::ability::{
     ChoiceAssignmentSide, ChoiceType, CoAttackerScope, CoinFlipResult, CoinFlipRun,
     CombatHistoryScope, CommanderOwnership, Comparator, ContinuousEffectOnset,
     ContinuousModification, ControllerRef, CountScope, CounterKindChooser, CounterKindDomain,
-    CounterSourceRider, DamageSource, DelayedTriggerCondition, DelayedTriggerLifetime,
-    DieRollModifier, DoublePTMode, Duration, EachDamageRecipient, Effect, EffectOutcomeSignal,
-    EffectScope, FilterProp, ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition,
-    LibraryShuffleMode, ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
-    ObjectSelectionCardinality, ObjectSelectionEligibility, Parity, ParsedCondition,
-    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, PreventionApplicationScope,
-    ProhibitedActivity, ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr,
-    QuantityRef, ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection,
-    SharedQuality, SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption,
-    SpellCastingOptionKind, SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition,
-    StaticDefinition, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition,
-    TypeFilter, TypedFilter, ZoneRef,
+    CounterSourceRider, DamageAssignmentBasis, DamageSource, DelayedTriggerCondition,
+    DelayedTriggerLifetime, DieRollModifier, DoublePTMode, Duration, EachDamageRecipient, Effect,
+    EffectOutcomeSignal, EffectScope, FilterProp, ForEachCategoryAction, GameRestriction,
+    LetterQuery, LibraryPosition, LibraryShuffleMode, ManaProduction, NameStickerSet,
+    NumberQuality, ObjectProperty, ObjectScope, ObjectSelectionCardinality,
+    ObjectSelectionEligibility, Parity, ParsedCondition, PerpetualModification, PlayerFilter,
+    PlayerRelation, PlayerScope, PreventionApplicationScope, ProhibitedActivity,
+    ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef,
+    ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection, SharedQuality,
+    SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption, SpellCastingOptionKind,
+    SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition, StaticDefinition,
+    TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
+    ZoneRef,
 };
 use crate::types::ability::{
     CastFromZoneDriver, ChosenColorBy, ChosenCreatureTypeBy, LingeringCastBudget,
@@ -6203,7 +6204,10 @@ fn fmt_modification(m: &crate::types::ability::ContinuousModification) -> String
         ContinuousModification::AddStaticMode { mode } => format!("{mode}"),
         ContinuousModification::GrantStaticAbility { .. } => "grant static ability".into(),
         ContinuousModification::SwitchPowerToughness => "switch P/T".into(),
-        ContinuousModification::AssignDamageFromToughness => "damage from toughness".into(),
+        ContinuousModification::AssignDamageFrom { basis } => match basis {
+            DamageAssignmentBasis::Toughness => "damage from toughness".into(),
+            DamageAssignmentBasis::PositivePower => "damage from positive power".into(),
+        },
         ContinuousModification::AssignDamageAsThoughUnblocked => {
             "damage as though unblocked".into()
         }
@@ -12896,6 +12900,9 @@ fn condition_feature(cond: &AbilityCondition) -> (&'static str, FeatureSupport) 
             EffectOutcomeSignal::RevealUntilMatched => ("EffectOutcomeRevealUntilMatched", Handled),
             EffectOutcomeSignal::RepeatDirectiveReached => {
                 ("EffectOutcomeRepeatDirectiveReached", Handled)
+            }
+            EffectOutcomeSignal::PutAtLibraryPositionArrived => {
+                ("EffectOutcomePutAtLibraryPositionArrived", Handled)
             }
         },
         AbilityCondition::EventOutcomeWon => ("EventOutcomeWon", Handled),

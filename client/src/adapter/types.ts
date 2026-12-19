@@ -4336,7 +4336,7 @@ export type GameEvent =
   | { type: "AbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; kind?: ActivatedAbilityKind; loyalty_counters_removed?: number } }
   | { type: "ExhaustAbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; is_mana_ability: boolean } }
   // `from` is null for an object that enters from no zone (a created token).
-  | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone; record?: { library_pile_seat?: PlayerId } } }
+  | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone; record?: { library_pile_seat?: PlayerId; owner?: PlayerId; arrival?: { owner: PlayerId } } } }
   // `new_total` is the settled displayed total and its projection: shared-side
   // life for a pooled seat, otherwise individual life. `player_id`/`amount`
   // remain individual. Supplied by the engine; absent on old events, which
@@ -5249,6 +5249,12 @@ export interface DerivedViews {
    *  statement that the card has two payable spell faces. Mirrors
    *  `engine::game::derived_views::DerivedViews::back_face_spell_costs`. */
   back_face_spell_costs?: Record<string, ManaCost>;
+  /** CR 202.3: engine-reported mana values, keyed by ObjectId (string). An
+   *  object that is face down in this snapshot, or has mana value 0, has no
+   *  entry. Never add up `mana_cost` instead. Mirrors
+   *  `engine::game::derived_views::DerivedViews::mana_values`, which lists the
+   *  engine's known gaps. */
+  mana_values?: Record<string, number>;
   /**
    * CR 709.5b + CR 709.5e + CR 707.2: both halves of each battlefield Room, in
    * printed order, resolved by the engine — a permanent that is a COPY of a

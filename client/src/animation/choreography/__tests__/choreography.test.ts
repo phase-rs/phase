@@ -94,6 +94,8 @@ function recordingClassic(
     spawnDeathClone: () => calls.push("deathClone"),
     spawnReveal: () => calls.push("reveal"),
     spawnCastArc: (_from, _to, _snapshot, mode) => calls.push(`castArc:${mode}`),
+    spawnHandDraw: () => calls.push("handDraw"),
+    measureDrawHand: () => new Map(),
     spawnMillReveal: () => calls.push("millReveal"),
     spawnRippleReveal: () => calls.push("rippleReveal"),
     spawnMeldForge: () => calls.push("meldForge"),
@@ -410,6 +412,123 @@ afterEach(() => {
   document.body.replaceChildren();
   vi.clearAllMocks();
   vi.useRealTimers();
+});
+
+it("reuses the measured destination and public back when WebGL declines the viewer's draw", () => {
+  const card = buildGameObject({
+    id: X, name: "Llanowar Elves", owner: 0, zone: "Hand", display_visible_to_viewer: false,
+  });
+  seed(gameState({ ...card, zone: "Library" }), gameState(card));
+  const effect = { ...effectFor({ type: "ZoneChanged", data: { from: "Library", to: "Hand", object_id: X } }), drawSound: true as const };
+  const to = { x: 300, y: 40, w: 52, h: 73, angleDeg: 183 };
+  const spawnHandDraw = vi.fn();
+  const layer = layerFor("decline");
+  presentEffect(effect, {
+    stepEffects: [effect],
+    owningStepMs: 450,
+    snapshotSeq: 8,
+    pace: 1,
+    vfxQuality: "full",
+    reduceMotion: false,
+    classic: { ...recordingClassic([]), measureDrawHand: () => new Map([[X, to]]), spawnHandDraw },
+    cardVfx: createCardVfxPresenter(() => layer.handle),
+  });
+  expect(layer.specs).toHaveLength(1);
+  expect(spawnHandDraw).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    objectId: X, ownerId: 0, snapshotSeq: 8, from: null, to, snapshot: null, delayMs: 0,
+  }));
+});
+
+it("flies only the viewer's own draw, not an opponent's disclosed draw", () => {
+  useGameStore.setState({ gameMode: "local" });
+  const ownCard = buildGameObject({
+    id: X, name: "Llanowar Elves", owner: 0, zone: "Library", display_visible_to_viewer: true,
+  });
+  const opponentCard = buildGameObject({
+    id: Y, name: "Grizzly Bears", owner: 1, zone: "Library", display_visible_to_viewer: true,
+  });
+  seed(
+    gameState(ownCard, opponentCard),
+    gameState({ ...ownCard, zone: "Hand" }, { ...opponentCard, zone: "Hand" }),
+  );
+  const to = { x: 300, y: 40, w: 52, h: 73, angleDeg: 0 };
+  const measureDrawHand = vi.fn(() => new Map([[X, to], [Y, to]]));
+  const spawnHandDraw = vi.fn();
+  const layer = layerFor("decline");
+  const classic = { ...recordingClassic([]), measureDrawHand, spawnHandDraw };
+  const contextFor = (stepEffects: StepEffect[]): ChoreographyContext => ({
+    stepEffects, owningStepMs: 450, snapshotSeq: 8, pace: 1, vfxQuality: "full", reduceMotion: false,
+    classic,
+    cardVfx: createCardVfxPresenter(() => layer.handle),
+  });
+  const ownMove = { ...effectFor({ type: "ZoneChanged", data: { object_id: X, from: "Library", to: "Hand" } }), drawSound: true as const };
+  const ownMarker = effectFor({ type: "CardDrawn", data: { object_id: X, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } });
+  const opponentMove = { ...effectFor({ type: "ZoneChanged", data: { object_id: Y, from: "Library", to: "Hand" } }), drawSound: true as const };
+  const opponentMarker = effectFor({ type: "CardDrawn", data: { object_id: Y, player_id: 1, nth_in_turn: 1, nth_in_step: 1 } });
+
+  const opponentEffects = [opponentMove, opponentMarker];
+  expect(presentEffect(opponentMove, contextFor(opponentEffects))).toBe(false);
+  expect(measureDrawHand).not.toHaveBeenCalled();
+  expect(spawnHandDraw).not.toHaveBeenCalled();
+  expect(layer.specs).toHaveLength(0);
+
+  const ownEffects = [ownMove, ownMarker];
+  expect(presentEffect(ownMove, contextFor(ownEffects))).toBe(true);
+  expect(measureDrawHand).toHaveBeenCalledExactlyOnceWith(0);
+  expect(spawnHandDraw).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ objectId: X, ownerId: 0 }));
+  expect(layer.specs).toHaveLength(1);
+});
+
+it("flies Opt's drawn card but not Demonic Tutor's library-to-hand search", () => {
+  useGameStore.setState({ gameMode: "local" });
+  const tutorCard = buildGameObject({
+    id: X, name: "Llanowar Elves", owner: 0, zone: "Library", display_visible_to_viewer: false,
+  });
+  const optCard = buildGameObject({
+    id: Y, name: "Forest", owner: 0, zone: "Library", display_visible_to_viewer: false,
+  });
+  const pre = gameState(tutorCard, optCard);
+  const post = gameState({ ...tutorCard, zone: "Hand" }, { ...optCard, zone: "Hand" });
+  seed(pre, post);
+  const to = { x: 300, y: 40, w: 52, h: 73, angleDeg: 0 };
+  const measureDrawHand = vi.fn(() => new Map([[Y, to]]));
+  const spawnHandDraw = vi.fn();
+  const layer = layerFor("decline");
+  const contextFor = (stepEffects: StepEffect[]): ChoreographyContext => ({
+    stepEffects, owningStepMs: 450, snapshotSeq: 8, pace: 1, vfxQuality: "full", reduceMotion: false,
+    classic: { ...recordingClassic([]), measureDrawHand, spawnHandDraw },
+    cardVfx: createCardVfxPresenter(() => layer.handle),
+  });
+
+  // Demonic Tutor ("Search your library for a card, put that card into your hand, then shuffle.") fetches Llanowar Elves.
+  // No CardDrawn: the move is an ordinary card flight, not a draw.
+  const [tutorStep] = normalizeEvents([
+    { type: "ZoneChanged", data: { object_id: X, from: "Library", to: "Hand" } },
+  ], { preEventState: pre, postEventState: post });
+  const tutorMove = tutorStep.effects[0];
+  expect(tutorMove.drawFlight).toBeUndefined();
+  expect(presentEffect(tutorMove, contextFor([tutorMove]))).toBe(true);
+  expect(measureDrawHand).not.toHaveBeenCalled();
+  expect(spawnHandDraw).not.toHaveBeenCalled();
+  expect(layer.specs).toHaveLength(1);
+  expect(layer.specs[0].kind).toBe("flight");
+  expect(layer.specs[0]).not.toHaveProperty("draw");
+
+  // Opt ("Scry 1. Draw a card.") draws a Forest; its move carries the paired draw treatment.
+  const [optStep] = normalizeEvents([
+    { type: "ZoneChanged", data: { object_id: Y, from: "Library", to: "Hand" } },
+    { type: "CardDrawn", data: { object_id: Y, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } },
+  ], { preEventState: pre, postEventState: post });
+  const optMove = optStep.effects[0];
+  expect(optMove.drawSound).toBe(true);
+  expect(presentEffect(optMove, contextFor([optMove]))).toBe(true);
+  expect(measureDrawHand).toHaveBeenCalledExactlyOnceWith(0);
+  expect(spawnHandDraw).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ objectId: Y, ownerId: 0 }));
+  expect(layer.specs).toHaveLength(2);
+  expect(layer.specs[1]).toMatchObject({
+    kind: "flight",
+    draw: expect.objectContaining({ timing: expect.objectContaining({ slotIndex: 0 }) }),
+  });
 });
 
 describe("event choreographies under both presenters", () => {
