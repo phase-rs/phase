@@ -181,6 +181,11 @@
   }
 }
 
+/* While the panel moves from one set of buttons to the next, the movement alone draws their colour change (useCornerMotion). */
+.corner-action-panel[data-corner-moving] .corner-action-button {
+  transition: none;
+}
+
 .corner-action-primary {
   min-height: var(--corner-primary-height);
   font-size: var(--corner-primary-font, var(--corner-font));

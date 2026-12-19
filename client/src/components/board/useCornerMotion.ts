@@ -238,6 +238,8 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
   const shown = useRef(new Map<string, Shown>());
   const pictures = useRef(new Map<string, Picture>());
   const width = useRef(0);
+  /** Ends the stand-down of the buttons' colour transition once the movement is over. */
+  const movingTimer = useRef(0);
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -274,6 +276,19 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
       for (const [slot, el] of now) Object.assign(before.get(slot)!, { el, ...placeOf(el, panel), copy: pictureOf(el) });
       width.current = panel.offsetWidth;
       return;
+    }
+    // The movement draws every change of a button's colour (its old picture fades out over it), so for as long as it runs
+    // the buttons' own colour transition stands down: each change is one motion. Set before anything below reads the
+    // layout, so the new colours resolve with no transition at all; one already started is stopped.
+    if (motionOn) {
+      panel.dataset.cornerMoving = "";
+      window.clearTimeout(movingTimer.current);
+      movingTimer.current = window.setTimeout(() => { delete panel.dataset.cornerMoving; }, controlMotionMs(pace));
+      if (typeof CSSTransition !== "undefined") {
+        for (const el of elements) {
+          for (const running of el.getAnimations?.() ?? []) if (running instanceof CSSTransition) running.cancel();
+        }
+      }
     }
 
     // The first buttons just appear, and so do the next ones after the screen changed size: the old places are gone.
@@ -518,6 +533,7 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
         labelMoves.get(picture.fade)?.cancel();
       }
       active.clear();
+      window.clearTimeout(movingTimer.current);
     };
   }, [panelRef]);
 }
