@@ -27067,7 +27067,7 @@ pub enum PersistedRestoreError {
     LegacyTriggerPlacementNotRestorable,
     #[error("RESTORE_INCOMPATIBLE_ESCAPE_ENTRY: This saved game was paused while a permanent cast with Escape was entering. The earlier version could apply both counter amounts. Load a save from before the cast or start a new game.")]
     LegacyEscapeEntryNotRestorable,
-    /// CR 702.43a + CR 614.1a: a save written before triggered abilities carried their keyword origin holds a modular triggered ability (on the stack, waiting to be put there, or resolving) without it. A replacement that applies only to "a modular triggered ability" (Zabaz, the Glimmerwasp) cannot see it, so loading would place the wrong number of counters.
+    /// CR 702.43a + CR 614.1a: a save written before the Modular dies trigger carried its keyword origin (`AbilityTag::Modular`) holds a modular triggered ability (on the stack, waiting to be put there, or resolving) without it. A replacement that applies only to "a modular triggered ability" (Zabaz, the Glimmerwasp) cannot see it, so loading would place the wrong number of counters.
     #[error("RESTORE_INCOMPATIBLE_MODULAR_TRIGGER: This saved game contains a modular triggered ability from {object_id:?} made by an earlier version of the game that did not record that it is a modular ability. Effects that change what modular abilities do could not see it, so the game cannot be continued. Load a save from before that permanent died or start a new game.")]
     LegacyModularTriggerNotRestorable { object_id: ObjectId },
     /// CR 701.61a: an older writer offered a different player's graveyard
