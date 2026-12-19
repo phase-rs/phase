@@ -6,7 +6,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { expect, test, type Page } from "@playwright/test";
 
 const SIDE: string = "strip";
-const OUT = `/tmp/aw-refine`;
+const OUT = `/tmp/aw-r3`;
 const CARDS = JSON.parse(readFileSync(new URL("./fixtures/aw-refine-cards.json", import.meta.url), "utf8"));
 const envelope = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
 const native = envelope.data.state;
@@ -73,6 +73,30 @@ async function load(page: Page, seats: number, motion: "reduce" | "no-preference
   }), { timeout: 60_000 }).toBe(true);
 }
 
+
+const BAR_METRICS = () => {
+  const frame = document.querySelector<HTMLElement>("[data-two-mains]");
+  const trk = document.querySelector<HTMLElement>('[data-testid="bar-phase-tiles"]')?.getBoundingClientRect();
+  const sl = document.querySelector<HTMLElement>("[data-player-bar-slot]");
+  const slr = sl?.getBoundingClientRect(); const scs = sl ? getComputedStyle(sl) : null;
+  const content = document.querySelector<HTMLElement>("[data-hud-bar-content]");
+  const hand = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]")).map((c) => c.getBoundingClientRect());
+  const area = document.querySelector<HTMLElement>("[data-testid='player-area-0']")?.getBoundingClientRect();
+  const fr = frame?.getBoundingClientRect();
+  const vis = (e: Element) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const steps = Array.from(document.querySelectorAll<HTMLElement>(".two-mains-step")).filter(vis);
+  const hits = steps.map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; });
+  const css = getComputedStyle(document.documentElement);
+  return { density: frame?.getAttribute("data-density") ?? null, grouped: !!document.querySelector("[data-grouped]"),
+    zoneL: slr && scs ? slr.left + parseFloat(scs.paddingLeft) : null, zoneR: slr && scs ? slr.right - parseFloat(scs.paddingRight) : null,
+    ribbonCentre: trk ? (trk.left + trk.right) / 2 : null, handCentre: hand.length ? (Math.min(...hand.map((r) => r.left)) + Math.max(...hand.map((r) => r.right))) / 2 : null,
+    frame: fr ? { l: fr.left, r: fr.right, t: fr.top, b: fr.bottom } : null, overflowPx: content ? content.scrollWidth - content.clientWidth : null,
+    areaBottom: area?.bottom ?? null, innerH: window.innerHeight, floor: css.getPropertyValue("--hand-band-floor"), barH: css.getPropertyValue("--player-bar-height"),
+    stepBoxes: hits.length, minStepW: hits.length ? Math.min(...hits.map((h) => h[0])) : null, minStepH: hits.length ? Math.min(...hits.map((h) => h[1])) : null,
+    moreButton: !!document.querySelector('[aria-label*="more" i]'), folded: !!document.querySelector('[data-testid="bar-folded-mana"]'), plusBadges: !!document.querySelector('[data-testid="bar-more-badges"]'),
+    collapsed: document.querySelector("[data-hud-plate]")?.getAttribute("data-player-bar-layout") ?? null };
+};
+
 const away = (page: Page) => page.mouse.move(2, Math.round((page.viewportSize()?.height ?? 1080) / 2));
 
 
@@ -115,7 +139,8 @@ for (const [w, h, touch] of SZ) for (const [name, tweak] of SC) {
       return { layout: plate?.getAttribute("data-player-bar-layout") ?? null, contentW: content?.clientWidth ?? null, contentScrollW: content?.scrollWidth ?? null,
         slotW: slot ? slot.clientWidth : null, visibleSteps: steps.filter(vis).length, stopped, controls };
     });
-    appendFileSync(`${OUT}/metrics3.jsonl`, JSON.stringify({ tag, ...m }) + "\n");
+    const bm = await page.evaluate(BAR_METRICS);
+    appendFileSync(`${OUT}/metrics3.jsonl`, JSON.stringify({ tag, ...m, ...bm }) + "\n");
     await page.screenshot({ path: `${OUT}/${tag}.png` });
     await context.close();
   });

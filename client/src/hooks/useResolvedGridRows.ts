@@ -8,6 +8,11 @@ import {
 /** Stored pixel caps are reference-viewport lengths, scaled by the board.
  * Compact-height mode drops the cap and retains percentage-only bands. */
 function band(track: CappedTrack, isCompactHeight: boolean, floor?: string): string {
+  // Scratch strip mock-ups: the bottom band is exactly what the strip and the resting hand
+  // need, with no percentage minimum above it, so the field can grow past main's.
+  if (floor && typeof document !== "undefined" && document.documentElement.dataset.strip) {
+    return `minmax(0,${floor})`;
+  }
   const size = isCompactHeight
     ? `${track.pct}%`
     : `min(${track.pct}%,calc(${track.pxCap}px * var(--screen-scale, 1)))`;

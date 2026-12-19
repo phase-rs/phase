@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 import type { Phase } from "../../adapter/types.ts";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { PopoverMenu } from "../menu/PopoverMenu.tsx";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 import { PhaseIconFor } from "./phaseIcons.tsx";
 import { getPhaseTooltip, usePhaseStopCycle } from "./PhaseStopBar.tsx";
@@ -66,11 +68,71 @@ function PhaseStep({ phase }: { phase: Phase }) {
   );
 }
 
+/** Scratch strip mock-ups, the densest fit step: a group of steps as one tile. A click opens
+ *  its member tiles, where each step is the same stop button as everywhere else (so main's
+ *  click cycle is unchanged, one click further). The current group names the current step. */
+function PhaseGroupTile({ steps, name }: { steps: Phase[]; name: string }) {
+  const currentPhase = useGameStore((s) => s.gameState?.phase);
+  const phaseStops = usePreferencesStore((s) => s.phaseStops);
+  const begun = useGameStore((s) => steps.some((p) => (s.gameState?.steps_started_this_turn?.[p] ?? 0) > 0));
+  const current = steps.find((p) => p === currentPhase);
+  const stops = phaseStops.filter((s) => steps.includes(s.phase));
+  const scope = stops.length > 0 ? stops[0].scope : undefined;
+  const label = useStepLabel(current ?? steps[0]);
+  return (
+    <PopoverMenu
+      ariaLabel={name}
+      variant="dialog"
+      menuWidthPx={steps.length * 40 + 16}
+      ownsActivationKeys
+      matchTriggerScale
+      renderTrigger={({ ref, toggle }) => (
+        <button
+          ref={ref}
+          type="button"
+          data-phase-group={steps.join(",")}
+          data-glide={`group-${steps[0]}`}
+          data-phase-current={current ? "true" : undefined}
+          data-phase-done={!current && begun ? "true" : undefined}
+          data-phase-stop={scope}
+          aria-label={`${name}${stops.length ? `: ${stops.length}` : ""}`}
+          aria-haspopup="dialog"
+          className="two-mains-step group"
+          onClick={(event) => { event.stopPropagation(); toggle(event); }}
+          onKeyDown={keepActivationKeysLocal}
+        >
+          <PhaseIconFor phase={current ?? steps[0]} className="h-3.5 w-3.5 shrink-0" />
+          {current && <span aria-hidden className="two-mains-step-name">{label}</span>}
+          {stops.length > 1 && <span aria-hidden className="two-mains-group-count">{stops.length}</span>}
+        </button>
+      )}
+    >
+      {() => (
+        <div data-testid="two-mains-group-members" className="two-mains-group-members">
+          {steps.map((step) => <PhaseStep key={step} phase={step} />)}
+        </div>
+      )}
+    </PopoverMenu>
+  );
+}
+
 /** The turn's eleven steps as small tiles in three groups, the combat steps between the
  *  two mains: the current tile widens to name its step, a stopped tile is outlined in its
- *  scope's colour. Every step is its own button at every size the bar has room for; when
- *  it has not, the bar folds to main's popover of tiles (`PlayerBar` collapsed). */
-export function TwoMainsTrack() {
+ *  scope's colour. Every step is its own button at every size the bar has room for. With
+ *  `grouped` (the densest fit step) the steps fold into five group tiles; no step is hidden
+ *  and none loses its stop control. */
+export function TwoMainsTrack({ grouped = false }: { grouped?: boolean } = {}) {
+  if (grouped) {
+    return (
+      <div data-testid="bar-phase-tiles" data-grouped="" className="two-mains-track">
+        <PhaseGroupTile steps={BEGINNING} name="Beginning" />
+        <PhaseStep phase="PreCombatMain" />
+        <PhaseGroupTile steps={COMBAT_STEPS} name="Combat" />
+        <PhaseStep phase="PostCombatMain" />
+        <PhaseGroupTile steps={ENDING} name="Ending" />
+      </div>
+    );
+  }
   return (
     <div data-testid="bar-phase-tiles" className="two-mains-track">
       <div className="two-mains-group">{BEGINNING.map((step) => <PhaseStep key={step} phase={step} />)}</div>

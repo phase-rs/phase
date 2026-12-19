@@ -42,7 +42,9 @@ export function useHandBandFloor(active: boolean): void {
       }
       const peek = probe.getBoundingClientRect().height;
       root.style.setProperty("--hand-plate-rise", `${Math.ceil(rise)}px`);
-      root.style.setProperty("--hand-band-floor", `${Math.ceil(rise + peek + HAND_CLEAR_PX)}px`);
+      // Scratch strip mock-ups: only the outline's width stays clear above the peek.
+      const clear = root.dataset.strip ? 4 : HAND_CLEAR_PX;
+      root.style.setProperty("--hand-band-floor", `${Math.ceil(rise + peek + clear)}px`);
     }
     measure();
     // Mounting or unmounting the hand or the plate changes nothing that resizes by itself.

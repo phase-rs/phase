@@ -2735,3 +2735,65 @@ select.select-dark option {
   html[data-strip="1"] [data-two-mains] { --two-mains-h: 44px; }
   html[data-strip="1"] .two-mains-step[data-phase-current] { min-width: 150px; }
 }
+
+/* ===== Refine 2 (scratch): board gain, no fold, centred. Strip 34px (44 for a finger), peek 0.45 of a card
+   (portrait too), 4px clear above it. A five-step fit ladder keeps every step and its stop control in the row. ===== */
+@media (min-width: 64rem) {
+  html[data-strip="1"] { --player-bar-height: calc(34px * var(--screen-scale)); }
+  html[data-strip="1"] [data-two-mains] { --two-mains-h: 34px; }
+  html[data-strip="1"] [data-slim-player-hand] { --hand-card-peek: calc(var(--hand-card-h) * 0.45); }
+  html[data-strip="1"] .two-mains-life span { font-size: 26px; }
+  html[data-strip="1"] .two-mains-step { height: 30px; }
+  html[data-strip="1"] .two-mains-step[data-phase-current] { min-width: 132px; }
+  html[data-strip="1"] .two-mains-left, html[data-strip="1"] .two-mains-right { gap: 12px; }
+  /* 1: whose turn becomes a dot in the owner's colour. */
+  html[data-strip="1"] :is([data-density="1"], [data-density="2"], [data-density="3"], [data-density="4"]) .two-mains-who {
+    font-size: 0; width: 9px; height: 9px; border-radius: 50%; background: var(--turn); flex: none;
+  }
+  /* 2: smaller pips, badges and tiles. */
+  html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"]) .two-mains-life span { font-size: 24px; }
+  html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"]) .two-mains-life { min-width: 52px; }
+  html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"]) [data-glide="mana"],
+  html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"]) [data-plate-badges] { zoom: 0.85; }
+  html[data-strip="1"] [data-density="2"] .two-mains-step:not([data-phase-current]) { min-width: 26px; padding: 0 3px; }
+  html[data-strip="1"] [data-density="2"] .two-mains-step[data-phase-current] { min-width: 120px; }
+  html[data-strip="1"] [data-density="2"] .two-mains-track, html[data-strip="1"] [data-density="2"] .two-mains-group { gap: 3px; }
+  /* 3: a compact step row. */
+  html[data-strip="1"] :is([data-density="3"], [data-density="4"]) [data-glide="mana"],
+  html[data-strip="1"] :is([data-density="3"], [data-density="4"]) [data-plate-badges] { zoom: 0.72; }
+  html[data-strip="1"] [data-density="3"] .two-mains-step:not([data-phase-current]) { min-width: 21px; padding: 0 2px; }
+  html[data-strip="1"] [data-density="3"] .two-mains-step svg { width: 16px; height: 16px; }
+  html[data-strip="1"] [data-density="3"] .two-mains-step[data-phase-current] { min-width: 104px; }
+  html[data-strip="1"] [data-density="3"] .two-mains-track, html[data-strip="1"] [data-density="3"] .two-mains-group { gap: 2px; }
+  html[data-strip="1"] [data-density="3"] .two-mains-left, html[data-strip="1"] [data-density="3"] .two-mains-right { gap: 8px; }
+  html[data-strip="1"] [data-density="3"] .two-mains-track > :nth-child(2),
+  html[data-strip="1"] [data-density="3"] .two-mains-track > :nth-child(4) { margin: 0 4px; }
+  /* 4: five groups. */
+  html[data-strip="1"] [data-density="4"] .two-mains-step:not([data-phase-current]) { min-width: 32px; padding: 0 4px; }
+  html[data-strip="1"] [data-density="4"] .two-mains-step[data-phase-current] { min-width: 112px; }
+  html[data-strip="1"] [data-density="4"] .two-mains-track { gap: 4px; }
+  html[data-strip="1"] [data-density="4"] .two-mains-track > :nth-child(2),
+  html[data-strip="1"] [data-density="4"] .two-mains-track > :nth-child(4) { margin: 0; }
+  html[data-strip="1"] [data-density="4"] .two-mains-left, html[data-strip="1"] [data-density="4"] .two-mains-right { gap: 8px; }
+  .two-mains-group-count { font-size: 11px; font-weight: 700; margin-left: 2px; color: #e2e8f0; }
+  .two-mains-group-members { display: flex; gap: 4px; padding: 6px; }
+  .two-mains-group-members .two-mains-step-name { display: none; }
+  .two-mains-group-members .two-mains-step[data-phase-current] { min-width: 32px; }
+}
+@media (min-width: 64rem) and (pointer: coarse) {
+  html[data-strip="1"] { --player-bar-height: calc(44px * var(--screen-scale)); }
+  html[data-strip="1"] [data-two-mains] { --two-mains-h: 44px; }
+  html[data-strip="1"] .two-mains-step { height: 44px; min-width: 44px; }
+  html[data-strip="1"] .two-mains-step::before { inset: 0; }
+  html[data-strip="1"] .two-mains-track, html[data-strip="1"] .two-mains-group { gap: 0; }
+  html[data-strip="1"] .two-mains-step[data-phase-current] { min-width: 124px; }
+  html[data-strip="1"] [data-density="2"] .two-mains-step:not([data-phase-current]),
+  html[data-strip="1"] [data-density="3"] .two-mains-step:not([data-phase-current]),
+  html[data-strip="1"] [data-density="4"] .two-mains-step:not([data-phase-current]) { min-width: 44px; padding: 0 4px; }
+  html[data-strip="1"] [data-density="2"] .two-mains-step[data-phase-current],
+  html[data-strip="1"] [data-density="3"] .two-mains-step[data-phase-current],
+  html[data-strip="1"] [data-density="4"] .two-mains-step[data-phase-current] { min-width: 108px; }
+  html[data-strip="1"] [data-density="3"] .two-mains-step svg { width: 18px; height: 18px; }
+  html[data-strip="1"] [data-density="3"] .two-mains-track, html[data-strip="1"] [data-density="3"] .two-mains-group { gap: 0; }
+  .two-mains-group-members .two-mains-step { min-width: 44px; height: 44px; }
+}

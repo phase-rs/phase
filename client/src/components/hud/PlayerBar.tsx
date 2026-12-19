@@ -30,6 +30,9 @@ import { useRowGlide } from "./useRowGlide.ts";
 /** Badges shown in the row before the rest moves behind "+N", widest first. */
 const BADGE_CAPS = [Infinity, 3, 2, 1, 0] as const;
 
+/** Scratch strip mock-ups: the densest step of the fit ladder (five step groups). */
+const STRIP_MAX_DENSITY = 4;
+
 /** How much of the bar its measured width can hold. `full` shows the eleven
  *  phase tiles and the trailing plate content inline; `compact` gives the
  *  tiles' room back to the trailing content and keeps only the current step;
@@ -187,13 +190,17 @@ export function PlayerBar({
   // What a `compact` row still too wide gives up: mana behind its total (1),
   // then the turn owner's name (2).
   const [fold, setFold] = useState(0);
+  // Scratch strip mock-ups: the bar never folds into a popover. Overflow steps density 0..4
+  // (names to a dot, smaller pips and tiles, a compact step row, five groups) first.
+  const stripMode = typeof document !== "undefined" && document.documentElement.dataset.strip === "1";
+  const [density, setDensity] = useState(0);
   const manaTotal = useGameStore((s) => s.gameState?.players[playerId]?.mana_pool.mana.length ?? 0);
   // The previous commit's arrangement and inline trailing-content width. A
   // content shrink (mana spent, a badge lost) is a width decrease at an
   // unchanged arrangement; re-entering `full` then finds the widest fit again.
   // The arrangement includes what is folded: folding narrows the row too, and
   // reading that as a shrink would unfold and fold it for ever.
-  const arrangement = `${layout}:${capStep}:${fold}`;
+  const arrangement = `${layout}:${capStep}:${fold}:${density}`;
   const prevArrangementRef = useRef(arrangement);
   // The closed steps the player opened in place.
   // A render counter, not a value the layout reads: the slot-resize handler
@@ -210,6 +217,7 @@ export function PlayerBar({
   const restoreWidestLayout = useCallback(() => {
     setCapStep(0);
     setFold(0);
+    setDensity(0);
     setLayout((current) => nextBarLayout(current, false, true));
     bumpMeasureRevision((revision) => revision + 1);
   }, []);
@@ -270,16 +278,20 @@ export function PlayerBar({
     const overflowing = rowOverflows(content);
     const count = badgesRef.current?.children.length ?? badgeCount;
     if (count !== badgeCount) setBadgeCount(count);
+    if (stripMode && overflowing && density < STRIP_MAX_DENSITY) {
+      setDensity(density + 1);
+      return;
+    }
     // Badges give up room (behind "+N") before the phase names do.
     if (overflowing && layout === "full" && capStep < BADGE_CAPS.length - 1 && count > BADGE_CAPS[capStep + 1]) {
       setCapStep(capStep + 1);
       return;
     }
-    if (overflowing && layout === "compact" && fold < 2) {
+    if (overflowing && (layout === "compact" || stripMode) && fold < 2) {
       setFold(fold === 0 && manaTotal > 0 ? 1 : 2);
       return;
     }
-    const next = nextBarLayout(layout, overflowing);
+    const next = stripMode ? layout : nextBarLayout(layout, overflowing);
     if (next === layout) {
       if (refocusMoreRef.current) {
         refocusMoreRef.current = false;
@@ -350,6 +362,7 @@ export function PlayerBar({
       setLayout("full");
       setCapStep(0);
       setFold(0);
+      setDensity(0);
       bumpMeasureRevision((revision) => revision + 1);
     };
     const onWindowResize = () => remeasure(true);
@@ -398,6 +411,7 @@ export function PlayerBar({
       ref={frameRef}
       data-two-mains=""
       data-turn-mine={turnActive ? "" : undefined}
+      data-density={stripMode ? density : undefined}
       className="relative inline-flex w-max min-w-0 max-w-full justify-center"
       style={{ "--turn": seatColor ?? "#2dd4bf" } as CSSProperties}
     >
@@ -561,7 +575,7 @@ export function PlayerBar({
         ) : (
           <div ref={tilesRef} className="flex shrink-0 items-center gap-1.5">
             {stepChip}
-            <TwoMainsTrack />
+            <TwoMainsTrack grouped={stripMode && density >= STRIP_MAX_DENSITY} />
           </div>
         )}
         <StripDock slot="modes" seatColor={seatColor}><div className="two-mains-right">
