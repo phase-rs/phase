@@ -22,12 +22,14 @@ function handBandFloorPx(): number {
   return Number.parseFloat(document.documentElement.style.getPropertyValue("--hand-band-floor")) || 0;
 }
 
-/** The bottom band as it is on screen (the saved share or the hand's minimum, whichever is larger), as a track
- *  a drag can start from: the grip is drawn at the real edge, so the drag must start there. */
-function liveBottomTrack(boundaryTop: number): CappedTrack {
-  const live = Math.max(0, window.innerHeight - boundaryTop);
+/** The track a bottom drag starts from: the saved one, unless the hand's minimum holds the band higher on screen, in
+ *  which case the drag starts from that edge (the grip is drawn there) and the saved height would be a dead zone. */
+function bottomStartTrack(saved: CappedTrack): { track: CappedTrack; livePx: number } {
   const scale = screenScale();
-  return { pct: (live / window.innerHeight) * 100, pxCap: live / scale };
+  const savedPx = Math.min((saved.pct / 100) * window.innerHeight, saved.pxCap * scale);
+  const floor = handBandFloorPx();
+  if (!(floor > savedPx)) return { track: saved, livePx: savedPx };
+  return { track: { pct: (floor / window.innerHeight) * 100, pxCap: floor / scale }, livePx: floor };
 }
 
 /**
@@ -44,12 +46,9 @@ export function ZoneSplitter({ side, top }: ZoneSplitterProps) {
     // Only the primary button (a finger or pen contact reports it too) starts or takes over a drag.
     if (e.button > 0) return;
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    startRef.current = {
-      y: e.clientY,
-      pointerId: e.pointerId,
-      livePx: side === "bottom" ? window.innerHeight - top : 0,
-      track: side === "bottom" ? liveBottomTrack(top) : usePreferencesStore.getState().flexLayout.gridBands[side],
-    };
+    const saved = usePreferencesStore.getState().flexLayout.gridBands[side];
+    const from = side === "bottom" ? bottomStartTrack(saved) : { track: saved, livePx: 0 };
+    startRef.current = { y: e.clientY, pointerId: e.pointerId, livePx: from.livePx, track: from.track };
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
