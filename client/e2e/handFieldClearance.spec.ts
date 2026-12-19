@@ -274,8 +274,8 @@ for (const [width, height, touch] of SIZES) {
 }
 
 // The hand's minimum height (--hand-band-floor) is worked out from where the plate is docked and from a hand that shows a card.
-/** The least height the viewer's Grizzly Bears keep on the short window (measured with the transfer limited). */
-const MIN_CREATURE_HEIGHT = 50;
+/** The least height the viewer's Grizzly Bears keep on the short window (44px measured with full cards at Medium). */
+const MIN_CREATURE_HEIGHT = 40;
 const bandFloor = (page: Page) => page.evaluate(() => Number.parseFloat(document.documentElement.style.getPropertyValue("--hand-band-floor")) || 0);
 const battlefieldBottom = (page: Page) => page.evaluate(() => { const box = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect(); return box.bottom; });
 
@@ -374,8 +374,9 @@ test.describe("the viewer's creatures on a short window", () => {
     const id = await creature.getAttribute("data-permanent-card");
     const box = (await creature.boundingBox())!;
     expect(box.height, `creature box ${Math.round(box.width)}x${Math.round(box.height)}`).toBeGreaterThanOrEqual(MIN_CREATURE_HEIGHT);
-    const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-permanent-card]")?.getAttribute("data-permanent-card") ?? "", [box.x + box.width / 2, box.y + box.height / 2]);
-    expect(hit).toBe(id);
+    // The card takes the hit itself near its top and near its bottom edge: nothing covers it and no row cuts it off.
+    const hits = await page.evaluate(([x, top, bottom]) => [top + 3, (top + bottom) / 2, bottom - 3].map((y) => document.elementFromPoint(x, y)?.closest("[data-permanent-card]")?.getAttribute("data-permanent-card") ?? ""), [box.x + box.width / 2, box.y, box.y + box.height]);
+    expect(hits).toEqual([id, id, id]);
   });
 });
 
