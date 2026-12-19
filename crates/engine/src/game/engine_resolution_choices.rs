@@ -2261,15 +2261,7 @@ fn finish_search_found_batch(
                 .unwrap_or(ObjectId(0));
             if survivors.len() > split.primary_count as usize {
                 set_priority(state, player);
-                state.set_waiting_for(WaitingFor::SearchPartitionChoice {
-                    player,
-                    cards: survivors,
-                    primary_destination: split.primary_destination,
-                    primary_count: split.primary_count,
-                    primary_enter_tapped: split.primary_enter_tapped,
-                    rest_destination: split.rest_destination,
-                    source_id,
-                });
+                state.set_waiting_for(split.partition_choice(player, survivors, source_id));
                 return Ok(state.waiting_for.clone());
             }
             match apply_search_partition(state, &survivors, &[], &split, source_id, player, events)?
@@ -2701,7 +2693,26 @@ pub(crate) fn route_rest_partition(
         // consumes entropy.
         ordered_ids.shuffle(state.rng.draw(RandomDraw::Placement));
     }
-    route_rest_partition_then(state, &ordered_ids, rest_zone, source_id, None, events)
+    route_rest_partition_then(
+        state,
+        &ordered_ids,
+        rest_zone,
+        source_id,
+        None,
+        RestPileEntry::default(),
+        events,
+    )
+}
+
+/// CR 110.2a + CR 110.5b: How a rest pile's cards enter the battlefield — the
+/// player they enter under (`None` = the player putting them there) and
+/// whether they enter tapped. Only a split search's rest pile names either
+/// ("the rest onto the battlefield tapped under their control"); every other
+/// rest pile uses the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RestPileEntry {
+    pub(crate) enters_under: Option<crate::types::player::PlayerId>,
+    pub(crate) enter_tapped: crate::types::zones::EtbTapState,
 }
 
 pub(crate) fn route_rest_partition_then(
@@ -2710,16 +2721,19 @@ pub(crate) fn route_rest_partition_then(
     rest_zone: Zone,
     source_id: Option<ObjectId>,
     completion: Option<crate::types::game_state::BatchCompletion>,
+    entry: RestPileEntry,
     events: &mut Vec<GameEvent>,
 ) -> crate::game::zone_pipeline::BatchMoveResult {
     let requests = rest_ids
         .iter()
         .map(|&obj_id| {
-            let request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
+            let mut request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
                 obj_id,
                 rest_zone,
                 source_id.unwrap_or(obj_id),
             );
+            request.mods.controller_override = entry.enters_under;
+            request.mods.enter_tapped = entry.enter_tapped;
             if rest_zone == Zone::Library {
                 request.at_library_position(LibraryPosition::Bottom)
             } else {
@@ -3297,7 +3311,7 @@ fn finalize_standard_search_selection(
 pub(crate) fn settle_search_after_zone_owner_elimination(
     state: &mut GameState,
     player: crate::types::player::PlayerId,
-    split: Option<crate::types::ability::SearchDestinationSplit>,
+    split: Option<crate::types::game_state::ResolvedSearchSplit>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
     state.active_search_decision_controls.remove(&player);
@@ -3321,27 +3335,42 @@ pub(crate) fn settle_search_after_zone_owner_elimination(
     Ok(())
 }
 
-/// `change_zone::resolve` ETB pipeline (carrying `enter_tapped` so ETB-tapped
-/// REPLACEMENT effects can intercept — "lands you control enter untapped
-/// instead"); `rest_ids` are routed to `rest_destination` via the shared rest
-/// mover. The `Shuffle` continuation drain is the caller's responsibility.
+/// Moves both piles of a split search in ONE simultaneous batch, so CR 608.2f's
+/// "processed simultaneously" applies and a "one or more" trigger (e.g., Deep
+/// Gnome Terramancer) fires once for the combined entry. Each request carries its
+/// own pile's `enter_tapped` and controller, so replacement effects can still
+/// intercept each card's entry. The `Shuffle` continuation drain is the caller's
+/// responsibility.
 fn apply_search_partition(
     state: &mut GameState,
     primary_ids: &[ObjectId],
     rest_ids: &[ObjectId],
-    split: &crate::types::ability::SearchDestinationSplit,
+    split: &crate::types::game_state::ResolvedSearchSplit,
     source_id: ObjectId,
     controller: crate::types::player::PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> Result<crate::game::zone_pipeline::BatchMoveResult, EngineError> {
-    let mut requests = Vec::with_capacity(primary_ids.len());
+    let mut requests = Vec::with_capacity(primary_ids.len() + rest_ids.len());
     for object_id in primary_ids {
         let mut request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
             *object_id,
             split.primary_destination,
             source_id,
         );
+        // CR 110.2a + CR 110.5b: the primary pile's own entry riders.
         request.mods.enter_tapped = split.primary_enter_tapped;
+        request.mods.controller_override = split.primary_enters_under;
+        requests.push(request);
+    }
+    for object_id in rest_ids {
+        let mut request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
+            *object_id,
+            split.rest_destination,
+            source_id,
+        );
+        // CR 110.2a + CR 110.5b: the rest pile's own entry riders.
+        request.mods.enter_tapped = split.rest_enter_tapped;
+        request.mods.controller_override = split.rest_enters_under;
         requests.push(request);
     }
     Ok(
@@ -3349,10 +3378,7 @@ fn apply_search_partition(
             state,
             requests,
             Some(
-                crate::types::game_state::BatchCompletion::SearchPartitionPrimaryDelivered {
-                    rest_ids: rest_ids.to_vec(),
-                    rest_destination: split.rest_destination,
-                    source_id,
+                crate::types::game_state::BatchCompletion::LibrarySearchDeliverySettled {
                     resume: crate::types::game_state::LibrarySearchDeliveryResume::Standard {
                         searcher: controller,
                         hidden_search_audiences: hidden_search_audiences_for_search(
@@ -6654,6 +6680,7 @@ pub(super) fn handle_resolution_choice(
                         rest_destination,
                         dig_source_id,
                         Some(completion),
+                        RestPileEntry::default(),
                         events,
                     ) {
                         crate::game::zone_pipeline::BatchMoveResult::Done
@@ -6987,15 +7014,11 @@ pub(super) fn handle_resolution_choice(
                     // CR 608.2d: Genuine choice — the searcher picks which
                     // primary_count cards go to the primary destination.
                     set_priority(state, player);
-                    state.set_waiting_for(WaitingFor::SearchPartitionChoice {
+                    state.set_waiting_for(split.partition_choice(
                         player,
-                        cards: chosen.clone(),
-                        primary_destination: split.primary_destination,
-                        primary_count: split.primary_count,
-                        primary_enter_tapped: split.primary_enter_tapped,
-                        rest_destination: split.rest_destination,
+                        chosen.clone(),
                         source_id,
-                    });
+                    ));
                     return Ok(ResolutionChoiceOutcome::WaitingFor(
                         state.waiting_for.clone(),
                     ));
@@ -7038,7 +7061,10 @@ pub(super) fn handle_resolution_choice(
                 primary_destination,
                 primary_count,
                 primary_enter_tapped,
+                primary_enters_under,
                 rest_destination,
+                rest_enters_under,
+                rest_enter_tapped,
                 source_id,
             },
             GameAction::SelectCards {
@@ -7055,31 +7081,36 @@ pub(super) fn handle_resolution_choice(
                     primary_chosen.len()
                 )));
             }
-            for card_id in &primary_chosen {
-                if !cards.contains(card_id) {
-                    return Err(EngineError::InvalidAction(
-                        "Selected card not in the found set".to_string(),
-                    ));
-                }
+            // The engine validates what a client sends: each card must come from the
+            // found set and appear at most once (same authority as the search step).
+            if !crate::game::effects::search_library::selection_is_distinct_subset(
+                &primary_chosen,
+                &cards,
+            ) {
+                return Err(EngineError::InvalidAction(
+                    "Selected cards must be distinct cards from the found set".to_string(),
+                ));
             }
             let rest_ids: Vec<ObjectId> = cards
                 .iter()
                 .filter(|id| !primary_chosen.contains(id))
                 .copied()
                 .collect();
-            let split = crate::types::ability::SearchDestinationSplit {
-                primary_destination,
-                primary_count,
-                primary_enter_tapped,
-                rest_destination,
-            };
             state.set_waiting_for(WaitingFor::Priority { player });
             let events_before_partition = events.len();
             match apply_search_partition(
                 state,
                 &primary_chosen,
                 &rest_ids,
-                &split,
+                &crate::types::game_state::ResolvedSearchSplit {
+                    primary_destination,
+                    primary_count,
+                    primary_enter_tapped,
+                    primary_enters_under,
+                    rest_destination,
+                    rest_enter_tapped,
+                    rest_enters_under,
+                },
                 source_id,
                 player,
                 events,
@@ -13228,6 +13259,7 @@ pub(crate) fn run_batch_completion(
                     rest_destination,
                     source_id,
                     Some(completion),
+                    RestPileEntry::default(),
                     events,
                 );
             }
@@ -13271,6 +13303,7 @@ pub(crate) fn run_batch_completion(
                     rest_destination,
                     source_id,
                     Some(cleanup),
+                    RestPileEntry::default(),
                     events,
                 );
             } else if routes_rest {
@@ -13682,6 +13715,8 @@ pub(crate) fn run_batch_completion(
             rest_ids,
             rest_destination,
             source_id,
+            rest_enters_under,
+            rest_enter_tapped,
             resume,
         } => route_rest_partition_then(
             state,
@@ -13689,6 +13724,10 @@ pub(crate) fn run_batch_completion(
             rest_destination,
             Some(source_id),
             Some(BatchCompletion::LibrarySearchDeliverySettled { resume }),
+            RestPileEntry {
+                enters_under: rest_enters_under,
+                enter_tapped: rest_enter_tapped,
+            },
             events,
         ),
         BatchCompletion::SearchFoundZoneDelivery { object_id, grant } => {
@@ -16164,7 +16203,10 @@ mod tests {
             primary_destination: Zone::Exile,
             primary_count: 1,
             primary_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            primary_enters_under: None,
             rest_destination: Zone::Hand,
+            rest_enters_under: None,
+            rest_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             source_id: source,
         };
         (state, primary, rest)

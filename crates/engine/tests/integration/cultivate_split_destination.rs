@@ -16,9 +16,10 @@
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
+use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -231,4 +232,132 @@ fn search_partition_selectcards_is_dispatched() {
     // And the cards actually moved.
     assert_eq!(runner.state().objects[&mountain].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&forest].zone, Zone::Hand);
+}
+
+/// Peregrination: "Search your library for up to two basic land cards, reveal
+/// those cards, and put one onto the battlefield tapped and the other into your
+/// hand. Shuffle, then scry 1."
+const PEREGRINATION: &str = "Search your library for up to two basic land cards, reveal those cards, and put one onto the battlefield tapped and the other into your hand. Shuffle, then scry 1. (Look at the top card of your library. You may put that card on the bottom.)";
+
+/// CR 701.23a + CR 608.2c: the restated "and put one onto the battlefield
+/// tapped and the other into your hand" is the search's own partition, so the
+/// two found basics move once each: one onto the battlefield tapped, the other
+/// into the hand. The library is then shuffled once (CR 701.24a) before the
+/// scry (CR 701.22a).
+#[test]
+fn peregrination_partitions_once_then_shuffles_then_scries() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let peregrination = scenario
+        .add_spell_to_hand_from_oracle(P0, "Peregrination", false, PEREGRINATION)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 3,
+            shards: vec![ManaCostShard::Green],
+        })
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaType::Green,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]
+        .into_iter()
+        .map(|kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
+        .collect(),
+    );
+    let mut basic = |name: &str| {
+        let mut land = scenario.add_land_to_library_top(P0, name);
+        land.as_basic().with_subtypes(vec![name]);
+        land.id()
+    };
+    let forest = basic("Forest");
+    let island = basic("Island");
+    // A nonland card so the scry looks at something.
+    scenario.add_spell_to_library_top(P0, "Library Filler", false);
+    let mut runner = scenario.build();
+
+    let outcome = runner.cast(peregrination).resolve();
+    match outcome.final_waiting_for() {
+        WaitingFor::SearchChoice { cards, .. } => {
+            assert!(cards.contains(&forest) && cards.contains(&island));
+        }
+        other => panic!("expected SearchChoice, got {other:?}"),
+    }
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![forest, island],
+        })
+        .expect("finding both basics must be legal");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::SearchPartitionChoice { .. }
+        ),
+        "two found basics must ask which one enters, got {:?}",
+        runner.state().waiting_for
+    );
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: vec![forest],
+        })
+        .expect("choosing the battlefield basic must be legal");
+
+    let forest_obj = &runner.state().objects[&forest];
+    assert_eq!(forest_obj.zone, Zone::Battlefield);
+    assert!(forest_obj.tapped, "the chosen basic enters tapped");
+    assert_eq!(
+        runner.state().objects[&island].zone,
+        Zone::Hand,
+        "the other basic goes to hand and stays there"
+    );
+    let moves = |object: ObjectId| {
+        result
+            .events
+            .iter()
+            .filter(|event| {
+                matches!(event, GameEvent::ZoneChanged { object_id, .. } if *object_id == object)
+            })
+            .count()
+    };
+    assert_eq!(
+        (moves(forest), moves(island)),
+        (1, 1),
+        "each basic moves once"
+    );
+    let shuffles = result
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    player_id,
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                } if *player_id == P0
+            )
+        })
+        .count();
+    assert_eq!(shuffles, 1, "the library is shuffled once");
+    match &runner.state().waiting_for {
+        WaitingFor::ScryChoice { player, cards } => {
+            assert_eq!(*player, P0);
+            assert_eq!(cards.len(), 1, "scry 1 follows the shuffle");
+        }
+        other => panic!("expected the scry after the shuffle, got {other:?}"),
+    }
+    let cards = match &runner.state().waiting_for {
+        WaitingFor::ScryChoice { cards, .. } => cards.clone(),
+        _ => unreachable!(),
+    };
+    runner
+        .act(GameAction::SelectCards { cards })
+        .expect("keeping the scried card on top must be legal");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert!(runner.state().stack.is_empty());
 }

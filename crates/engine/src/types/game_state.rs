@@ -32,11 +32,11 @@ use super::ability::{
     DelayedTriggerCondition, DelayedTriggerKind, DigRestOrder, DigRestRemainder, DigRestSplitScope,
     Duration, EffectKind, EntryAttackDestination, FaceDownProfile, GameRestriction, KeywordAction,
     KickerVariant, LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
-    ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
-    SearchOrderingHint, SearchSelectionConstraint, StackAbilityKind, StaticCondition,
-    TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef, ThisWayCause,
-    TriggerBaseSetInstanceRef, TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef,
-    TriggerDefinitionRef, TriggerEntry, TriggerGrantProducerKey, TriggerProducerOrigin,
+    ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchOrderingHint,
+    SearchSelectionConstraint, StackAbilityKind, StaticCondition, TapCreaturesSelectionMode,
+    TapStateChange, TargetFilter, TargetRef, ThisWayCause, TriggerBaseSetInstanceRef,
+    TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef,
+    TriggerEntry, TriggerGrantProducerKey, TriggerProducerOrigin,
 };
 use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
@@ -9870,9 +9870,80 @@ pub struct PendingSearchFoundBatch {
 pub enum PendingSearchFoundContinuation {
     Standard {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        split: Option<crate::types::ability::SearchDestinationSplit>,
+        split: Option<ResolvedSearchSplit>,
     },
     Scoped,
+}
+
+/// CR 701.23a + CR 608.2c: A split-destination search's two piles, with every
+/// player the Oracle text names already bound to a seat.
+///
+/// `Effect::SearchLibrary.split` carries
+/// [`SearchDestinationSplit`](crate::types::ability::SearchDestinationSplit), whose
+/// controllers are `ControllerRef`s. They are bound exactly once, against the
+/// search's own resolving ability, when the search is prepared
+/// (`search_library::prepare_effective_search`). Every later stage — the
+/// `SearchChoice` answer, a found-card replacement pause, the
+/// `SearchPartitionChoice` answer, a pause inside either pile's move, and a
+/// searched library leaving the game — carries this value and never looks the
+/// ability up again. While one opponent of a per-opponent search is choosing,
+/// the waiting abilities on the stack belong to the *other* opponents, so no
+/// later lookup could find the right one (CR 109.5 + CR 603.3a: "you" is the
+/// controller of the resolving ability, whoever controls its source now).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ResolvedSearchSplit {
+    /// Where the chosen primary cards go.
+    pub primary_destination: Zone,
+    /// How many of the found cards go to `primary_destination`.
+    pub primary_count: u32,
+    /// CR 614.1 / CR 110.5b: The primary pile enters the battlefield tapped.
+    #[serde(
+        default,
+        with = "super::zones::etb_tap_bool_compat",
+        skip_serializing_if = "EtbTapState::is_unspecified"
+    )]
+    pub primary_enter_tapped: EtbTapState,
+    /// CR 110.2a: The player the primary pile enters under. `None` = the text
+    /// names no controller, so the player putting it there controls it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_enters_under: Option<PlayerId>,
+    /// Where the remaining found cards go.
+    pub rest_destination: Zone,
+    /// CR 614.1 / CR 110.5b: The rest pile enters the battlefield tapped.
+    #[serde(
+        default,
+        with = "super::zones::etb_tap_bool_compat",
+        skip_serializing_if = "EtbTapState::is_unspecified"
+    )]
+    pub rest_enter_tapped: EtbTapState,
+    /// CR 110.2a: The player the rest pile enters under. `None` = the text
+    /// names no controller, so the player putting it there controls it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest_enters_under: Option<PlayerId>,
+}
+
+impl ResolvedSearchSplit {
+    /// CR 608.2d: The searcher's choice of which found cards form the primary
+    /// pile, parked when more than `primary_count` cards were found.
+    pub fn partition_choice(
+        &self,
+        player: PlayerId,
+        cards: Vec<ObjectId>,
+        source_id: ObjectId,
+    ) -> WaitingFor {
+        WaitingFor::SearchPartitionChoice {
+            player,
+            cards,
+            primary_destination: self.primary_destination,
+            primary_count: self.primary_count,
+            primary_enter_tapped: self.primary_enter_tapped,
+            primary_enters_under: self.primary_enters_under,
+            rest_destination: self.rest_destination,
+            rest_enters_under: self.rest_enters_under,
+            rest_enter_tapped: self.rest_enter_tapped,
+            source_id,
+        }
+    }
 }
 
 /// CR 608.2c + CR 105.1 / CR 205.2a: Per-category-member
@@ -13328,6 +13399,19 @@ pub enum BatchCompletion {
         rest_destination: Zone,
         source_id: ObjectId,
         resume: LibrarySearchDeliveryResume,
+        /// CR 110.2a: The player the rest pile enters under, carried from
+        /// [`ResolvedSearchSplit::rest_enters_under`] across a pause in the
+        /// primary pile's move.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rest_enters_under: Option<PlayerId>,
+        /// CR 614.1 / CR 110.5b: The rest pile enters the battlefield tapped,
+        /// carried from [`ResolvedSearchSplit::rest_enter_tapped`].
+        #[serde(
+            default,
+            with = "super::zones::etb_tap_bool_compat",
+            skip_serializing_if = "EtbTapState::is_unspecified"
+        )]
+        rest_enter_tapped: EtbTapState,
     },
     /// CR 701.23a + CR 616.1: A found-card replacement sent the card through a
     /// zone move that itself paused for replacement ordering. Resume the saved
@@ -29430,15 +29514,16 @@ pub enum WaitingFor {
         /// arranged in one library position by their owner in the continuation.
         #[serde(default)]
         ordering_hint: SearchOrderingHint,
-        /// CR 701.23a + CR 608.2c: Split-destination metadata propagated from
+        /// CR 701.23a + CR 608.2c: Split-destination metadata from
         /// `Effect::SearchLibrary.split` (cultivate-class "put one onto the
-        /// battlefield tapped and the other into your hand"). When set, the
+        /// battlefield tapped and the other into your hand"), with its players
+        /// already bound to seats (see [`ResolvedSearchSplit`]). When set, the
         /// SearchChoice-completion handler partitions the found set: it either
         /// fast-paths (found <= primary_count) or parks
         /// `SearchPartitionChoice` for the searcher to choose. Mirrors how
         /// `constraint` carries selection metadata onto the choice state.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        split: Option<SearchDestinationSplit>,
+        split: Option<ResolvedSearchSplit>,
     },
     /// CR 701.23a + CR 608.2c: After a split-destination search finds more cards
     /// than `primary_count`, the searcher chooses which `primary_count` cards go
@@ -29452,7 +29537,22 @@ pub enum WaitingFor {
         primary_destination: Zone,
         primary_count: u32,
         primary_enter_tapped: EtbTapState,
+        /// CR 110.2a: The player the primary pile enters under (see
+        /// [`ResolvedSearchSplit`]). `None` = the player putting it there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        primary_enters_under: Option<PlayerId>,
         rest_destination: Zone,
+        /// CR 110.2a: The player the rest pile enters under (see
+        /// [`ResolvedSearchSplit`]). `None` = the player putting it there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rest_enters_under: Option<PlayerId>,
+        /// CR 614.1 / CR 110.5b: The rest pile enters the battlefield tapped.
+        #[serde(
+            default,
+            with = "super::zones::etb_tap_bool_compat",
+            skip_serializing_if = "EtbTapState::is_unspecified"
+        )]
+        rest_enter_tapped: EtbTapState,
         source_id: ObjectId,
     },
     /// CR 400.11/400.11a + CR 701.23j: Player chooses card(s) they own from

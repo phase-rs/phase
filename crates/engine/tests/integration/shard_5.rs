@@ -66,6 +66,7 @@ mod role_token_optional_host;
 mod room_door_lock_unlock;
 mod room_unlock_pre_spend_choice;
 mod roots_of_wisdom_if_you_cant_draw;
+mod rootweaver_druid_split_controllers;
 mod roughshod_mentor_green_trample_grant;
 mod rug_of_smothering_cast_history;
 mod run_for_your_life_escape;
