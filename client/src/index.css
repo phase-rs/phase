@@ -3161,3 +3161,7 @@ html[data-strip="1"] [data-popover-menu][data-state="closing"] { animation: stri
 @media (prefers-reduced-motion: reduce) { html[data-strip="1"] [data-popover-menu] { animation: none !important; } }
 /* Howard: the step name is centred in its slot, between the turn divider and the steps' divider. */
 html[data-strip="1"] .two-mains-step-slot { text-align: center; }
+/* ...with equal room either side: the turn divider sits one gap + margin before the slot, and the steps' divider sits flush after it,
+   so the slot keeps that same room as a right margin (fixed width, so nothing reflows). */
+html[data-strip="1"] .two-mains-step-slot { margin-right: calc(16px * var(--k)); }
+html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-step-slot { margin-right: calc(12px * var(--k)); }
