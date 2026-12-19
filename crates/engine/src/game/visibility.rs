@@ -11355,10 +11355,9 @@ mod tests {
         );
     }
 
-    /// CR 400.2: `record_drawn_card` records a draw whenever the drawn object
-    /// leaves the library, even when a replacement leaves it outside the hand.
-    /// The opponent receives a projection only when the last earlier
-    /// `ZoneChanged` for the same object arrived in the hand.
+    /// `record_drawn_card` records a draw whenever the drawn object leaves the
+    /// library, wherever it ends up. The projection requires the last earlier
+    /// move for the same object to end in the hand.
     #[test]
     fn draw_projection_is_gated_on_last_arrival_in_hand() {
         let state = GameState::new_two_player(42);
