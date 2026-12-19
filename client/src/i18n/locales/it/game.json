@@ -3309,7 +3309,13 @@
       "AutoPass": "Passa fino all’inizio del tuo prossimo turno, poi torna la modalità precedente."
     }
   },
+  "phaseStep": {
+    "mainNumbered": "Princ. {{number}}",
+    "combatNumbered": "Combat. {{number}}",
+    "combat": "Sottofasi di combattimento"
+  },
   "playerBar": {
+    "manaTotal": "{{total}} mana",
     "detailsTitle": "Dettagli della barra",
     "moreAria": "Mostra altri dettagli della barra"
   },

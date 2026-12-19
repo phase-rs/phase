@@ -17,17 +17,22 @@ import {
   returnAsAuraTargetWaitingForFactory,
   targetSelectionWaitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
-import { LIFE_BAR_MIN_HEIGHT } from "../../../hooks/useLifeBarFits.ts";
 import { PlayerHud } from "../PlayerHud.tsx";
 
-/** The stacked plate on a portrait tablet (below `lg`, and wide enough for a
- *  life bar): the desktop mounts the slim bar instead. */
+/** Tablets and the desktop mount the bottom row; only a phone keeps the stacked
+ *  plate. These tests are about the plate's own drawing at a width that has room
+ *  for a life bar, so they stand a phone in at that width. */
+const phone = vi.hoisted(() => ({ on: false }));
+vi.mock("../../../hooks/useIsPhoneScreen.ts", () => ({ useIsPhoneScreen: () => phone.on }));
+
 function useStackedPlate() {
   const width = window.innerWidth;
   beforeEach(() => {
+    phone.on = true;
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 820 });
   });
   afterEach(() => {
+    phone.on = false;
     Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
   });
 }
@@ -86,8 +91,7 @@ describe("PlayerHud", () => {
   });
 
   describe("turn mark (CR 805.4a, CR 800.4j)", () => {
-    const ACTIVE = "border-emerald-300/60";
-    const plateClass = () => document.querySelector("[data-hud-plate]")!.className;
+    const marked = () => document.querySelector("[data-hud-target]")!.getAttribute("data-turn-active");
     const turnState = (active: number, derivedTurn: NonNullable<GameState["derived"]>["turn"]) =>
       buildGameState({
         turn_number: 5,
@@ -99,7 +103,7 @@ describe("PlayerHud", () => {
     it("marks the plate on a teammate's shared team turn", () => {
       useGameStore.setState({ gameState: turnState(1, { owner: { type: "Team", data: [0, 1] } }) });
       render(<PlayerHud />);
-      expect(plateClass()).toContain(ACTIVE);
+      expect(marked()).toBe("true");
     });
 
     it("marks nobody while a beginning-of-game ability is offered (CR 103.6)", () => {
@@ -117,7 +121,7 @@ describe("PlayerHud", () => {
         waitingFor: { type: "OptionalEffectChoice", data: { player: 0, source_id: 1 } },
       });
       render(<PlayerHud />);
-      expect(plateClass()).not.toContain(ACTIVE);
+      expect(marked()).toBeNull();
     });
 
     it("marks nobody when a payload carries no derived views, whatever active_player says", () => {
@@ -128,19 +132,19 @@ describe("PlayerHud", () => {
         waitingFor: { type: "OptionalEffectChoice", data: { player: 0, source_id: 1 } },
       });
       render(<PlayerHud />);
-      expect(plateClass()).not.toContain(ACTIVE);
+      expect(marked()).toBeNull();
     });
 
     it("leaves the plate unmarked on the opposing team's turn and on a turn with no owner", () => {
       useGameStore.setState({ gameState: turnState(2, { owner: { type: "Team", data: [2, 3] } }) });
       const { unmount } = render(<PlayerHud />);
-      expect(plateClass()).not.toContain(ACTIVE);
+      expect(marked()).toBeNull();
       unmount();
 
       // The departed seat 0 is still `active_player`; the engine says nobody owns the turn.
       useGameStore.setState({ gameState: turnState(0, { owner: null }) });
       render(<PlayerHud />);
-      expect(plateClass()).not.toContain(ACTIVE);
+      expect(marked()).toBeNull();
     });
   });
 
@@ -150,10 +154,19 @@ describe("PlayerHud", () => {
   };
 
   describe("life bar hide threshold (Howard 2026-12-06)", () => {
-    // A desktop this short keeps the stacked plate, so no narrow width is needed.
+    // The stacked plate draws the bar; a phone-width window keeps that plate,
+    // and below desktop width the bar needs a tablet's height.
+    const TABLET_HEIGHT = 700;
     const originalHeight = window.innerHeight;
+    const originalWidth = window.innerWidth;
+    beforeEach(() => {
+      phone.on = true;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 820 });
+    });
     afterEach(() => {
+      phone.on = false;
       Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight });
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
     });
     const renderAt = (height: number) => {
       Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
@@ -168,12 +181,12 @@ describe("PlayerHud", () => {
     };
 
     it("draws the plate's bar at the first clean height", () => {
-      const { container } = renderAt(LIFE_BAR_MIN_HEIGHT);
+      const { container } = renderAt(TABLET_HEIGHT);
       expect(container.querySelector("[data-hud-plate] [data-life-bar]")).not.toBeNull();
     });
 
     it("hides the plate's bar one pixel below it and keeps the name row and number", () => {
-      const { container } = renderAt(LIFE_BAR_MIN_HEIGHT - 1);
+      const { container } = renderAt(TABLET_HEIGHT - 1);
       expect(container.querySelector("[data-life-bar]")).toBeNull();
       expect(container.querySelector("[data-hud-plate]")?.textContent).toContain("17");
     });
@@ -273,41 +286,66 @@ describe("PlayerHud", () => {
     });
   });
 
-  it("draws the slim bar's life bar only when the engine published a starting total", () => {
+  it("draws the life number alone on the row, with no health line", () => {
     const players = buildPlayers([{ id: 0, life: 17 }, { id: 1, life: 20 }]);
     useGameStore.setState({
       gameState: buildGameState({ players, derived: { life_projections: { "0": SEVENTEEN_OF_20 } } }),
     });
     render(<PlayerHud />);
-    expect(document.querySelector("[data-player-bar-layout] [data-life-bar]")).not.toBeNull();
-    act(() => useGameStore.setState({ gameState: buildGameState({ players, derived: {} }) }));
-    expect(document.querySelector("[data-life-bar]")).toBeNull();
+    const row = document.querySelector<HTMLElement>("[data-player-bar-layout]")!;
+    expect(within(row).getByText("17")).toBeInTheDocument();
+    expect(row.querySelector("[data-life-bar]")).toBeNull();
   });
 
-  it("puts every phase tile in the docked bar, with the current one named", () => {
-    // The desktop slim bar replaces the stacked label/tiles/plate: one 50px row
-    // with the tiles between the life block and the plate's content. The amber
-    // tick follows the same `data-phase-current` marker as before.
+  it("reaches all eleven steps from the two-mains row", () => {
+    const width = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1920 });
     useGameStore.setState({ gameState: buildGameState({ derived: { turn: { owner: { type: "Individual", data: 0 } } } }) });
     render(<PlayerHud />);
 
-    const bar = document.querySelector<HTMLElement>("[data-hud-plate]");
-    expect(bar).not.toBeNull();
-    expect(bar).toHaveClass("h-[54px]", "rounded-[10px]");
-
+    // All eleven are there at once, each its own button: no mark or dialog to open first.
     const tiles = screen.getByTestId("bar-phase-tiles");
     expect(within(tiles).getAllByRole("button", { name: /^Phase stop:/ })).toHaveLength(11);
+    expect(document.querySelector('[data-hud-plate] [data-life-pop-host="0"]')).not.toBeNull();
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+  });
 
-    const current = within(tiles).getByRole("button", { name: /First main phase/ });
-    expect(current).toHaveAttribute("data-phase-current", "true");
-    expect(current).toHaveTextContent("Main 1");
-    expect(current).toHaveClass("h-7");
+  it("turns combat steps to icons first, then moves the badges into the bar popover", () => {
+    const gameState = buildGameState();
+    gameState.players[0].speed = 3;
+    act(() => useGameStore.setState({ gameState }));
+    render(<PlayerHud />);
+    expect(screen.getByLabelText("Speed 3")).toBeInTheDocument();
 
-    // The turn-owner line is the bar's own block, and no step name lives on it.
-    expect(bar).toHaveTextContent("Your turn");
-    expect(bar).not.toHaveTextContent("Main 1 ·");
-    // The old floating row and its three groups are gone on the normal desktop.
-    expect(screen.queryByTestId("hud-phase-row")).toBeNull();
+    // happy-dom lays nothing out, so stand in for a slot narrower than the row.
+    // A resize is the input that resets the measured ladder. At first only the
+    // widest arrangement overflows.
+    const content = document.querySelector<HTMLElement>("[data-hud-bar-content]")!;
+    let narrow = false;
+    Object.defineProperty(content, "clientWidth", { configurable: true, value: 206 });
+    Object.defineProperty(content, "scrollWidth", {
+      configurable: true,
+      get: () => (narrow || document.querySelector('[data-player-bar-layout="full"]') ? 300 : 180),
+    });
+    const resize = () => act(() => { window.dispatchEvent(new Event("resize")); });
+    const layout = () => document.querySelector("[data-player-bar-layout]")!.getAttribute("data-player-bar-layout");
+
+    resize();
+    expect(layout()).toBe("compact");
+    expect(screen.getByLabelText("Speed 3")).toBeInTheDocument();
+
+    // Now nothing narrower than the popover fits.
+    narrow = true;
+    resize();
+    expect(layout()).toBe("collapsed");
+    expect(screen.queryByLabelText("Speed 3")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show more bar details" }));
+    expect(screen.getByLabelText("Speed 3")).toBeInTheDocument();
+    // The phase stops travel with it, so no stop became unreachable.
+    expect(
+      within(screen.getByTestId("bar-phase-stops")).getAllByRole("button", { name: /^Phase stop:/ }),
+    ).toHaveLength(11);
   });
 
   it("brings the badges back inline when a new board needs less room", () => {
@@ -386,70 +424,45 @@ describe("PlayerHud", () => {
     expect(document.querySelector('[data-hud-plate] [data-life-pop-host="0"]')).not.toBeNull();
   });
 
-  it("gives the phase tiles' room back first, then moves the badges into the bar popover", () => {
+  it("does not read its own folding as content leaving the row", () => {
     const gameState = buildGameState();
-    gameState.players[0].speed = 3;
+    gameState.players[0].mana_pool.mana = [{ color: "Green", source_id: 1, snow: false, restrictions: [] }] as never;
     act(() => useGameStore.setState({ gameState }));
+    // Too narrow until the mana is folded, which narrows the trailing row.
+    const scrollWidth = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
+      const folded = document.querySelector('[data-testid="bar-folded-mana"]') !== null;
+      return this.matches("[data-hud-bar-content], [data-hud-bar-trailing]") ? (folded ? 100 : 300) : 0;
+    });
+    const clientWidth = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(200);
     render(<PlayerHud />);
-    expect(screen.getByLabelText("Speed 3")).toBeInTheDocument();
-
-    // happy-dom lays nothing out, so stand in for a slot narrower than the row
-    // the bar can render. A resize is the input that resets the measured ladder,
-    // exactly as a window resize or a log toggle would. The row's overflow
-    // depends on the chosen arrangement, like the real one: the tiles do not
-    // fit, the current step alone does.
-    const content = document.querySelector<HTMLElement>("[data-hud-bar-content]");
-    expect(content).not.toBeNull();
-    Object.defineProperty(content!, "clientWidth", { configurable: true, value: 206 });
-    Object.defineProperty(content!, "scrollWidth", {
-      configurable: true,
-      get: () => (document.querySelector('[data-player-bar-layout="full"]') ? 300 : 180),
-    });
-    act(() => {
-      window.dispatchEvent(new Event("resize"));
-    });
-
-    // The tiles cannot all fit, but the row still can: the current step alone
-    // stays, and the badges stay inline.
-    expect(document.querySelector("[data-player-bar-layout]")).toHaveAttribute(
-      "data-player-bar-layout",
-      "compact",
-    );
-    expect(screen.getByLabelText("Speed 3")).toBeInTheDocument();
-
-    // Now the trailing row itself cannot fit either: it moves into the popover
-    // rather than being clipped away.
-    const trailing = document.querySelector<HTMLElement>("[data-hud-bar-trailing]");
-    expect(trailing).not.toBeNull();
-    Object.defineProperty(trailing!, "clientWidth", { configurable: true, value: 40 });
-    Object.defineProperty(trailing!, "scrollWidth", { configurable: true, value: 160 });
-    act(() => useGameStore.setState({ gameState: { ...gameState } }));
-
-    expect(document.querySelector("[data-player-bar-layout]")).toHaveAttribute(
-      "data-player-bar-layout",
-      "collapsed",
-    );
-    expect(screen.queryByLabelText("Speed 3")).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Show more bar details" }));
-    expect(screen.getByLabelText("Speed 3")).toBeInTheDocument();
-    // The phase stops travel with it, so no stop became unreachable.
-    expect(
-      within(screen.getByTestId("bar-phase-stops")).getAllByRole("button", {
-        name: /^Phase stop:/,
-      }),
-    ).toHaveLength(11);
+    expect(screen.getByTestId("bar-folded-mana")).toHaveTextContent("1");
+    scrollWidth.mockRestore();
+    clientWidth.mockRestore();
   });
 
-  it("fills the turn owner's identity block with the seat colour on their own turn", () => {
-    useGameStore.setState({ gameState: buildGameState({ active_player: 0, derived: { turn: { owner: { type: "Individual", data: 0 } } } }) });
-    render(<PlayerHud />);
+  it("does not fold the row for where its items are drawn mid-movement", () => {
+    Object.assign(HTMLElement.prototype, { getAnimations: () => [{ cancel: () => {} }] });
+    const scrollWidth = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(1000);
+    const clientWidth = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(200);
+    try {
+      render(<PlayerHud />);
+      expect(document.querySelector("[data-player-bar-layout]")).toHaveAttribute("data-player-bar-layout", "full");
+    } finally {
+      scrollWidth.mockRestore();
+      clientWidth.mockRestore();
+      Reflect.deleteProperty(HTMLElement.prototype, "getAnimations");
+    }
+  });
 
-    const identity = document.querySelector<HTMLElement>("[data-hud-target]");
-    expect(identity).toHaveAttribute("data-turn-active", "true");
-    // The plate's own text is forced light so the seat colour never hides the life.
-    expect(identity?.style.color).not.toBe("");
-    expect(screen.getByTestId("bar-turn-owner")).toHaveClass("text-white");
+  it("names the turn owner on the row only when the turn is not yours", () => {
+    useGameStore.setState({ gameState: buildGameState({ active_player: 0, derived: { turn: { owner: { type: "Individual", data: 0 } } } }) });
+    const { unmount } = render(<PlayerHud />);
+    expect(screen.getByTestId("bar-turn-owner")).toHaveClass("sr-only");
+    unmount();
+
+    useGameStore.setState({ gameState: buildGameState({ active_player: 1, derived: { turn: { owner: { type: "Individual", data: 1 } } } }) });
+    render(<PlayerHud />);
+    expect(screen.getByTestId("bar-turn-owner")).toHaveClass("two-mains-who");
   });
 
   it("hides local zero poison counters", () => {

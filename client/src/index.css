@@ -888,8 +888,11 @@ select.select-dark option {
    the corner column's reserve, the docked log and the pile cluster. */
 @media (min-width: 64rem) {
   :root {
-    --player-bar-height: calc(54px * var(--screen-scale));
-    --player-bar-bottom: 6px;
+    /* The Two mains row: 34px (44px for a finger; 0.8 of that below 1500px with a
+       mouse, where the bar is zoomed). The mode chips stand 44px tall in it, so the
+       gap below (9px, scaled) keeps their lower edge, 8.4px under the row, on screen. */
+    --player-bar-height: calc(34px * var(--screen-scale));
+    --player-bar-bottom: calc(9px * var(--screen-scale));
     /* Bar height + the gap to the bottom edge: the band's bottom edge lands on
        the bar's top edge, so the hand is lifted exactly as far as the bar covers
        and no card is clipped. */
@@ -913,6 +916,8 @@ select.select-dark option {
       )
     );
   }
+  @media (pointer: coarse) { :root { --player-bar-height: calc(44px * var(--screen-scale)); } }
+  @media (pointer: fine) and (max-width: 1499px) { :root { --player-bar-height: calc(27.2px * var(--screen-scale)); } }
 }
 
 /* The board column owns the one computed corner-control scale. It is also the
@@ -2522,3 +2527,97 @@ select.select-dark option {
     translate: -50% -50%;
   }
 }
+
+/* "Two mains": the local player's unboxed row along the bottom. */
+[data-two-mains] { --two-mains-h: 34px; }
+@media (max-width: 1499px) and (pointer: fine) {
+  [data-two-mains] { zoom: 0.8; }
+  /* The mode chips keep their 44px click area at the smaller row. */
+  [data-two-mains] [data-testid="priority-mode-chips"] { zoom: 1.25; }
+}
+@media (pointer: coarse) {
+  [data-two-mains] { --two-mains-h: 44px; }
+}
+.two-mains-row { height: var(--two-mains-h); }
+/* The band owns its strip: solid, with finished rounded top ends, and it runs down
+   past the screen's edge so no hand card shows below it or through it. */
+.two-mains-fade {
+  position: absolute;
+  /* Drawn 480px wider each side than the row and clipped back to it, so useRowGlide can
+     open and close it with the items (BAND_SPAN_PX). */
+  inset: 0 -480px calc(-1 * var(--player-bar-bottom, 0px) - 200px);
+  clip-path: inset(0 480px 0 480px round 12px 12px 0 0);
+  pointer-events: none;
+  border-radius: 12px 12px 0 0;
+  background: #02040c;
+  box-shadow: inset 0 1px 0 rgba(148, 163, 184, 0.16);
+}
+.two-mains-life span { color: #34e27a; font-size: 21px; font-weight: 800; line-height: 1; }
+.two-mains-who { color: var(--turn); font-size: 13px; font-weight: 700; }
+/* The row is three parts: life and mana on the left, the steps in the middle, the mode
+   chips on the right. The outer parts take equal room, so the steps stay on the row's centre
+   (and with it the hand's) and the two ends balance. */
+/* One row, as tall as the bar: a mode chip's taller click area spills over it, never grows it.
+   The outer parts never shrink below their content, so a row too wide for its slot overflows
+   (and the bar folds) instead of the steps sliding under the chips. */
+[data-hud-bar-content] { display: grid; grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr); grid-template-rows: var(--two-mains-h); align-items: center; gap: 0; }
+.two-mains-left, .two-mains-right { display: flex; align-items: center; min-width: 0; gap: 24px; }
+.two-mains-left { justify-self: start; }
+.two-mains-right { justify-self: end; justify-content: flex-end; }
+/* The steps: small tiles, equal gaps, the two mains set off a little from the groups around them. */
+.two-mains-track, .two-mains-group { display: flex; align-items: center; gap: 6px; }
+.two-mains-track { height: var(--two-mains-h); }
+.two-mains-track > :nth-child(2), .two-mains-track > :nth-child(4) { margin: 0 8px; }
+.two-mains-step {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 6px;
+  border: 1.5px solid transparent;
+  border-radius: 7px;
+  color: #8896ab;
+  font-size: 12px;
+  white-space: nowrap;
+  transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease;
+}
+/* The click area runs past the drawn tile, up to the row's height. */
+.two-mains-step::before { content: ""; position: absolute; inset: -4px -3px; }
+.two-mains-step:hover { color: #fff; background: rgb(255 255 255 / 0.05); }
+.two-mains-step:focus-visible { outline: 2px solid #67e8f9; outline-offset: 1px; }
+.two-mains-step-name { font-weight: 700; }
+/* A step that has begun this turn is filled; the current one is wide, named and lit. */
+.two-mains-step[data-phase-done] { background: rgb(34 211 238 / 0.1); color: #a5e6f1; }
+.two-mains-step[data-phase-current] { background: rgb(8 51 68 / 0.82); border-color: rgb(103 232 249 / 0.45); color: #fff; }
+/* A stop is the tile outlined in its scope's colour (amber all turns, emerald your turns, rose opponents'). */
+.two-mains-step[data-phase-stop="AllTurns"] { --stop: var(--color-amber-400); }
+.two-mains-step[data-phase-stop="OwnTurn"] { --stop: var(--color-emerald-400); }
+.two-mains-step[data-phase-stop="OpponentsTurns"] { --stop: var(--color-rose-400); }
+.two-mains-step[data-phase-stop] { border-color: var(--stop); background: rgb(255 255 255 / 0.08); color: #e2e8f0; }
+@media (max-width: 1499px) {
+  .two-mains-left, .two-mains-right { gap: 12px; }
+}
+/* A finger: the tiles spread so each keeps its own 44px, as main's touch bar does. */
+@media (pointer: coarse) {
+  .two-mains-track, .two-mains-group { gap: 18px; }
+  .two-mains-left, .two-mains-right { gap: 20px; }
+  .two-mains-track { margin: 0 12px; }
+  .two-mains-step { min-width: 28px; }
+  .two-mains-step::before { inset: -11px -9px; }
+}
+/* The pass-mode and mana controls are bare icons on this row. */
+.two-mains-modes [data-testid="priority-mode-chips"] button > span[aria-hidden] { border-color: transparent; background-color: transparent; }
+/* The hand and drop icons read at the weight of the step labels (about 1.2x), kept on their centre. */
+.two-mains-modes [data-testid="priority-mode-chips"] button > span[aria-hidden] svg { scale: 1.2; }
+/* A hair of room after the last chip, so its 44px target is never flush with the row's clip. */
+.two-mains-modes { margin-right: 2px; }
+[data-more-badges="0"] > :nth-child(-n + 0),
+[data-more-badges="1"] > :nth-child(-n + 1), [data-more-badges="2"] > :nth-child(-n + 2),
+[data-more-badges="3"] > :nth-child(-n + 3) { display: none; }
+[data-plate-badges][data-badge-cap="0"] > * { display: none; }
+[data-plate-badges][data-badge-cap="1"] > :nth-child(n + 2),
+[data-plate-badges][data-badge-cap="2"] > :nth-child(n + 3),
+[data-plate-badges][data-badge-cap="3"] > :nth-child(n + 4) { display: none; }

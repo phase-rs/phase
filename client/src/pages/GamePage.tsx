@@ -57,7 +57,7 @@ import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
-import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
+import { useIsSlimBar } from "../hooks/useIsSlimBar.ts";
 import { useDockRoom, useReachesRow } from "../hooks/useDockRoom.ts";
 import { useMeasuredChild } from "../hooks/useMeasuredChild.ts";
 import { useStripRoom } from "../hooks/useStripRoom.ts";
@@ -1167,10 +1167,9 @@ function GamePageContent({
   const lobbyProgress = useGameStore((s) => s.lobbyProgress);
   const dispatch = useGameDispatch();
   const isMobile = useIsMobile();
-  const isCompactHeight = useIsCompactHeight();
-  // The docked slim bar is the normal-height desktop HUD. Below `lg`, and on
-  // compact-height desktops, the stacked HUD stays in the board.
-  const slimBar = !isMobile && !isCompactHeight;
+  // The docked slim bar draws on anything wider than a phone (tablets held
+  // upright included). Phones, either way up, keep the stacked HUD in the board.
+  const slimBar = useIsSlimBar();
   const cardCarried = useUiStore((s) => s.isDragging || s.cardCarrySettleOwners.size > 0);
   useGameViewportLock();
   const focusedGridTemplateRows = useResolvedGridRows(HAND_BAND_FLOOR);
@@ -2350,9 +2349,9 @@ function GamePageContent({
                 // This container's content width excludes only the piles and
                 // action rail; the side buttons reserve nothing in it.
                 paddingLeft: "var(--hand-piles-reserve, 0px)",
-                // 8px of clear board between a full-width bar and the action
-                // panel, whose left edge the reserve ends on.
-                paddingRight: "calc(var(--corner-hand-reserve, 0px) + 8px)",
+                // The same reserve the hand row pads by (its 16px already keeps the
+                // bar clear of the action panel), so the two centres coincide.
+                paddingRight: "var(--corner-hand-reserve, 0px)",
                 zIndex: GAME_Z.slimBar,
               }}
             >
@@ -2411,8 +2410,8 @@ function GamePageContent({
           >
             <div data-tap-through className="flex flex-col gap-1 max-lg:gap-1 touch-phone:gap-3">
               <div data-tap-through className="flex items-center gap-1.5">
-                <MobilePhaseChip compact />
-                {isMobile && <PriorityModeChip />}
+                {!slimBar && <MobilePhaseChip compact />}
+                {isMobile && !slimBar && <PriorityModeChip />}
               </div>
               <HandBadge className="w-full" />
               <DayNightBadge />

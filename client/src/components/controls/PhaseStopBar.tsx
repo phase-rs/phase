@@ -115,7 +115,7 @@ function usePhaseFlash(isActive: boolean, speed: number): boolean {
   return flash;
 }
 
-function getPhaseTooltip(
+export function getPhaseTooltip(
   t: PhaseTranslate,
   phase: Phase,
   scope: PhaseStopScope | undefined,
