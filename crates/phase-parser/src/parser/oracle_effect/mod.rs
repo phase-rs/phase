@@ -58695,11 +58695,11 @@ fn parse_effect_chain_ir_body(
             // sentence-leading prepositional mandatory-FILTERED decline tail
             // (Garruk, Veiled Butcher −3: "For each opponent who didn't discard
             // two nonland cards this way, you draw a card."). Keep the preceding
-            // clause's `Sentence` boundary so the body lowers as its own
-            // `SequentialSibling` instruction executed only after every seat's
-            // discard choices are collected (APNAP, CR 101.4) and the discards
-            // delivered simultaneously (CR 608.2e). Stamp the decline clause's
-            // printed scope on the Draw itself and let
+            // clause's `Sentence` boundary so the Draw lowers as its own
+            // `SequentialSibling` and runs after the discard instruction
+            // settles. The discard collector gathers every seat's card picks
+            // (APNAP, CR 101.4) before delivery starts. Stamp the decline
+            // clause's printed scope on the Draw itself and let
             // `DeclineDispatch::Prepositional` rebind "you" to
             // `OriginalController` below; the gate is
             // `Not{QuantityCheck(...)}` over each seat's settled discard

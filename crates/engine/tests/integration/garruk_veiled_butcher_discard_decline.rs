@@ -16,9 +16,9 @@
 //! 25, 2026):
 //!   - CR 608.2c: read the whole clause; "this way" names the preceding
 //!     discard instruction, and "you" is the printed controller.
-//!   - CR 608.2e: opponents choose their discards in APNAP order and the
-//!     discard is processed simultaneously before the draw instruction, which
-//!     draws once for each qualifying opponent.
+//!   - CR 608.2e: opponents choose their discard cards in APNAP order before
+//!     delivery starts, and the draw instruction, which draws once for each
+//!     qualifying opponent, runs after delivery finishes.
 //!   - CR 109.5: "you" is Garruk's controller, never the iterated opponent.
 //!   - CR 701.9a: discard moves the card from hand to its owner's graveyard.
 //!   - CR 701.9b: the affected player chooses which card to discard when the

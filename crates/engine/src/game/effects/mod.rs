@@ -71080,11 +71080,10 @@ mod tests {
     /// CR 101.4 + CR 608.2c + CR 608.2e + CR 109.5: only a within-instruction
     /// `ContinuationStep` without its own `player_scope` is a per-seat gated
     /// rider. An independent `SequentialSibling` carrying its own `player_scope`
-    /// detaches as its own fan-out after every seat: all discard choices are
-    /// collected first (CR 101.4), then the discard is processed simultaneously
-    /// (CR 608.2e), then the scoped Draw resolves. Covers the SYNTHETIC count-1
-    /// own-scope prepositional `ZoneChangedThisWay` form (no printed card exists;
-    /// nearest printed cards are Garruk, Veiled Butcher's thresholded decline
+    /// detaches from the discard template, so the scoped Draw runs after the
+    /// discard instruction settles; this test checks the split and the scope.
+    /// Covers the SYNTHETIC count-1 own-scope prepositional
+    /// `ZoneChangedThisWay` form (no printed card exists; nearest printed cards are Garruk, Veiled Butcher's thresholded decline
     /// Draw and Kroxa, Titan of Death's Hunger's count-1 subject-only sibling)
     /// and Garruk's actual thresholded receipt-gated Draw; a Kroxa-shaped child
     /// (`ContinuationStep`, no own scope) stays attached and reads its own
