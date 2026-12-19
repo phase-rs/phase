@@ -8,6 +8,7 @@ import {
   type RefCallback,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { useLiveAnnouncement } from "./useLiveAnnouncement";
 
 import type { DraftCardInstance, DraftPoolGroups, PoolListingGroup } from "../../../adapter/draft-adapter";
 import { HoverCardPreview } from "../../card/HoverCardPreview";
@@ -293,7 +294,7 @@ export function CardPoolBoard({
   const { t } = useTranslation("draft");
   const [previewCard, setPreviewCard] = useState<WorkspaceCardEntryModel | null>(null);
   const arrangementFocus = useArrangementFocus(arrangementPending);
-  const [announcement, setAnnouncement] = useState("");
+  const [announcement, setAnnouncement] = useLiveAnnouncement();
   const cardRefs = useRef(new Map<string, HTMLButtonElement>());
   const headerRefs = useRef(new Map<number, HTMLElement>());
   const minusRef = useRef<HTMLButtonElement>(null);
@@ -416,7 +417,7 @@ export function CardPoolBoard({
         : cardRefs.current.get(fallback.key))?.focus();
     }
     onMoveHandled?.();
-  }, [pendingMove, onMoveHandled, t, workspace, zone]);
+  }, [pendingMove, onMoveHandled, setAnnouncement, t, workspace, zone]);
 
   const dispatchMove = (card: WorkspaceCardEntryModel, target: WorkspaceMoveTarget, keyboard = false): boolean => {
     if (interactionLocked) return false;

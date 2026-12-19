@@ -3211,6 +3211,38 @@ describe("explicit workspace ordering and filters", () => {
     expect(deck.getAllByRole("banner")).toHaveLength(name === "Add column" ? 8 : 4);
   });
 
+  it("announces repeated removals of the same column and stays silent on refusal", async () => {
+    const project = vi.spyOn(DraftAdapter.prototype, "projectPoolListing");
+    const { deck, workspaceChanges } = setup(false, 6);
+    const status = deck.getAllByRole("status").find((node) => node.hasAttribute("aria-atomic"))!;
+    const announcements: string[] = [];
+    const observer = new MutationObserver(() => announcements.push(status.textContent ?? ""));
+    observer.observe(status, { childList: true, subtree: true, characterData: true });
+
+    async function changeColumns(name: string, count: number) {
+      const projection = heldProjection();
+      project.mockImplementationOnce(projection.answer);
+      fireEvent.click(deck.getByRole("button", { name }));
+      await act(async () => projection.resolve(["a", "b"]));
+      expect(deck.getAllByRole("banner")).toHaveLength(count);
+    }
+
+    const message = "Removed column 6 and rebuilt the board.";
+    try {
+      await changeColumns("Remove column 6", 5);
+      await changeColumns("Add column", 6);
+      expect(announcements).toEqual([message]);
+      await changeColumns("Remove column 6", 5);
+      expect(announcements).toEqual([message, message]);
+      workspaceChanges.mockReturnValueOnce(false);
+      await changeColumns("Remove column 5", 5);
+      expect(workspaceChanges).toHaveBeenCalledTimes(4);
+      expect(announcements).toEqual([message, message]);
+    } finally {
+      observer.disconnect();
+    }
+  });
+
   it.each(["accepted", "refused"])("blocks grouping during removal (%s) and announces only acceptance", async (outcome) => {
     const removal = heldProjection();
     const grouping = heldProjection();

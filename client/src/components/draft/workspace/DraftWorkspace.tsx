@@ -10,6 +10,7 @@ import {
   type Ref,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { useLiveAnnouncement } from "./useLiveAnnouncement";
 
 import type {
   DraftCardInstance,
@@ -328,7 +329,7 @@ export function DraftWorkspace({
   const deckPanelId = useId();
   const deckBarLabelId = useId();
   const deckBarStatusId = useId();
-  const [moveAnnouncement, setMoveAnnouncement] = useState("");
+  const [moveAnnouncement, setMoveAnnouncement] = useLiveAnnouncement();
   const [pendingMove, setPendingMove] = useState<CrossZoneMove | null>(null);
   const editableBuilder = responsiveContext === "builder" && !fixedPool;
   const [filter, setFilter] = useState<DraftWorkspaceFilter>("deck");
@@ -882,7 +883,7 @@ export function DraftWorkspace({
       setPendingMove(null);
     }
   }, [deckMoveWaiting, inspectorLayout, pendingMove, movedCopyOnDeckBoard, movedCopyZone,
-    onDeckFocusFallback, phoneDrawer, pool, stacksLayout, t]);
+    onDeckFocusFallback, phoneDrawer, pool, setMoveAnnouncement, stacksLayout, t]);
   const landscapeBuilder = editableBuilder && tabletLandscapeLayout;
   // Boards and Stacks put the Pool below the Deck, Columns above it, and the
   // rail sits beside it.
