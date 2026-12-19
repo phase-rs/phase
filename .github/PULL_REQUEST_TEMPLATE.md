@@ -88,3 +88,12 @@ None.
 
 None.
 <!-- Replace with the unresolved CI failure and its evidence. -->
+
+## Process effort
+
+None reported.
+<!-- LLM runs: copy /engine-implementer's Final Report item 14 — planning /
+review / implementation / verification minutes, dispatches per kind, design
+rounds per loop, and, when your harness reports it, input and output tokens
+per kind. Not a gate and not judged; it records what the PR cost to produce for
+later process review. -->
