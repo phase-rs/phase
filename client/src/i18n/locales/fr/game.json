@@ -256,12 +256,10 @@
     "resolveAll": "Tout résoudre",
     "resolveAllTooltip": "Continuez de passer la priorité pendant que la pile se résout. Un choix requis ou un arrêt peut l'interrompre.",
     "priorityTooltip": "Passez la priorité. Si la pile est vide, cela avance dans la fenêtre de priorité actuelle. Raccourci : Espace.",
-    "pass": "Passer le tour",
-    "stopPassing": "Arrêter de passer",
-    "passHint": "Passer la priorité",
-    "spaceKey": "Espace",
-    "passToEndTooltip": "Passage automatique jusqu'à l'étape de fin sauf si un choix, un arrêt ou le Contrôle total interrompt. Raccourci : Entrée.",
-    "autoPassing": "Passage automatique jusqu'à l'étape de fin...",
+    "endTurn": "Finir le tour",
+    "stopPassing": "Ne plus passer",
+    "passToEndTooltip": "Continue de passer la priorité jusqu'à la fin de ce tour, sauf si un choix, un arrêt ou le Contrôle total interrompt. Quand un autre joueur lance un sort ou active une capacité autre qu'une capacité de mana, vous recevez la priorité ; avec Moins d’arrêts, seulement si vous pouvez y répondre. Raccourci : Entrée.",
+    "passing": "Passage…",
     "resolvingStack": "Résolution de la pile..."
   },
   "cardReport": {
@@ -876,6 +874,7 @@
     "assignRemainingTo_other": "Assigner les {{count}} blessures restantes à {{target}}"
   },
   "cardTextReference": {
+    "disclosure": "Traduction officielle",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -1331,7 +1330,9 @@
         "commander": "votre commandant",
         "notOwnedByCaster": "les sorts que vous ne possédez pas",
         "noAbilities": "les sorts sans capacités",
-        "withoutXInManaCost": "les sorts sans {X} dans leur coût de mana"
+        "withoutXInManaCost": "les sorts sans {X} dans leur coût de mana",
+        "noncreature": "les sorts non-créature",
+        "kicked": "les sorts avec kicker"
       },
       "impossible": "Ce mana ne peut pas être dépensé.",
       "convokePayment": "Uniquement pour ce paiement de convocation.",
@@ -2209,6 +2210,7 @@
     "additionalCollectEvidence": "+ Rassembler des preuves {{amount}}",
     "additionalDiscard": "+ Se défausser d'une carte",
     "additionalTapCreatures": "+ Engager des créatures",
+    "additionalUntapCreatures": "+ Dégager des créatures",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2252,7 +2254,9 @@
       "again": "Payer à nouveau le coût de duplication ? (Payé {{times}} fois)",
       "decline": "Terminer",
       "tapSubtype": "Engagez un {{subtype}} dégagé que vous contrôlez",
+      "untapSubtype": "Dégagez un {{subtype}} engagé que vous contrôlez",
       "tapCreature": "Engagez une créature dégagée",
+      "untapCreature": "Dégagez une créature engagée",
       "payEnergy": "Payez {{amount}} énergies"
     },
     "gift": {
@@ -2581,6 +2585,21 @@
   "choiceModal": {
     "holdForFullCard": "Maintenez appuyé pour voir la carte en entier"
   },
+  "entryPayment": {
+    "payToEnter": "Payer {{amount}} points de vie pour que {{name}} arrive dégagé ?",
+    "payQuestion": "Payer {{amount}} points de vie ?",
+    "discardToEnter": "Se défausser d’un terrain pour que {{name}} arrive ?",
+    "discardQuestion": "Se défausser d’un terrain pour {{name}} ?",
+    "pay": "Payer {{amount}} points de vie",
+    "decline": "Ne pas payer",
+    "tapped": "{{action}} · arrive engagé",
+    "untapped": "{{action}} · arrive dégagé",
+    "change": "Points de vie : {{before}} → {{after}}",
+    "unchanged": "Vous restez à {{before}} points de vie",
+    "discard": "Se défausser d’un terrain",
+    "graveyard": "Mettre {{name}} au cimetière",
+    "keep": "Ne pas se défausser d’un terrain"
+  },
   "choicePrompt": {
     "step": {
       "lookAtTop_one": "Regarder {{count}} carte",
@@ -2851,7 +2870,21 @@
   "advance": {
     "resolve": "Résoudre",
     "passPriority": "Passer la priorité",
-    "toNextTurn": "Tour suivant"
+    "toNextTurn": "Vers le tour suivant",
+    "goTo": {
+      "Untap": "Vers le dégagement",
+      "Upkeep": "Vers l'entretien",
+      "Draw": "Vers la pioche",
+      "PreCombatMain": "Vers principale 1",
+      "BeginCombat": "Vers le combat",
+      "DeclareAttackers": "Vers les attaquants",
+      "DeclareBlockers": "Vers les bloqueurs",
+      "CombatDamage": "Vers les blessures",
+      "EndCombat": "Vers fin de combat",
+      "PostCombatMain": "Vers principale 2",
+      "End": "Vers l'étape de fin",
+      "Cleanup": "Vers le nettoyage"
+    }
   },
   "outsideGame": {
     "fromExile": "Depuis l'exil",
@@ -2983,7 +3016,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "Ce point de restauration n’appartient pas à la partie en cours.",

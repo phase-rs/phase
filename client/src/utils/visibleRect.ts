@@ -11,12 +11,12 @@ export function scrollportRect(element: Element): DOMRect {
     element.clientWidth * sx, element.clientHeight * sy);
 }
 
-/** Clip an arrow anchor to its scrollports. A partly hidden card uses
+/** Clip an anchor to its scrollports. Pass a captured box for a card already
+ * moving away from its home. A partly hidden card uses
  * its visible band; a wholly hidden card uses the nearest scrollport edge.
  * Anchors with no matching scrollport ancestor keep their original rectangle;
  * the clamp applies at every scroll position, including `scrollTop = 0`. */
-export function visibleRect(element: Element): DOMRect {
-  let rect = element.getBoundingClientRect();
+export function visibleRect(element: Element, rect = element.getBoundingClientRect()): DOMRect {
   for (
     let scroller = element.closest(ARROW_SCROLLPORTS);
     scroller;

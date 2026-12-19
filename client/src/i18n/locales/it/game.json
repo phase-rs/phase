@@ -256,12 +256,10 @@
     "resolveAll": "Risolvi tutto",
     "resolveAllTooltip": "Continua a passare la priorità mentre la pila si risolve. Una scelta richiesta o uno stop possono interromperla.",
     "priorityTooltip": "Passa la priorità. Se la pila è vuota, questo avanza attraverso la finestra di priorità corrente. Scorciatoia: Spazio.",
-    "pass": "Passa turno",
-    "stopPassing": "Interrompi passaggio",
-    "passHint": "Passa la priorità",
-    "spaceKey": "Spazio",
-    "passToEndTooltip": "Passa automaticamente fino al passo finale a meno che una scelta, uno stop o il Controllo totale non interrompa. Scorciatoia: Invio.",
-    "autoPassing": "Passaggio automatico fino al passo finale...",
+    "endTurn": "Termina turno",
+    "stopPassing": "Non passare",
+    "passToEndTooltip": "Continua a passare la priorità fino alla fine di questo turno, a meno che una scelta, uno stop o il Controllo totale non interrompa. Quando un altro giocatore lancia una magia o attiva un'abilità che non sia di mana, ricevi la priorità; con Meno soste, solo se puoi rispondere. Scorciatoia: Invio.",
+    "passing": "Passaggio…",
     "resolvingStack": "Risoluzione della pila..."
   },
   "cardReport": {
@@ -876,6 +874,7 @@
     "assignRemainingTo_other": "Assegna i {{count}} danni rimanenti a {{target}}"
   },
   "cardTextReference": {
+    "disclosure": "Traduzione ufficiale",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -1331,7 +1330,9 @@
         "commander": "il tuo comandante",
         "notOwnedByCaster": "le magie che non possiedi",
         "noAbilities": "le magie senza abilità",
-        "withoutXInManaCost": "le magie senza {X} nel loro costo di mana"
+        "withoutXInManaCost": "le magie senza {X} nel loro costo di mana",
+        "noncreature": "le magie non creatura",
+        "kicked": "le magie con kicker"
       },
       "impossible": "Questo mana non può essere speso.",
       "convokePayment": "Solo per questo pagamento di convocazione.",
@@ -2209,6 +2210,7 @@
     "additionalCollectEvidence": "+ Raccogli prove {{amount}}",
     "additionalDiscard": "+ Scarta una carta",
     "additionalTapCreatures": "+ TAPpa creature",
+    "additionalUntapCreatures": "+ STAPpa creature",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2252,7 +2254,9 @@
       "again": "Pagare di nuovo il costo di replicare? (Pagato {{times}} volte)",
       "decline": "Fatto",
       "tapSubtype": "Tappa un {{subtype}} STAPpato che controlli",
+      "untapSubtype": "STAPpa un {{subtype}} TAPpato che controlli",
       "tapCreature": "Tappa una creatura STAPpata",
+      "untapCreature": "STAPpa una creatura TAPpata",
       "payEnergy": "Paga {{amount}} energia"
     },
     "gift": {
@@ -2581,6 +2585,21 @@
   "choiceModal": {
     "holdForFullCard": "Tieni premuto per vedere la carta intera"
   },
+  "entryPayment": {
+    "payToEnter": "Pagare {{amount}} punti vita perché {{name}} entri STAPpata?",
+    "payQuestion": "Pagare {{amount}} punti vita?",
+    "discardToEnter": "Scartare una terra perché {{name}} entri?",
+    "discardQuestion": "Scartare una terra per {{name}}?",
+    "pay": "Paga {{amount}} punti vita",
+    "decline": "Non pagare",
+    "tapped": "{{action}} · entra TAPpata",
+    "untapped": "{{action}} · entra STAPpata",
+    "change": "Punti vita: {{before}} → {{after}}",
+    "unchanged": "Resti a {{before}} punti vita",
+    "discard": "Scarta una terra",
+    "graveyard": "Metti {{name}} nel cimitero",
+    "keep": "Non scartare una terra"
+  },
   "choicePrompt": {
     "step": {
       "lookAtTop_one": "Guarda {{count}} carta",
@@ -2851,7 +2870,21 @@
   "advance": {
     "resolve": "Risolvi",
     "passPriority": "Passa priorità",
-    "toNextTurn": "Turno successivo"
+    "toNextTurn": "Vai al turno dopo",
+    "goTo": {
+      "Untap": "Vai allo STAP",
+      "Upkeep": "Vai al mantenimento",
+      "Draw": "Vai alla pesca",
+      "PreCombatMain": "Vai a principale 1",
+      "BeginCombat": "Vai al combatt.",
+      "DeclareAttackers": "Vai agli attaccanti",
+      "DeclareBlockers": "Vai ai bloccanti",
+      "CombatDamage": "Vai al danno",
+      "EndCombat": "Vai a fine combatt.",
+      "PostCombatMain": "Vai a principale 2",
+      "End": "Vai alla finale",
+      "Cleanup": "Vai alla ripulitura"
+    }
   },
   "outsideGame": {
     "fromExile": "Dall'esilio",
@@ -2983,7 +3016,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "Questo punto di ripristino non appartiene alla partita in corso.",

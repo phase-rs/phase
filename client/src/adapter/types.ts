@@ -1099,6 +1099,11 @@ export type TapCreaturesSelectionMode =
   | "VariableX"
   | { Aggregate: TapCreaturesAggregate };
 
+// CR 701.26a + CR 701.26b: mirrors `crate::types::ability::TapStateChange`
+// (`#[serde(tag = "type")]`). The engine owns the direction; absent means Tap
+// for older frames/card data.
+export type TapStateChangeDto = { type: "Tap" | "Untap" };
+
 // CR 118.3 + CR 601.2b + CR 605.3b: which action a `PayCost` selection applies
 // to the chosen objects. Internally tagged (`#[serde(tag = "type")]`).
 export type PayCostKind =
@@ -1126,7 +1131,7 @@ export type PayCostKind =
   // which of the three `TapCreaturesRequirement` selection semantics this
   // payment carries (mirrors `crate::types::game_state::PayCostKind::TapCreatures`'s
   // doc comment). See `TapCreaturesSelectionMode` above.
-  | { type: "TapCreatures"; mode: TapCreaturesSelectionMode }
+  | { type: "TapCreatures"; mode: TapCreaturesSelectionMode; direction?: TapStateChangeDto }
   | { type: "Behold"; action: "ChooseOrReveal" | "ExileChosen" };
 
 // CR 701.59a: resumption context after a `CollectEvidenceChoice`. The frontend
@@ -1302,7 +1307,9 @@ export type SpellProperty =
   | "Commander"
   | "NotOwnedByCaster"
   | "NoAbilities"
-  | "WithoutXInManaCost";
+  | "WithoutXInManaCost"
+  | "Noncreature"
+  | "Kicked";
 
 export type ManaRestriction =
   // "Spend this mana only to cast spells."
@@ -2723,12 +2730,18 @@ export type StackPaidFactView =
   | { type: "Convoked"; data: { count: number } };
 
 export type PlayerRef = { type: "You" } | { type: "Player"; id: PlayerId };
+type EntryTapState = "Tapped" | "Untapped" | "Unspecified" | null;
+type LifeEntry = { type: "PayLifeForEntry"; amount: number; entry: EntryTapState };
+type DiscardEntry = { type: "DiscardLandForEntry"; destination: Zone | null };
 export type ChoiceQuestion =
+  | LifeEntry | DiscardEntry
   | { type: "ShuffleLibrary"; library: PlayerRef }
   | { type: "DrawCards"; player: PlayerRef; count: number }
   | { type: "Generic"; description: string | null };
 
 export type ChoiceOutcomeLabel =
+  | (LifeEntry & { life: { before: number; after: number } | null })
+  | DiscardEntry
   | { type: "ShuffleLibrary" | "AlwaysShuffleLibrary"; library: PlayerRef }
   | { type: "DrawCards" | "AlwaysDraw"; player: PlayerRef; count: number }
   | { type: "KeepLibraryOrder" | "NeverShuffle" | "DontDraw" | "NeverDraw"
@@ -2748,7 +2761,14 @@ export interface ChoiceSourceView {
 export type DoneStep = { type: "LookAtTop"; library: PlayerRef; count: number };
 export type LaterStep = { type: "Draw"; player: PlayerRef; count: number };
 
+export interface ChoiceRulesText {
+  before: string;
+  highlighted: string;
+  after: string;
+}
+
 export interface ChoicePresentation {
+  rules_text?: ChoiceRulesText;
   interaction_id?: InteractionId;
   source: ChoiceSourceView | null;
   trigger_events: TriggerContextDisplay[];
@@ -3007,7 +3027,12 @@ export type AdditionalCost =
   | { type: "Choice"; data: SerializedAbilityCost[] };
 
 /** Mirrors Rust AbilityCost serialization (serde tag = "type"). */
-export type SerializedAbilityCost = { type: string; tap_display?: TapOneDisplay; [key: string]: unknown };
+export type SerializedAbilityCost = {
+  type: string;
+  tap_display?: TapOneDisplay;
+  direction?: TapStateChangeDto;
+  [key: string]: unknown;
+};
 
 export type TapOneDisplay =
   | { type: "ControlledSubtype"; subtype: string }
@@ -4317,7 +4342,7 @@ export type GameEvent =
   | { type: "AbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; kind?: ActivatedAbilityKind; loyalty_counters_removed?: number } }
   | { type: "ExhaustAbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; is_mana_ability: boolean } }
   // `from` is null for an object that enters from no zone (a created token).
-  | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone; record?: { library_pile_seat?: PlayerId } } }
+  | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone; record?: { library_pile_seat?: PlayerId; owner?: PlayerId; arrival?: { owner: PlayerId } } } }
   // `new_total` is the settled displayed total and its projection: shared-side
   // life for a pooled seat, otherwise individual life. `player_id`/`amount`
   // remain individual. Supplied by the engine; absent on old events, which
@@ -4540,6 +4565,18 @@ export interface ArchenemyView {
   scheme_deck_count: number;
   active_scheme_ids?: ObjectId[];
   hero_player_ids?: PlayerId[];
+  /** Every recorded set-in-motion, most recent first. Snapshotted by
+   *  the engine each time a scheme is set in motion, so it stays readable after
+   *  a non-ongoing scheme returns face down to the scheme deck. */
+  scheme_history?: SchemeHistoryEntry[];
+}
+
+/** Mirrors `engine::game::archenemy::SchemeHistoryEntry`. */
+export interface SchemeHistoryEntry {
+  name: string;
+  printed_ref?: PrintedCardRef | null;
+  printing?: CardPrinting | null;
+  turn_number: number;
 }
 
 /**
@@ -5218,6 +5255,12 @@ export interface DerivedViews {
    *  statement that the card has two payable spell faces. Mirrors
    *  `engine::game::derived_views::DerivedViews::back_face_spell_costs`. */
   back_face_spell_costs?: Record<string, ManaCost>;
+  /** CR 202.3: engine-reported mana values, keyed by ObjectId (string). An
+   *  object that is face down in this snapshot, or has mana value 0, has no
+   *  entry. Never add up `mana_cost` instead. Mirrors
+   *  `engine::game::derived_views::DerivedViews::mana_values`, which lists the
+   *  engine's known gaps. */
+  mana_values?: Record<string, number>;
   /**
    * CR 709.5b + CR 709.5e + CR 707.2: both halves of each battlefield Room, in
    * printed order, resolved by the engine — a permanent that is a COPY of a
@@ -5228,6 +5271,12 @@ export interface DerivedViews {
    * `engine::game::derived_views::DerivedViews::room_half_identities`.
    */
   room_half_identities?: Record<string, RoomHalvesView>;
+  /** Preview text by object and live ability index. The engine supplies full text for
+   *  activations missing from the image and a compact Equip label when the image
+   *  matches but the object has no stored ability at that index.
+   *  Only legal ActivateAbility actions create rows in the preview.
+   *  Mirrors `engine::game::derived_views::DerivedViews::activation_preview_text`. */
+  activation_preview_text?: Record<string, Record<string, string>>;
   /**
    * Player-affecting continuous conditions (can't gain life, can't cast, etc.)
    * the HUD renders as status icons. Engine-aggregated from static abilities +
@@ -5401,8 +5450,7 @@ export interface CombatDamageSplit {
 export interface UnblockedAttackPreview {
   /** CR 510.1a + CR 702.4b: combat damage across every damage step it would assign in. */
   damage: number;
-  /** CR 120.3a / CR 120.3b: life loss that damage causes a player (0 for infect). */
-  life_loss: number;
+  life_loss_by_target: Record<string, number>;
 }
 
 /** Mirrors `engine::types::game_state::NextSpellModifier` (serde tag="type"). */

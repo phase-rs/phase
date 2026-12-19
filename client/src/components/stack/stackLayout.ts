@@ -1,14 +1,5 @@
 import { screenScale } from "../../utils/screenScale.ts";
 
-// The entire collapsed tab remains on screen at either dock edge.
-export const COLLAPSED_PEEK_PX = 44;
-
-/** The stack retains its expanded wrapper while the contents slide off
- * screen. Only the tab still occupies the board after collapse. */
-export function stackFootprint(widget: Element) {
-  return (widget.querySelector("[data-collapsed-peek]") ?? widget).getBoundingClientRect();
-}
-
 // The tag hugs the title line above it: the title starts 9px down the card and
 // is 1.25 lines of text, and the tag sits just under it, so the gap stays the
 // same at every stack scale.
@@ -27,13 +18,6 @@ const NAME_TAG_HEIGHT_RATIO = 1.6;
 const NAME_TAG_PAD_X_RATIO = 7 / 18;
 const NAME_TAG_MAX_WIDTH_BASE_PX = 80;
 export const STACK_NAME_TAG_HIT_PX = 44;
-
-/** A reserved stack needs a scrollable, touch-sized slice of the pile in
- * addition to the header, both borders and the two dock edge gaps. */
-export const STACK_HEADER_PX = 44;
-export const STACK_BORDER_PX = 2;
-export const STACK_MIN_PANEL_PX = STACK_HEADER_PX + STACK_BORDER_PX + STACK_NAME_TAG_HIT_PX;
-export const STACK_MIN_DOCK_PX = STACK_MIN_PANEL_PX + 2 * 4;
 const NAME_TAG_CLEARANCE_PX = 4;
 // Where the printed title bar ends, as a share of the card's height (measured on real art at
 // 156, 335 and 570px: 0.11 to 0.12; 0.125 keeps a few pixels of margin).

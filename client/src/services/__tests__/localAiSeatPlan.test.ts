@@ -49,6 +49,20 @@ describe("resolveLocalAiSeatPlan", () => {
     expect(resolveLocalAiSeatPlan(GAME_ID, 3).map((seat) => seat.difficulty)).toEqual(["CEDH", "CEDH"]);
   });
 
+  it("uses the launch's seats when the game's snapshot was not stored", () => {
+    saveActiveGame({ id: "another-game", mode: "ai", difficulty: "Easy", aiSeats: [{ difficulty: "Easy", deckId: "Other" }] });
+    expect(resolveLocalAiSeatPlan(GAME_ID, 2, [{ difficulty: "VeryHard", deckId: null }])).toEqual([
+      { difficulty: "VeryHard", deckId: AI_DECK_RANDOM },
+    ]);
+  });
+
+  it("lets the game's seat snapshot win over the launch's seats", () => {
+    saveActiveGame({ id: GAME_ID, mode: "ai", difficulty: "Hard", aiSeats: [{ difficulty: "Hard", deckId: "Stored" }] });
+    expect(resolveLocalAiSeatPlan(GAME_ID, 2, [{ difficulty: "Easy", deckId: "Launch" }])).toEqual([
+      { difficulty: "Hard", deckId: "Stored" },
+    ]);
+  });
+
   it("lets the game's seat snapshot win over preferences", () => {
     saveActiveGame({
       id: GAME_ID,

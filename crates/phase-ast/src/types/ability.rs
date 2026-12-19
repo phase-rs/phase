@@ -13295,16 +13295,30 @@ pub enum ReassembleControlMode {
     GainControl,
 }
 
-/// CR 701.26a (tap) / CR 701.26b (untap): Direction of an `Effect::SetTapState`.
-/// Parameterizes the tap/untap axis so a single effect variant covers both
-/// keyword actions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// CR 701.26a (tap) / CR 701.26b (untap): Shared direction of the three
+/// direction-bearing surfaces — `Effect::SetTapState`,
+/// `AbilityCost::TapCreatures`, and `PayCostKind::TapCreatures`.
+/// Parameterizes the tap/untap axis so each surface covers both directions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum TapStateChange {
     /// CR 701.26a: Turn the permanent sideways (tap it).
+    #[default]
     Tap,
     /// CR 701.26b: Rotate the permanent upright (untap it).
     Untap,
+}
+
+impl TapStateChange {
+    /// CR 701.26a: Whether this direction taps a permanent.
+    pub fn is_tap(&self) -> bool {
+        matches!(self, Self::Tap)
+    }
+
+    /// CR 701.26b: Whether this direction untaps a permanent.
+    pub fn is_untap(&self) -> bool {
+        matches!(self, Self::Untap)
+    }
 }
 
 /// CR 709.5f-g: Operation an [`Effect::SetRoomDoorLock`] performs on a door
@@ -19545,6 +19559,11 @@ pub enum StaticCondition {
     /// `And([DuringYourTurn, FirstCombatPhaseOfTurn])` at the parse layer
     /// (CR 109.5: "your" = the ability's controller).
     FirstCombatPhaseOfTurn,
+    /// CR 500.1 + CR 611.3a: live phase or step membership. Compose with
+    /// DuringYourTurn for a window scoped to the ability's controller.
+    CurrentPhaseIs {
+        phases: Vec<Phase>,
+    },
     /// CR 102.3 + CR 805.4a: The active player is an opponent of this static
     /// ability's controller. This is deliberately distinct from
     /// `Not(DuringYourTurn)`: in team games, a teammate may be the active
@@ -19835,6 +19854,7 @@ impl StaticCondition {
             | StaticCondition::AdditionalCostPaid
             | StaticCondition::CastingAsVariant { .. }
             | StaticCondition::PlayerAttackedPlayer { .. }
+            | StaticCondition::CurrentPhaseIs { .. }
             | StaticCondition::FirstCombatPhaseOfTurn
             | StaticCondition::None => None,
         }
@@ -19988,6 +20008,7 @@ impl StaticCondition {
             | StaticCondition::SourceInZone { .. }
             | StaticCondition::EnchantedIsFaceDown
             | StaticCondition::PlayerAttackedPlayer { .. }
+            | StaticCondition::CurrentPhaseIs { .. }
             | StaticCondition::FirstCombatPhaseOfTurn
             | StaticCondition::None => None,
         }
@@ -20239,6 +20260,7 @@ impl StaticCondition {
             // Absolute player-scope endpoints: nothing to re-anchor to the
             // defending player, so the class stays unanchorable.
             | StaticCondition::PlayerAttackedPlayer { .. }
+            | StaticCondition::CurrentPhaseIs { .. }
             | StaticCondition::FirstCombatPhaseOfTurn
             | StaticCondition::None => None,
         }
@@ -20364,6 +20386,7 @@ impl StaticCondition {
             | StaticCondition::AdditionalCostPaid
             | StaticCondition::CastingAsVariant { .. }
             | StaticCondition::PlayerAttackedPlayer { .. }
+            | StaticCondition::CurrentPhaseIs { .. }
             | StaticCondition::FirstCombatPhaseOfTurn
             | StaticCondition::None => visit(self),
         }
@@ -21617,14 +21640,25 @@ pub(super) enum TapOneDisplay<'a> {
 }
 
 impl<'a> TapOneDisplay<'a> {
-    pub(super) fn from_filter(filter: &'a TargetFilter) -> Self {
+    /// CR 701.26a + CR 701.26b: Truthful localized descriptor for a fixed
+    /// single-permanent tap/untap cost filter. The descriptor is
+    /// direction-neutral — the engine carries `TapStateChange` separately and
+    /// the frontend selects tap/untap copy from it. Only a controlled creature
+    /// or controlled subtype describes what the cost acts on; non-creature,
+    /// opponent-controlled, controller-less, and disjunctive filters have no
+    /// truthful descriptor and return `None`.
+    pub(super) fn from_filter(filter: &'a TargetFilter) -> Option<Self> {
         match filter {
-            TargetFilter::Typed(typed) if typed.controller == Some(ControllerRef::You) => typed
-                .get_subtype()
-                .map_or(Self::Creature, |subtype| Self::ControlledSubtype {
-                    subtype,
-                }),
-            _ => Self::Creature,
+            TargetFilter::Typed(typed) if typed.controller == Some(ControllerRef::You) => {
+                if let Some(subtype) = typed.get_subtype() {
+                    Some(Self::ControlledSubtype { subtype })
+                } else if typed.get_primary_type() == Some(&TypeFilter::Creature) {
+                    Some(Self::Creature)
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
     }
 }
@@ -21632,6 +21666,7 @@ impl<'a> TapOneDisplay<'a> {
 fn serialize_tap_creatures<S: serde::Serializer>(
     requirement: &TapCreaturesRequirement,
     filter: &TargetFilter,
+    direction: &TapStateChange,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     #[derive(Serialize)]
@@ -21639,14 +21674,20 @@ fn serialize_tap_creatures<S: serde::Serializer>(
         requirement: &'a TapCreaturesRequirement,
         filter: &'a TargetFilter,
         #[serde(skip_serializing_if = "Option::is_none")]
+        direction: Option<&'a TapStateChange>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         tap_display: Option<TapOneDisplay<'a>>,
     }
 
     Payload {
         requirement,
         filter,
+        // Compatibility: `Tap` is the historical default, so only the new
+        // `Untap` direction is emitted on the wire.
+        direction: direction.is_untap().then_some(direction),
         tap_display: matches!(requirement, TapCreaturesRequirement::Count { count: 1 })
-            .then(|| TapOneDisplay::from_filter(filter)),
+            .then(|| TapOneDisplay::from_filter(filter))
+            .flatten(),
     }
     .serialize(serializer)
 }
@@ -21762,12 +21803,16 @@ pub enum AbilityCost {
         value: i32,
         zone: Zone,
     },
-    /// CR 601.2b: Tap creatures as an additional/activation cost. The
-    /// `requirement` axis selects between a fixed count (Conspire's "tap two
-    /// creatures") and an aggregate "any number with total power N or greater"
-    /// constraint (Crew CR 702.122a / Saddle CR 702.171a / Teamwork). Legacy JSON
-    /// that carries a bare `count` field (no `requirement` discriminant)
-    /// deserializes into `Count { count }` via `deserialize_tap_creatures_requirement`.
+    /// CR 601.2b + CR 118.3 + CR 601.2h: Tap or untap a set of permanents as an
+    /// additional/activation cost. The `requirement` axis selects between a
+    /// fixed count (Conspire's "tap two creatures", Halo Fountain's "Untap two
+    /// tapped creatures") and an aggregate "any number with total power N or
+    /// greater" constraint (Crew CR 702.122a / Saddle CR 702.171a / Teamwork).
+    /// `direction` distinguishes `Tap` (CR 701.26a) from `Untap` (CR 701.26b)
+    /// without a sibling variant; absent legacy direction decodes as `Tap`.
+    /// Legacy JSON that carries a bare `count` field (no `requirement`
+    /// discriminant) deserializes into `Count { count }` via
+    /// `deserialize_tap_creatures_requirement`.
     #[serde(serialize_with = "serialize_tap_creatures")]
     TapCreatures {
         #[serde(
@@ -21777,6 +21822,8 @@ pub enum AbilityCost {
         )]
         requirement: TapCreaturesRequirement,
         filter: TargetFilter,
+        #[serde(default)]
+        direction: TapStateChange,
     },
     /// CR 122.1 + CR 601.2h: Remove `count` counters matching `counter_type`
     /// as an additional cost. `CounterMatch::Any` is the untyped "remove a
@@ -22157,6 +22204,7 @@ pub enum CostCategory {
     Discards,
     ExilesCards,
     TapsOtherCreatures,
+    UntapsOtherPermanents,
     RemovesCounters,
     PaysEnergy,
     PaysSpeed,
@@ -22874,7 +22922,10 @@ impl AbilityCost {
             AbilityCost::CollectEvidence { .. } => vec![CostCategory::ExilesCards],
             // CR 117.1: `ExileWithAggregate` exiles other cards from a zone.
             AbilityCost::ExileWithAggregate { .. } => vec![CostCategory::ExilesCards],
-            AbilityCost::TapCreatures { .. } => vec![CostCategory::TapsOtherCreatures],
+            AbilityCost::TapCreatures { direction, .. } => match direction {
+                TapStateChange::Tap => vec![CostCategory::TapsOtherCreatures],
+                TapStateChange::Untap => vec![CostCategory::UntapsOtherPermanents],
+            },
             AbilityCost::RemoveCounter { .. } => vec![CostCategory::RemovesCounters],
             AbilityCost::PayEnergy { .. } => vec![CostCategory::PaysEnergy],
             AbilityCost::PaySpeed { .. } => vec![CostCategory::PaysSpeed],
@@ -22940,29 +22991,21 @@ impl AbilityCost {
         }
     }
 
-    /// CR 118: Classify this cost per payment component — one entry per
-    /// component, each holding that component's `categories()`.
-    ///
-    /// Unlike `categories()`, which yields the deduplicated set of categories
-    /// the whole cost belongs to, this keeps each payment separate: a
-    /// `Composite` concatenates its children's components without
-    /// deduplication, so "Sacrifice a creature, Sacrifice an enchantment" is
-    /// two `[SacrificesPermanent]` components, not one category. `OneOf`
-    /// contributes every branch's payment components, concatenated: any branch
-    /// may be the one paid, so this over-approximates the payments the cost
-    /// can make and an ambiguous reference declines (a branch paying two
-    /// sacrifices stays two components). `PerCounter` delegates to its base
-    /// (the multiplier changes how much is paid, not which payments there
-    /// are). Every other variant is a single component, including `Behold`.
+    /// CR 118: The leaf payment components of this cost tree, in the same
+    /// order as `component_categories`. `Composite` and `OneOf` flatten into
+    /// their children's components without deduplication, `PerCounter`
+    /// delegates to its base (the multiplier changes how much is paid, not
+    /// which payments there are), and every other variant is a single
+    /// component.
     /// Exhaustive match with no wildcard arm, so a new compositional variant
     /// must decide how its payments split.
-    pub fn component_categories(&self) -> Vec<Vec<CostCategory>> {
+    pub fn payment_components(&self) -> Vec<&AbilityCost> {
         match self {
             AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => costs
                 .iter()
-                .flat_map(AbilityCost::component_categories)
+                .flat_map(AbilityCost::payment_components)
                 .collect(),
-            AbilityCost::PerCounter { base, .. } => base.component_categories(),
+            AbilityCost::PerCounter { base, .. } => base.payment_components(),
             AbilityCost::Mana { .. }
             | AbilityCost::ManaDynamic { .. }
             | AbilityCost::Tap
@@ -22993,8 +23036,30 @@ impl AbilityCost {
             | AbilityCost::NinjutsuFamily { .. }
             | AbilityCost::EffectCost { .. }
             | AbilityCost::KeywordCostOfCastSpell { .. }
-            | AbilityCost::Unimplemented { .. } => vec![self.categories()],
+            | AbilityCost::Unimplemented { .. } => vec![self],
         }
+    }
+
+    /// CR 118: Classify this cost per payment component — one entry per
+    /// component, each holding that component's `categories()`.
+    ///
+    /// Unlike `categories()`, which yields the deduplicated set of categories
+    /// the whole cost belongs to, this keeps each payment separate: a
+    /// `Composite` concatenates its children's components without
+    /// deduplication, so "Sacrifice a creature, Sacrifice an enchantment" is
+    /// two `[SacrificesPermanent]` components, not one category. `OneOf`
+    /// contributes every branch's payment components, concatenated: any branch
+    /// may be the one paid, so this over-approximates the payments the cost
+    /// can make and an ambiguous reference declines (a branch paying two
+    /// sacrifices stays two components). `PerCounter` delegates to its base
+    /// (the multiplier changes how much is paid, not which payments there
+    /// are). Every other variant is a single component, including `Behold`.
+    /// The component split is owned by [`Self::payment_components`].
+    pub fn component_categories(&self) -> Vec<Vec<CostCategory>> {
+        self.payment_components()
+            .into_iter()
+            .map(|component| component.categories())
+            .collect()
     }
 
     /// CR 118.3 + CR 702.29a: Returns `true` when paying this cost consumes the
@@ -23511,6 +23576,18 @@ const _LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: () = {
     );
 };
 
+// LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4: the pre-typed combat-damage
+// assignment rule serialized as the unit tag `AssignDamageFromToughness`.
+#[allow(dead_code)]
+const _LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4: () = {
+    let major = parse_version_component(env!("CARGO_PKG_VERSION_MAJOR"));
+    let minor = parse_version_component(env!("CARGO_PKG_VERSION_MINOR"));
+    assert!(
+        major == 0 && minor <= 161,
+        "LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4: remove the legacy AssignDamageFromToughness tag decoding; see docs/LEGACY-COMPAT.md"
+    );
+};
+
 /// Recognize only the two historical encodings on a TapCreatures cost leaf.
 pub fn is_legacy_tap_count_x(value: &serde_json::Value) -> bool {
     let max = Some(u64::from(u32::MAX));
@@ -23967,9 +24044,8 @@ pub enum ExcessRecipient {
     },
 }
 
-/// CR 120.3: Source characteristics captured before applying an already-replaced
-/// damage event. Used only by internal continuations that resume Phase C damage
-/// application after a nested replacement choice.
+/// CR 120.3 + CR 608.2h: source characteristics for pending damage forecasts
+/// and continuations that resume damage after a nested replacement choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DamageContextSnapshot {
     pub source_id: ObjectId,
@@ -27421,6 +27497,14 @@ pub enum Effect {
             skip_serializing_if = "ObjectSelectionCardinality::is_single"
         )]
         cardinality: ObjectSelectionCardinality,
+        /// CR 608.2c + CR 608.2d: how many `card_filter` cards the post-reveal
+        /// choice selects when the printed count is a quantity read at
+        /// resolution ("choose a nonland card from it for each card discarded
+        /// this way" — Last Rites). When `Some`, the resolved value is the exact
+        /// count and `cardinality` is not consulted; CR 609.3 caps it at the
+        /// eligible cards. `None` keeps the static `cardinality`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choice_count: Option<QuantityExpr>,
     },
     /// CR 701.20a: "You may reveal a [FILTER] card from your hand" — optional self-reveal
     /// from the controller's own hand. Distinct from `RevealHand` (target player, used for
@@ -30987,7 +31071,7 @@ fn immediate_modification_target_slot_filter(
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -34453,11 +34537,13 @@ impl fmt::Debug for Effect {
         // optimized for LLM consumption. Uses Serialize (not Debug) internally,
         // completely breaking the recursive Debug chain.
         // Respects the alternate flag: `{:#?}` → pretty JSON, `{:?}` → compact JSON.
-        let json = if f.alternate() {
-            serde_json::to_string_pretty(self)
-        } else {
-            serde_json::to_string(self)
-        };
+        let json = without_printed_clauses(|| {
+            if f.alternate() {
+                serde_json::to_string_pretty(self)
+            } else {
+                serde_json::to_string(self)
+            }
+        });
         match json {
             Ok(s) => f.write_str(&s),
             Err(_) => {
@@ -37878,8 +37964,15 @@ macro_rules! define_effect_quantity_walk {
             Effect::OpenBoosterPack { count, .. } => {
                 f(count);
             }
-            Effect::RevealHand { count, .. } => {
+            Effect::RevealHand {
+                count,
+                choice_count,
+                ..
+            } => {
                 if let Some(q) = count {
+                    f(q);
+                }
+                if let Some(q) = choice_count {
                     f(q);
                 }
             }
@@ -40602,6 +40695,47 @@ pub enum InstructionResultRead {
     },
 }
 
+/// A final root coordinate in one of the face's two independent tracks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrintedProducer {
+    Spell(usize),
+    Trigger(usize),
+}
+
+/// Only the parser can establish this correspondence. The depth is relative
+/// to the individual printed root, before separate spells are concatenated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrintedClause {
+    pub face_name: String,
+    pub producer: PrintedProducer,
+    pub depth: usize,
+    pub fragment: String,
+}
+
+pub type PrintedClauseBinding = super::display_only::DisplayOnly<Option<Box<PrintedClause>>>;
+
+thread_local! {
+    static OMIT_PRINTED_CLAUSES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Preserve serde's exact field order and shape for existing JSON identities
+/// and viewer snapshots. Nested serializers inherit the policy, including
+/// definitions in grants, replacement payloads and parked continuations.
+pub fn without_printed_clauses<T>(serialize: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OMIT_PRINTED_CLAUSES.set(self.0);
+        }
+    }
+    let _restore = Restore(OMIT_PRINTED_CLAUSES.replace(true));
+    serialize()
+}
+
+pub fn omit_printed_clause(binding: &PrintedClauseBinding) -> bool {
+    binding.is_none() || OMIT_PRINTED_CLAUSES.get()
+}
+
 /// A trigger's ordinal among the characteristic triggers of its printed face.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrintedTriggerLocator {
@@ -40697,6 +40831,7 @@ pub struct AbilityDefinition {
     pub optional_targeting: bool,
     /// CR 608.2d: When true, the controller chooses whether to perform this effect ("You may X").
     pub optional: bool,
+    pub printed_clause: PrintedClauseBinding,
     /// CR 608.2d: Event-relative player named by an optional subject (for example,
     /// "they may"). Unlike `optional_for` and `target_chooser`, this selects the
     /// resolution-time optional actor; `None` uses this ability's controller.
@@ -41229,6 +41364,8 @@ struct AbilityDefinitionRepr<'a> {
     condition: &'a Option<AbilityCondition>,
     optional_targeting: bool,
     optional: bool,
+    #[serde(skip_serializing_if = "omit_printed_clause")]
+    printed_clause: &'a PrintedClauseBinding,
     #[serde(skip_serializing_if = "Option::is_none")]
     optional_player: &'a Option<TargetFilter>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -41327,6 +41464,7 @@ impl Serialize for AbilityDefinition {
             condition,
             optional_targeting,
             optional,
+            printed_clause,
             optional_player,
             optional_for,
             multi_target,
@@ -41388,6 +41526,7 @@ impl Serialize for AbilityDefinition {
             condition,
             optional_targeting: *optional_targeting,
             optional: *optional,
+            printed_clause,
             optional_player,
             optional_for,
             multi_target,
@@ -41507,6 +41646,8 @@ struct AbilityDefinitionDe {
     optional_targeting: bool,
     #[serde(default)]
     optional: bool,
+    #[serde(default)]
+    printed_clause: PrintedClauseBinding,
     #[serde(default)]
     optional_player: Option<TargetFilter>,
     #[serde(default)]
@@ -41849,6 +41990,7 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
             condition: de.condition,
             optional_targeting: de.optional_targeting,
             optional: de.optional,
+            printed_clause: de.printed_clause,
             optional_player: de.optional_player,
             optional_for: de.optional_for,
             multi_target: de.multi_target,
@@ -42249,11 +42391,13 @@ impl fmt::Debug for AbilityDefinition {
         // JSON serialization instead of field-by-field Debug — avoids stack overflow
         // from Effect ↔ AbilityDefinition mutual recursion. Uses Serialize (not Debug)
         // internally, producing structured output optimized for LLM consumption.
-        let json = if f.alternate() {
-            serde_json::to_string_pretty(self)
-        } else {
-            serde_json::to_string(self)
-        };
+        let json = without_printed_clauses(|| {
+            if f.alternate() {
+                serde_json::to_string_pretty(self)
+            } else {
+                serde_json::to_string(self)
+            }
+        });
         match json {
             Ok(s) => f.write_str(&s),
             Err(_) => {
@@ -42294,6 +42438,7 @@ impl AbilityDefinition {
             condition: None,
             optional_targeting: false,
             optional: false,
+            printed_clause: Default::default(),
             optional_player: None,
             optional_for: None,
             multi_target: None,
@@ -42636,6 +42781,13 @@ pub enum EffectOutcomeSignal {
     /// the loop head clears every pass; it is a loop predicate, never a
     /// reflexive or optional-decline gate.
     RepeatDirectiveReached,
+    /// CR 608.2c + CR 614.6: the most recent
+    /// `PutAtLibraryPosition` instruction actually placed its object(s) in a
+    /// library after replacement effects settled ("put the card on top of
+    /// their library"). Reads the instruction's own saved delivery result so a
+    /// later clause still sees an arrival that intervening instructions (e.g.
+    /// replaced damage exiling cards) moved past the zone-change ledger.
+    PutAtLibraryPositionArrived,
 }
 
 /// CR 602.2a + CR 608.2c: which per-turn tally of a single printed ability
@@ -43778,7 +43930,8 @@ impl AbilityCondition {
                     EffectOutcomeSignal::CurrentScopeSucceeded
                     | EffectOutcomeSignal::Guessed { .. }
                     | EffectOutcomeSignal::RevealUntilMatched
-                    | EffectOutcomeSignal::RepeatDirectiveReached,
+                    | EffectOutcomeSignal::RepeatDirectiveReached
+                    | EffectOutcomeSignal::PutAtLibraryPositionArrived,
             } => false,
             AbilityCondition::TriggerEventTargetDamagedBySourceThisTurn
             | AbilityCondition::TriggerEventTargetExploitedBySource
@@ -44428,8 +44581,9 @@ pub enum TriggerCondition {
     /// CR 701.26 + CR 603.4: True iff the triggering object (the permanent that
     /// became tapped) has become tapped exactly once so far this turn — i.e. this
     /// is the first time. Read from `GameState.object_tap_count_this_turn` against
-    /// the tapped object's id. Per CR 603.4 it is checked at both trigger time and
-    /// resolution; the count model lets the resolution-time re-check stay correct.
+    /// the tapped incarnation the event carries (CR 400.7). Per CR 603.4 it is
+    /// checked at both trigger time and resolution; the count model lets the
+    /// resolution-time re-check stay correct.
     FirstTimeObjectTappedThisTurn,
 
     /// CR 122.1 + CR 603.4: True iff the triggering object (the permanent that
@@ -49196,6 +49350,22 @@ impl CostDerivation {
     }
 }
 
+/// Which characteristic a creature uses to assign combat damage when a
+/// continuous rule-modifying effect replaces the CR 510.1a power default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum DamageAssignmentBasis {
+    /// CR 510.1a + CR 101.1 + CR 613.11: Assign combat damage equal to toughness
+    /// rather than power per the card's own text (Doran, the Siege Tower;
+    /// Arcades, the Strategist). Takes precedence when both bases apply (Loot,
+    /// the Anomaly ruling 2026-08-21).
+    #[default]
+    Toughness,
+    /// CR 510.1a + CR 101.1: Assign combat damage equal to the positive
+    /// magnitude of negative power without changing power (Loot, the Anomaly;
+    /// Zimone the Calculating).
+    PositivePower,
+}
+
 /// What modification a continuous effect applies to an object.
 /// Each variant knows its own layer implicitly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49492,9 +49662,20 @@ pub enum ContinuousModification {
     },
     /// CR 613.4d: Switch power and toughness. Applied in layer 7d.
     SwitchPowerToughness,
-    /// CR 510.1c: This creature assigns combat damage equal to its toughness
-    /// rather than its power.
-    AssignDamageFromToughness,
+    /// CR 510.1a + CR 101.1 + CR 613.11: This creature assigns combat damage
+    /// from `basis` instead of its power. `Toughness` is the Doran/Arcades
+    /// rule; `PositivePower` is the Loot/Zimone rule (positive magnitude of
+    /// negative power, without changing power).
+    ///
+    /// SAVED-GAME MIGRATION (LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4): the
+    /// pre-typed rule was the unit tag `AssignDamageFromToughness`. The alias
+    /// and default basis decode that tag as `Toughness`; new output always uses
+    /// `AssignDamageFrom { basis }`.
+    #[serde(alias = "AssignDamageFromToughness")]
+    AssignDamageFrom {
+        #[serde(default)]
+        basis: DamageAssignmentBasis,
+    },
     /// CR 510.1c: This creature assigns combat damage as though it weren't blocked.
     AssignDamageAsThoughUnblocked,
     /// CR 510.1a: This creature assigns no combat damage.
@@ -55122,6 +55303,14 @@ mod tests {
                 filter: TypedFilter::creature()
                     .controller(ControllerRef::You)
                     .into(),
+                direction: TapStateChange::Tap,
+            },
+            AbilityCost::TapCreatures {
+                requirement: TapCreaturesRequirement::count(2),
+                filter: TypedFilter::creature()
+                    .controller(ControllerRef::You)
+                    .into(),
+                direction: TapStateChange::Untap,
             },
             AbilityCost::Sacrifice(SacrificeCost::count(
                 TypedFilter::new(TypeFilter::Artifact).into(),
@@ -55149,6 +55338,7 @@ mod tests {
                 filter: TypedFilter::new(TypeFilter::Artifact)
                     .controller(ControllerRef::You)
                     .into(),
+                direction: TapStateChange::Tap,
             };
             let encoded = serde_json::to_value(&cost).unwrap();
             assert_eq!(
@@ -55184,6 +55374,7 @@ mod tests {
         let invalid = AbilityCost::TapCreatures {
             requirement: TapCreaturesRequirement::count(u32::MAX),
             filter: TargetFilter::Any,
+            direction: TapStateChange::Tap,
         };
         assert!(serde_json::to_value(invalid).is_err());
         let fixed = r#"{"type":"TapCreatures","count":2,"filter":{"type":"Any"}}"#;
@@ -55192,7 +55383,113 @@ mod tests {
             AbilityCost::TapCreatures {
                 requirement: TapCreaturesRequirement::count(2),
                 filter: TargetFilter::Any,
+                direction: TapStateChange::Tap,
             }
+        );
+    }
+
+    #[test]
+    fn tap_creatures_direction_serde_defaults_to_tap_and_roundtrips_untap() {
+        // Legacy JSON without `direction` decodes as Tap and Tap omits the field.
+        let legacy: AbilityCost =
+            serde_json::from_str(r#"{"type":"TapCreatures","count":2,"filter":{"type":"Any"}}"#)
+                .unwrap();
+        let tap = AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::count(2),
+            filter: TargetFilter::Any,
+            direction: TapStateChange::Tap,
+        };
+        assert_eq!(legacy, tap);
+        let tap_json = serde_json::to_value(&tap).unwrap();
+        assert!(
+            tap_json.get("direction").is_none(),
+            "Tap must omit direction: {tap_json}"
+        );
+
+        // CR 701.26b: Untap emits and round-trips its typed direction.
+        let untap = AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::count(1),
+            filter: TypedFilter::creature()
+                .controller(ControllerRef::You)
+                .into(),
+            direction: TapStateChange::Untap,
+        };
+        let untap_json = serde_json::to_value(&untap).unwrap();
+        assert_eq!(
+            untap_json["direction"],
+            serde_json::json!({"type": "Untap"})
+        );
+        assert_eq!(
+            serde_json::from_value::<AbilityCost>(untap_json).unwrap(),
+            untap
+        );
+
+        // Malformed direction is rejected, not silently defaulted.
+        assert!(serde_json::from_str::<AbilityCost>(
+            r#"{"type":"TapCreatures","count":1,"filter":{"type":"Any"},"direction":{"type":"Sideways"}}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn tap_display_truthfulness_is_direction_independent() {
+        let creature_filter: TargetFilter = TypedFilter::creature()
+            .controller(ControllerRef::You)
+            .into();
+        assert!(TapOneDisplay::from_filter(&creature_filter).is_some());
+        let subtype: TargetFilter = TypedFilter::new(TypeFilter::Subtype("Dalek".into()))
+            .controller(ControllerRef::You)
+            .into();
+        assert!(matches!(
+            TapOneDisplay::from_filter(&subtype),
+            Some(TapOneDisplay::ControlledSubtype { subtype: "Dalek" })
+        ));
+        for untruthful in [
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Artifact).controller(ControllerRef::You),
+            ),
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Permanent).controller(ControllerRef::You),
+            ),
+            TargetFilter::Typed(TypedFilter::creature()),
+            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::Opponent)),
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Land).controller(ControllerRef::Opponent),
+            ),
+            TargetFilter::Or {
+                filters: vec![
+                    TypedFilter::new(TypeFilter::Artifact).into(),
+                    TypedFilter::creature().into(),
+                ],
+            },
+            TargetFilter::Any,
+        ] {
+            assert!(
+                TapOneDisplay::from_filter(&untruthful).is_none(),
+                "untruthful descriptor for {untruthful:?}"
+            );
+        }
+
+        // CR 701.26a + CR 701.26b: the descriptor is direction-neutral; the
+        // serialized payload carries `direction` separately and emits the same
+        // `tap_display` for tap- and untap-direction costs.
+        let tap = AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::count(1),
+            filter: creature_filter.clone(),
+            direction: TapStateChange::Tap,
+        };
+        let untap = AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::count(1),
+            filter: creature_filter,
+            direction: TapStateChange::Untap,
+        };
+        let tap_json = serde_json::to_value(&tap).unwrap();
+        let untap_json = serde_json::to_value(&untap).unwrap();
+        assert_eq!(tap_json["tap_display"], untap_json["tap_display"]);
+        assert!(tap_json.get("direction").is_none());
+        assert_eq!(
+            untap_json["direction"],
+            serde_json::json!({"type": "Untap"})
         );
     }
 
@@ -56634,6 +56931,7 @@ mod tests {
     #[test]
     fn reveal_hand_private_look_serializes_false_and_roundtrips() {
         let effect = Effect::RevealHand {
+            choice_count: None,
             target: TargetFilter::Player,
             card_filter: TargetFilter::None,
             count: None,
@@ -56833,8 +57131,18 @@ mod tests {
                     AbilityCost::TapCreatures {
                         requirement: TapCreaturesRequirement::count(2),
                         filter: TargetFilter::Any,
+                        direction: TapStateChange::Tap,
                     },
                     vec![CostCategory::TapsOtherCreatures],
+                ),
+                (
+                    "untap_other_permanents",
+                    AbilityCost::TapCreatures {
+                        requirement: TapCreaturesRequirement::count(1),
+                        filter: TargetFilter::Any,
+                        direction: TapStateChange::Untap,
+                    },
+                    vec![CostCategory::UntapsOtherPermanents],
                 ),
                 (
                     "remove_counter",

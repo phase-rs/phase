@@ -10,6 +10,9 @@ import type { MillCard } from "../../components/animation/MillRevealAnimation.ts
 import type { BatchTiming } from "../batchTiming.ts";
 import type { RGB } from "../../components/animation/particleSystem.ts";
 import type { AnimationImageSnapshot } from "../../components/animation/ResolvedAnimationImage.tsx";
+import type { CardPose, DrawAnchors } from "../../components/animation/cardVfx/cardAnchors.ts";
+import type { BackPresentation } from "../../services/sleeves.ts";
+import type { CardDrawFlight } from "../cardDrawFlights.ts";
 import type {
   CardVfxSpec,
   DamageBlowSpec,
@@ -79,6 +82,41 @@ export interface ActiveCastArc {
   mode: CastArcMode;
   /** Fixed when the arc spawns, so a later pace change cannot retime it mid-flight. */
   timeScale: number;
+}
+
+export interface DrawPresentation {
+  anchors: DrawAnchors;
+  timing: CardDrawFlight;
+  snapshot: AnimationImageSnapshot | null;
+  projectionEpoch: number;
+  startsFaceUp: boolean;
+  startBack?: BackPresentation;
+  endBack?: BackPresentation;
+  signal?: AbortSignal;
+  /** Cancel epoch captured when the draw was offered. */
+  cancelEpoch: number;
+}
+
+export interface HandDrawRequest extends DrawAnchors {
+  objectId: ObjectId;
+  ownerId: PlayerId;
+  snapshotSeq: number;
+  snapshot: AnimationImageSnapshot | null;
+  projectionEpoch: number;
+  startsFaceUp: boolean;
+  startBack?: BackPresentation;
+  endBack?: BackPresentation;
+  pace: number;
+  delayMs: number;
+  signal?: AbortSignal;
+  /** Cancel epoch captured when the draw was offered. */
+  cancelEpoch: number;
+}
+
+export interface ActiveHandDraw extends HandDrawRequest {
+  id: number;
+  release: () => void;
+  complete: () => void;
 }
 
 export interface ActiveMillReveal {
@@ -169,6 +207,8 @@ export interface ClassicPresenter {
   spawnFloat(position: Point, value: number, color: string): void;
   spawnDeathClone(position: CardRect, cardName: string | null): void;
   spawnReveal(position: Point, colors: string[]): void;
+  spawnHandDraw(draw: HandDrawRequest): void;
+  measureDrawHand(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose>;
   spawnCastArc(
     from: Point,
     to: Point,
@@ -206,9 +246,9 @@ export interface ClassicPresenter {
    *  the stack, else the stack panel, else the pre-rendered fallback point. */
   stackPosition(objectId?: ObjectId): Point;
   /** Where a damage event's target is on screen. */
-  damageTargetPosition(target: TargetRef): Point;
+  damageTargetPosition(target: TargetRef, combat: boolean): Point | null;
   center(rect: DOMRect): Point;
-  cardElement(objectId: number): HTMLElement | null;
+  cardElement(objectId: number, combat?: boolean): HTMLElement | null;
   pileRect(pile: "library" | "graveyard", seat: number): DOMRect | null;
 
   scheduleStepTimeout(callback: () => void, delay: number): void;
@@ -235,6 +275,7 @@ export interface ChoreographyContext {
    *  Classic presents it afterwards. */
   readonly elapsedMs?: number;
   readonly snapshotSeq: number;
+  readonly draw?: DrawPresentation;
   readonly pace: number;
   readonly vfxQuality: VfxQuality;
   /** `null` while the reduced-motion query has no answer yet. */

@@ -9612,6 +9612,7 @@ fn springleaf_drum_prompts_for_creature_then_adds_mana() {
                         filter: crate::types::ability::TypedFilter::creature()
                             .controller(crate::types::ability::ControllerRef::You)
                             .into(),
+                        direction: crate::types::ability::TapStateChange::Tap,
                     },
                 ],
             }),
@@ -10120,6 +10121,7 @@ fn holdout_settlement_second_mana_ability_prompts_for_creature_then_adds_mana() 
                         filter: TypedFilter::creature()
                             .controller(ControllerRef::You)
                             .into(),
+                        direction: crate::types::ability::TapStateChange::Tap,
                     },
                 ],
             }),
@@ -10234,6 +10236,7 @@ fn non_mana_activation_tap_creatures_cost_prompts_then_pays() {
                             .with_type(TypeFilter::Subtype("Elf".to_string()))
                             .controller(ControllerRef::You)
                             .into(),
+                        direction: crate::types::ability::TapStateChange::Tap,
                     },
                 ],
             }),
@@ -10342,6 +10345,7 @@ fn non_mana_activation_tap_creatures_cost_rejects_tapped_source_before_prompt() 
                             .with_type(TypeFilter::Subtype("Elf".to_string()))
                             .controller(ControllerRef::You)
                             .into(),
+                        direction: crate::types::ability::TapStateChange::Tap,
                     },
                 ],
             }),
@@ -13511,6 +13515,191 @@ fn academy_loremaster_may_slot_is_withheld_when_the_announcer_is_not_the_propose
              may slot must be withheld"
         );
     }
+}
+
+/// CR 732.2a + CR 608.2h: the pending entry publishes a may gate only when its
+/// linked pool on the probed board holds an eligible creature.
+#[test]
+fn lazav_clue_pending_entry_reads_later_link() {
+    use crate::analysis::decision_template::{ChoicePoint, DecisionSlot};
+    use crate::game::scenario::{GameRunner, P1};
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::keywords::Keyword;
+
+    fn clues(state: &GameState) -> Vec<ObjectId> {
+        state
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| {
+                let obj = &state.objects[id];
+                obj.controller == P0 && obj.is_token && obj.name == "Clue"
+            })
+            .collect()
+    }
+
+    #[track_caller]
+    fn priority(state: &GameState, depth: usize) {
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+            "{:?}",
+            state.waiting_for
+        );
+        assert_eq!(state.stack.len(), depth);
+    }
+
+    #[track_caller]
+    fn pins(state: &GameState, trigger: &StackEntry) -> Option<EntryPinSlots> {
+        if let Some(active) = &state.resolving_stack_entry {
+            panic!(
+                "probing {:?} while {:?} from {:?} is resolving",
+                trigger.id, active.id, active.source_id
+            );
+        }
+        entry_publishes_pin_slots(state, trigger, P0)
+    }
+
+    // CR 117.4: resolve exactly one entry. Inspector and Resonator
+    // can each leave a new entry at the same stack depth.
+    #[track_caller]
+    fn pass_round(r: &mut GameRunner) {
+        for player in [P0, P1] {
+            assert_eq!(r.state().waiting_for, WaitingFor::Priority { player });
+            r.act(GameAction::PassPriority).unwrap();
+        }
+    }
+
+    let db = crate::test_support::shared_card_db();
+    let mut game = GameScenario::new();
+    game.at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Plains", "Plains"])
+        .with_cards_in_hand(P0, &["Island", "Island"]);
+    for _ in 0..5 {
+        game.add_basic_land(P0, ManaColor::White);
+    }
+    let lazav = game.add_real_card(P0, "Lazav, Wearer of Faces", Zone::Battlefield, db);
+    let resonator = game.add_real_card(P0, "Strionic Resonator", Zone::Battlefield, db);
+    let inspector = game.add_real_card(P0, "Thraben Inspector", Zone::Hand, db);
+    let land = game.add_real_card(P1, "Plains", Zone::Graveyard, db);
+    let riddler = game.add_real_card(P1, "Quantum Riddler", Zone::Graveyard, db);
+    let mut r = game.build();
+    r.cast(inspector).commit();
+    pass_round(&mut r);
+    priority(r.state(), 1);
+    assert_eq!(r.state().stack[0].source_id, inspector);
+    pass_round(&mut r);
+    priority(r.state(), 0);
+    let [clue] = clues(r.state())[..] else {
+        panic!("expected the Inspector's Clue")
+    };
+
+    r.advance_to_combat();
+    r.declare_attackers(&[(lazav, AttackTarget::Player(P1))])
+        .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { player: P0, .. }
+    ));
+    r.act(GameAction::SelectTargets {
+        targets: vec![TargetRef::Object(land)],
+    })
+    .unwrap();
+    priority(r.state(), 1);
+    let attack = r.state().stack[0].id;
+
+    let activate = |source_id| GameAction::ActivateAbility {
+        source_id,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    };
+    r.act(activate(clue)).unwrap();
+    priority(r.state(), 3);
+    assert!(!r.state().battlefield.contains(&clue));
+    assert_eq!(r.state().stack[1].source_id, clue);
+    let trigger = &r.state().stack[2];
+    assert_eq!(trigger.source_id, lazav);
+    assert!(matches!(
+        trigger.kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+    let sacrifice = trigger.id;
+    assert!(pins(r.state(), trigger).is_none());
+
+    let finish = |r: &mut GameRunner, total_clues| {
+        priority(r.state(), 2);
+        assert_eq!(r.state().stack[1].source_id, clue);
+        assert_eq!(r.state().players[0].hand.len(), 2);
+        pass_round(r);
+        priority(r.state(), 1);
+        assert_eq!(r.state().players[0].hand.len(), 3);
+        assert_eq!(r.state().stack[0].id, attack);
+        pass_round(r);
+        priority(r.state(), 0);
+        assert_eq!(r.state().objects[&land].zone, Zone::Exile);
+        assert_eq!(clues(r.state()).len(), total_clues);
+    };
+    let mut early = GameRunner::from_state(r.state().clone());
+    pass_round(&mut early);
+    finish(&mut early, 1);
+
+    // CR 707.10b + CR 707.10c: the copy targets Riddler and has the
+    // same source as the still-pending attack trigger.
+    r.act(activate(resonator)).unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::TargetSelection { player: P0, .. }
+    ));
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(attack)),
+    })
+    .unwrap();
+    priority(r.state(), 4);
+    assert!(r.state().objects[&resonator].tapped);
+    assert_eq!(
+        r.state().stack[3].ability().unwrap().targets,
+        [TargetRef::Object(attack)]
+    );
+    pass_round(&mut r);
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::CopyRetarget { player: P0, .. }
+        ),
+        "{:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(riddler)),
+    })
+    .unwrap();
+    priority(r.state(), 4);
+    pass_round(&mut r);
+    priority(r.state(), 3);
+    assert_eq!(r.state().objects[&riddler].zone, Zone::Exile);
+    assert_eq!(clues(r.state()).len(), 1);
+    let trigger = &r.state().stack[2];
+    assert_eq!(trigger.id, sacrifice);
+    let slots = pins(r.state(), trigger).expect("late link enables the copy");
+    let source = object_decision_source(r.state(), lazav).unwrap();
+    assert_eq!(
+        slots.may,
+        Some(DecisionSlot::first(source, ChoicePoint::MayGate))
+    );
+    assert!(slots.target.is_none());
+    assert!(slots.legal_targets.is_empty());
+
+    pass_round(&mut r);
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == lazav)
+    );
+    r.act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    let copy = &r.state().objects[&lazav];
+    assert_eq!(copy.name, "Quantum Riddler");
+    assert_eq!(copy.power(Reader::Outside), Some(4));
+    assert_eq!(copy.toughness(Reader::Outside), Some(6));
+    assert!(copy.has_keyword(&Keyword::Flying));
+    finish(&mut r, 2);
 }
 
 /// CR 602.2b + CR 601.2h: a reversed activation commits none of its attempt's

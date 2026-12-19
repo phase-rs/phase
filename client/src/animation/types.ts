@@ -1,4 +1,5 @@
 import type { GameEvent, GameState } from "../adapter/types";
+import type { CardDrawFlight } from "./cardDrawFlights.ts";
 import type { CombatStrikeBand } from "./combatStrike";
 import { damageCauseOf } from "./damageCause";
 
@@ -75,6 +76,9 @@ export interface StepEffect {
   event: AnimationEvent;
   duration: number;
   displayOnly?: true;
+  drawFlight?: CardDrawFlight;
+  /** Cue a reported draw/deal. */
+  drawSound?: true;
   /** Index of the engine LifeChanged in its batch, retained through regrouping.
    *  Presentation metadata only; never part of the event payload. */
   sourceEventOrder?: number;

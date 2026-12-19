@@ -100,6 +100,36 @@ pub fn printed_ref_from_face(card_face: &CardFace) -> Option<PrintedCardRef> {
         })
 }
 
+/// The faces `db` holds for the printed card `identity` names: the named face,
+/// then the card's other face when it has one.
+pub(crate) fn printed_ref_faces<'a>(
+    db: &'a CardDatabase,
+    identity: &PrintedCardRef,
+) -> impl Iterator<Item = &'a CardFace> + 'a {
+    db.get_face_by_printed_ref(identity)
+        .into_iter()
+        .chain(db.get_other_face_by_printed_ref(identity))
+}
+
+/// CR 400.11b: effects can bring cards into the game from outside it; the
+/// saved face is what was recorded, the database holds the current parse, and
+/// either can be what the game runs. Yields `saved` first, then, with a
+/// database, the current faces of the same card: by its printed identity when
+/// the saved face has one, otherwise by its name.
+pub(crate) fn outside_card_faces<'a>(
+    saved: &'a CardFace,
+    db: Option<&'a CardDatabase>,
+) -> impl Iterator<Item = &'a CardFace> + 'a {
+    let current = db.map(|db| match printed_ref_from_face(saved) {
+        Some(identity) => printed_ref_faces(db, &identity).collect(),
+        None => db
+            .get_by_name(&saved.name)
+            .map(|rules| crate::database::synthesis::layout_faces(&rules.layout))
+            .unwrap_or_default(),
+    });
+    std::iter::once(saved).chain(current.into_iter().flatten())
+}
+
 fn printed_colors_from_face(card_face: &CardFace) -> Vec<ManaColor> {
     if let Some(colors) = &card_face.color_override {
         return colors.clone();

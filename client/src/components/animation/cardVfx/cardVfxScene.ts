@@ -402,7 +402,7 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
     if (!from) return false;
     const handedOff = previous && !previous.isReleased();
     const { departureBack, arrivalBack, viewer, showOpponentsSleeves, departureLocalImage, arrivalLocalImage, landingColors, ...params } = request;
-    const canShowBack = !params.front || params.flip !== "none" || from.flip !== 0;
+    const canShowBack = params.draw || !params.front || params.flip !== "none" || from.flip !== 0;
     let startBack: FlightBackImage | undefined;
     let endBack: FlightBackImage | undefined;
     if (canShowBack) {
