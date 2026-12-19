@@ -20499,6 +20499,15 @@ pub(crate) fn is_object_exiler_play_grant(lower: &str) -> bool {
     parse_object_exiler_play_grant(lower).is_ok()
 }
 
+/// CR 608.2c + CR 608.2e + CR 109.5 + CR 701.9a + CR 701.9c + CR 701.21a:
+/// Parser authority for the past-tense prepositional filtered decline form
+/// ("For each <scope> who didn't/did not <verb> <count> <filter> [this way], <body>").
+/// The swallow detector consults this so only parser-readable clauses suppress
+/// `DynamicQty`; it delegates to the single grammar in `lower`.
+pub(crate) fn is_for_each_filtered_decline_clause(lower: &str) -> bool {
+    lower::strip_for_each_scope_who_didnt_verb_filter_this_way(lower).is_some()
+}
+
 /// CR 603.2 + CR 109.4: "that creature's controller may play|cast that card|it"
 /// as a whole clause inside a trigger, where "that creature" is the object that
 /// caused the trigger (Curse of Hospitality: "Whenever a creature deals combat
@@ -58685,20 +58694,19 @@ fn parse_effect_chain_ir_body(
             // CR 608.2c + CR 608.2e + CR 608.2f + CR 109.5 + CR 701.9a + CR 701.9c:
             // sentence-leading prepositional mandatory-FILTERED decline tail
             // (Garruk, Veiled Butcher −3: "For each opponent who didn't discard
-            // two nonland cards this way, you draw a card."). The threshold count
-            // is per qualifying seat, never a per-card repeat: a threshold gate
-            // is `Not{QuantityCheck(...)}` over the clause's settled discard
+            // two nonland cards this way, you draw a card."). Keep the preceding
+            // clause's `Sentence` boundary so the body lowers as its own
+            // `SequentialSibling` instruction executed only after every seat's
+            // discard choices are collected (APNAP, CR 101.4) and the discards
+            // delivered simultaneously (CR 608.2e). Stamp the decline clause's
+            // printed scope on the Draw itself and let
+            // `DeclineDispatch::Prepositional` rebind "you" to
+            // `OriginalController` below; the gate is
+            // `Not{QuantityCheck(...)}` over each seat's settled discard
             // receipt with `ScopedPlayerMatches` carrying the printed scope.
-            // Do NOT stamp `player_scope` on the body — it inherits the parent's
-            // per-opponent iteration via `sub_ability` attachment, and
-            // `DeclineDispatch::Prepositional` rebinds "you" to
-            // `OriginalController` below. No thresholded sacrifice is claimed.
-            if let Some(prev) = builder.last_mut() {
-                if prev.boundary == Some(ClauseBoundary::Sentence) {
-                    prev.boundary = Some(ClauseBoundary::Then);
-                }
-            }
+            // No thresholded sacrifice is claimed.
             decline_consequence_active = true;
+            player_scope = Some(tail.scope.clone());
             let condition = filtered_decline_condition(&tail);
             (tail.body, Some(condition), DeclineDispatch::Prepositional)
         } else if let Some((scope, body)) = strip_each_scope_who_cant_subject(&text) {

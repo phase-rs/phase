@@ -31,12 +31,16 @@
 //! source parse directly; the committed integration fixture shard is refreshed
 //! separately by `scripts/gen-test-fixture.py` after card-data regeneration.
 
+use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::AbilityCost;
+use engine::types::ability::{AbilityCost, EffectKind};
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::KeywordKind;
+use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -75,6 +79,90 @@ fn minus_three_index(runner: &GameRunner, source: ObjectId) -> usize {
                 runner.state().objects[&source].abilities
             )
         })
+}
+
+/// Index of Garruk's printed [−2] loyalty ability on `source`.
+fn minus_two_index(runner: &GameRunner, source: ObjectId) -> usize {
+    runner.state().objects[&source]
+        .abilities
+        .iter()
+        .position(|ability| ability.cost == Some(AbilityCost::Loyalty { amount: -2 }))
+        .unwrap_or_else(|| {
+            panic!(
+                "expected Garruk's [−2] loyalty ability; got {:?}",
+                runner.state().objects[&source].abilities
+            )
+        })
+}
+
+/// Token ids of `controller`'s Beast tokens.
+fn beast_tokens(state: &GameState, controller: PlayerId) -> Vec<ObjectId> {
+    state
+        .objects
+        .values()
+        .filter(|object| {
+            object.is_token
+                && object.controller == controller
+                && object.card_types.subtypes.contains(&"Beast".into())
+        })
+        .map(|object| object.id)
+        .collect()
+}
+
+/// CR 111.1: assert no token is controlled by `controller`.
+fn assert_no_beast_token(state: &GameState, controller: PlayerId) {
+    let tokens: Vec<ObjectId> = state
+        .objects
+        .values()
+        .filter(|object| object.is_token && object.controller == controller)
+        .map(|object| object.id)
+        .collect();
+    assert!(
+        tokens.is_empty(),
+        "expected no Beast token controlled by {controller:?}, got {tokens:?}"
+    );
+}
+
+/// CR 111.1 + CR 702.19a: assert `token_id` is a 4/4 green Beast creature token
+/// with trample controlled and owned by P0.
+fn assert_beast_token(state: &GameState, token_id: ObjectId) {
+    let token = state
+        .objects
+        .get(&token_id)
+        .expect("Beast token must exist in state");
+    assert!(token.is_token, "Beast token must be a token");
+    assert_eq!(token.controller, P0, "Beast token must be controlled by P0");
+    assert_eq!(token.owner, P0, "Beast token must be owned by P0");
+    assert_eq!(token.name, "Beast", "token name must be Beast");
+    assert!(
+        token.card_types.core_types.contains(&CoreType::Creature),
+        "Beast token must be a creature, got {:?}",
+        token.card_types
+    );
+    assert!(
+        token.card_types.subtypes.contains(&"Beast".into()),
+        "Beast token must have the Beast subtype, got {:?}",
+        token.card_types
+    );
+    assert!(
+        token.color.contains(&ManaColor::Green),
+        "Beast token must be green, got {:?}",
+        token.color
+    );
+    assert_eq!(
+        token.power(Reader::Outside),
+        Some(4),
+        "Beast token must have 4 power"
+    );
+    assert_eq!(
+        token.toughness(Reader::Outside),
+        Some(4),
+        "Beast token must have 4 toughness"
+    );
+    assert!(
+        object_has_effective_keyword_kind(state, token_id, KeywordKind::Trample),
+        "Beast token must have trample"
+    );
 }
 
 fn hand_len(state: &GameState, player: PlayerId) -> usize {
@@ -564,5 +652,523 @@ fn garruk_minus_three_declined_library_of_leng_public_discards_draw_zero() {
         runner.state().objects[&second].zone,
         Zone::Graveyard,
         "reach guard: second declined discard went to the graveyard"
+    );
+}
+
+/// CR 101.4 + CR 608.2c + CR 608.2e + CR 109.5: 3-player interactive −3.
+/// Every opponent's discard choice is collected in APNAP order before any card
+/// moves or P0 draws. While P2's DiscardChoice is pending after P1 has answered,
+/// both hands are still intact and P0 has not drawn; only the one failing
+/// opponent (P1: Forest + Grizzly Bears) causes a draw.
+#[test]
+fn garruk_minus_three_three_player_interactive_collects_both_choices_before_any_discard_or_draw() {
+    let mut scenario = garruk_scenario(3);
+    let garruk = garruk(&mut scenario);
+    let p1_forest = scenario.add_land_to_hand(P1, "Forest").id();
+    let p1_grizzly = scenario.add_card_to_hand(P1, "Grizzly Bears");
+    let p1_hill = scenario.add_card_to_hand(P1, "Hill Giant");
+    let p2_forest = scenario.add_land_to_hand(P2, "Forest").id();
+    let p2_grizzly = scenario.add_card_to_hand(P2, "Grizzly Bears");
+    let p2_hill = scenario.add_card_to_hand(P2, "Hill Giant");
+    let mut runner = scenario.build();
+    let p0_hand_before = hand_len(runner.state(), P0);
+    let p0_library_before = library_len(runner.state(), P0);
+    let minus_three = minus_three_index(&runner, garruk);
+
+    let first = runner.activate(garruk, minus_three).resolve();
+    let WaitingFor::DiscardChoice {
+        player,
+        cards,
+        count,
+        ..
+    } = first.final_waiting_for().clone()
+    else {
+        panic!(
+            "first pause must be the collector's APNAP discard prompt, got {:?}",
+            first.final_waiting_for()
+        );
+    };
+    assert_eq!(player, P1, "APNAP order asks P1 first");
+    assert_eq!(count, 2, "each opponent discards two cards");
+    assert_eq!(cards.len(), 3, "P1's three-card hand is offered: {cards:?}");
+    assert!(
+        cards.contains(&p1_forest) && cards.contains(&p1_grizzly) && cards.contains(&p1_hill),
+        "P1's offered cards hold the whole hand: {cards:?}"
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![p1_forest, p1_grizzly],
+        })
+        .expect("answering P1's DiscardChoice must succeed");
+
+    let WaitingFor::DiscardChoice {
+        player,
+        cards,
+        count,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "after P1 chooses, the collector must prompt P2 before any delivery or draw, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P2, "APNAP order asks P2 second");
+    assert_eq!(count, 2, "each opponent discards two cards");
+    assert_eq!(cards.len(), 3, "P2's three-card hand is offered: {cards:?}");
+    assert!(
+        cards.contains(&p2_forest) && cards.contains(&p2_grizzly) && cards.contains(&p2_hill),
+        "P2's offered cards hold the whole hand: {cards:?}"
+    );
+
+    // Ordering assertions while P2 chooses: no card has moved yet and P0 has
+    // not drawn.
+    assert_eq!(hand_len(runner.state(), P1), 3, "P1's hand is intact");
+    for card in [p1_forest, p1_grizzly, p1_hill] {
+        assert_eq!(
+            runner.state().objects[&card].zone,
+            Zone::Hand,
+            "P1's chosen cards have not left hand while P2 chooses"
+        );
+    }
+    assert_eq!(hand_len(runner.state(), P2), 3, "P2's hand is intact");
+    for card in [p2_forest, p2_grizzly, p2_hill] {
+        assert_eq!(
+            runner.state().objects[&card].zone,
+            Zone::Hand,
+            "P2's cards stay in hand while P2 chooses"
+        );
+    }
+    for player in [P1, P2] {
+        let graveyard_count = runner
+            .state()
+            .objects
+            .values()
+            .filter(|object| object.owner == player && object.zone == Zone::Graveyard)
+            .count();
+        assert_eq!(
+            graveyard_count, 0,
+            "no opponent card may be delivered to the graveyard before both choices"
+        );
+    }
+    assert_eq!(
+        hand_len(runner.state(), P0),
+        p0_hand_before,
+        "P0 must not have drawn while P2 is still choosing"
+    );
+    assert_eq!(
+        library_len(runner.state(), P0),
+        p0_library_before,
+        "P0's library must be unchanged while P2 is still choosing"
+    );
+
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![p2_grizzly, p2_hill],
+        })
+        .expect("answering P2's DiscardChoice must succeed");
+    for _ in 0..40 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("passing priority must succeed");
+            }
+            other => panic!("unexpected waiting state after both choices: {other:?}"),
+        }
+    }
+
+    assert_resolution_complete(runner.state());
+    assert_eq!(loyalty(&runner, garruk), Some(2));
+    assert_eq!(
+        hand_len(runner.state(), P0),
+        p0_hand_before + 1,
+        "only P1 failed the threshold, so P0 draws exactly one card"
+    );
+    assert_eq!(
+        library_len(runner.state(), P0),
+        p0_library_before - 1,
+        "reach guard: P0 drew exactly one card from the library"
+    );
+    assert_eq!(hand_len(runner.state(), P1), 1);
+    assert_eq!(runner.state().objects[&p1_forest].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&p1_grizzly].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&p1_hill].zone, Zone::Hand);
+    assert_eq!(hand_len(runner.state(), P2), 1);
+    assert_eq!(runner.state().objects[&p2_forest].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&p2_grizzly].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&p2_hill].zone, Zone::Graveyard);
+}
+
+/// CR 101.4 + CR 608.2c + CR 608.2e + CR 109.5 + CR 701.9c: 3-player Library of
+/// Leng replacement sequence. P1 holds exactly Grizzly Bears + Hill Giant and
+/// controls Library of Leng; P2 holds Forest + two nonlands. P2's DiscardChoice
+/// is collected before any delivery or replacement prompt; both Leng prompts
+/// declined leave four public nonland cards in graveyards, so P0 draws nothing.
+#[test]
+fn garruk_minus_three_library_of_leng_three_player_collects_choice_before_replacement_prompts() {
+    let mut scenario = garruk_scenario(3);
+    let garruk = garruk(&mut scenario);
+    let leng = scenario
+        .add_artifact_from_oracle(P1, "Library of Leng", LIBRARY_OF_LENG_ORACLE)
+        .id();
+    let p1_first = scenario.add_card_to_hand(P1, "Grizzly Bears");
+    let p1_second = scenario.add_card_to_hand(P1, "Hill Giant");
+    let p2_forest = scenario.add_land_to_hand(P2, "Forest").id();
+    let p2_nonland_a = scenario.add_card_to_hand(P2, "Grizzly Bears");
+    let p2_nonland_b = scenario.add_card_to_hand(P2, "Hill Giant");
+    let mut runner = scenario.build();
+    assert_eq!(
+        runner.state().objects[&leng].zone,
+        Zone::Battlefield,
+        "reach guard: P1 controls Library of Leng"
+    );
+    let p0_hand_before = hand_len(runner.state(), P0);
+    let p0_library_before = library_len(runner.state(), P0);
+    let minus_three = minus_three_index(&runner, garruk);
+
+    let first = runner.activate(garruk, minus_three).resolve();
+    let WaitingFor::DiscardChoice {
+        player,
+        cards,
+        count,
+        ..
+    } = first.final_waiting_for().clone()
+    else {
+        panic!(
+            "P2's discard choice must be collected before any replacement prompt, got {:?}",
+            first.final_waiting_for()
+        );
+    };
+    assert_eq!(
+        player, P2,
+        "P1's two-card hand is a forced discard; P2 chooses"
+    );
+    assert_eq!(count, 2, "each opponent discards two cards");
+    assert_eq!(cards.len(), 3, "P2's three-card hand is offered: {cards:?}");
+    assert!(
+        cards.contains(&p2_forest)
+            && cards.contains(&p2_nonland_a)
+            && cards.contains(&p2_nonland_b),
+        "P2's offered cards hold the whole hand: {cards:?}"
+    );
+
+    // While P2 chooses, nothing has been delivered and no replacement prompt has
+    // opened for P1's cards.
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::DiscardChoice { .. }),
+        "P2's DiscardChoice is the active prompt before delivery, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(hand_len(runner.state(), P1), 2, "P1's hand is intact");
+    for card in [p1_first, p1_second] {
+        assert_eq!(
+            runner.state().objects[&card].zone,
+            Zone::Hand,
+            "P1's cards have not been delivered while P2 chooses"
+        );
+    }
+    assert_eq!(hand_len(runner.state(), P2), 3, "P2's hand is intact");
+    for card in [p2_forest, p2_nonland_a, p2_nonland_b] {
+        assert_eq!(
+            runner.state().objects[&card].zone,
+            Zone::Hand,
+            "P2's cards stay in hand while P2 chooses"
+        );
+    }
+    for player in [P1, P2] {
+        let graveyard_count = runner
+            .state()
+            .objects
+            .values()
+            .filter(|object| object.owner == player && object.zone == Zone::Graveyard)
+            .count();
+        assert_eq!(
+            graveyard_count, 0,
+            "no opponent card may reach a graveyard before P2's choice and delivery"
+        );
+    }
+    assert_eq!(hand_len(runner.state(), P0), p0_hand_before);
+    assert_eq!(library_len(runner.state(), P0), p0_library_before);
+
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![p2_nonland_a, p2_nonland_b],
+        })
+        .expect("answering P2's DiscardChoice must succeed");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "after P2's choice the delivery pauses at P1's Library of Leng replacement, got {:?}",
+        runner.state().waiting_for
+    );
+    let prompts = answer_library_prompts(&mut runner, false);
+    assert_eq!(
+        prompts, 2,
+        "one Library of Leng prompt is owed per discarded P1 card"
+    );
+
+    assert_resolution_complete(runner.state());
+    assert_eq!(loyalty(&runner, garruk), Some(2));
+    assert_eq!(
+        hand_len(runner.state(), P0),
+        p0_hand_before,
+        "four public nonland discards satisfy the threshold, so P0 draws zero"
+    );
+    assert_eq!(
+        library_len(runner.state(), P0),
+        p0_library_before,
+        "reach guard: P0's library is unchanged"
+    );
+    assert_eq!(hand_len(runner.state(), P1), 0);
+    assert_eq!(hand_len(runner.state(), P2), 1);
+    assert_eq!(
+        runner.state().objects[&p2_forest].zone,
+        Zone::Hand,
+        "P2 kept the land"
+    );
+    for (label, card) in [
+        ("P1 first nonland", p1_first),
+        ("P1 second nonland", p1_second),
+        ("P2 first nonland", p2_nonland_a),
+        ("P2 second nonland", p2_nonland_b),
+    ] {
+        assert_eq!(
+            runner.state().objects[&card].zone,
+            Zone::Graveyard,
+            "reach guard: {label} was discarded publicly to the graveyard"
+        );
+    }
+}
+
+/// CR 109.5 + CR 608.2c + CR 608.2e + CR 701.21a + CR 700.4 + CR 614.1a:
+/// Garruk's −2 with one creature each (auto sacrifice, no prompt). P0's own
+/// sacrificed creature goes to the graveyard; P1's sacrificed creature is
+/// exiled by Garruk's "if a creature an opponent controls would die, exile it
+/// instead" replacement. P0 sacrificed, so P0 creates one 4/4 green Beast
+/// creature token with trample.
+#[test]
+fn garruk_minus_two_both_sacrifice_creates_beast_token() {
+    let mut scenario = garruk_scenario(2);
+    let garruk = garruk(&mut scenario);
+    let p0_bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let p1_giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let mut runner = scenario.build();
+    let minus_two = minus_two_index(&runner, garruk);
+
+    let outcome = runner.activate(garruk, minus_two).resolve();
+    assert_resolution_complete(outcome.state());
+    assert_eq!(
+        loyalty(&runner, garruk),
+        Some(3),
+        "reach guard: paying the −2 loyalty cost took Garruk from 5 to 3"
+    );
+    assert_eq!(
+        runner.state().objects[&p0_bears].zone,
+        Zone::Graveyard,
+        "P0's own sacrificed creature is not an opponent's, so it goes to the graveyard"
+    );
+    assert_eq!(
+        runner.state().objects[&p1_giant].zone,
+        Zone::Exile,
+        "Garruk's replacement exiles a creature an opponent controls that would die"
+    );
+    let tokens = beast_tokens(runner.state(), P0);
+    assert_eq!(
+        tokens.len(),
+        1,
+        "P0 sacrificed a creature this way, so exactly one Beast token is created: {tokens:?}"
+    );
+    assert_beast_token(runner.state(), tokens[0]);
+    assert_no_beast_token(runner.state(), P1);
+    assert_eq!(
+        runner
+            .state()
+            .objects
+            .values()
+            .filter(|object| object.is_token)
+            .count(),
+        1,
+        "no extra tokens are created"
+    );
+}
+
+/// CR 101.4 + CR 608.2e + CR 701.21a + CR 700.4 + CR 614.1a: Garruk's −2 with
+/// two creatures each drives interactive `EffectZoneChoice` prompts in APNAP
+/// order (P0 then P1), offering only the chooser's own creatures; the chosen
+/// creatures are sacrificed (P0's to the graveyard, P1's exiled by Garruk's
+/// replacement) and the unchosen creatures remain on the battlefield.
+#[test]
+fn garruk_minus_two_multiple_creatures_prompts_apnap_and_sacrifices_chosen() {
+    let mut scenario = garruk_scenario(2);
+    let garruk = garruk(&mut scenario);
+    let p0_bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let p0_giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+    let p1_bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let p1_giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let mut runner = scenario.build();
+    let minus_two = minus_two_index(&runner, garruk);
+
+    let first = runner.activate(garruk, minus_two).resolve();
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        count,
+        effect_kind,
+        ..
+    } = first.final_waiting_for().clone()
+    else {
+        panic!(
+            "−2 with two creatures must prompt P0 for a sacrifice, got {:?}",
+            first.final_waiting_for()
+        );
+    };
+    assert_eq!(player, P0, "APNAP order: active player P0 chooses first");
+    assert_eq!(count, 1, "each player sacrifices one creature");
+    assert_eq!(effect_kind, EffectKind::Sacrifice);
+    assert_eq!(
+        cards.len(),
+        2,
+        "only P0's two creatures are offered: {cards:?}"
+    );
+    assert!(
+        cards.contains(&p0_bears) && cards.contains(&p0_giant),
+        "P0's offered cards are P0's creatures: {cards:?}"
+    );
+    assert_eq!(runner.state().objects[&p0_bears].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&p0_giant].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&p1_bears].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&p1_giant].zone, Zone::Battlefield);
+    assert_no_beast_token(runner.state(), P0);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![p0_bears],
+        })
+        .expect("answering P0's EffectZoneChoice must succeed");
+
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        count,
+        effect_kind,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "after P0 chooses, −2 must prompt P1 for a sacrifice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P1, "APNAP order: P1 chooses second");
+    assert_eq!(count, 1, "each player sacrifices one creature");
+    assert_eq!(effect_kind, EffectKind::Sacrifice);
+    assert_eq!(
+        cards.len(),
+        2,
+        "only P1's two creatures are offered: {cards:?}"
+    );
+    assert!(
+        cards.contains(&p1_bears) && cards.contains(&p1_giant),
+        "P1's offered cards are P1's creatures: {cards:?}"
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![p1_giant],
+        })
+        .expect("answering P1's EffectZoneChoice must succeed");
+
+    for _ in 0..40 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("passing priority must succeed");
+            }
+            other => panic!("unexpected waiting state after both sacrifices: {other:?}"),
+        }
+    }
+
+    assert_resolution_complete(runner.state());
+    assert_eq!(loyalty(&runner, garruk), Some(3));
+    assert_eq!(
+        runner.state().objects[&p0_bears].zone,
+        Zone::Graveyard,
+        "chosen P0 creature is sacrificed to the graveyard"
+    );
+    assert_eq!(
+        runner.state().objects[&p1_giant].zone,
+        Zone::Exile,
+        "chosen P1 creature is exiled by Garruk's replacement"
+    );
+    assert_eq!(
+        runner.state().objects[&p0_giant].zone,
+        Zone::Battlefield,
+        "unchosen P0 creature remains on the battlefield"
+    );
+    assert_eq!(
+        runner.state().objects[&p1_bears].zone,
+        Zone::Battlefield,
+        "unchosen P1 creature remains on the battlefield"
+    );
+    let tokens = beast_tokens(runner.state(), P0);
+    assert_eq!(
+        tokens.len(),
+        1,
+        "P0 sacrificed a creature this way, so exactly one Beast token is created"
+    );
+    assert_beast_token(runner.state(), tokens[0]);
+    assert_no_beast_token(runner.state(), P1);
+}
+
+/// CR 109.5 + CR 608.2c + CR 700.4 + CR 614.1a: hostile cross-player sacrifice.
+/// P0 controls no creature and P1 controls one. P1's creature is exiled (reach
+/// guard: the −2 sacrifice instruction ran for P1 and Garruk's replacement
+/// exiled it), but P0 did not sacrifice a creature this way, so no Beast token
+/// is created.
+#[test]
+fn garruk_minus_two_no_creature_sacrificed_creates_no_token() {
+    let mut scenario = garruk_scenario(2);
+    let garruk = garruk(&mut scenario);
+    let p1_bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
+    let minus_two = minus_two_index(&runner, garruk);
+
+    let outcome = runner.activate(garruk, minus_two).resolve();
+    assert_resolution_complete(outcome.state());
+    assert_eq!(
+        loyalty(&runner, garruk),
+        Some(3),
+        "reach guard: paying the −2 loyalty cost took Garruk from 5 to 3"
+    );
+    assert_eq!(
+        runner.state().objects[&p1_bears].zone,
+        Zone::Exile,
+        "reach guard: P1's sacrificed creature was exiled by Garruk's replacement"
+    );
+    assert_eq!(
+        runner
+            .state()
+            .objects
+            .values()
+            .filter(|object| object.owner == P0 && object.zone == Zone::Graveyard)
+            .count(),
+        0,
+        "P0 controlled no creature and sacrificed nothing"
+    );
+    assert_no_beast_token(runner.state(), P0);
+    assert_no_beast_token(runner.state(), P1);
+    assert_eq!(
+        runner
+            .state()
+            .objects
+            .values()
+            .filter(|object| object.is_token)
+            .count(),
+        0,
+        "no token is created when P0 did not sacrifice a creature"
     );
 }

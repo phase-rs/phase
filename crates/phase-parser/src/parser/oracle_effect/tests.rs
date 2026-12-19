@@ -42569,13 +42569,13 @@ fn garruk_veiled_butcher_minus_three_lowers_thresholded_filtered_decline_tail() 
     );
     assert_eq!(
         draw.sub_link,
-        SubAbilityLink::ContinuationStep,
-        "decline body must be a within-action continuation"
+        SubAbilityLink::SequentialSibling,
+        "decline body is the independent second instruction after every opponent's discard"
     );
-    assert!(
-        draw.player_scope.is_none(),
-        "body must inherit the parent opponent scope, got {:?}",
-        draw.player_scope
+    assert_eq!(
+        draw.player_scope,
+        Some(PlayerFilter::Opponent),
+        "Draw carries the decline clause's own opponent scope"
     );
     assert!(
         draw.repeat_for.is_none(),
@@ -43212,7 +43212,8 @@ fn existing_filtered_decline_siblings_keep_zone_changed_gate() {
 /// For each opponent who didn't discard two nonland cards this way, you draw a
 /// card.`); nearest printed cards are Strongarm Tactics (parent `All`) and
 /// Kroxa (per-opponent nonland filter). The gate still carries the decline
-/// clause's own scope.
+/// clause's own scope, and the Draw is the independent second instruction
+/// scoped to that decline clause's `Opponent` (not the parent `All`).
 #[test]
 fn filtered_decline_condition_carries_decline_scope() {
     let parsed = parse_card(
@@ -43252,7 +43253,12 @@ fn filtered_decline_condition_carries_decline_scope() {
         "body must be the one-card draw for the printed controller, got {:?}",
         draw.effect
     );
-    assert_eq!(draw.sub_link, SubAbilityLink::ContinuationStep);
+    assert_eq!(draw.sub_link, SubAbilityLink::SequentialSibling);
+    assert_eq!(
+        draw.player_scope,
+        Some(PlayerFilter::Opponent),
+        "Draw carries the decline clause's own Opponent scope, not the parent All"
+    );
     assert!(draw.repeat_for.is_none());
     let Some(AbilityCondition::And { conditions }) = draw.condition.as_ref() else {
         panic!("expected the And decline gate, got {:?}", draw.condition);

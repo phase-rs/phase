@@ -4029,15 +4029,15 @@ fn equal_to_vote_tally_suffix(input: &str) -> bool {
 }
 
 /// CR 608.2e + CR 608.2c + CR 109.5 + CR 101.3: True when every "for each "
-/// occurrence in the classified text is the "for each opponent/player/other
-/// player who doesn't / does not / can't / cannot / didn't / did not"
-/// decline-iteration phrase and no other dynamic-quantity marker is present.
-/// Such text's iteration is carried by a `player_scope` node, not a
-/// `QuantityExpr`. Covers the optional-decline shape (Braids-class, CR 118.12
-/// optional-cost branch), the mandatory-impossible shape (Refurbished-Familiar-
-/// class, CR 101.3 + CR 118.12 mandatory-cost branch), and the past-tense
-/// thresholded/filtered decline tail (`for each opponent who didn't discard
-/// two nonland cards this way`, Garruk, Veiled Butcher −3, CR 608.2c + CR 109.5).
+/// occurrence in the classified text is a decline-iteration phrase and no other
+/// dynamic-quantity marker is present. Such text's iteration is carried by a
+/// `player_scope` node, not a `QuantityExpr`. Covers the optional-decline shape
+/// (Braids-class, CR 118.12 optional-cost branch) and the mandatory-impossible
+/// shape (Refurbished-Familiar-class, CR 101.3 + CR 118.12 mandatory-cost
+/// branch) through the present-tense `for each opponent who doesn't / does not /
+/// can't / cannot` prefix, and the past-tense filtered decline tail (`for each
+/// <scope> who didn't / did not ...`, Garruk, Veiled Butcher −3, CR 608.2c +
+/// CR 109.5) through the parser grammar authority.
 fn cleaned_for_each_is_only_decline_iteration(cleaned: &str) -> bool {
     // allow-noncombinator: swallow detector marker scan on classified text
     if !cleaned.contains("for each ") {
@@ -4068,21 +4068,21 @@ fn cleaned_for_each_is_only_decline_iteration(cleaned: &str) -> bool {
     .any(|marker| cleaned.contains(marker))
 }
 
+/// CR 608.2e + CR 608.2c + CR 109.5 + CR 101.3: decline-iteration prefix axes.
+/// Present tense composes `for each opponent who ` with the `doesn't / does not
+/// / can't / cannot` alternation (same accepted inputs as before). Past tense
+/// delegates to the parser authority
+/// (`crate::parser::oracle_effect::is_for_each_filtered_decline_clause`) so only
+/// parser-readable `for each <scope> who didn't/did not ...` clauses suppress
+/// `DynamicQty`.
 fn decline_iteration_prefix(input: &str) -> bool {
-    alt((
-        tag::<_, _, nom::error::Error<&str>>("for each opponent who doesn't"),
-        tag("for each opponent who does not"),
-        tag("for each opponent who can't"),
-        tag("for each opponent who cannot"),
-        tag("for each opponent who didn't"),
-        tag("for each opponent who did not"),
-        tag("for each player who didn't"),
-        tag("for each player who did not"),
-        tag("for each other player who didn't"),
-        tag("for each other player who did not"),
-    ))
-    .parse(input)
-    .is_ok()
+    let present_tense = (
+        tag::<_, _, nom::error::Error<&str>>("for each opponent who "),
+        alt((tag("doesn't"), tag("does not"), tag("can't"), tag("cannot"))),
+    )
+        .parse(input)
+        .is_ok();
+    present_tense || crate::parser::oracle_effect::is_for_each_filtered_decline_clause(input)
 }
 
 /// CR 608.2c: the population a "For each <population>," per-player iteration
@@ -19343,28 +19343,95 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
     /// CR 608.2c + CR 608.2e + CR 109.5: the past-tense filtered decline
     /// prefix ("for each opponent who didn't ...", Garruk, Veiled Butcher −3)
     /// is a per-player decline iteration, not a dynamic quantity, so the
-    /// swallow detector suppresses DynamicQty. Existing decline prefixes stay
-    /// accepted and a non-decline "for each opponent who ..." is not suppressed.
+    /// swallow detector suppresses DynamicQty only when the parser grammar reads
+    /// the clause. Printed present-tense decline prefixes (Braids-class,
+    /// Refurbished Familiar) stay accepted and a parser-unreadable or non-decline
+    /// "for each opponent who ..." is not suppressed.
     #[test]
     fn decline_iteration_prefix_accepts_thresholded_filtered_form() {
         for prefix in [
-            "for each opponent who didn't discard two nonland cards this way, you draw a card",
-            "for each opponent who did not discard a nonland card this way, you draw a card",
-            "for each player who didn't discard a creature card this way loses 4 life",
-            "for each player who did not sacrifice a creature discards two cards",
-            "for each other player who didn't discard a card this way, you draw a card",
-            "for each other player who did not discard a card this way, you draw a card",
-            "for each opponent who doesn't sacrifice a permanent, that player loses 2 life",
-            "for each opponent who cannot discard a card, that player loses 2 life",
+            // Verbatim Garruk, Veiled Butcher −3 clause, lowercased.
+            "for each opponent who didn't discard two nonland cards this way, you draw a card.",
+            // Verbatim Braids, Arisen Nightmare optional-decline clause, lowercased.
+            "for each opponent who doesn't, that player loses 2 life and you draw a card.",
+            // Verbatim Refurbished Familiar mandatory-impossible clause, lowercased.
+            "for each opponent who can't, you draw a card.",
         ] {
             assert!(
                 decline_iteration_prefix(prefix),
-                "decline iteration prefix must be recognized: {prefix}"
+                "printed decline iteration prefix must be recognized: {prefix}"
             );
         }
-        assert!(
-            !decline_iteration_prefix("for each opponent who controls a creature"),
-            "a non-decline for-each prefix must not be suppressed"
+        for rejected in [
+            // Parser-unreadable past-tense clause: the parser body guard rejects
+            // the trailing `this turn` window, so the prefix must not suppress.
+            "for each opponent who didn't discard two nonland cards this turn, you draw a card.",
+            "for each opponent who controls a creature",
+        ] {
+            assert!(
+                !decline_iteration_prefix(rejected),
+                "unreadable or non-decline prefix must not be suppressed: {rejected}"
+            );
+        }
+    }
+
+    /// CR 608.2c + CR 608.2e + CR 109.5 + CR 101.3: the swallow detector's
+    /// past-tense decline suppression is parser-gated. The synthetic evidence
+    /// fixture supplies the `Not` gate proof the decline branch requires, so a
+    /// parser-readable printed clause suppresses `DynamicQty`, while a "didn't"
+    /// clause the parser cannot read still raises the warning (the old
+    /// six-phrase prefix list accepted it and silenced the warning).
+    #[test]
+    fn dynamic_qty_parser_unreadable_past_tense_decline_still_warns() {
+        let mut def = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
+        def.condition = Some(AbilityCondition::Not {
+            condition: Box::new(AbilityCondition::ScopedPlayerMatches {
+                filter: PlayerFilter::Opponent,
+            }),
+        });
+        let parsed = parsed_with_ability(def);
+        let evidence = UnitEvidence::of(&parsed);
+
+        let run = |cleaned: &str| {
+            // Reach guard: the fixture raises the "for each " dynamic marker and
+            // the evidence carries the `Not` decline-gate proof.
+            assert_eq!(
+                super::active_dynamic_markers(cleaned, &evidence),
+                vec!["for each "],
+                "fixture must raise exactly the for-each dynamic marker: {cleaned}"
+            );
+            assert!(
+                evidence.any::<AbilityCondition>(|c| matches!(c, AbilityCondition::Not { .. })),
+                "fixture must expose the Not decline-gate evidence"
+            );
+            let mut diagnostics = Vec::new();
+            super::detect_dynamic_qty(
+                cleaned,
+                super::NameNormalized(cleaned),
+                cleaned,
+                &parsed,
+                &evidence,
+                &mut diagnostics,
+            );
+            dynamic_qty_descriptions(&diagnostics).len()
+        };
+
+        assert_eq!(
+            run(
+                "for each opponent who didn't discard two nonland cards this way, you draw a card."
+            ),
+            0,
+            "parser-readable printed Garruk clause must suppress DynamicQty"
+        );
+        assert_eq!(
+            run("for each opponent who didn't discard two nonland cards this turn, you draw a card."),
+            1,
+            "parser-unreadable past-tense decline clause must still warn"
+        );
+        assert_eq!(
+            run("for each opponent who can't, you draw a card."),
+            0,
+            "printed present-tense Refurbished Familiar clause must suppress DynamicQty"
         );
     }
 }

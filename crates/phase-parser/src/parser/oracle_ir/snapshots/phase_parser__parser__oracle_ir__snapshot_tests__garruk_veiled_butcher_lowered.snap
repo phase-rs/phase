@@ -222,7 +222,11 @@ expression: "&lowered"
         },
         "optional_targeting": false,
         "optional": false,
-        "forward_result": false
+        "forward_result": false,
+        "player_scope": {
+          "type": "Opponent"
+        },
+        "sub_link": "SequentialSibling"
       },
       "duration": null,
       "description": "[−3]: Each opponent discards two cards. For each opponent who didn't discard two nonland cards this way, you draw a card.",

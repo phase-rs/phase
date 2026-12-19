@@ -460,7 +460,7 @@ expression: "&ir"
                   "optional": false,
                   "unless_pay": null
                 },
-                "boundary": "Then",
+                "boundary": "Sentence",
                 "condition": null,
                 "is_optional": false,
                 "opponent_may_scope": null,
@@ -561,7 +561,9 @@ expression: "&ir"
                 "is_optional": false,
                 "opponent_may_scope": null,
                 "repeat_for": null,
-                "player_scope": null,
+                "player_scope": {
+                  "type": "Opponent"
+                },
                 "starting_with": null,
                 "delayed_condition": null,
                 "prefix_delayed_condition": null,
