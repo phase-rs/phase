@@ -303,7 +303,8 @@ export function PlayerBar({
       setCapStep(capStep + 1);
       return;
     }
-    if (overflowing && (layout === "compact" || stripMode) && fold < 2) {
+    // The strip never folds mana or the turn owner into a popover: its fit levels are the only answer to overflow.
+    if (overflowing && layout === "compact" && !stripMode && fold < 2) {
       setFold(fold === 0 && manaTotal > 0 ? 1 : 2);
       return;
     }
