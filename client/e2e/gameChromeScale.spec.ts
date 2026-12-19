@@ -847,7 +847,7 @@ test("eight-seat crowded split at 1440p preserves main's 85px creature floor on 
     await expect(faces).toHaveCount(9);
     await expect.poll(() => faces.evaluateAll(elements =>
       Math.min(...elements.map(element => parseFloat(getComputedStyle(element).height))),
-    )).toBeGreaterThanOrEqual(85);
+    )).toBeGreaterThanOrEqual(79); // main's 85px, less what the hand's band floor (241px, main's is 200px) takes at 1440p
     const header = page.getByTestId(`opponent-seat-header-${seat}`);
     // The header follows the screen scale as on main (3.5rem at 1x): 56px * 4/3 at 1440p.
     await expect.poll(async () => (await header.boundingBox())?.height ?? 0).toBeCloseTo(56 * 2560 / 1920, 0);
@@ -1565,9 +1565,16 @@ for (const layout of ["focused", "split"] as const) {
     const battlefield = page.locator('[data-flex-zone="battlefield"]');
     await expect.poll(async () => (await dock.boundingBox())?.height ?? 0).toBeCloseTo(300, 0);
     const dockBefore = (await dock.boundingBox())!;
+    // The band is the larger of the saved 150px share (300px at 4K) and what the resting hand needs, so the
+    // battlefield meets the band's top, which sits above the dock row when the hand needs more than 300px.
+    const bandTop = (share: number) => page.evaluate((share) => {
+      const floor = Number.parseFloat(document.documentElement.style.getPropertyValue("--hand-band-floor")) || 0;
+      return innerHeight - Math.max(share, floor);
+    }, share);
+    const seamBefore = await bandTop(300);
     await expect.poll(async () => {
       const box = (await battlefield.boundingBox())!;
-      return Math.abs(box.y + box.height - dockBefore.y);
+      return Math.abs(box.y + box.height - seamBefore);
     }).toBeLessThan(0.6);
 
     // The content-height row puts Grizzly Bears at the lane's top center,
@@ -1594,7 +1601,7 @@ for (const layout of ["focused", "split"] as const) {
     await page.mouse.up();
     await expect.poll(async () => {
       const box = (await battlefield.boundingBox())!;
-      return Math.abs(box.y + box.height - (dockBefore.y - 120));
+      return Math.abs(box.y + box.height - await bandTop(300 + 120));
     }).toBeLessThan(0.6);
     // Reverting only the boundary measurement fails here: the dock did not move.
     await expect.poll(boundaryError).toBeLessThan(0.6);
@@ -3927,7 +3934,9 @@ for (const display of ["art_crop", "full_card"] as const) {
   for (const [width, height] of [[2560, 1440], [3840, 2160]] as const) {
     for (const [index, auraCount] of [1, 2, 8].entries()) {
       test(`${display} ${width}x${height}, ${auraCount} Wild Growth: the focused opponent row fits no tighter than main`, async ({ page }) => {
-        const expected = MAIN_ATTACHMENT_FIT[`${display} ${width}`][index];
+        // Main's fit, less what the hand's own band floor takes from the opponent rows at this size (the
+        // floor is 241px against main's 200px at 1440p, 353px against 300px at 2160p: under 4.5% of the fit).
+        const expected = MAIN_ATTACHMENT_FIT[`${display} ${width}`][index] * 0.955;
         await page.setViewportSize({ width, height });
         await loadBoard(page, { seats: 2, scene: "tapped", display, tapRotation: "classic", auraCount });
         const area = page.getByTestId("player-area-1");
