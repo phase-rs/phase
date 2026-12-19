@@ -311,6 +311,13 @@ const UNSUMMONED_SAVE: &[u8] =
 const ON_BATTLEFIELD_SAVE: &[u8] = include_bytes!(
     "../fixtures/legacy_saves/v0_146_0/twists_scry_branchwalker_on_battlefield.json.gz"
 );
+/// The same board where P0 answered the ETB trigger with Ephemerate on
+/// Branchwalker: the returned Branchwalker's own trigger explored first (the
+/// Forest went to hand), and the save is at the old trigger's scry, Grizzly
+/// Bears on top.
+const EPHEMERATED_SAVE: &[u8] = include_bytes!(
+    "../fixtures/legacy_saves/v0_146_0/twists_scry_ephemerated_branchwalker.json.gz"
+);
 
 fn decode_save(fixture: &[u8]) -> PersistedGameState {
     serde_json::from_reader(flate2::read::GzDecoder::new(fixture))
@@ -462,4 +469,83 @@ fn released_v0_146_save_with_its_explorer_on_the_battlefield_resumes() {
             .unwrap_or(0),
         0
     );
+}
+
+/// B1 of the round-4 review (CR 400.7 + CR 701.44c): a v0.146.0 save paused at
+/// Twists and Turns' scry for Branchwalker's first ETB trigger, after
+/// Ephemerate ("Exile target creature you control, then return it to the
+/// battlefield under its owner's control.") flickered Branchwalker and the
+/// returned Branchwalker's own trigger already explored. The rules explorer is
+/// the departed incarnation that put the old trigger on the stack, whose last
+/// known information explores; the returned Branchwalker is a new object and
+/// gets no counter. The parked link names only the object id, and the live
+/// object at that id is the returned one, so the save cannot say which
+/// incarnation the replacement saw. Its battlefield departure this turn is
+/// recorded (`zone_changes_this_turn`), unlike in the save whose Branchwalker
+/// never left; restore refuses it with the typed compatibility error instead of
+/// binding the live object. Full record in
+/// `tests/fixtures/legacy_saves/v0_146_0.provenance`.
+#[test]
+fn released_v0_146_save_with_a_flickered_explorer_behind_a_scry_is_refused() {
+    let saved = decode_save(EPHEMERATED_SAVE);
+    let PersistedGameState::Trusted(envelope) = &saved else {
+        panic!("the released writer exported a trusted save");
+    };
+    let recorded = envelope.as_ref().clone().into_game_state();
+    let branchwalker = named(&recorded, "Merfolk Branchwalker");
+    let forest = named(&recorded, "Forest");
+    let bears = named(&recorded, "Grizzly Bears");
+    let WaitingFor::ScryChoice { player, cards } = &recorded.waiting_for else {
+        panic!("saved at the scry prompt, got {:?}", recorded.waiting_for);
+    };
+    assert_eq!((*player, cards.clone()), (P0, vec![bears]));
+    assert_eq!(recorded.library_of(P0).front(), Some(&bears));
+    assert_eq!(
+        recorded.objects[&forest].zone,
+        Zone::Hand,
+        "reach: the returned Branchwalker's trigger explored first"
+    );
+    // Reach: the returned Branchwalker is on the battlefield as a newer
+    // incarnation than the one whose trigger is resolving.
+    let live = &recorded.objects[&branchwalker];
+    assert_eq!(live.zone, Zone::Battlefield);
+    let resolving = recorded
+        .resolving_stack_entry
+        .as_ref()
+        .and_then(|entry| entry.ability())
+        .expect("the old trigger is resolving");
+    assert_eq!(resolving.source_id, branchwalker);
+    assert_eq!(resolving.source_incarnation, Some(2));
+    assert_eq!(live.incarnation, 4);
+    assert!(
+        recorded.zone_changes_this_turn.iter().any(|change| {
+            change.object_id == branchwalker && change.from_zone == Some(Zone::Battlefield)
+        }),
+        "reach: the flicker is recorded"
+    );
+    assert_legacy_explore_link(&recorded, branchwalker);
+
+    let raw = serde_json::from_slice::<PersistedGameState>(
+        &serde_json::to_vec(&PersistedGameState::Raw(Box::new(recorded.clone())))
+            .expect("encode the raw save"),
+    )
+    .expect("decode the raw save");
+    for saved in [saved, raw] {
+        let Err(error) = saved.into_game_state() else {
+            panic!("restore accepted a save whose explore would bind the returned Branchwalker");
+        };
+        assert!(
+            matches!(
+                error,
+                PersistedRestoreError::LegacyExploreIdentityNotRestorable
+            ),
+            "{error:?}"
+        );
+        assert!(
+            error
+                .to_string()
+                .starts_with("RESTORE_INCOMPATIBLE_EXPLORE_IDENTITY:"),
+            "{error}"
+        );
+    }
 }

@@ -3320,17 +3320,17 @@ fn tracker_doubled_explore_settles_each_counter_order_in_turn() {
         &mut events,
     );
     assert_eq!(explore_pairs(&events[start..]).len(), 1, "first explore");
-    // Second explore reveals the same Bears (put back): its own order choice.
-    match runner.state().waiting_for.clone() {
-        WaitingFor::ReplacementChoice { .. } => {}
-        WaitingFor::Priority { .. } | WaitingFor::OrderTriggers { .. } => {
-            match advance(&mut runner, &mut events) {
-                Some(WaitingFor::ReplacementChoice { .. }) => {}
-                other => panic!("expected the second explore counter's order, got {other:?}"),
-            }
-        }
-        other => panic!("expected the second explore counter's order, got {other:?}"),
-    }
+    // Second explore reveals the same Bears (put back): its own order choice,
+    // opened by the first disposition answer itself. Both explores are one
+    // resolving chain (CR 608.2c), so no player gets priority between them.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "expected the second explore counter's order right after the first disposition, got {:?}",
+        runner.state().waiting_for
+    );
     assert_eq!(
         explore_pairs(&events).len(),
         1,

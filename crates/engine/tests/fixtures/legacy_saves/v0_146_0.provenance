@@ -328,3 +328,329 @@ fn generate_explore_scry_save_v146_fixture() {
     generate(Bounce::UnsummonInResponse, "twists_scry_unsummoned_branchwalker", &out);
     generate(Bounce::None, "twists_scry_branchwalker_on_battlefield", &out);
 }
+
+----------------------------------------------------------------------------
+twists_scry_ephemerated_branchwalker (B1 of #12201's round-4 implementation
+review; same tag, commit, toolchain, writer and method as above)
+----------------------------------------------------------------------------
+
+Board: P0 controls Twists and Turns; Grizzly Bears under a Forest on top of
+P0's library; P0 casts Merfolk Branchwalker. With its ETB trigger on the stack
+P0 casts Ephemerate ("Exile target creature you control, then return it to the
+battlefield under its owner's control." plus its Rebound line; the full
+verbatim Oracle text is the EPHEMERATE constant in the generator source below)
+on Branchwalker. The returned Branchwalker's own trigger resolves first: Twists
+and Turns' scry (Forest kept on top), then it explores and the Forest goes to
+P0's hand. Then the old trigger resolves, Twists and Turns replaces its
+explore, and the game is saved at that scry (ScryChoice { player: P0, cards:
+[Grizzly Bears] }).
+
+What the save records (jq on the uncompressed JSON):
+  - parked link (`.state.resolution_frames.frames`, one AbilityContinuation):
+    {effect: Explore, targets: [{"Object":4}], target_incarnations: absent,
+    source_id: 1 (Twists and Turns), source_incarnation: absent,
+    replacement_applied: [{index 0, source 1}]}: the same unpinned form as the
+    two saves above, naming Branchwalker by id only;
+  - resolving_stack_entry: the old ETB trigger, source_id 4,
+    source_incarnation 2 (the incarnation that entered first);
+  - objects[4]: Branchwalker on the Battlefield as incarnation 4 (returned);
+  - lki_by_incarnation[4]: incarnations {1, 2, 3}; lki_cache has 4;
+  - zone_changes_this_turn for object 4: Hand->Stack, Stack->Battlefield
+    (entered_incarnation 2), Battlefield->Exile, Exile->Battlefield
+    (entered_incarnation 4).
+
+Compared with twists_scry_branchwalker_on_battlefield (explorer never left):
+  - lki_by_incarnation[3] = {1} and lki_cache has 3 there too: incarnation 1 is
+    the creature spell leaving the stack. Last known information carries no
+    origin zone, so an LKI entry "other than the live incarnation" exists in
+    BOTH saves and cannot tell a flicker from a creature that never left.
+  - zone_changes_this_turn there has only Hand->Stack and Stack->Battlefield for
+    object 3: no row with from_zone Battlefield.
+So the released writer does reliably record the departed battlefield
+incarnation, in `zone_changes_this_turn` (written by every zone move through
+`restrictions::record_zone_change`, cleared at turn start). The explore is set
+up and resolved inside one step, and a step ends only with the stack empty
+(CR 500.2), so a flicker between the two is always in that ledger.
+
+Rule this build applies (`explore::chain_has_unbindable_replacement_explore`):
+a legacy replacement-chain explore with no keyed pin that binds only the live
+battlefield object at its id is refused at restore
+(`PersistedRestoreError::LegacyExploreIdentityNotRestorable`,
+RESTORE_INCOMPATIBLE_EXPLORE_IDENTITY) when an incarnation of that id left the
+battlefield this turn. The on-battlefield save above still resumes; saves from
+this build carry the keyed pin and are never refused.
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_146_0/twists_scry_ephemerated_branchwalker.json.gz
+  gzip size: 11116 bytes
+  gzip SHA-256: ccf21286530d394240ded63588f8e8491491c3b077c4877343b81fd0662a8875
+  uncompressed JSON: 204560 bytes, SHA-256
+    e8daa86448aaa394a26db7ad45e75272df5cc19eda4855e6132bfb79df0331c5
+  compressed with `gzip -9n` (deterministic header: mtime 0, no original name).
+  Two generator runs wrote byte-identical JSON.
+
+Commands: as above, with the generator below added as
+crates/engine/tests/integration/zz_explore_flicker_save_v146_fixture_gen.rs,
+`mod zz_explore_flicker_save_v146_fixture_gen;` appended to shard_5.rs, and
+  cargo test -p phase-engine --test integration_5 generate_explore_flicker_save_v146_fixture -- --nocapture
+
+Observed on that run (verbatim GEN output; the scratch output path is shown as
+<scratch>):
+
+  GEN [twists_scry_ephemerated_branchwalker] after cast: waiting_for=Priority { player: PlayerId(0) } stack_len=1 bw incarnation=2 old trigger source_incarnation=Some(2)
+  GEN [twists_scry_ephemerated_branchwalker] after Ephemerate: bw zone=Battlefield incarnation=4; stack (bottom..top) sources=[(ObjectId(4), Some(2)), (ObjectId(4), Some(4))]
+  GEN [twists_scry_ephemerated_branchwalker] after first scry: waiting_for=Priority { player: PlayerId(0) } forest zone=Hand stack_len=1 bw counters={}
+  GEN [twists_scry_ephemerated_branchwalker] ids: twists=ObjectId(1) branchwalker=ObjectId(4) forest=ObjectId(3) bears=ObjectId(2) ephemerate=ObjectId(5)
+  GEN [twists_scry_ephemerated_branchwalker] branchwalker incarnation first battlefield=2 returned=4 now=4 zone=Battlefield; old trigger source_incarnation=Some(2)
+  GEN [twists_scry_ephemerated_branchwalker] waiting_for={"data":{"cards":[2],"player":0},"type":"ScryChoice"}
+  GEN [twists_scry_ephemerated_branchwalker] resolving_stack_entry source_id=4 source_incarnation=2
+  GEN [twists_scry_ephemerated_branchwalker] lki_by_incarnation[branchwalker] incarnations=Some([1, 2, 3])
+  GEN [twists_scry_ephemerated_branchwalker] lki_cache has branchwalker=true
+  GEN [twists_scry_ephemerated_branchwalker] resolution_stack contains an Explore link: true
+  GEN [twists_scry_ephemerated_branchwalker] stack len=0 p0 hand=[ObjectId(3)]
+  GEN [twists_scry_ephemerated_branchwalker] FIXTURE written to <scratch>/v146-save-out/twists_scry_ephemerated_branchwalker.json (204560 bytes)
+
+Generator source:
+
+//! Scratch generator for #12201's frozen released-writer save fixture (B1 of
+//! the round-4 implementation review). Not for commit. Run on a clean worktree
+//! of v0.146.0 (d0665884e) as
+//! crates/engine/tests/integration/zz_explore_flicker_save_v146_fixture_gen.rs
+//! with a matching `mod zz_explore_flicker_save_v146_fixture_gen;` line in
+//! shard_5.rs.
+//!
+//! P0 controls Twists and Turns ("If a creature you control would explore,
+//! instead you scry 1, then that creature explores.") and casts Merfolk
+//! Branchwalker ("When this creature enters, it explores."). With the ETB
+//! trigger on the stack P0 casts Ephemerate ("Exile target creature you
+//! control, then return it to the battlefield under its owner's control.") on
+//! Branchwalker. The returned Branchwalker's own trigger resolves first (scry
+//! the Forest, keep it on top, explore: Forest to hand). Then the old trigger
+//! resolves, Twists and Turns replaces it, and the game is saved with the
+//! released writer (`PersistedGameState::capture`) at that second scry, a
+//! nonland (Grizzly Bears) on top of P0's library.
+
+use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{PersistedGameState, StackEntryKind, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaCost;
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+/// Merfolk Branchwalker — verbatim Oracle text.
+const MERFOLK_BRANCHWALKER: &str = "When this creature enters, it explores. (Reveal the top card of your library. Put that card into your hand if it's a land. Otherwise, put a +1/+1 counter on this creature, then put the card back or put it into your graveyard.)";
+/// Twists and Turns (front face of Twists and Turns // Mycoid Maze) — verbatim Oracle text.
+const TWISTS_AND_TURNS: &str = "If a creature you control would explore, instead you scry 1, then that creature explores.\nWhen this enchantment enters, target creature you control explores.\nWhen a land you control enters, if you control seven or more lands, transform this enchantment.";
+/// Ephemerate — verbatim Oracle text.
+const EPHEMERATE: &str = "Exile target creature you control, then return it to the battlefield under its owner's control.\nRebound (If you cast this spell from your hand, exile it as it resolves. At the beginning of your next upkeep, you may cast this card from exile without paying its mana cost.)";
+
+fn pass_once(runner: &mut GameRunner, events: &mut Vec<GameEvent>) {
+    let result = runner.act(GameAction::PassPriority).expect("pass");
+    events.extend(result.events);
+}
+
+fn answer_order(runner: &mut GameRunner, events: &mut Vec<GameEvent>, count: usize) {
+    let result = runner
+        .act(GameAction::OrderTriggers {
+            order: (0..count).collect(),
+        })
+        .expect("order");
+    events.extend(result.events);
+}
+
+fn pass_until_trigger_on_stack(runner: &mut GameRunner, events: &mut Vec<GameEvent>, source: ObjectId) {
+    for _ in 0..16 {
+        let up = runner.state().stack.iter().any(|e| {
+            e.source_id == source && matches!(e.kind, StackEntryKind::TriggeredAbility { .. })
+        });
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if up => return,
+            WaitingFor::Priority { .. } => pass_once(runner, events),
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let n = triggers.len();
+                answer_order(runner, events, n)
+            }
+            other => panic!("unexpected prompt while casting: {other:?}"),
+        }
+    }
+    panic!("the trigger never reached the stack");
+}
+
+fn pass_until_stack_len(runner: &mut GameRunner, events: &mut Vec<GameEvent>, len: usize) {
+    for _ in 0..16 {
+        if runner.state().stack.len() == len
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            return;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => pass_once(runner, events),
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let n = triggers.len();
+                answer_order(runner, events, n)
+            }
+            other => panic!("unexpected prompt while settling: {other:?}"),
+        }
+    }
+    panic!("the stack never reached {len} entries");
+}
+
+fn pass_until_scry(runner: &mut GameRunner, events: &mut Vec<GameEvent>) {
+    for _ in 0..16 {
+        match &runner.state().waiting_for {
+            WaitingFor::ScryChoice { .. } => return,
+            WaitingFor::Priority { .. } => pass_once(runner, events),
+            other => panic!("expected the scry prompt, got {other:?}"),
+        }
+    }
+    panic!("the scry prompt never opened");
+}
+
+fn generate(name: &str, out: &str) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let twists = scenario
+        .add_enchantment_from_oracle(P0, "Twists and Turns", TWISTS_AND_TURNS)
+        .id();
+    let bears = scenario.add_creature_to_library_top(P0, "Grizzly Bears", 2, 2).id();
+    let forest = scenario.add_land_to_library_top(P0, "Forest").id();
+    let branchwalker = scenario
+        .add_creature_to_hand_from_oracle(P0, "Merfolk Branchwalker", 2, 1, MERFOLK_BRANCHWALKER)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let ephemerate = scenario
+        .add_spell_to_hand_from_oracle(P0, "Ephemerate", true, EPHEMERATE)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+    let mut events = Vec::new();
+
+    let committed = runner.cast(branchwalker).commit();
+    events.extend(committed.events().iter().cloned());
+    pass_until_trigger_on_stack(&mut runner, &mut events, branchwalker);
+    let old_trigger_incarnation = runner
+        .state()
+        .stack
+        .iter()
+        .find(|e| e.source_id == branchwalker)
+        .and_then(|e| e.ability())
+        .and_then(|a| a.source_incarnation);
+    let bw_incarnation_first = runner.state().objects[&branchwalker].incarnation;
+    println!(
+        "GEN [{name}] after cast: waiting_for={:?} stack_len={} bw incarnation={bw_incarnation_first} old trigger source_incarnation={old_trigger_incarnation:?}",
+        runner.state().waiting_for,
+        runner.state().stack.len()
+    );
+
+    // P0 (active player) holds priority with the ETB trigger on the stack.
+    assert!(matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0));
+    let committed = runner.cast(ephemerate).target_objects(&[branchwalker]).commit();
+    events.extend(committed.events().iter().cloned());
+    // Ephemerate resolves; the returned Branchwalker's trigger joins the old one.
+    for _ in 0..16 {
+        let ephemerate_on_stack = runner.state().stack.iter().any(|e| e.source_id == ephemerate);
+        if !ephemerate_on_stack {
+            break;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => pass_once(&mut runner, &mut events),
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let n = triggers.len();
+                answer_order(&mut runner, &mut events, n)
+            }
+            other => panic!("unexpected prompt while Ephemerate resolves: {other:?}"),
+        }
+    }
+    pass_until_stack_len(&mut runner, &mut events, 2);
+    let bw_incarnation_returned = runner.state().objects[&branchwalker].incarnation;
+    let stack_sources: Vec<_> = runner
+        .state()
+        .stack
+        .iter()
+        .map(|e| (e.source_id, e.ability().and_then(|a| a.source_incarnation)))
+        .collect();
+    println!(
+        "GEN [{name}] after Ephemerate: bw zone={:?} incarnation={bw_incarnation_returned}; stack (bottom..top) sources={stack_sources:?}",
+        runner.state().objects[&branchwalker].zone
+    );
+    assert_eq!(runner.state().objects[&branchwalker].zone, Zone::Battlefield);
+    assert_ne!(bw_incarnation_returned, bw_incarnation_first);
+
+    // The new trigger resolves first: scry the Forest, keep it on top, explore.
+    pass_until_scry(&mut runner, &mut events);
+    let WaitingFor::ScryChoice { cards, .. } = &runner.state().waiting_for else {
+        unreachable!()
+    };
+    assert_eq!(cards, &vec![forest]);
+    let result = runner
+        .act(GameAction::SelectCards { cards: vec![forest] })
+        .expect("first scry answer");
+    events.extend(result.events);
+    println!(
+        "GEN [{name}] after first scry: waiting_for={:?} forest zone={:?} stack_len={} bw counters={:?}",
+        runner.state().waiting_for,
+        runner.state().objects[&forest].zone,
+        runner.state().stack.len(),
+        runner.state().objects[&branchwalker].counters
+    );
+
+    // The old trigger resolves: Twists and Turns replaces it with its scry.
+    pass_until_scry(&mut runner, &mut events);
+
+    let state = runner.state();
+    let WaitingFor::ScryChoice { player, cards } = &state.waiting_for else {
+        unreachable!()
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(cards, &vec![bears]);
+    assert_eq!(state.objects[&twists].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&branchwalker].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&branchwalker].incarnation, bw_incarnation_returned);
+    assert_eq!(state.objects[&forest].zone, Zone::Hand);
+    assert_eq!(state.library_of(P0).front(), Some(&bears));
+
+    let value = serde_json::to_value(state).unwrap();
+    let stack_json = serde_json::to_string(&value["resolution_stack"]).unwrap();
+    println!("GEN [{name}] ids: twists={twists:?} branchwalker={branchwalker:?} forest={forest:?} bears={bears:?} ephemerate={ephemerate:?}");
+    println!(
+        "GEN [{name}] branchwalker incarnation first battlefield={bw_incarnation_first} returned={bw_incarnation_returned} now={} zone={:?}; old trigger source_incarnation={old_trigger_incarnation:?}",
+        state.objects[&branchwalker].incarnation, state.objects[&branchwalker].zone
+    );
+    println!("GEN [{name}] waiting_for={}", serde_json::to_string(&value["waiting_for"]).unwrap());
+    println!(
+        "GEN [{name}] resolving_stack_entry source_id={} source_incarnation={}",
+        value["resolving_stack_entry"]["source_id"],
+        value["resolving_stack_entry"]["kind"]["data"]["ability"]["source_incarnation"]
+    );
+    println!(
+        "GEN [{name}] lki_by_incarnation[branchwalker] incarnations={:?}",
+        state
+            .lki_by_incarnation
+            .get(&branchwalker)
+            .map(|h| { let mut k: Vec<_> = h.keys().copied().collect(); k.sort(); k })
+    );
+    println!(
+        "GEN [{name}] lki_cache has branchwalker={}",
+        state.lki_cache.contains_key(&branchwalker)
+    );
+    println!("GEN [{name}] resolution_stack contains an Explore link: {}", stack_json.contains("\"Explore\""));
+    println!("GEN [{name}] stack len={} p0 hand={:?}", state.stack.len(), state.players[0].hand.iter().collect::<Vec<_>>());
+
+    let mut saved_state = state.clone();
+    saved_state.capture_rng_word_pos();
+    let json = serde_json::to_string(&PersistedGameState::capture(saved_state)).unwrap();
+    let path = std::path::Path::new(out).join(format!("{name}.json"));
+    std::fs::write(&path, &json).unwrap();
+    println!("GEN [{name}] FIXTURE written to {} ({} bytes)", path.display(), json.len());
+}
+
+#[test]
+fn generate_explore_flicker_save_v146_fixture() {
+    let Ok(out) = std::env::var("FIXTURE_DIR") else {
+        eprintln!("FIXTURE_DIR not set; skipping");
+        return;
+    };
+    std::fs::create_dir_all(&out).unwrap();
+    generate("twists_scry_ephemerated_branchwalker", &out);
+}

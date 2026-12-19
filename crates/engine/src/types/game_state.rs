@@ -41612,10 +41612,12 @@ fn refuse_incomplete_departed_attachment_copies(
 }
 
 /// CR 701.44c + CR 400.7: refuse a save whose suspended work holds a
-/// replacement chain's explore that names no identity this build can bind
+/// replacement chain's explore that names no identity this build can prove
 /// (`explore::chain_has_unbindable_replacement_explore`): only a writer
 /// predating keyed explore pins leaves one, and resolving it would perform no
-/// explore at all. Every persisted resume root is walked; stack entries and
+/// explore at all, or bind a live object that returned to the battlefield
+/// after an earlier incarnation of it left. Every persisted resume root is
+/// walked; stack entries and
 /// pre-push triggers never carry a replacement chain's explore.
 fn refuse_unbindable_replacement_explore(state: &GameState) -> Result<(), PersistedRestoreError> {
     use crate::game::effects::explore::chain_has_unbindable_replacement_explore;

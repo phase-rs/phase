@@ -480,11 +480,18 @@ fn bind_explorer_identity(
 
 /// CR 701.44c + CR 400.7: whether `ability`, or a link of its chain, is a
 /// replacement chain's explore (it carries the replacement in its applied set
-/// and declared no stack target) that names no identity this build can bind:
-/// no keyed pin, not its own source, and nothing of it on the battlefield.
+/// and declared no stack target) that names no identity this build can prove.
 /// Only a writer predating keyed explore pins
-/// (`replacement::stamp_explore_chain`) leaves one; `resolve` could not tell
-/// which object explores and would perform nothing, so restore refuses it.
+/// (`replacement::stamp_explore_chain`) leaves one, and restore refuses it:
+/// - nothing binds (no keyed pin, not its own source, nothing of it on the
+///   battlefield): `resolve` could not tell which object explores and would
+///   perform nothing;
+/// - only the live battlefield object at the id binds, but an earlier
+///   battlefield incarnation of that id left the battlefield this turn
+///   (`explorer_left_battlefield_this_turn`): the live object may be a new
+///   object (CR 400.7) that returned after the explore was set up, and the
+///   save does not say which incarnation the replacement saw, so binding it
+///   could put the explore's counter on the wrong object.
 pub(crate) fn chain_has_unbindable_replacement_explore(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -492,11 +499,45 @@ pub(crate) fn chain_has_unbindable_replacement_explore(
     let unbindable = matches!(ability.effect, Effect::Explore)
         && !ability.replacement_applied.is_empty()
         && !crate::game::ability_utils::node_has_stack_target_declaration(ability)
-        && bind_explorer_identity(state, ability).is_none();
+        && bind_explorer_identity(state, ability).is_none_or(|bound| {
+            binds_only_live_object(state, ability, bound)
+                && explorer_left_battlefield_this_turn(state, bound.object_id)
+        });
     unbindable
         || ability
             .child_links()
             .any(|(_, child)| chain_has_unbindable_replacement_explore(state, child))
+}
+
+/// Whether `bound` came only from `bind_explorer_identity`'s live rung: no
+/// keyed pin names it, and it is the live battlefield object at its id.
+fn binds_only_live_object(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    bound: ObjectIncarnationRef,
+) -> bool {
+    let pinned = ability.target_incarnations.iter().any(|pin| {
+        pin.incarnation != crate::types::identifiers::LEGACY_INCARNATION
+            && pin.object_id == bound.object_id
+    });
+    !pinned
+        && state.objects.get(&bound.object_id).is_some_and(|live| {
+            live.zone == crate::types::zones::Zone::Battlefield
+                && ObjectIncarnationRef::from_object(live) == bound
+        })
+}
+
+/// CR 400.7 + CR 500.2: whether an incarnation of `object_id` left the
+/// battlefield this turn (`zone_changes_this_turn`, which records each move's
+/// origin zone). An explore is set up and resolved within one step, since a
+/// step ends only with the stack empty (CR 500.2), so a flicker between the
+/// two is always in this turn's ledger. Last known information cannot tell
+/// this apart: it is also written when the creature spell leaves the stack.
+fn explorer_left_battlefield_this_turn(state: &GameState, object_id: ObjectId) -> bool {
+    state.zone_changes_this_turn.iter().any(|change| {
+        change.object_id == object_id
+            && change.from_zone == Some(crate::types::zones::Zone::Battlefield)
+    })
 }
 
 /// CR 701.44b + CR 701.44c: publish one performed explore — the single
@@ -1852,6 +1893,24 @@ mod tests {
         assert!(!chain_has_unbindable_replacement_explore(
             &state,
             &link(true, vec![])
+        ));
+        // (e) CR 400.7: the explorer was exiled and returned this turn, so the
+        // live object at the id is a new object the legacy link cannot be
+        // proven to name: refused. The keyed pin this build writes still binds.
+        let mut events = Vec::new();
+        crate::game::zones::move_to_zone(&mut state, explorer, Zone::Exile, &mut events);
+        crate::game::zones::move_to_zone(&mut state, explorer, Zone::Battlefield, &mut events);
+        let returned = &state.objects[&explorer];
+        assert_eq!(returned.zone, Zone::Battlefield, "reach: returned");
+        assert_ne!(returned.incarnation, incarnation, "reach: a new object");
+        let returned = ObjectIncarnationRef::from_object(returned);
+        assert!(chain_has_unbindable_replacement_explore(
+            &state,
+            &link(true, vec![])
+        ));
+        assert!(!chain_has_unbindable_replacement_explore(
+            &state,
+            &link(true, vec![returned])
         ));
     }
 }
