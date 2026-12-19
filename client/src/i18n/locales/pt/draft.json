@@ -296,8 +296,9 @@
     },
     "compact": { "sideboardRegion": "Reserva de cartas compacta" },
     "toolbar": { "label": "Layout do tabuleiro" },
-    "layout": { "label": "Layout", "columns": "Colunas", "maxPerRow": "Máximo de colunas por linha", "decreaseMaxPerRow": "Diminuir máximo de colunas por linha", "increaseMaxPerRow": "Aumentar máximo de colunas por linha" },
-    "builderLayout": { "label": "Layout", "rail": "Deck lateral", "boards": "Painéis", "columns": "Colunas" },
+    "layout": { "label": "Layout", "columns": "Colunas", "maxPerRow": "Máximo de colunas por linha", "decreaseMaxPerRow": "Diminuir máximo de colunas por linha", "increaseMaxPerRow": "Aumentar máximo de colunas por linha", "sort": "Ordenar" },
+    "builderLayout": { "label": "Layout", "rail": "Deck lateral", "boards": "Painéis", "columns": "Colunas", "stacks": "Pilhas" },
+    "stacks": { "rail": "Resumo do deck", "otherLands": "Outros terrenos" },
     "filters": {
       "label": "Filtros",
       "search": "Buscar nomes de cartas",

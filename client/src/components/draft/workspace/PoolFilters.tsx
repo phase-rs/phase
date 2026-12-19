@@ -17,15 +17,61 @@ interface PoolFiltersProps {
 
 const MANA_VALUES = [0, 1, 2, 3, 4, 5, 6, 7];
 
+type PoolFilterAxis = "colors" | "types" | "rarities";
+
+/** The kinds a pool filter axis offers, in the engine's order. */
+function axisKinds(groups: DraftPoolGroups, axis: PoolFilterAxis) {
+  return axis === "colors"
+    ? groups.color_filter_options ?? []
+    : axis === "types"
+      ? groups.type_filter_options ?? []
+      : groups.workspace_capabilities.rarity_group_order ?? [];
+}
+
+/**
+ * One filter axis as toggle chips: the engine's options for that axis, each
+ * selecting or clearing its kind. Shared by the Filters panel and the toolbars
+ * that show one axis inline.
+ */
+export function PoolFilterChips({ groups, filter, axis, disabled, onChange }: {
+  groups: DraftPoolGroups;
+  filter: PoolFilter;
+  axis: PoolFilterAxis;
+  disabled: boolean;
+  onChange(filter: PoolFilter): void;
+}) {
+  const { t } = useTranslation("draft");
+  const kinds = axisKinds(groups, axis);
+  if (kinds.length === 0) return null;
+  return (
+    <div role="group" aria-label={t(`workspace.filters.${axis}`)} className="flex flex-wrap gap-1">
+      {kinds.map((kind) => {
+        const selected = filter[axis].includes(kind);
+        return (
+          <button
+            key={kind}
+            type="button"
+            aria-pressed={selected}
+            disabled={disabled}
+            onClick={() => onChange({ ...filter, [axis]: toggleKind(filter[axis], kind) })}
+            className={menuButtonClass({
+              tone: "neutral",
+              size: "xs",
+              className: selected ? "bg-jade/15 text-jade-text ring-1 ring-jade/35" : "",
+            })}
+          >
+            {t(POOL_GROUP_LABEL_KEYS[kind])}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function PoolFilters({
   groups, filter, shown, total, disabled, onChange, onReset,
 }: PoolFiltersProps) {
   const { t } = useTranslation("draft");
-  const axes = [
-    ["colors", groups.color_filter_options ?? []],
-    ["types", groups.type_filter_options ?? []],
-    ["rarities", groups.workspace_capabilities.rarity_group_order ?? []],
-  ] as const;
   const min = filter.mana_value?.min ?? 0;
   const max = filter.mana_value?.max ?? 7;
   const setRange = (lower: number, upper: number) => onChange({
@@ -53,28 +99,8 @@ export function PoolFilters({
         disabled={disabled}
         onChange={(event) => onChange({ ...filter, query: event.target.value })}
       />
-      {axes.map(([axis, kinds]) => kinds.length > 0 && (
-        <div key={axis} role="group" aria-label={t(`workspace.filters.${axis}`)} className="flex flex-wrap gap-1">
-          {kinds.map((kind) => {
-            const selected = filter[axis].includes(kind);
-            return (
-              <button
-                key={kind}
-                type="button"
-                aria-pressed={selected}
-                disabled={disabled}
-                onClick={() => onChange({ ...filter, [axis]: toggleKind(filter[axis], kind) })}
-                className={menuButtonClass({
-                  tone: "neutral",
-                  size: "xs",
-                  className: selected ? "bg-jade/15 text-jade-text ring-1 ring-jade/35" : "",
-                })}
-              >
-                {t(POOL_GROUP_LABEL_KEYS[kind])}
-              </button>
-            );
-          })}
-        </div>
+      {(["colors", "types", "rarities"] as const).map((axis) => (
+        <PoolFilterChips key={axis} groups={groups} filter={filter} axis={axis} disabled={disabled} onChange={onChange} />
       ))}
       <label className="flex items-center gap-1 text-xs text-fg-muted">
         {t("workspace.filters.min")}

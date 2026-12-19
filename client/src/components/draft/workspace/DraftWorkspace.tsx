@@ -19,7 +19,7 @@ import { CardPoolBoard } from "./CardPoolBoard";
 import { CompactSideboard } from "./CompactSideboard";
 import { DeckTypeCounts } from "./DeckTypeCounts";
 import { LiftedDragCard } from "./LiftedDragCard";
-import { PoolFilters } from "./PoolFilters";
+import { PoolFilterChips, PoolFilters } from "./PoolFilters";
 import {
   orderingSource,
   usePoolOrdering,
@@ -32,10 +32,16 @@ import type {
   TargetResolution,
 } from "./useDraftWorkspaceDrag";
 import type { WorkspaceDropPlaceholderTarget, WorkspaceLiftedSource } from "./WorkspaceCard";
-import { normalizeWorkspaceForBoardGeometry, resolveWorkspaceRow } from "./workspacePlacement";
+import {
+  normalizeWorkspaceForBoardGeometry,
+  rebuildWorkspaceZone,
+  rebuildWorkspaceZoneRows,
+  resolveWorkspaceRow,
+} from "./workspacePlacement";
 import type { DraftWorkspaceFilter, DraftWorkspaceState, DraftZone, WorkspaceEditBaseline } from "./types";
 import type {
   DraftBoardPreferences,
+  DraftBuilderLayout,
   DraftWorkspacePreferences,
   DraftWorkspaceView,
   ResponsiveDraftLayout,
@@ -43,6 +49,7 @@ import type {
 import {
   DEFAULT_BOARD_ORDERING,
   DRAFT_BUILDER_LAYOUTS,
+  resolveBoardOrdering,
   DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX,
   resolveDraftWorkspaceSideboardCollapsed,
   resolveDraftWorkspaceVisualColumnCap,
@@ -54,6 +61,15 @@ const DESKTOP_DRAFT_COLLAPSED_SIDEBOARD_SCALE = 0.8;
 const BOARDS_POOL_COLUMN_MAX_WIDTH_PX = 132;
 /** The Columns layout's Pool row shows each card at this width. */
 const COLUMNS_POOL_CARD_WIDTH_PX = 112;
+/** The Stacks layout's Pool tray shows smaller cards still. */
+const STACKS_POOL_CARD_WIDTH_PX = 80;
+/**
+ * The Stacks layout's Deck cards stop growing here, so two rows of a typical
+ * Limited deck's stacks fit beside the rail and above the tray on one screen.
+ */
+const STACKS_DECK_COLUMN_MAX_WIDTH_PX = 100;
+/** One Stacks column per engine mana-value group: 0 through 5, and 6+. */
+const STACKS_DECK_COLUMN_COUNT = 7;
 
 type VisualColumnCapOrientation = "portrait" | "landscape";
 type VisualColumnCapPreferenceTarget = "phoneDeckVisualColumnCaps" | "tabletDeckVisualColumnCaps";
@@ -122,6 +138,15 @@ export interface DraftWorkspaceProps {
   deckSummary?: ReactNode;
   /** The Boards layout's deck status and actions, at the end of the Deck board's header. */
   deckBoardStatus?: ReactNode;
+  /** The Stacks layout's right rail: the Deck's status, curve and lands; it scrolls. */
+  stacksRail?: ReactNode;
+  /** Pinned below the Stacks rail's scrolling content, never over it: its Submit. */
+  stacksRailFooter?: ReactNode;
+  /**
+   * The engine's land copies in the Deck. The Stacks layout keeps them out of
+   * its spell stacks; its rail shows them instead.
+   */
+  deckLandIds?: ReadonlySet<string>;
   tabletDeckBarStatus?: ReactNode;
   phoneActions?: ReactNode;
   phoneDeckSection?: ReactNode;
@@ -161,6 +186,9 @@ export function DraftWorkspace({
   compactDeckControls,
   deckSummary,
   deckBoardStatus,
+  stacksRail,
+  stacksRailFooter,
+  deckLandIds,
   tabletDeckBarStatus,
   phoneActions,
   phoneDeckSection,
@@ -181,8 +209,8 @@ export function DraftWorkspace({
   const { t } = useTranslation(["draft", "common"]);
   const [compactZone, setCompactZone] = useState<DraftZone>("sideboard");
   const [builderDeckOpen, setBuilderDeckOpen] = useState(false);
-  // Whether the Boards layout shows its Pool: session state, like the tablet Deck bar.
-  const [boardsPoolOpen, setBoardsPoolOpen] = useState(true);
+  // Whether the Boards or Stacks layout shows its Pool: session state, like the tablet Deck bar.
+  const [poolTrayOpen, setPoolTrayOpen] = useState(true);
   const builderLayoutLabelId = useId();
   const deckPanelId = useId();
   const deckBarLabelId = useId();
@@ -266,8 +294,17 @@ export function DraftWorkspace({
   const builderLayout = builderLayoutSwitchShown ? preferences.builderLayout : "rail";
   const boardsLayout = builderLayout === "boards";
   const columnsLayout = builderLayout === "columns";
+  const stacksLayout = builderLayout === "stacks";
   // These layouts give the Deck the full width, with its actions in its own header.
   const fullWidthDeck = boardsLayout || columnsLayout;
+  // Every layout but the rail heads the Deck board with its count and controls.
+  const deckOwnsHeader = builderLayout !== "rail";
+  // These layouts let the Pool fold away below the Deck.
+  const collapsiblePool = boardsLayout || stacksLayout;
+  // These layouts show the Pool as one row of cards.
+  const poolStripCardWidth = columnsLayout
+    ? COLUMNS_POOL_CARD_WIDTH_PX
+    : stacksLayout ? STACKS_POOL_CARD_WIDTH_PX : undefined;
   const desktopDeckRail = editableBuilder && desktopWorkspace && builderLayout === "rail";
   const workspaceShellRef = useRef<HTMLElement>(null);
   const [deckVisualColumnWidth, setDeckVisualColumnWidth] = useState<number | undefined>();
@@ -543,7 +580,7 @@ export function DraftWorkspace({
     if (editableBuilder) {
       if (phoneLayout) orderingSources.add(orderingSource("list", compactZone));
       else {
-        if (!boardsLayout || boardsPoolOpen) orderingSources.add(orderingSource("board", "sideboard"));
+        if (!collapsiblePool || poolTrayOpen) orderingSources.add(orderingSource("board", "sideboard"));
         if (!portraitBuilder || builderDeckOpen) orderingSources.add(orderingSource("board", "deck"));
       }
     } else {
@@ -644,8 +681,8 @@ export function DraftWorkspace({
       if (!editableBuilder && destination === "sideboard" && sideboardCollapsed && !desktopWorkspace) {
         toggleSideboard();
       }
-      // A copy moved into a hidden Boards Pool takes focus there, so the Pool opens.
-      if (boardsLayout && destination === "sideboard") setBoardsPoolOpen(true);
+      // A copy moved into a folded-away Pool takes focus there, so the Pool opens.
+      if (collapsiblePool && destination === "sideboard") setPoolTrayOpen(true);
       setMoveFocus({ zone: destination, instanceId });
     },
     onFocusRestored: () => setMoveFocus(null),
@@ -656,11 +693,11 @@ export function DraftWorkspace({
     }
   }, [moveFocus, normalized]);
   const landscapeBuilder = editableBuilder && tabletLandscapeLayout;
-  // Boards stacks the Deck above the Pool, Columns the Pool above the Deck,
-  // and the rail sits beside it.
+  // Boards and Stacks put the Pool below the Deck, Columns above it, and the
+  // rail sits beside it.
   const crossZoneDirection = columnsLayout
     ? "vertical-pool-above"
-    : editableBuilder && !boardsLayout && (desktopWorkspace || landscapeBuilder)
+    : editableBuilder && builderLayout === "rail" && (desktopWorkspace || landscapeBuilder)
     ? "horizontal"
     : "vertical";
   const publishEditableBoardChange = (next: DraftWorkspaceState) => {
@@ -672,12 +709,42 @@ export function DraftWorkspace({
     }
     return true;
   };
+  const chooseBuilderLayout = (layout: DraftBuilderLayout) => {
+    if (interactionLocked || preferences.builderLayout === layout) return;
+    if (layout !== "stacks") {
+      publishPreferences({ ...preferences, builderLayout: layout });
+      return;
+    }
+    // Stacks shows the Deck as one stack per mana value in two rows, creatures
+    // above the other spells: choosing it arranges the Deck that way, as its
+    // own Group by and rows would, then orders each stack through the engine.
+    const deckOrdering = resolveBoardOrdering(
+      { sort: "cmc", order: preferences.deck.order },
+      poolGroups.workspace_capabilities.rarity_group_order !== null,
+    );
+    const next = {
+      ...preferences,
+      builderLayout: layout,
+      deck: { ...preferences.deck, ...deckOrdering, rows: "two" as const, columnCount: STACKS_DECK_COLUMN_COUNT },
+    };
+    // Rows first, by the engine's creature classification; then the stacks.
+    const arranged = rebuildWorkspaceZone(
+      rebuildWorkspaceZoneRows(normalized, "deck", poolGroups, next.deck),
+      "deck",
+      pool,
+      poolGroups,
+      next.deck,
+    );
+    if (publishWorkspace(arranged) === false) return;
+    publishPreferences(next);
+    void resortZone("board:deck", deckOrdering);
+  };
   const builderLayoutSwitch = builderLayoutSwitchShown ? (
     <div
       role="group"
       aria-labelledby={builderLayoutLabelId}
       data-builder-layout-switch
-      className="ml-auto inline-flex shrink-0 items-center gap-2"
+      className="ml-auto inline-flex shrink-0 flex-wrap items-center justify-end gap-x-2 gap-y-1"
     >
       <span id={builderLayoutLabelId} className="text-xs text-fg-muted">
         {t("workspace.builderLayout.label")}
@@ -689,10 +756,7 @@ export function DraftWorkspace({
             type="button"
             aria-pressed={preferences.builderLayout === layout}
             disabled={interactionLocked}
-            onClick={() => {
-              if (interactionLocked || preferences.builderLayout === layout) return;
-              publishPreferences({ ...preferences, builderLayout: layout });
-            }}
+            onClick={() => chooseBuilderLayout(layout)}
             className={`${tabletLayout ? "min-h-11" : "min-h-7"} rounded-[6px] px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${preferences.builderLayout === layout ? "bg-jade/15 text-jade-text ring-1 ring-jade/35" : "text-fg-muted hover:bg-white/[0.06] hover:text-fg"}`}
           >
             {t(`workspace.builderLayout.${layout}`)}
@@ -701,21 +765,21 @@ export function DraftWorkspace({
       </span>
     </div>
   ) : null;
-  const boardsPoolToggle = boardsLayout ? (
+  const poolTrayToggle = collapsiblePool ? (
     <button
       type="button"
-      data-boards-pool-toggle
-      aria-expanded={boardsPoolOpen}
-      aria-label={boardsPoolOpen
+      data-pool-tray-toggle
+      aria-expanded={poolTrayOpen}
+      aria-label={poolTrayOpen
         ? t("workspace.sideboard.collapse")
         : t("workspace.sideboard.expand", { count: counts.sideboard })}
-      title={boardsPoolOpen
+      title={poolTrayOpen
         ? t("workspace.sideboard.collapse")
         : t("workspace.sideboard.expand", { count: counts.sideboard })}
-      onClick={() => setBoardsPoolOpen((open) => !open)}
+      onClick={() => setPoolTrayOpen((open) => !open)}
       className={`${tabletLayout ? "h-11 w-11" : "h-9 w-9"} shrink-0 rounded-[6px] border border-hairline bg-slate-950/72 text-fg-muted transition-colors hover:border-hairline-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-jade/30 disabled:cursor-not-allowed disabled:opacity-40`}
     >
-      <span aria-hidden="true">{boardsPoolOpen ? "▼" : "▲"}</span>
+      <span aria-hidden="true">{poolTrayOpen ? "▼" : "▲"}</span>
     </button>
   ) : null;
   const deck = (
@@ -728,7 +792,7 @@ export function DraftWorkspace({
         ? "min-h-40 min-w-0 flex-1 overflow-auto overscroll-contain [contain:size]"
         : boardsLayout
         ? "flex min-h-0 min-w-0 flex-[3] flex-col"
-        : columnsLayout
+        : columnsLayout || stacksLayout
         ? "flex min-h-0 min-w-0 flex-1 flex-col"
         : editableBuilder && tabletLayout
         ? "min-w-0 shrink-0"
@@ -745,12 +809,14 @@ export function DraftWorkspace({
           {...boardFocus("deck")}
           deckOnlyIds={deckOnlyIds}
           crossZoneDirection={crossZoneDirection}
-          heading={!fullWidthDeck && (editableBuilder || phoneLayout || (responsiveContext === "builder" && tabletLayout))
+          heading={!deckOwnsHeader && (editableBuilder || phoneLayout || (responsiveContext === "builder" && tabletLayout))
             ? undefined
             : t("workspace.count.deck", { count: counts.deck })}
-          deckTypeCounts={editableBuilder && !fullWidthDeck ? undefined : deckTypeCounts}
+          deckTypeCounts={editableBuilder && !deckOwnsHeader ? undefined : deckTypeCounts}
           deckControls={desktopDeckRail ? undefined : deckControls}
-          trailingControls={fullWidthDeck
+          trailingControls={stacksLayout
+            ? undefined
+            : fullWidthDeck
             ? <>{deckBoardStatus}{builderLayoutSwitch}</>
             : editableBuilder
             ? phoneDraftVisualControls ?? visualBuilderControls
@@ -764,6 +830,9 @@ export function DraftWorkspace({
           cardPreviewHoverDelayMs={0}
           oppositeZonePreferences={preferences.sideboard}
           visiblePoolIds={editableBuilder ? undefined : visiblePoolIds}
+          hiddenInstanceIds={stacksLayout ? deckLandIds : undefined}
+          maxColumnWidthPx={stacksLayout ? STACKS_DECK_COLUMN_MAX_WIDTH_PX : undefined}
+          density={stacksLayout ? "dense" : "comfortable"}
           onResort={(next) => { void resortZone("board:deck", next); }}
           onWorkspaceChange={portraitBuilder ? publishEditableBoardChange : publishWorkspace}
           onPreferencesChange={(next) => setBoardPreferences("deck", next)}
@@ -772,13 +841,16 @@ export function DraftWorkspace({
           registerBoard={desktopDeckRail ? undefined : dragController?.registerBoard("deck")}
           registerColumn={dragController?.registerColumn}
           dropState={dragController?.dropState("deck")}
-          visualColumnCap={desktopDeckRail ? 3 : visualColumnCap}
+          visualColumnCap={desktopDeckRail ? 3 : stacksLayout ? undefined : visualColumnCap}
           forceShowHeaders={phoneLayout}
           phoneToolbar={phoneLayout || tabletLayout}
           phoneLayoutDialog={phoneLayout || tabletLayout}
           // The narrow desktop rail keeps its layout controls behind one button,
           // so the empty Deck's card area stays on screen beneath them.
-          layoutControls={desktopDeckRail ? "popover" : "inline"}
+          layoutControls={desktopDeckRail || stacksLayout ? "popover" : "inline"}
+          // In Stacks the board's own grouping controls are its Sort, apart
+          // from the builder's Layout choice.
+          layoutControlsLabel={stacksLayout ? t("workspace.layout.sort") : undefined}
           phonePortraitDeckToolbar={responsiveLayout === "phone-portrait"}
           tabletMode={tabletLayout}
           compactPhoneDraft={draftPhoneLayout}
@@ -799,8 +871,8 @@ export function DraftWorkspace({
           }}
           touchDragEnabled={touchDragEnabled}
           touchScrollEnabled={builderPhoneLayout || tabletLayout}
-          desktopCardAreaMinHeight={desktopWorkspace && !desktopDeckRail}
-          cardAreaScroll={fullWidthDeck}
+          desktopCardAreaMinHeight={desktopWorkspace && !desktopDeckRail && !stacksLayout}
+          cardAreaScroll={deckOwnsHeader}
           liftedSource={liftedSource}
           dropPlaceholder={zoneDropPlaceholder("deck")}
         />
@@ -901,7 +973,7 @@ export function DraftWorkspace({
         ? "min-h-0 min-w-0 overflow-y-auto overscroll-contain [contain:size]"
         : boardsLayout
         ? "flex min-h-0 min-w-0 flex-[2] flex-col"
-        : columnsLayout
+        : poolStripCardWidth !== undefined
         ? "flex min-w-0 shrink-0 flex-col"
         : tabletLayout
         ? "min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
@@ -912,7 +984,19 @@ export function DraftWorkspace({
         deckOnlyIds={deckOnlyIds}
         crossZoneDirection={crossZoneDirection}
         heading={t("workspace.count.sideboard", { count: counts.sideboard })}
-        trailingControls={<>{filterControl("board:sideboard")}{boardsPoolToggle}</>}
+        trailingControls={<>
+          {stacksLayout && (
+            <PoolFilterChips
+              groups={poolGroups}
+              filter={poolFilter}
+              axis="colors"
+              disabled={interactionLocked}
+              onChange={setPoolFilter}
+            />
+          )}
+          {filterControl("board:sideboard")}
+          {poolTrayToggle}
+        </>}
         toolbarPanel={poolFiltersPanel}
         zone="sideboard"
         pool={pool}
@@ -931,10 +1015,14 @@ export function DraftWorkspace({
         registerBoard={desktopDeckRail ? undefined : dragController?.registerBoard("sideboard")}
         registerColumn={dragController?.registerColumn}
         dropState={dragController?.dropState("sideboard")}
-        desktopCardAreaMinHeight={desktopWorkspace && !columnsLayout}
+        desktopCardAreaMinHeight={desktopWorkspace && poolStripCardWidth === undefined}
         maxColumnWidthPx={boardsLayout ? BOARDS_POOL_COLUMN_MAX_WIDTH_PX : undefined}
         cardAreaScroll={boardsLayout}
-        stripCardWidthPx={columnsLayout ? COLUMNS_POOL_CARD_WIDTH_PX : undefined}
+        stripCardWidthPx={poolStripCardWidth}
+        layoutControls={stacksLayout ? "popover" : "inline"}
+        layoutControlsLabel={stacksLayout ? t("workspace.layout.sort") : undefined}
+        density={stacksLayout ? "dense" : "comfortable"}
+        hideColumnHeaders={stacksLayout}
         touchScrollEnabled={!desktopWorkspace}
         touchDragEnabled={!desktopWorkspace}
         liftedSource={liftedSource}
@@ -942,7 +1030,46 @@ export function DraftWorkspace({
       />
     </section>
   );
-  const editableBoards = columnsLayout ? (
+  const foldablePool = poolTrayOpen ? poolSection : (
+    <div
+      data-pool-tray-collapsed
+      className="flex shrink-0 items-center gap-3 rounded-card border border-hairline bg-black/18 px-4 py-1.5 text-fg"
+    >
+      <h2 className="min-w-0 flex-1 truncate font-display text-base font-semibold">
+        {t("workspace.count.sideboard", { count: counts.sideboard })}
+      </h2>
+      {poolTrayToggle}
+    </div>
+  );
+  const editableBoards = stacksLayout ? (
+    <div
+      data-workspace-composition="pool-first"
+      data-builder-layout="stacks"
+      className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden"
+    >
+      <div className="flex min-h-0 min-w-0 flex-1 gap-3">
+        {deck}
+        {/* Size-contained, so its contents never stretch a page sized by its
+            content. Only the middle scrolls: the Layout choice and Submit keep
+            their own space above and below it. */}
+        <aside
+          aria-label={t("workspace.stacks.rail")}
+          data-stacks-rail
+          className={`flex shrink-0 flex-col overflow-hidden rounded-card border border-hairline bg-black/18 [contain:size] ${tabletLayout ? "w-[260px]" : "w-[300px]"}`}
+        >
+          {/* A block, so the Layout choice wraps its label above its buttons in the narrow rail. */}
+          <div className="shrink-0 border-b border-hairline px-3 py-2">{builderLayoutSwitch}</div>
+          <div data-stacks-rail-scroll className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-3">
+            {stacksRail}
+          </div>
+          {stacksRailFooter && (
+            <div data-stacks-rail-footer className="shrink-0 border-t border-hairline p-3">{stacksRailFooter}</div>
+          )}
+        </aside>
+      </div>
+      {foldablePool}
+    </div>
+  ) : columnsLayout ? (
     <div
       data-workspace-composition="pool-first"
       data-builder-layout="columns"
@@ -958,17 +1085,7 @@ export function DraftWorkspace({
       className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden"
     >
       {deck}
-      {boardsPoolOpen ? poolSection : (
-        <div
-          data-boards-pool-collapsed
-          className="flex shrink-0 items-center gap-3 rounded-card border border-hairline bg-black/18 px-4 py-1.5 text-fg"
-        >
-          <h2 className="min-w-0 flex-1 truncate font-display text-base font-semibold">
-            {t("workspace.count.sideboard", { count: counts.sideboard })}
-          </h2>
-          {boardsPoolToggle}
-        </div>
-      )}
+      {foldablePool}
     </div>
   ) : (
     <div

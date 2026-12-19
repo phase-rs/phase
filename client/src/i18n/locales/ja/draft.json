@@ -322,13 +322,19 @@
       "columns": "列",
       "maxPerRow": "1行の最大列数",
       "decreaseMaxPerRow": "1行の最大列数を減らす",
-      "increaseMaxPerRow": "1行の最大列数を増やす"
+      "increaseMaxPerRow": "1行の最大列数を増やす",
+      "sort": "並べ替え"
     },
     "builderLayout": {
       "label": "配置",
       "rail": "デッキ列",
       "boards": "ボード",
-      "columns": "列"
+      "columns": "列",
+      "stacks": "スタック"
+    },
+    "stacks": {
+      "rail": "デッキの概要",
+      "otherLands": "その他の土地"
     },
     "filters": {
       "label": "フィルター",

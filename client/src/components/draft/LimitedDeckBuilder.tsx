@@ -1203,28 +1203,59 @@ function WorkspaceDeckBuilder({
   for (const { name } of [...physicalBasics, ...virtualBasics]) {
     phoneBasicCounts.set(name, (phoneBasicCounts.get(name) ?? 0) + 1);
   }
+  // One stepper per basic: adds an authorized copy, and removes an added copy
+  // before returning a drafted one to the Pool.
+  const basicLandRow = (name: string, controller: LocalDeckBuilderController) => (
+    <LandRow key={name} name={name} colorClass={landColor(name)} count={phoneBasicCounts.get(name) ?? 0}
+      locked={interactionLocked}
+      incrementDisabled={additionCapacity(name) <= 0}
+      onIncrement={() => controller.onAddBasicLand(name)}
+      onDecrement={() => {
+        if (virtualBasics.some((card) => card.name === name)) {
+          controller.onRemoveBasicLand(name);
+          return;
+        }
+        const physical = physicalBasics.find((card) => card.name === name);
+        if (physical) handleWorkspaceChange(activateWorkspaceInstance(
+          workspace, pool, view.pool_groups, preferences, physical.instance_id,
+        ));
+      }}
+    />
+  );
   const phoneDeckSection = editableController && phoneBasicCounts.size > 0 && (
     <section className="space-y-2 border-t border-white/10 p-3">
       <h3 className="text-xs font-semibold">{t("limitedDeck.basicLandsCount", { count: phoneDeckBasicIds.size })}</h3>
-      {[...phoneBasicCounts].map(([name, count]) => (
-        <LandRow key={name} name={name} colorClass={landColor(name)} count={count}
-          locked={interactionLocked}
-          incrementDisabled={additionCapacity(name) <= 0}
-          onIncrement={() => editableController.onAddBasicLand(name)}
-          onDecrement={() => {
-            if (virtualBasics.some((card) => card.name === name)) {
-              editableController.onRemoveBasicLand(name);
-              return;
-            }
-            const physical = physicalBasics.find((card) => card.name === name);
-            if (physical) handleWorkspaceChange(activateWorkspaceInstance(
-              workspace, pool, view.pool_groups, preferences, physical.instance_id,
-            ));
-          }}
-        />
-      ))}
+      {[...phoneBasicCounts.keys()].map((name) => basicLandRow(name, editableController))}
     </section>
   );
+  // The Deck's lands by the engine's classification: drafted copies in its
+  // exclusive Land type group, and every copy it resolved as a basic land or a
+  // land addition. The Stacks layout shows them in its rail, not its stacks.
+  const poolLandIds = new Set(view.pool_groups.type_groups
+    .filter((group) => group.kind === "land")
+    .flatMap((group) => group.cards.flatMap((entry) => entry.instance_ids)));
+  const deckLandIds = new Set([
+    ...deckCards.filter(({ instance_id }) => poolLandIds.has(instance_id)).map(({ instance_id }) => instance_id),
+    ...basicLandIds,
+    ...deckVirtualBasics
+      .filter(({ name }) => additionsByName.get(name)?.land === true)
+      .map(({ instanceId }) => instanceId),
+  ]);
+  // The engine's authorized basics, so each has a stepper even at zero copies;
+  // snow basics join once the Deck holds one (the Add Lands picker offers them).
+  const stepperBasicNames = [...new Set([
+    ...pickerNames.filter((name) => {
+      const addition = additionsByName.get(name);
+      return addition?.basic_land === true && addition.snow !== true;
+    }),
+    ...phoneBasicCounts.keys(),
+  ])];
+  const otherDeckLands = [
+    ...deckCards.filter(({ instance_id }) => deckLandIds.has(instance_id) && !basicLandIds.has(instance_id))
+      .map(({ instance_id, name }) => ({ instanceId: instance_id, name, virtual: false })),
+    ...deckVirtualBasics.filter(({ instanceId }) => deckLandIds.has(instanceId) && !basicLandIds.has(instanceId))
+      .map(({ instanceId, name }) => ({ instanceId, name, virtual: true })),
+  ];
   // Clear acts only on the engine's classification of THIS workspace; while it
   // is pending (or unavailable) Clear waits rather than guessing.
   const canClear = deckAnalysis !== null && (
@@ -1467,6 +1498,43 @@ function WorkspaceDeckBuilder({
     </button>
   );
   const desktopSubmitControl = submitControl("md", "w-full");
+  const stacksRail = editableController && (
+    <>
+      <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} />
+      {/* The curve before the lands, so it shows without scrolling. Tablet
+          keeps its curve and Submit in its dock. */}
+      {!tabletLayout && (
+        <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="compact" />
+      )}
+      <section data-stacks-lands className="space-y-2">
+        <h3 className="text-xs font-semibold text-fg">{t("limitedDeck.basicLandsCount", { count: phoneDeckBasicIds.size })}</h3>
+        {stepperBasicNames.map((name) => basicLandRow(name, editableController))}
+      </section>
+      {otherDeckLands.length > 0 && (
+        <section data-stacks-other-lands className="space-y-1">
+          <h3 className="text-xs font-semibold text-fg">{t("workspace.stacks.otherLands")}</h3>
+          {otherDeckLands.map(({ instanceId, name, virtual }) => (
+            <button
+              key={instanceId}
+              type="button"
+              disabled={interactionLocked}
+              aria-label={virtual
+                ? t("limitedDeck.removeCard", { name })
+                : t("workspace.card.moveToZone", { card: name, zone: t("workspace.zone.sideboard") })}
+              onClick={() => handleWorkspaceChange(activateWorkspaceInstance(
+                workspace, pool, view.pool_groups, preferences, instanceId,
+              ))}
+              className="flex min-h-8 w-full items-center gap-2 rounded-[6px] px-2 text-left text-sm text-white/70 hover:bg-white/[0.06] hover:text-white disabled:opacity-40"
+            >
+              <span className="min-w-0 flex-1 truncate">{name}</span>
+              <span aria-hidden="true" className="text-fg-muted">−</span>
+            </button>
+          ))}
+        </section>
+      )}
+      {clearFeedback}
+    </>
+  );
   const submissionAlert = displayedSubmissionError && (
     <p
       role="alert"
@@ -1505,6 +1573,9 @@ function WorkspaceDeckBuilder({
           <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="compact" />
         </aside>
       )}
+      stacksRail={stacksRail}
+      stacksRailFooter={!tabletLayout && editableController && desktopSubmitControl}
+      deckLandIds={deckLandIds}
       deckBoardStatus={<>
         {/* Tablet keeps Submit in its dock; its Clear feedback has no rail to sit in. */}
         {tabletLayout && clearFeedback}

@@ -991,6 +991,43 @@ describe("LimitedDeckBuilder", () => {
     expect(submitDeck).toHaveBeenCalledWith([]);
   });
 
+  it("keeps the Stacks rail's status and curve above its lands, with Submit pinned below them", async () => {
+    const { container } = render(
+      <LimitedDeckBuilder
+        local={{
+          view: { ...TEST_VIEW, min_deck_size: 1 },
+          workspace: {
+            schemaVersion: 1,
+            placements: { "card-1": { zone: "deck", row: 0, column: 0, order: 0 } },
+            virtualBasics: [],
+          },
+          preferences: { ...createDefaultDraftWorkspacePreferences(), builderLayout: "stacks" },
+          interactionLocked: false,
+          onWorkspaceChange: () => {},
+          onPreferencesChange: () => {},
+          onSubmitDeck: () => {},
+          onWorkspaceTransaction: acceptTransaction,
+          onAddBasicLand: () => {},
+          onRemoveBasicLand: () => {},
+        }}
+        responsiveLayout="desktop"
+      />,
+    );
+    await settleWorkspaceAnalysis();
+
+    const rail = screen.getByRole("complementary", { name: "Deck summary" });
+    const scroll = rail.querySelector<HTMLElement>("[data-stacks-rail-scroll]")!;
+    const footer = rail.querySelector<HTMLElement>("[data-stacks-rail-footer]")!;
+    const [status, curve, lands] = ["[data-deck-status]", "[data-mana-curve]", "[data-stacks-lands]"]
+      .map((selector) => scroll.querySelector(selector)!);
+    expect(status.compareDocumentPosition(curve) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(curve.compareDocumentPosition(lands) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(within(footer).getByRole("button", { name: "Submit Deck" })).toBeInTheDocument();
+    expect(within(scroll).queryByRole("button", { name: "Submit Deck" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Submit Deck" })).toHaveLength(1);
+    expect(container.querySelector("[data-builder-layout='stacks']")).toContainElement(rail);
+  });
+
   it("fills a scrolling desktop page column with the editable builder at its content height", () => {
     const { container } = render(
       <LimitedDeckBuilder

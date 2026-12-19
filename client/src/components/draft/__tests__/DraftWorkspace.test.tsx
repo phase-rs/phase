@@ -1,6 +1,6 @@
 import type { DraftZone } from "../workspace/types";
 import { NO_DECK_ONLY_IDS } from "../workspace/workspacePlacement";
-import { Profiler, useState } from "react";
+import { Profiler, useState, type ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -317,6 +317,9 @@ function StatefulWorkspace({
   responsiveContext,
   poolFirst = false,
   deckOnlyIds = NO_DECK_ONLY_IDS,
+  stacksRail,
+  stacksRailFooter,
+  deckLandIds,
 }: {
   cards: readonly DraftCardInstance[];
   initialWorkspace: DraftWorkspaceState;
@@ -331,6 +334,9 @@ function StatefulWorkspace({
   responsiveContext?: "draft" | "builder";
   poolFirst?: boolean;
   deckOnlyIds?: ReadonlySet<string>;
+  stacksRail?: ReactNode;
+  stacksRailFooter?: ReactNode;
+  deckLandIds?: ReadonlySet<string>;
 }) {
   const [workspace, setWorkspace] = useState(initialWorkspace);
   const [defaultGroups] = useState(() => groups(cards));
@@ -347,6 +353,9 @@ function StatefulWorkspace({
       responsiveLayout={responsiveLayout}
       responsiveContext={responsiveContext}
       fixedPool={!poolFirst}
+      stacksRail={stacksRail}
+      stacksRailFooter={stacksRailFooter}
+      deckLandIds={deckLandIds}
       onWorkspaceChange={(next) => {
         workspaceChanges(next);
         setWorkspace(next);
@@ -3928,7 +3937,7 @@ describe("builder Boards layout", () => {
       expect(container.querySelector("[data-builder-deck-rail]")).toContainElement(layoutSwitch());
     });
 
-  it.each([["Boards", "boards"], ["Columns", "columns"]] as const)(
+  it.each([["Boards", "boards"], ["Columns", "columns"], ["Stacks", "stacks"]] as const)(
     "keeps the chosen %s layout through a save and a remount", (label, layout) => {
       localStorage.clear();
       const first = render(<StatefulWorkspace
@@ -3966,7 +3975,7 @@ describe("builder Boards layout", () => {
 
     fireEvent.click(hide);
     expect(screen.queryByRole("region", { name: "Pool" })).toBeNull();
-    const collapsed = container.querySelector<HTMLElement>("[data-boards-pool-collapsed]")!;
+    const collapsed = container.querySelector<HTMLElement>("[data-pool-tray-collapsed]")!;
     expect(within(collapsed).getByRole("heading", { name: "Pool (2 cards)" })).toBeInTheDocument();
     const show = within(collapsed).getByRole("button", { name: "Show pool (2 cards)" });
     expect(show).toHaveAttribute("aria-expanded", "false");
@@ -4074,8 +4083,9 @@ describe("builder Boards layout", () => {
     expect(screen.queryByRole("group", { name: "Layout" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Boards" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Columns" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stacks" })).toBeNull();
     expect(container.querySelector('[data-builder-layout="boards"]')).toBeNull();
-    expect(container.querySelector("[data-boards-pool-toggle]")).toBeNull();
+    expect(container.querySelector("[data-pool-tray-toggle]")).toBeNull();
     if (responsiveLayout === "tablet-portrait") {
       // Tablet portrait keeps its Pool above the Deck bar.
       expect(screen.getByRole("button", { name: "Deck 0" })).toHaveAttribute("aria-expanded", "false");
@@ -4226,5 +4236,147 @@ describe("builder Columns layout", () => {
     expect(workspaceChanges).toHaveBeenCalledTimes(2);
     expect(lastWorkspaceChange(workspaceChanges).placements.second).toMatchObject({ zone: "sideboard", column: 0 });
     expect(region("sideboard").querySelector("[data-board-strip] [data-instance-id='second']")).toBeInTheDocument();
+  });
+});
+
+describe("builder Stacks layout", () => {
+  const creature = card("creature", "Grizzly Bears");
+  const spell = { ...card("spell", "Shock"), type_line: "Instant" };
+  const land = { ...card("land", "Evolving Wilds"), cmc: 0, type_line: "Land" };
+  const pooled = card("pooled", "Wind Drake");
+  const cards = [creature, spell, land, pooled];
+  // The engine's classification: one creature, the rest noncreature.
+  const stackGroups = (): DraftPoolGroups => ({
+    ...groups(cards),
+    workspace_row_classification: {
+      creature_instance_ids: ["creature", "pooled"],
+      noncreature_instance_ids: ["spell", "land"],
+    },
+  });
+  const initialWorkspace = state({
+    creature: { zone: "deck", row: 0, column: 0, order: 0 },
+    spell: { zone: "deck", row: 0, column: 0, order: 1 },
+    land: { zone: "deck", row: 0, column: 0, order: 2 },
+    pooled: { zone: "sideboard", row: 0, column: 0, order: 0 },
+  });
+  const deckLandIds = new Set(["land"]);
+  const layoutSwitch = () => screen.getByRole("group", { name: "Layout" });
+  const composition = (container: HTMLElement) => container.querySelector<HTMLElement>(
+    '[data-workspace-composition="pool-first"]',
+  )!;
+  const copyIn = (container: HTMLElement, zone: DraftZone, instanceId: string) => container.querySelector<HTMLButtonElement>(
+    `[data-zone="${zone}"] [data-instance-id="${instanceId}"] > button`,
+  );
+  const renderStacks = (
+    responsiveLayout: "desktop" | "tablet-landscape" = "desktop",
+    initialPreferences = createDefaultDraftWorkspacePreferences(),
+  ) => {
+    const preferenceChanges = vi.fn();
+    const workspaceChanges = vi.fn();
+    const rendered = render(<StatefulWorkspace
+      cards={cards} initialWorkspace={initialWorkspace} initialPreferences={initialPreferences}
+      poolGroups={stackGroups()} preferenceChanges={preferenceChanges} workspaceChanges={workspaceChanges}
+      responsiveLayout={responsiveLayout} responsiveContext="builder" poolFirst
+      deckLandIds={deckLandIds} stacksRail={<p data-testid="stacks-rail-content">Status, curve and lands</p>}
+      stacksRailFooter={<button type="button">Submit Deck</button>}
+    />);
+    return { ...rendered, preferenceChanges, workspaceChanges };
+  };
+
+  it.each(["desktop", "tablet-landscape"] as const)(
+    "arranges the %s Deck as two rows of mana-value stacks beside its rail, above the Pool tray", async (responsiveLayout) => {
+      const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing")
+        .mockImplementation(async (listing) => listing.map((entry) => entry.instance_id));
+      const { container, preferenceChanges, workspaceChanges } = renderStacks(responsiveLayout);
+      fireEvent.click(within(layoutSwitch()).getByRole("button", { name: "Stacks" }));
+      // Choosing Stacks groups the Deck by mana value in two rows, one stack per value.
+      expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({
+        builderLayout: "stacks",
+        deck: expect.objectContaining({ sort: "cmc", rows: "two", columnCount: 7 }),
+      }));
+      await waitFor(() => expect(order).toHaveBeenCalled());
+      // It arranges the Deck's copies; none changes zone.
+      for (const [workspace] of workspaceChanges.mock.calls) {
+        expect(Object.fromEntries(Object.entries((workspace as DraftWorkspaceState).placements)
+          .map(([id, placement]) => [id, placement.zone]))).toEqual({
+          creature: "deck", spell: "deck", land: "deck", pooled: "sideboard",
+        });
+      }
+      const stacks = composition(container);
+      expect(stacks).toHaveAttribute("data-builder-layout", "stacks");
+      const deck = within(stacks).getByRole("region", { name: "Deck" });
+      const rail = within(stacks).getByRole("complementary", { name: "Deck summary" });
+      const pool = within(stacks).getByRole("region", { name: "Pool" });
+      // The Deck and its rail share the top; the Pool tray runs along the bottom.
+      expect(deck.nextElementSibling).toBe(rail);
+      expect([...stacks.children]).toEqual([deck.parentElement, pool]);
+      expect(rail).toHaveClass("shrink-0", "[contain:size]");
+      // Only the rail's middle scrolls: the Layout choice above and Submit below
+      // keep their own space, so neither ever covers its content.
+      const railScroll = rail.querySelector<HTMLElement>("[data-stacks-rail-scroll]")!;
+      expect(railScroll).toHaveClass("min-h-0", "flex-1", "overflow-y-auto");
+      expect(within(railScroll).getByTestId("stacks-rail-content")).toBeInTheDocument();
+      const railFooter = rail.querySelector<HTMLElement>("[data-stacks-rail-footer]")!;
+      expect(railFooter).toHaveClass("shrink-0");
+      expect(railScroll.nextElementSibling).toBe(railFooter);
+      expect(within(railFooter).getByRole("button", { name: "Submit Deck" })).toBeInTheDocument();
+      expect(railScroll.previousElementSibling).toContainElement(layoutSwitch());
+      expect(railScroll).not.toContainElement(layoutSwitch());
+      // Creatures in the first row, other spells in the second; the land is left to the rail.
+      expect(deck.querySelector("[data-row-headers]")).toBeInTheDocument();
+      expect(deck.querySelector('[data-board-row="0"] [data-instance-id="creature"]')).toBeInTheDocument();
+      expect(deck.querySelector('[data-board-row="1"] [data-instance-id="spell"]')).toBeInTheDocument();
+      expect(deck.querySelector('[data-instance-id="land"]')).toBeNull();
+      expect(within(deck).getByRole("heading", { name: "Deck (3 cards)" })).toBeInTheDocument();
+      expect([...deck.querySelectorAll("[data-card-count]")].map((count) => count.textContent))
+        .not.toContain("3");
+      // Smaller Deck cards, so two rows of stacks fit above the tray.
+      expect(deck.querySelector<HTMLElement>("[data-board-columns]")!.style.gridTemplateColumns)
+        .toBe("repeat(7, minmax(0, 100px))");
+      // The tray: one row of small Pool cards without group headers, its color toggles, and a fold.
+      expect(pool.querySelector('[data-board-strip] [data-instance-id="pooled"]')!.parentElement!.style.width).toBe("80px");
+      expect(pool.querySelector("[data-board-strip] [data-card-count]")).toBeNull();
+      expect(within(pool).getByRole("group", { name: "Colors" })).toBeInTheDocument();
+      expect(within(pool).getByRole("button", { name: "Hide pool" })).toHaveAttribute("aria-expanded", "true");
+      // Each board's own grouping controls read "Sort", apart from the builder's Layout choice.
+      for (const board of [deck, pool]) {
+        const toolbar = within(board).getByRole("toolbar", { name: "Board layout" });
+        expect(within(toolbar).getByRole("button", { name: "Sort" })).toHaveAttribute("aria-haspopup", "dialog");
+        expect(within(toolbar).queryByRole("button", { name: "Layout" })).toBeNull();
+        expect(toolbar).not.toContainElement(layoutSwitch());
+      }
+    });
+
+  it("moves copies between the stacks and the tray by click, and folds the tray away", () => {
+    const { container, workspaceChanges } = renderStacks("desktop", {
+      ...createDefaultDraftWorkspacePreferences(),
+      builderLayout: "stacks",
+      deck: { ...createDefaultDraftWorkspacePreferences().deck, sort: "cmc", order: "color", rows: "two", columnCount: 7 },
+    });
+    fireEvent.click(copyIn(container, "sideboard", "pooled")!);
+    expect(lastWorkspaceChange(workspaceChanges).placements.pooled.zone).toBe("deck");
+    expect(container.querySelector('[data-zone="deck"] [data-board-row="0"] [data-instance-id="pooled"]')).toBeInTheDocument();
+    fireEvent.click(copyIn(container, "deck", "spell")!);
+    expect(lastWorkspaceChange(workspaceChanges).placements.spell.zone).toBe("sideboard");
+    expect(container.querySelector('[data-board-strip] [data-instance-id="spell"]')).toBeInTheDocument();
+
+    // The Pool sits below the Deck; a keyboard move into a folded tray opens it.
+    fireEvent.click(screen.getByRole("button", { name: "Hide pool" }));
+    expect(screen.queryByRole("region", { name: "Pool" })).toBeNull();
+    expect(container.querySelector("[data-pool-tray-collapsed]")).toBeInTheDocument();
+    copyIn(container, "deck", "creature")!.focus();
+    fireEvent.keyDown(copyIn(container, "deck", "creature")!, { ctrlKey: true, shiftKey: true, key: "ArrowDown" });
+    expect(lastWorkspaceChange(workspaceChanges).placements.creature.zone).toBe("sideboard");
+    expect(copyIn(container, "sideboard", "creature")).toHaveFocus();
+  });
+
+  it("narrows the tray by color through the engine filter", async () => {
+    const filter = vi.spyOn(DraftAdapter.prototype, "filterPoolListing").mockResolvedValue([]);
+    const { container } = renderStacks("desktop", { ...createDefaultDraftWorkspacePreferences(), builderLayout: "stacks" });
+    const colors = within(screen.getByRole("region", { name: "Pool" })).getByRole("group", { name: "Colors" });
+    fireEvent.click(within(colors).getByRole("button", { name: "Blue" }));
+    expect(within(colors).getByRole("button", { name: "Blue" })).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(filter).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ colors: ["blue"] })));
+    await waitFor(() => expect(container.querySelector('[data-board-strip] [data-instance-id="pooled"]')).toBeNull());
   });
 });

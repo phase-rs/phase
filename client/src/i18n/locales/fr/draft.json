@@ -296,8 +296,9 @@
     },
     "compact": { "sideboardRegion": "Pool compact" },
     "toolbar": { "label": "Disposition du plateau" },
-    "layout": { "label": "Disposition", "columns": "Colonnes", "maxPerRow": "Maximum de colonnes par ligne", "decreaseMaxPerRow": "Diminuer le maximum de colonnes par ligne", "increaseMaxPerRow": "Augmenter le maximum de colonnes par ligne" },
-    "builderLayout": { "label": "Disposition", "rail": "Deck en colonne", "boards": "Plateaux", "columns": "Colonnes" },
+    "layout": { "label": "Disposition", "columns": "Colonnes", "maxPerRow": "Maximum de colonnes par ligne", "decreaseMaxPerRow": "Diminuer le maximum de colonnes par ligne", "increaseMaxPerRow": "Augmenter le maximum de colonnes par ligne", "sort": "Trier" },
+    "builderLayout": { "label": "Disposition", "rail": "Deck en colonne", "boards": "Plateaux", "columns": "Colonnes", "stacks": "Piles" },
+    "stacks": { "rail": "Résumé du deck", "otherLands": "Autres terrains" },
     "filters": {
       "label": "Filtres",
       "search": "Rechercher des noms de cartes",

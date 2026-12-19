@@ -74,6 +74,15 @@ export interface CardPoolBoardProps {
   phoneToolbar?: boolean;
   phoneLayoutDialog?: boolean;
   layoutControls?: "inline" | "popover";
+  /** The name of the button that opens the layout controls; "Layout" unless given. */
+  layoutControlsLabel?: string;
+  /**
+   * How much room the board leaves around its cards: "dense" halves the padding,
+   * for a layout that has to fit two rows of stacks and a tray on one screen.
+   */
+  density?: "comfortable" | "dense";
+  /** Leaves out the column headers whatever the board's preference, as a tray does. */
+  hideColumnHeaders?: boolean;
   phonePortraitDeckToolbar?: boolean;
   tabletMode?: boolean;
   compactPhoneDraft?: boolean;
@@ -106,6 +115,12 @@ export interface CardPoolBoardProps {
   dropPlaceholder?: WorkspaceDropPlaceholderTarget;
   /** The physical copies a pool filter shows; virtual basics always show. Absent = no filter. */
   visiblePoolIds?: ReadonlySet<string>;
+  /**
+   * Copies this board leaves to another surface, such as the Deck's lands in
+   * the Stacks layout's rail. They stay placed, but the board neither shows
+   * nor counts them.
+   */
+  hiddenInstanceIds?: ReadonlySet<string>;
   /** Shown between the toolbar and the cards, such as the pool filters. */
   toolbarPanel?: ReactNode;
   onResort?(next: DraftBoardOrdering): void;
@@ -193,6 +208,9 @@ export function CardPoolBoard({
   phoneToolbar = false,
   phoneLayoutDialog = false,
   layoutControls = "inline",
+  layoutControlsLabel,
+  density = "comfortable",
+  hideColumnHeaders = false,
   phonePortraitDeckToolbar = false,
   tabletMode = false,
   compactPhoneDraft = false,
@@ -210,6 +228,7 @@ export function CardPoolBoard({
   liftedSource,
   dropPlaceholder,
   visiblePoolIds,
+  hiddenInstanceIds,
   toolbarPanel,
   onResort,
   onWorkspaceChange,
@@ -243,7 +262,7 @@ export function CardPoolBoard({
     dropState,
   );
   // A filter hides physical copies; placements and column geometry stay as they are.
-  const visibleModel: WorkspaceBoardModel = visiblePoolIds === undefined ? model : {
+  const filteredModel: WorkspaceBoardModel = visiblePoolIds === undefined ? model : {
     ...model,
     columns: model.columns.map((column) => ({
       ...column,
@@ -252,6 +271,18 @@ export function CardPoolBoard({
         cards: row.cards.filter((card) => card.isVirtualBasic || visiblePoolIds.has(card.instanceId)),
       })),
     })),
+  };
+  // Hidden copies leave the counts too: they are shown elsewhere.
+  const visibleModel: WorkspaceBoardModel = hiddenInstanceIds === undefined ? filteredModel : {
+    ...filteredModel,
+    columns: filteredModel.columns.map((column) => {
+      const rows = column.rows.map((row) => {
+        const cards = row.cards.filter((card) => !hiddenInstanceIds.has(card.instanceId));
+        return { ...row, cards, count: cards.length };
+      });
+      const count = rows.reduce((total, row) => total + row.count, 0);
+      return { ...column, rows, count, header: { ...column.header, count } };
+    }),
   };
   const oppositeZone = zone === "deck" ? "sideboard" : "deck";
   const allPreferences = {
@@ -274,7 +305,8 @@ export function CardPoolBoard({
         (groupIndex + 1) * visualColumnCap,
       ),
     );
-  const showHeaders = forceShowHeaders || model.showHeaders;
+  const showHeaders = !hideColumnHeaders && (forceShowHeaders || model.showHeaders);
+  const boardPadding = density === "dense" ? "p-3" : "p-6";
   const columnTrack = maxColumnWidthPx === undefined ? "minmax(0, 1fr)" : `minmax(0, ${maxColumnWidthPx}px)`;
 
   useEffect(() => {
@@ -618,7 +650,7 @@ export function CardPoolBoard({
         )}
         <div
           data-card-area
-          className={`flex gap-2 p-2 ${column.rows.length === 1 && column.drop.active ? "draft-card-area-drop-active" : ""}`}
+          className={`flex gap-2 ${density === "dense" ? "p-1.5" : "p-2"} ${column.rows.length === 1 && column.drop.active ? "draft-card-area-drop-active" : ""}`}
         >
           {column.rows.map((row) => (
             <div
@@ -692,6 +724,7 @@ export function CardPoolBoard({
         phoneMode={phoneToolbar}
         phoneLayoutDialog={phoneLayoutDialog}
         layoutControls={layoutControls}
+        layoutControlsLabel={layoutControlsLabel}
         phonePortraitDeckToolbar={phonePortraitDeckToolbar}
         tabletMode={tabletMode}
         compactPhoneDraft={compactPhoneDraft}
@@ -722,13 +755,13 @@ export function CardPoolBoard({
         )}
         <div className={desktopCardAreaMinHeight ? "overflow-x-auto" : undefined}>
         {stripCardWidthPx !== undefined ? (
-          <div data-board-strip className="flex w-max min-w-full gap-2 p-3">
+          <div data-board-strip className={`flex w-max min-w-full gap-2 ${density === "dense" ? "p-2" : "p-3"}`}>
             {visibleModel.columns.map((column) => renderStripColumn(column, stripCardWidthPx))}
           </div>
         ) : visualColumnCap === undefined ? (
           <div className={model.rowCount === 2
-          ? `grid w-full grid-cols-[2rem_minmax(0,1fr)] grid-rows-[auto_auto_auto] ${compactPhoneDraft ? "gap-x-1 p-3" : "gap-x-2 p-6"}`
-          : `flex w-full ${compactPhoneDraft ? "gap-1 p-3" : "gap-2 p-6"}`
+          ? `grid w-full grid-cols-[2rem_minmax(0,1fr)] grid-rows-[auto_auto_auto] ${compactPhoneDraft ? "gap-x-1 p-3" : `gap-x-2 ${boardPadding}`}`
+          : `flex w-full ${compactPhoneDraft ? "gap-1 p-3" : `gap-2 ${boardPadding}`}`
           }>
           {model.rowCount === 2 && (
             <div
@@ -764,7 +797,7 @@ export function CardPoolBoard({
           </div>
           </div>
         ) : (
-          <div data-board-columns className={`grid min-w-0 ${compactPhoneDraft ? "gap-y-1 p-3" : "gap-y-2 p-6"}`}>
+          <div data-board-columns className={`grid min-w-0 ${compactPhoneDraft ? "gap-y-1 p-3" : `gap-y-2 ${boardPadding}`}`}>
             {visualColumnGroups.map((columns, groupIndex) => (
               model.rowCount === 2 ? (
                 <div

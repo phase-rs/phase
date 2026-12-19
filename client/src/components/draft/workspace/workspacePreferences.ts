@@ -62,12 +62,16 @@ export function resolveBoardOrdering(
 export type DraftBoardRows = "one" | "two";
 /**
  * How the wide Limited deck builder arranges its two boards, in the order the
- * Layout control offers them. A per-viewer display choice; it never moves a card.
+ * Layout control offers them. A per-viewer display choice; it never moves a card
+ * between the Pool and the Deck (choosing Stacks arranges the Deck into them).
  * - rail: the Pool as the main board beside a narrow Deck rail.
  * - boards: the Deck across the full width above a smaller, collapsible Pool.
  * - columns: the Pool as one scrolling row of cards above the full-width Deck.
+ * - stacks: the Deck as mana-value stacks in two rows, creatures above the
+ *   other spells, beside a rail with its lands, curve and Submit, over a
+ *   collapsible tray of Pool cards.
  */
-export const DRAFT_BUILDER_LAYOUTS = ["rail", "boards", "columns"] as const;
+export const DRAFT_BUILDER_LAYOUTS = ["rail", "boards", "columns", "stacks"] as const;
 export type DraftBuilderLayout = typeof DRAFT_BUILDER_LAYOUTS[number];
 export type DraftCardPreviewMode = "none" | CardPreviewMode;
 

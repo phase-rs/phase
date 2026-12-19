@@ -795,13 +795,19 @@
       "decreaseMaxPerRow": "减少每行最大列数",
       "increaseMaxPerRow": "增加每行最大列数",
       "label": "布局",
-      "maxPerRow": "每行最大列数"
+      "maxPerRow": "每行最大列数",
+      "sort": "排序"
     },
     "builderLayout": {
       "label": "布局",
       "rail": "套牌侧栏",
       "boards": "面板",
-      "columns": "列"
+      "columns": "列",
+      "stacks": "牌堆"
+    },
+    "stacks": {
+      "rail": "套牌概览",
+      "otherLands": "其他地"
     },
     "locked": "选牌进行中。",
     "pool": {

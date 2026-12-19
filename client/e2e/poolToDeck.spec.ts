@@ -410,6 +410,71 @@ test("Sealed Columns layout moves copies between the Pool row and the Deck by cl
   await expect(deck.getByRole("button", { name: "Submit Deck", exact: true })).toBeInViewport({ ratio: 1 });
 });
 
+test("Sealed Stacks layout keeps lands in its rail and moves spells between the stacks and the tray", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startBuilder(page, "Sealed", "mouse");
+  const layout = page.getByRole("group", { name: "Layout", exact: true });
+  await layout.getByRole("button", { name: "Stacks", exact: true }).click();
+  await expect(layout.getByRole("button", { name: "Stacks", exact: true })).toHaveAttribute("aria-pressed", "true");
+
+  const stacks = page.locator('[data-workspace-composition="pool-first"][data-builder-layout="stacks"]');
+  const deck = stacks.locator('[data-zone="deck"]');
+  const pool = stacks.locator(':scope > [data-zone="sideboard"]');
+  const rail = stacks.getByRole("complementary", { name: "Deck summary" });
+  await expect(deck.locator("[data-row-headers]")).toBeVisible();
+  await expect(rail.getByRole("button", { name: "Submit Deck", exact: true })).toBeInViewport({ ratio: 1 });
+  // Submit keeps its own space below the rail's scrolling content, and the
+  // curve shows without scrolling the rail.
+  const railScrollBox = await rail.locator("[data-stacks-rail-scroll]").boundingBox();
+  const submitBox = await rail.getByRole("button", { name: "Submit Deck", exact: true }).boundingBox();
+  if (!railScrollBox || !submitBox) throw new Error("The rail must render its content and Submit");
+  expect(railScrollBox.y + railScrollBox.height).toBeLessThanOrEqual(submitBox.y);
+  await expect(rail.locator("[data-mana-curve]")).toBeInViewport({ ratio: 1 });
+  await expect(deck.getByRole("button", { name: "Sort", exact: true })).toBeVisible();
+  const deckBox = await deck.boundingBox();
+  const railBox = await rail.boundingBox();
+  const poolBox = await pool.boundingBox();
+  if (!deckBox || !railBox || !poolBox) throw new Error("The stacks, rail and tray must render");
+  expect(deckBox.x + deckBox.width).toBeLessThanOrEqual(railBox.x);
+  expect(Math.max(deckBox.y + deckBox.height, railBox.y + railBox.height)).toBeLessThanOrEqual(poolBox.y);
+
+  // A basic added from the rail counts in the Deck but stays out of the stacks.
+  await rail.getByRole("button", { name: "Add Forest", exact: true }).click();
+  await expect(rail.locator('[data-land-row="Forest"]')).toContainText("1");
+  await expect(page.locator("[data-deck-status]")).toContainText("1 / 40 cards");
+  await expect(deck.locator("[data-instance-id]")).toHaveCount(0);
+  // So does a drafted nonbasic land, which the rail lists and sends back.
+  const wilds = pool.locator("[data-instance-id]").filter({ has: page.getByRole("img", { name: NONBASIC, exact: true }) }).first();
+  const wildsId = await wilds.getAttribute("data-instance-id");
+  await wilds.locator("button").click();
+  await expect(pool.locator(`[data-instance-id="${wildsId}"]`)).toHaveCount(0);
+  await expect(deck.locator(`[data-instance-id="${wildsId}"]`)).toHaveCount(0);
+  await rail.getByRole("button", { name: `Move ${NONBASIC} to Pool`, exact: true }).click();
+  await expect(pool.locator(`[data-instance-id="${wildsId}"]`)).toBeVisible();
+
+  // Spells move by click and by drag, both ways.
+  const spell = pool.locator("[data-instance-id]").filter({
+    has: page.getByRole("img", { name: new RegExp(`^(${SPELLS.join("|")})$`) }),
+  }).first();
+  const clicked = await spell.getAttribute("data-instance-id");
+  await spell.locator("button").click();
+  await expect(deck.locator(`[data-instance-id="${clicked}"]`)).toBeVisible();
+  await deck.locator(`[data-instance-id="${clicked}"]`).locator("button").click({ position: { x: 12, y: 6 } });
+  await expect(pool.locator(`[data-instance-id="${clicked}"]`)).toBeVisible();
+  const exact = `[data-instance-id="${clicked}"]`;
+  await drag(page, pool.locator(exact), deck.locator("[data-card-area]").first());
+  await expect(deck.locator(exact)).toBeVisible();
+  await drag(page, deck.locator(exact), pool.locator("[data-card-area]").first());
+  await expect(pool.locator(exact)).toBeVisible();
+
+  // The page itself never scrolls, and the tray folds away under its header.
+  const draftPage = page.locator(".shell-content > .menu-scene").filter({ has: stacks });
+  expect(await draftPage.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+  await pool.getByRole("button", { name: "Hide pool", exact: true }).click();
+  await expect(pool).toHaveCount(0);
+  await expect(stacks.getByRole("button", { name: /^Show pool/ })).toHaveAttribute("aria-expanded", "false");
+});
+
 // R3 / R10 through the real draft WASM: the status, curve and Deck Stats all
 // read the engine's one classification of the projected Deck -- virtual basics
 // and the drafted nonbasic land alike.

@@ -27,6 +27,8 @@ interface DraftWorkspaceToolbarProps {
   /** Where the desktop layout controls render: in the toolbar row, or behind a
    *  Layout button for a narrow board such as the desktop Deck rail. */
   layoutControls?: "inline" | "popover";
+  /** The name of the button that opens the layout controls; "Layout" unless given. */
+  layoutControlsLabel?: string;
   phonePortraitDeckToolbar?: boolean;
   tabletMode?: boolean;
   compactPhoneDraft?: boolean;
@@ -52,6 +54,7 @@ export function DraftWorkspaceToolbar({
   phoneMode = false,
   phoneLayoutDialog = false,
   layoutControls = "inline",
+  layoutControlsLabel,
   phonePortraitDeckToolbar = false,
   tabletMode = false,
   compactPhoneDraft = false,
@@ -64,6 +67,7 @@ export function DraftWorkspaceToolbar({
   onChange,
 }: DraftWorkspaceToolbarProps) {
   const { t } = useTranslation("draft");
+  const layoutLabel = layoutControlsLabel ?? t("workspace.layout.label");
   const orderingControls = (presentation: "select" | "popover" | "buttons", close?: () => void) => (
     <PoolOrderingControls
       value={preferences}
@@ -225,7 +229,7 @@ export function DraftWorkspaceToolbar({
       )}
       {phoneLayoutDialog ? (
         <PopoverMenu
-          ariaLabel={t("workspace.layout.label")}
+          ariaLabel={layoutLabel}
           variant="dialog"
           menuWidthPx={256}
           renderTrigger={({ ref, open, toggle }) => (
@@ -234,12 +238,12 @@ export function DraftWorkspaceToolbar({
               type="button"
               aria-haspopup="dialog"
               aria-expanded={open}
-              aria-label={t("workspace.layout.label")}
+              aria-label={layoutLabel}
               disabled={interactionLocked}
               onClick={toggle}
               className={`inline-flex min-h-9 items-center rounded-[6px] border border-hairline bg-slate-950/72 text-fg transition-colors hover:border-hairline-hover hover:bg-slate-900/88 disabled:cursor-not-allowed disabled:opacity-40 ${compactPhoneDraft ? "min-h-11 gap-1 px-2 text-xs" : "gap-2 px-3 text-sm"}`}
             >
-              <span>{t("workspace.layout.label")}</span>
+              <span>{layoutLabel}</span>
             </button>
           )}
         >
@@ -261,7 +265,7 @@ export function DraftWorkspaceToolbar({
         orderingControls("popover")
       ) : layoutControls === "popover" ? (
         <PopoverMenu
-          ariaLabel={t("workspace.layout.label")}
+          ariaLabel={layoutLabel}
           variant="dialog"
           menuWidthPx={320}
           renderTrigger={({ ref, open, toggle }) => (
@@ -274,7 +278,7 @@ export function DraftWorkspaceToolbar({
               onClick={toggle}
               className="inline-flex min-h-9 items-center gap-2 rounded-[6px] border border-hairline bg-slate-950/72 px-3 text-sm text-fg transition-colors hover:border-hairline-hover hover:bg-slate-900/88 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              {t("workspace.layout.label")}
+              {layoutLabel}
             </button>
           )}
         >
