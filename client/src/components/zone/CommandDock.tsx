@@ -32,6 +32,9 @@ interface CommandDockProps {
   /** The page's dock under the focused opponent's piles: its commander damage
    *  takes the commander card's width. */
   underPiles?: boolean;
+  /** While set (the layout is being edited, or the game is reconnecting), the
+   *  compact panel closes and does not open. */
+  inactive?: boolean;
 }
 
 /** Card-size CSS vars the dock's children read (`CommanderCardZone` → --card-*,
@@ -59,7 +62,7 @@ const POPOVER_SCALE = 1;
  *  - **compact**: a collapsed pile (commander thumbnail + emblem/damage badges)
  *    that expands to a popover on hover/click.
  */
-export function CommandDock({ playerId, isMirrored, splitOverview = false, underPiles = false }: CommandDockProps) {
+export function CommandDock({ playerId, isMirrored, splitOverview = false, underPiles = false, inactive = false }: CommandDockProps) {
   const { t } = useTranslation("game");
   const mode = useResolvedCommandZoneDisplay();
   const gameState = useGameStore((s) => s.gameState);
@@ -130,6 +133,7 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false, under
 
   return (
     <CompactCommandDock
+      inactive={inactive}
       isMirrored={isMirrored}
       commanders={commandZoneLeadersForPlayer}
       conspiracies={conspiraciesForPlayer}
@@ -145,6 +149,7 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false, under
 }
 
 interface CompactCommandDockProps {
+  inactive?: boolean;
   isMirrored: boolean;
   dockRole: "player" | "opponent";
   commanders: GameObject[];
@@ -157,6 +162,7 @@ interface CompactCommandDockProps {
 }
 
 function CompactCommandDock({
+  inactive = false,
   isMirrored,
   dockRole,
   commanders,
@@ -168,6 +174,9 @@ function CompactCommandDock({
   children,
 }: CompactCommandDockProps) {
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (inactive) setOpen(false);
+  }, [inactive]);
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
@@ -325,7 +334,7 @@ function CompactCommandDock({
           {totalDamage}
         </span>
       )}
-      {open && popoverPos && createPortal(
+      {open && !inactive && popoverPos && createPortal(
         <div
           ref={popoverRef}
           className="fixed z-50 rounded-lg border border-white/15 bg-black/85 p-2 shadow-xl backdrop-blur-md"

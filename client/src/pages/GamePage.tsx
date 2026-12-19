@@ -1098,7 +1098,9 @@ function railScaleClearingBoard(rail: HTMLElement, playerId: number): number {
   // and the panel's own box reach further than the buttons do.
   const controls = Array.from(
     rail.querySelectorAll("[data-mobile-action-right] button:not(.corner-action-offers button), [data-mobile-action-right] .corner-action-offers, " +
-      "[data-mobile-action-right] .corner-action-panel, [data-mobile-action-right] [data-testid='turn-status-line']"),
+      "[data-mobile-action-right] .corner-action-panel, [data-mobile-action-right] [data-testid='turn-status-line'], " +
+      // The commander's home grows with the rail too.
+      "[data-commander-home] > *"),
     (control) => control.getBoundingClientRect(),
   )
     .filter((control) => control.height > 0)
@@ -2413,9 +2415,11 @@ function GamePageContent({
           <div
             data-commander-home=""
             data-tap-through
+            // Reconnecting: the board is out of date, so the commander takes no input of any kind.
+            inert={isReconnecting}
             className={`pointer-events-none flex w-full justify-end empty:hidden ${flexEditMode ? "[&_*]:!pointer-events-none" : "[&>*]:[pointer-events:var(--tap-through-events,auto)]"}`}
           >
-            <CommandDock playerId={perspectivePlayerId} isMirrored={false} />
+            <CommandDock playerId={perspectivePlayerId} isMirrored={false} inactive={flexEditMode || isReconnecting} />
           </div>
         )}
         {!isSpectatorMode && (

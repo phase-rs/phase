@@ -83,17 +83,17 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, p
 }
 
 async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
-  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false } = {}) {
+  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false, commandZone = "inline" } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, display, railScale, collapseSupport, supportLeft }) => {
+  await page.addInitScript(({ layout, display, railScale, collapseSupport, supportLeft, commandZone }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
         language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0,
         boardBackground: "none", battlefieldCardDisplay: display, cardSize: "medium",
-        commandZoneDisplay: "inline", collapseSupport, multiplayerBoardLayout: layout,
+        commandZoneDisplay: commandZone, collapseSupport, multiplayerBoardLayout: layout,
         multiplayerSplitLayoutNudgeDismissed: true, priorityPassingMode: "FullControl",
         logPanelLastChoice: "closed", dismissedFlowHelpNudge: true,
         dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
@@ -102,7 +102,7 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
         } }),
       },
     }));
-  }, { layout: seats === 2 ? "focused" : "split", display, railScale, collapseSupport, supportLeft });
+  }, { layout: seats === 2 ? "focused" : "split", display, railScale, collapseSupport, supportLeft, commandZone });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
@@ -995,4 +995,38 @@ test("while the layout is edited, nothing in the commander's home takes the poin
   await expect(page.locator('[data-flex-splitter="top"]')).toBeVisible();
   // Not even its buttons, which the rail otherwise turns back on.
   await expect.poll(taking).toBe(0);
+});
+
+test("with the compact command display, an open panel closes when the layout is edited", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadBoard(page, 2, "art_crop", { commandZone: "compact" });
+  const dock = page.locator("[data-commander-home] [data-command-dock='player']");
+  await expect(dock).toBeVisible({ timeout: 30_000 });
+  // The panel is drawn outside the page's root, so the home's own rule does not reach it.
+  const panelCards = () => page.evaluate(() => {
+    const home = document.querySelector("[data-commander-home]");
+    return Array.from(document.body.children)
+      .filter((child) => !child.contains(home))
+      .flatMap((child) => Array.from(child.querySelectorAll("[data-object-id]")))
+      .filter((card) => getComputedStyle(card).pointerEvents !== "none" && card.getBoundingClientRect().width > 0).length;
+  });
+  await dock.getByRole("button").first().click();
+  await expect.poll(panelCards).toBeGreaterThan(0);
+  // The pointer rests in the panel, on its card, as the editor opens.
+  const inPanel = await page.evaluate(() => {
+    const home = document.querySelector("[data-commander-home]");
+    const card = Array.from(document.body.children).filter((child) => !child.contains(home))
+      .flatMap((child) => Array.from(child.querySelectorAll("[data-object-id]")))[0]!.getBoundingClientRect();
+    return { x: card.left + card.width / 2, y: card.top + card.height / 2 };
+  });
+  await page.mouse.move(inPanel.x, inPanel.y, { steps: 4 });
+  await page.waitForTimeout(300);
+  expect(await panelCards()).toBeGreaterThan(0);
+  await page.keyboard.press("Control+Shift+L");
+  await expect(page.locator('[data-flex-splitter="top"]')).toBeVisible();
+  await expect.poll(panelCards).toBe(0);
+  // Hovering or clicking it again opens nothing while editing.
+  await dock.hover({ force: true });
+  await page.waitForTimeout(300);
+  expect(await panelCards()).toBe(0);
 });
