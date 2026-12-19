@@ -101,6 +101,10 @@ const ANCHOR_TOP = 200;
 //
 // A priority pass that lets Flickerwisp's enters trigger resolve off the stack.
 const FLICKERWISP_ETB_EXILE: GameAction = { type: "PassPriority" };
+// With the stack empty, each further pass moves the turn on to the next of
+// these steps. The delayed return triggers on reaching the last one.
+const PASS_TO_NEXT_STEP: GameAction = { type: "PassPriority" };
+const STEPS_TO_END: readonly Phase[] = ["BeginCombat", "PostCombatMain", "End"];
 // A priority pass at the beginning of the next End step that lets the delayed
 // return trigger resolve.
 const FLICKERWISP_DELAYED_RETURN: GameAction = { type: "PassPriority" };
@@ -201,10 +205,12 @@ describe("dispatch with a quiet departure that outlives its commit", () => {
   it("shows Llanowar Elves when Flickerwisp's delayed return commits while the exile dissolve is still live", async () => {
     const warmUp = vi.spyOn(SCENE_EFFECT_KINDS[0], "warmUp");
     const seqExile = nextSnapshotSeq();
+    const seqSteps = STEPS_TO_END.map(() => nextSnapshotSeq());
     const seqReturn = nextSnapshotSeq();
     const legal = buildLegalActionsResult({ actions: [] });
     const before = stateWith(llanowar("Battlefield", 4), "PreCombatMain");
-    const exiled = stateWith(llanowar("Exile", 4), "PreCombatMain");
+    // CR 400.7: each zone change makes a new object, so the engine bumps the incarnation.
+    const exiled = stateWith(llanowar("Exile", 5), "PreCombatMain");
     // The delayed trigger returns the card at the beginning of the next End step.
     const returned = stateWith(llanowar("Battlefield", 6), "End");
     const exileEvent: GameEvent = {
@@ -216,11 +222,17 @@ describe("dispatch with a quiet departure that outlives its commit", () => {
       data: { object_id: ELVES, from: "Exile", to: "Battlefield" },
     };
     const submitAction = vi.fn<EngineAdapter["submitAction"]>()
-      .mockResolvedValueOnce({ events: [exileEvent] })
-      .mockResolvedValueOnce({ events: [returnEvent] });
+      .mockResolvedValueOnce({ events: [exileEvent] });
+    for (const phase of STEPS_TO_END) {
+      submitAction.mockResolvedValueOnce({ events: [{ type: "PhaseChanged", data: { phase } }] });
+    }
+    submitAction.mockResolvedValueOnce({ events: [returnEvent] });
     const getSnapshot = vi.fn<EngineAdapter["getSnapshot"]>()
-      .mockResolvedValueOnce({ state: exiled, legalResult: legal, seq: seqExile })
-      .mockResolvedValueOnce({ state: returned, legalResult: legal, seq: seqReturn });
+      .mockResolvedValueOnce({ state: exiled, legalResult: legal, seq: seqExile });
+    STEPS_TO_END.forEach((phase, index) => getSnapshot.mockResolvedValueOnce({
+      state: stateWith(llanowar("Exile", 5), phase), legalResult: legal, seq: seqSteps[index],
+    }));
+    getSnapshot.mockResolvedValueOnce({ state: returned, legalResult: legal, seq: seqReturn });
     const adapter = buildEngineAdapterMock(before, { submitAction, getSnapshot });
 
     useGameStore.setState({
@@ -328,6 +340,18 @@ describe("dispatch with a quiet departure that outlives its commit", () => {
     expect(dissolve?.cancelled?.()).toBe(false);
     expect(flightVeilCovers(useAnimationStore.getState(), ELVES, "Battlefield")).toBe(true);
 
+    // The player passes on to the End step. No step in between returns the card,
+    // so the departure keeps playing and keeps the Battlefield veiled.
+    for (const [index, phase] of STEPS_TO_END.entries()) {
+      await act(async () => {
+        await dispatchAction(PASS_TO_NEXT_STEP, 0);
+      });
+      expect(useGameStore.getState().lastCommittedSeq).toBe(seqSteps[index]);
+      expect(useGameStore.getState().gameState?.phase).toBe(phase);
+    }
+    expect(dissolve?.cancelled?.()).toBe(false);
+    expect(flightVeilCovers(useAnimationStore.getState(), ELVES, "Battlefield")).toBe(true);
+
     // (3)+(4) At the beginning of the next End step, Flickerwisp's delayed
     // trigger returns the exiled Elves with a new incarnation through the
     // REAL dispatchAction while the first departure is still playing. Both
@@ -369,7 +393,7 @@ describe("dispatch with a quiet departure that outlives its commit", () => {
     // returning commit.
     expect(dissolve?.cancelled?.()).toBe(true);
     expect(useAnimationStore.getState().activeStep).toBeNull();
-    expect(submitAction).toHaveBeenCalledTimes(2);
+    expect(submitAction).toHaveBeenCalledTimes(STEPS_TO_END.length + 2);
 
     // Negative control: if cancelLaterReturnedQuietRemoval in
     // src/animation/presenters/quietRemovalVeil.ts is disabled, the first
