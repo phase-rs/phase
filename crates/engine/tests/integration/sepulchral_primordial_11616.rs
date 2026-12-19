@@ -13,8 +13,9 @@ use engine::types::player::PlayerId;
 const P2: PlayerId = PlayerId(2);
 const SEPULCHRAL: &str = "Intimidate (This creature can't be blocked except by artifact creatures and/or creatures that share a color with it.)\nWhen this creature enters, for each opponent, you may put up to one target creature card from that player's graveyard onto the battlefield under your control.";
 
-/// CR 115.1d + CR 115.10a: each opponent gets its own graveyard target slot, so
-/// the controller can reanimate one creature from every opponent's graveyard.
+/// CR 115.1d: the trigger's targets are chosen as it is put on the stack. There
+/// is one for each opponent, so the controller can reanimate one creature from
+/// every opponent's graveyard.
 #[test]
 fn sepulchral_primordial_offers_a_graveyard_target_per_opponent() {
     let mut scenario = GameScenario::new_n_player(3, 42);
