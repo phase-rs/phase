@@ -318,7 +318,7 @@ test.describe("the hand's minimum height", () => {
     const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch });
     const page = await context.newPage();
     await open(page, 2, 7, false);
-    // The band the grid draws, as a length: the saved share (150px at most) or the hand's minimum, whichever is larger.
+    // The grid draws the larger of the scaled saved band and the hand's minimum.
     await expect.poll(() => page.evaluate(() => {
       const row = Number.parseFloat(getComputedStyle(document.querySelector<HTMLElement>('[style*="grid-template-rows"]')!).gridTemplateRows.split(" ")[2]);
       return row;
