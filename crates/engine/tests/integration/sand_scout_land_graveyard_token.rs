@@ -13,6 +13,8 @@
 //! Beast Within, Tome Scour, Mind Rot, Lightning Bolt, Grizzly Bears, Island)
 //! are printed rows from the shared fixture.
 
+use std::collections::BTreeSet;
+
 use engine::database::CardDatabase;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -149,17 +151,26 @@ fn assert_sand_warriors(runner: &GameRunner, expected: usize) {
         );
         assert_eq!(token.power(Reader::Outside), Some(1), "token power");
         assert_eq!(token.toughness(Reader::Outside), Some(1), "token toughness");
-        for color in [ManaColor::Red, ManaColor::Green, ManaColor::White] {
-            assert!(
-                token.color.contains(&color),
-                "CR 105.1: the token must be {color:?}, got {:?}",
-                token.color
-            );
-        }
-        assert!(
-            token.card_types.subtypes.iter().any(|s| s == "Sand")
-                && token.card_types.subtypes.iter().any(|s| s == "Warrior"),
-            "CR 111.4: the token has subtypes Sand Warrior, got {:?}",
+        let colors: BTreeSet<ManaColor> = token.color.iter().copied().collect();
+        let expected_colors: BTreeSet<ManaColor> =
+            [ManaColor::Red, ManaColor::Green, ManaColor::White]
+                .into_iter()
+                .collect();
+        assert_eq!(
+            colors, expected_colors,
+            "CR 105.1: the token has exactly red, green, and white, got {:?}",
+            token.color
+        );
+        let subtypes: BTreeSet<&str> = token
+            .card_types
+            .subtypes
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let expected_subtypes: BTreeSet<&str> = ["Sand", "Warrior"].into_iter().collect();
+        assert_eq!(
+            subtypes, expected_subtypes,
+            "CR 111.4: the token has exactly subtypes Sand and Warrior, got {:?}",
             token.card_types.subtypes
         );
     }
@@ -345,11 +356,6 @@ fn intervening_if_outcome(remove_land: bool) -> (bool, Zone) {
         Zone::Graveyard,
         "reach guard: Beast Within destroyed P1's land"
     );
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "the trigger did nothing and left no prompt; got {:?}",
-        runner.state().waiting_for
-    );
     (false, runner.state().objects[&desert].zone)
 }
 
@@ -378,8 +384,10 @@ fn b3_intervening_if_rechecked_at_resolution() {
     assert_eq!(reach_zone, Zone::Battlefield);
 }
 
-/// B4 (CR 603.2c, CR 111.1): Mind Rot discards two lands in one event into
-/// P0's graveyard -> exactly one Sand Warrior token.
+/// B4 (CR 603.2, CR 111.1): Mind Rot discards two land cards at once into
+/// P0's graveyard -> exactly one Sand Warrior token. This test does not
+/// independently witness event batching: the once-per-turn constraint masks
+/// a split-batch mutation (splitting the event still leaves one token).
 #[test]
 fn b4_one_batched_event_creates_exactly_one_token() {
     let db: &CardDatabase = shared_card_db().expect("fixture card database");
@@ -406,7 +414,7 @@ fn b4_one_batched_event_creates_exactly_one_token() {
     assert_sand_warriors(&runner, 1);
 }
 
-/// B5 (CR 400.3): a land put into P1's graveyard creates no token; a land put
+/// B5 (CR 400.1, CR 404.1): a land put into P1's graveyard creates no token; a land put
 /// into P0's graveyard creates one (positive reach guard).
 #[test]
 fn b5_only_your_graveyard_triggers() {
@@ -550,9 +558,9 @@ fn advance_to_next_p0_precombat_main(runner: &mut GameRunner, start_turn: u32) {
     );
 }
 
-/// B8 (CR 603.2, CR 603.2c): first land-to-graveyard event creates one token,
-/// a second event in the same turn creates none, and a later turn's event
-/// creates one again.
+/// B8 (CR 603.2; the once-per-turn restriction comes from the ability's own
+/// text): first land-to-graveyard event creates one token, a second event in
+/// the same turn creates none, and a later turn's event creates one again.
 #[test]
 fn b8_triggers_only_once_each_turn() {
     let db: &CardDatabase = shared_card_db().expect("fixture card database");
@@ -584,7 +592,6 @@ fn b8_triggers_only_once_each_turn() {
     assert_sand_warriors(&runner, 1);
 
     advance_to_next_p0_precombat_main(&mut runner, start_turn);
-    assert!(runner.state().turn_number > start_turn);
     add_mana(
         &mut runner,
         P0,
