@@ -3009,7 +3009,7 @@ html[data-strip]:not(:has([data-turn-mine])) { --strip-tint: 0.17; }
 html[data-strip="1"] [data-player-bar-slot]::before,
 html[data-strip="1"] [data-player-bar-slot]::after {
   --strip-centre: calc((var(--hand-piles-reserve, 0px) + 100% - var(--corner-hand-reserve, 0px)) / 2);
-  --strip-edge: 7%;
+  --strip-edge: calc(24px * var(--k));
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 var(--strip-edge), #000 calc(100% - var(--strip-edge)), transparent);
   mask-image: linear-gradient(90deg, transparent, #000 var(--strip-edge), #000 calc(100% - var(--strip-edge)), transparent);
 }
