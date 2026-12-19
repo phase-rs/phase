@@ -2948,3 +2948,37 @@ html[data-strip="1"] [data-density="5"] .two-mains-life span { font-size: calc(1
 html[data-strip="1"] [data-density="5"] .two-mains-life { min-width: calc(28px * var(--k)); }
 html[data-strip="1"] [data-density="5"] .two-mains-steps { gap: calc(2px * var(--k)); }
 html[data-strip="1"] [data-density="5"] .two-mains-right:has(button) { gap: calc(2px * var(--k)); }
+/* Strip polish (Howard's notes after playing it): the strip hugs the hand on ultrawide screens, the turn tints are calmer,
+   the face is dimmer and softer, and both ends fade out instead of stopping at a hard cap. */
+html[data-strip="1"] {
+  /* The widest the strip ever gets, scaled by screen height so it stays in proportion to the hand. */
+  --strip-cap: calc(100dvh * 1.5);
+  --strip-tint: 0.05;
+}
+html[data-strip]:not(:has([data-turn-mine])) { --strip-tint: 0.17; }
+html[data-strip="1"] [data-player-bar-slot]::before,
+html[data-strip="1"] [data-player-bar-slot]::after {
+  --strip-centre: calc((var(--hand-piles-reserve, 0px) + 100% - var(--corner-hand-reserve, 0px)) / 2);
+  --strip-edge: 7%;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 var(--strip-edge), #000 calc(100% - var(--strip-edge)), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 var(--strip-edge), #000 calc(100% - var(--strip-edge)), transparent);
+}
+html[data-strip="1"] [data-player-bar-slot]::before {
+  left: max(var(--hand-piles-reserve, 0px), calc(var(--strip-centre) - var(--strip-cap) / 2));
+  right: max(var(--corner-hand-reserve, 0px), calc(100% - var(--strip-centre) - var(--strip-cap) / 2));
+  border-color: rgb(255 255 255 / 0.07);
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--strip-who) calc(var(--strip-tint) * 100%), transparent), transparent 90%),
+    linear-gradient(180deg, rgb(16 24 42 / 0.72), rgb(6 10 20 / 0.8));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08), 0 -10px 26px -16px color-mix(in srgb, var(--strip-who) 28%, transparent);
+  border-radius: 0;
+}
+html[data-strip="1"] [data-player-bar-slot]::after {
+  left: calc(max(var(--hand-piles-reserve, 0px), var(--strip-centre) - var(--strip-cap) / 2) + 6px * var(--k));
+  right: calc(max(var(--corner-hand-reserve, 0px), 100% - var(--strip-centre) - var(--strip-cap) / 2) + 6px * var(--k));
+  height: calc(2px * var(--k)); bottom: calc(var(--player-bar-height) - 2px * var(--k));
+  background: color-mix(in srgb, var(--strip-who) 55%, transparent);
+  border-radius: 0;
+}
+html[data-strip]:has([data-turn-mine]) { --strip-line: rgb(52 211 153 / 0.45); }
+html[data-strip]:not(:has([data-turn-mine])) { --strip-line: rgb(251 113 133 / 0.3); }

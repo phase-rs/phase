@@ -6,7 +6,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { expect, test, type Page } from "@playwright/test";
 
 const SIDE: string = "strip";
-const OUT = `/tmp/aw-c14`;
+const OUT = `/tmp/aw-c15`;
 const CARDS = JSON.parse(readFileSync(new URL("./fixtures/aw-refine-cards.json", import.meta.url), "utf8"));
 const envelope = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
 const native = envelope.data.state;
@@ -99,7 +99,7 @@ const away = (page: Page) => page.mouse.move(2, Math.round((page.viewportSize()?
 
 
 
-const SZ4 = [[1024, 768, false], [1366, 768, false], [1920, 1080, false], [2560, 1440, false], [3840, 2160, false], [1366, 1024, true], [1024, 1366, true]] as const;
+const SZ4 = [[1024, 768, false], [1366, 768, false], [1920, 1080, false], [2560, 1080, false], [2560, 1440, false], [3440, 1440, false], [3840, 2160, false], [5120, 2160, false], [1366, 1024, true], [1024, 1366, true]] as const;
 for (const seats of [2, 4]) for (const [w, h, touch] of SZ4) {
   const tag = `${SIDE}_${seats}p_${w}x${h}${touch ? "t" : ""}`;
   test(`awmetric ${tag}`, async ({ browser }) => {
