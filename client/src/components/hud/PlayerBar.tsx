@@ -10,7 +10,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { PlayerId } from "../../adapter/types.ts";
+import type { Phase, PlayerId } from "../../adapter/types.ts";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { usePlayerAvatarImage } from "../../hooks/usePlayerAvatarImage.ts";
 import type { PlayerAvatarIdentity } from "../../services/playerAvatars.ts";
@@ -18,7 +18,8 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import { PhaseBarTiles, PhaseCurrentTile, PHASE_TILE_ORDER } from "../controls/PhaseStopBar.tsx";
-import { TwoMainsTrack } from "../controls/TwoMainsTrack.tsx";
+import { TwoMainsTrack, useStepLabel } from "../controls/TwoMainsTrack.tsx";
+import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { UnderAttackOverlay } from "./UnderAttackOverlay.tsx";
@@ -126,6 +127,24 @@ function findBarSlot(frame: HTMLElement): HTMLElement | null {
     node = node.parentElement;
   }
   return null;
+}
+
+/** The current step's name in one fixed-width slot beside the turn label: the tiles never change size, so a step change
+ *  moves nothing here either; the new name fades in (opacity only). */
+function StepNameSlot({ phase }: { phase: Phase }) {
+  const label = useStepLabel(phase);
+  const ref = useRef<HTMLSpanElement>(null);
+  const shown = useRef(label);
+  const pace = usePresentationPace();
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (node && shown.current !== label && pace > 0 && !document.hidden && typeof node.animate === "function"
+      && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180 * pace, easing: "ease-out" });
+    }
+    shown.current = label;
+  }, [label, pace]);
+  return <span ref={ref} data-testid="bar-step-name-slot" className="two-mains-step-slot">{label}</span>;
 }
 
 /** Scratch strip mock-ups: the seat's identity beside its life total. */
@@ -248,7 +267,7 @@ export function PlayerBar({
       .filter((tile) => tile.getClientRects().length > 0);
     const name = focused?.getAttribute("aria-label");
     return shown.find((tile) => tile.getAttribute("aria-label") === name)
-      ?? shown.find((tile) => tile.dataset.phaseCurrent === "true")
+      ?? shown.find((tile) => tile.dataset.phaseCurrent === "true" || tile.dataset.phaseNow === "true")
       ?? shown[0]
       ?? null;
   };
@@ -335,6 +354,19 @@ export function PlayerBar({
   // The row stays centred on the hand's centre line in every state: it grows
   // from the middle and `useRowGlide` carries the move.
   useRowGlide(frameRef);
+
+  // The strip's face hugs the row: its width is the row's width plus even padding (index.css reads --strip-hug), so
+  // there is no dead tail when the controls are fewer than the room.
+  useLayoutEffect(() => {
+    const frame = frameRef.current;
+    const slot = frame ? findBarSlot(frame) : null;
+    if (!frame || !slot || !stripMode || typeof ResizeObserver === "undefined") return;
+    const publish = () => slot.style.setProperty("--strip-hug", `${Math.ceil(frame.getBoundingClientRect().width)}px`);
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(frame);
+    return () => { observer.disconnect(); slot.style.removeProperty("--strip-hug"); };
+  }, [stripMode]);
 
   // Leaving `collapsed` unmounts the open popover with no close to report.
   useLayoutEffect(() => {
@@ -588,6 +620,7 @@ export function PlayerBar({
         >
           {step.turn}
         </span>
+        {stripMode && step.phase != null && hasTile ? <StepNameSlot phase={step.phase} /> : null}
         </div></StripDock>
         {layout === "collapsed" ? (
           <div className="flex min-w-0 shrink items-center gap-1.5 touch-tablet:mx-5">

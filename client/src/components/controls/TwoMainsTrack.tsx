@@ -1,8 +1,10 @@
-import { useId } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { Phase } from "../../adapter/types.ts";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
+import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
+import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -19,11 +21,55 @@ export const COMBAT_STEPS: Phase[] = [
   "EndCombat",
 ];
 const ENDING: Phase[] = ["End", "Cleanup"];
+const STRIP = typeof document !== "undefined" && document.documentElement.dataset.strip === "1";
+
+/** The strip's one highlight: it slides to the current step's tile with a transform only, once per change
+ *  (a jump from Main 1 to Attackers is one slide, not a hop per step). Nothing else in the track moves. */
+function StepHighlight() {
+  const ref = useRef<HTMLSpanElement>(null);
+  const phase = useGameStore((s) => s.gameState?.phase);
+  const turn = useGameStore((s) => s.gameState?.turn_number ?? 0);
+  const pace = usePresentationPace();
+  const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const seen = useRef<{ x: number; turn: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const hl = ref.current;
+    const track = hl?.parentElement;
+    if (!hl || !track) return;
+    const place = (animate: boolean) => {
+      const tile = track.querySelector<HTMLElement>("[data-phase-now]");
+      if (!tile) { hl.style.opacity = "0"; seen.current = null; return; }
+      let x = 0;
+      for (let el: HTMLElement | null = tile; el && el !== track; el = el.offsetParent as HTMLElement | null) x += el.offsetLeft;
+      hl.style.opacity = "1";
+      hl.style.width = `${tile.offsetWidth}px`;
+      hl.style.height = `${tile.offsetHeight}px`;
+      hl.style.top = `${tile.offsetTop}px`;
+      const before = seen.current;
+      hl.style.transform = `translateX(${x}px)`;
+      if (animate && before && before.x !== x && before.turn === turn && pace > 0 && !reducedMotion && !document.hidden
+        && typeof hl.animate === "function") {
+        hl.getAnimations().forEach((running) => running.cancel());
+        hl.animate([{ transform: `translateX(${before.x}px)` }, { transform: `translateX(${x}px)` }],
+          { duration: 200 * pace, easing: "cubic-bezier(0.2, 0, 0, 1)" });
+      }
+      seen.current = { x, turn };
+    };
+    place(true);
+    // A fit change or resize moves the tiles themselves: follow without animating.
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => place(false));
+    observer?.observe(track);
+    return () => observer?.disconnect();
+  }, [phase, turn, pace, reducedMotion]);
+
+  return <span ref={ref} aria-hidden className="strip-step-hl" />;
+}
 
 /** A main or combat phase's ordinal this turn, when an effect has added one
  *  (CR 500.8). Read from the engine's own tally of steps begun, so an added
  *  phase is numbered once it begins, never predicted. */
-function useStepLabel(phase: Phase): string {
+export function useStepLabel(phase: Phase): string {
   const { t } = useTranslation("game");
   const begun = useGameStore((s) => s.gameState?.steps_started_this_turn?.[phase] ?? 0);
   // The first main phase is the precombat one, so postcombat mains count from 2.
@@ -45,13 +91,16 @@ function PhaseStep({ phase, showName = false }: { phase: Phase; showName?: boole
   const isActive = phase === currentPhase;
   const isDone = !isActive && begun > 0;
   const tooltip = getPhaseTooltip(t, phase, stop?.scope, isActive);
+  // On the docked strip a tile never changes size: the current step is marked by the one sliding highlight
+  // (`StepHighlight`) and named in the fixed label slot, so it carries `data-phase-now`, which no size rule reads.
+  const now = STRIP && !showName;
 
   return (
     <button
       type="button"
       data-phase={phase}
       data-glide={`step-${phase}`}
-      data-phase-current={isActive ? "true" : undefined}
+      {...(now ? { "data-phase-now": isActive ? "true" : undefined } : { "data-phase-current": isActive ? "true" : undefined })}
       data-phase-done={isDone ? "true" : undefined}
       data-phase-stop={stop?.scope}
       className="two-mains-step group"
@@ -92,7 +141,7 @@ function PhaseGroupTile({ steps, name }: { steps: Phase[]; name: string }) {
           type="button"
           data-phase-group={steps.join(",")}
           data-glide={`group-${steps[0]}`}
-          data-phase-current={current ? "true" : undefined}
+          {...(STRIP ? { "data-phase-now": current ? "true" : undefined } : { "data-phase-current": current ? "true" : undefined })}
           data-phase-done={!current && begun ? "true" : undefined}
           data-phase-stop={scope}
           aria-label={`${name}${stops.length ? `: ${stops.length}` : ""}`}
@@ -130,6 +179,7 @@ export function TwoMainsTrack({ grouped = false }: { grouped?: boolean } = {}) {
         <PhaseGroupTile steps={COMBAT_STEPS} name="Combat" />
         <PhaseStep phase="PostCombatMain" />
         <PhaseGroupTile steps={ENDING} name="Ending" />
+        {STRIP && <StepHighlight />}
       </div>
     );
   }
@@ -142,6 +192,7 @@ export function TwoMainsTrack({ grouped = false }: { grouped?: boolean } = {}) {
       </div>
       <PhaseStep phase="PostCombatMain" />
       <div className="two-mains-group">{ENDING.map((step) => <PhaseStep key={step} phase={step} />)}</div>
+      {STRIP && <StepHighlight />}
     </div>
   );
 }

@@ -1837,6 +1837,10 @@ function GamePageContent({
       const railScaleNow = box.width / rail.offsetWidth;
       const barCap = Number.isFinite(roomForRail) && railScaleNow > 0 ? roomForRail / (railScaleNow * baseOffsetWidth) : Infinity;
       const cap = Math.min(fanCap, barCap);
+      // A hand card that is lifted, grown or spread by the pointer moves the fan's right edge for the moment it is held:
+      // the panel keeps the size it had, and looks again when the pointer leaves (the card observers fire as it settles).
+      const handHeld = document.querySelector(`[data-flex-zone='playerHandRow'] :is([data-hand-card], [data-card-hover]):hover`) !== null;
+      if (handHeld) return;
       if (Number.isFinite(cap)) page.style.setProperty("--corner-grow-cap", String(Math.max(1, Math.floor(cap * 100) / 100)));
       else page.style.removeProperty("--corner-grow-cap");
       // Cards size and slide to their places after a change, and each card's own
@@ -1870,6 +1874,10 @@ function GamePageContent({
       observer.observe(handRow);
       handObserver.observe(handRow, { childList: true, subtree: true });
     }
+    // The look skipped while a card was held: take it once the pointer has left the fan and the cards have settled.
+    let afterHold = 0;
+    const lookAfterHold = () => { window.clearTimeout(afterHold); afterHold = window.setTimeout(publish, 450); };
+    handRow?.addEventListener("pointerleave", lookAfterHold);
     // Flex Layout scales and moves the rail with a transform, which resizes
     // nothing; it arrives as a style write.
     const styleObserver = new MutationObserver(publish);
@@ -1903,6 +1911,8 @@ function GamePageContent({
       surfaceObserver.disconnect();
       window.cancelAnimationFrame(frame);
       window.clearTimeout(settle);
+      window.clearTimeout(afterHold);
+      handRow?.removeEventListener("pointerleave", lookAfterHold);
       page.style.removeProperty("--corner-grow-cap");
       page.style.removeProperty("--corner-column-width");
       page.style.removeProperty("--corner-hand-reserve");

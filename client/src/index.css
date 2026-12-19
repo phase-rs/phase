@@ -3071,8 +3071,8 @@ html[data-strip="1"] [data-player-bar-slot]::after {
   mask-image: linear-gradient(90deg, transparent, #000 var(--strip-edge), #000 calc(100% - var(--strip-edge)), transparent);
 }
 html[data-strip="1"] [data-player-bar-slot]::before {
-  left: max(var(--hand-piles-reserve, 0px), calc(var(--strip-centre) - var(--strip-cap) / 2));
-  right: max(var(--corner-hand-reserve, 0px), calc(100% - var(--strip-centre) - var(--strip-cap) / 2));
+  left: max(var(--hand-piles-reserve, 0px), calc(var(--strip-centre) - var(--strip-w) / 2));
+  right: max(var(--corner-hand-reserve, 0px), calc(100% - var(--strip-centre) - var(--strip-w) / 2));
   border-color: rgb(255 255 255 / 0.07);
   background:
     linear-gradient(180deg, color-mix(in srgb, var(--strip-who) calc(var(--strip-tint) * 100%), transparent), transparent 90%),
@@ -3081,8 +3081,8 @@ html[data-strip="1"] [data-player-bar-slot]::before {
   border-radius: 0;
 }
 html[data-strip="1"] [data-player-bar-slot]::after {
-  left: calc(max(var(--hand-piles-reserve, 0px), var(--strip-centre) - var(--strip-cap) / 2) + 6px * var(--k));
-  right: calc(max(var(--corner-hand-reserve, 0px), 100% - var(--strip-centre) - var(--strip-cap) / 2) + 6px * var(--k));
+  left: calc(max(var(--hand-piles-reserve, 0px), var(--strip-centre) - var(--strip-w) / 2) + 6px * var(--k));
+  right: calc(max(var(--corner-hand-reserve, 0px), 100% - var(--strip-centre) - var(--strip-w) / 2) + 6px * var(--k));
   height: calc(2px * var(--k)); bottom: calc(var(--player-bar-height) - 2px * var(--k));
   background: color-mix(in srgb, var(--strip-who) 55%, transparent);
   border-radius: 0;
@@ -3112,3 +3112,30 @@ html[data-strip="1"] .two-mains-group-members .two-mains-step .two-mains-step-na
 html[data-strip="1"] .two-mains-who { display: block; white-space: nowrap; font-weight: 700; letter-spacing: 0.01em; }
 html[data-strip="1"] :is([data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-who { font-size: calc(9.5px * var(--k)); max-width: calc(48px * var(--k)); }
 html[data-strip="1"] [data-density="5"] .two-mains-who { font-size: calc(8.5px * var(--k)); max-width: calc(40px * var(--k)); }
+
+/* ===== Step change without reflow: tiles keep one size, one highlight slides (transform), the step name sits in a fixed slot. ===== */
+html[data-strip="1"] .two-mains-track { position: relative; }
+html[data-strip="1"] .two-mains-track .two-mains-step { z-index: 1; transition: none; }
+html[data-strip="1"] .two-mains-track .two-mains-step:hover { transition: color 150ms, background-color 150ms; }
+html[data-strip="1"] .two-mains-track .two-mains-step[data-phase-now] { color: #fff; opacity: 1 !important; }
+html[data-strip="1"] .two-mains-track .two-mains-step .two-mains-step-name { display: none; }
+.strip-step-hl {
+  position: absolute; left: 0; top: 0; z-index: 0; box-sizing: border-box; pointer-events: none; will-change: transform; opacity: 0;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--strip-who) 26%, transparent);
+  border: 1.5px solid color-mix(in srgb, var(--strip-who) 85%, transparent);
+}
+html:not([data-strip="1"]) .strip-step-hl { display: none; }
+html[data-strip="1"] .two-mains-step-slot {
+  flex: none; display: block; width: calc(64px * var(--k)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: calc(12.5px * var(--k)); font-weight: 700; color: #e8eef7;
+}
+html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-step-slot { width: calc(52px * var(--k)); font-size: calc(10.5px * var(--k)); }
+html[data-strip="1"] [data-density="5"] .two-mains-step-slot { width: calc(44px * var(--k)); font-size: calc(9px * var(--k)); }
+html:not([data-strip="1"]) .two-mains-step-slot { display: none; }
+/* Hug: the row is as wide as its controls (no equal-share outer columns), the face is that width plus even padding, centred. */
+html[data-strip="1"] [data-hud-bar-content] { grid-template-columns: auto auto auto; }
+html[data-strip="1"] {
+  --strip-pad: calc(28px * var(--k));
+}
+html[data-strip="1"] [data-player-bar-slot] { --strip-w: min(var(--strip-cap), calc(var(--strip-hug, 9999px) + var(--strip-pad))); }
