@@ -21,7 +21,7 @@ use engine::types::ability::{DieRollModifier, Effect, QuantityExpr};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -314,6 +314,102 @@ fn an_ignored_roll_creates_no_treasure() {
         evens(&results),
         "survivors {results:?}, ignored {ignored:?}"
     );
+}
+
+/// The open CR 706.6 tie prompt, if any: (tied results, ignorable indices).
+fn tie_prompt(runner: &GameRunner) -> Option<(Vec<u8>, Vec<usize>)> {
+    match &runner.state().waiting_for {
+        WaitingFor::DieKeepChoice {
+            player,
+            results,
+            ignorable_indices,
+            ignore_count: 1,
+        } if *player == P0 && ignorable_indices.len() >= 2 => {
+            Some((results.clone(), ignorable_indices.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// Activate the roll ability through the real actions and pass priority until
+/// it resolves or stops on a prompt, returning every event emitted. Unlike
+/// `activate`, this answers no prompt, so a CR 706.6 tie prompt stays open.
+fn activate_to_prompt(runner: &mut GameRunner, source: ObjectId) -> Vec<GameEvent> {
+    let mut events = runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: ROLL_ABILITY,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the roll ability can be activated")
+        .events;
+    for _ in 0..8 {
+        if runner.state().stack.is_empty()
+            || !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        events.extend(
+            runner
+                .act(GameAction::PassPriority)
+                .expect("priority can be passed")
+                .events,
+        );
+    }
+    events
+}
+
+/// R7. CR 706.6 2nd sentence + CR 608.2c: with Barbarian Class, a tie for the
+/// lowest roll asks P0 which tied roll to ignore. After the answer resumes the
+/// roll, the Treasures still count only the surviving results; the tied
+/// lowest roll is even, so counting the ignored roll would add a Treasure.
+#[test]
+fn an_ignored_roll_chosen_at_a_tie_prompt_creates_no_treasure() {
+    let barbarian = |scenario: &mut GameScenario| {
+        scenario.add_enchantment_from_oracle(P0, "Barbarian Class", BARBARIAN_CLASS_L1);
+    };
+    let seed = find_seed("an even tied-lowest roll", |seed| {
+        let (mut runner, source) = board(seed, 3, barbarian);
+        activate_to_prompt(&mut runner, source);
+        tie_prompt(&runner).is_some_and(|(results, tied)| results[tied[0]] % 2 == 0)
+    });
+    let (mut runner, source) = board(seed, 3, barbarian);
+    let mut events = activate_to_prompt(&mut runner, source);
+    let (naturals, tied) = tie_prompt(&runner).expect("reach guard: the tie prompt opens");
+    assert_eq!(
+        naturals.len(),
+        4,
+        "one die per Bobblehead plus one: {naturals:?}"
+    );
+    assert!(
+        die_results(&events).is_empty(),
+        "no result is emitted while the tie prompt is open"
+    );
+    // Ignore the last tied roll, so the ignored index is not simply the first.
+    let pick = *tied.last().unwrap();
+    let result = runner
+        .act(GameAction::SelectDieRolls {
+            ignore_indices: vec![pick],
+        })
+        .expect("P0 may ignore a tied-lowest roll");
+    events.extend(result.events.iter().cloned());
+    let results = die_results(&events);
+    let ignored = ignored_results(&events);
+    assert_eq!(results.len(), 3, "{results:?}");
+    assert_eq!(ignored, vec![naturals[pick]], "the chosen roll is ignored");
+    assert_eq!(ignored[0] % 2, 0, "the ignored roll is even");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the roll finishes after the answer, got {:?}",
+        runner.state().waiting_for
+    );
+    let expected = evens(&results);
+    assert_eq!(
+        treasures(&runner),
+        (expected, expected, expected),
+        "survivors {results:?}, ignored {ignored:?}"
+    );
+    assert!(!p0_won(&runner));
 }
 
 /// R8. CR 706.1 + CR 608.2c: an earlier resolution's results never reach a

@@ -73967,7 +73967,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         next_index: 1,
                         running_total: 1,
                         rolled_any: true,
-                        rolled_results: Vec::new(),
+                        rolled_results: vec![1],
                         forced_ignored: vec![],
                         chain_root_targets: vec![],
                         trigger_context: Some(context),

@@ -31387,7 +31387,7 @@ mod tests {
             next_index: 1,
             running_total: 0,
             rolled_any: true,
-            rolled_results: Vec::new(),
+            rolled_results: vec![3],
             forced_ignored: Vec::new(),
             chain_root_targets: root.context.chain_root_targets.clone(),
             trigger_context: None,

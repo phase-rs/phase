@@ -3273,7 +3273,7 @@ mod preroll_tests {
             next_index: 1,
             running_total: 5,
             rolled_any: true,
-            rolled_results: Vec::new(),
+            rolled_results: vec![5],
             forced_ignored: vec![],
             chain_root_targets: vec![],
             trigger_context: None,
