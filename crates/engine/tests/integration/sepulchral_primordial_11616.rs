@@ -58,7 +58,7 @@ fn sepulchral_primordial_offers_a_graveyard_target_per_opponent() {
                 assert!(slot.optional, "\"up to one\" target must be skippable");
                 let expected = expected_creatures.next().expect("at most two prompts");
                 assert_eq!(
-                    slot.legal_targets,
+                    selection.current_legal_targets,
                     vec![TargetRef::Object(expected)],
                     "each prompt offers only that opponent's graveyard creature"
                 );
@@ -76,7 +76,7 @@ fn sepulchral_primordial_offers_a_graveyard_target_per_opponent() {
                     })
                     .expect("legal graveyard target");
             }
-            WaitingFor::Priority { .. } => {
+            WaitingFor::Priority { .. } if prompts == 0 => {
                 runner.act(GameAction::PassPriority).expect("pass priority");
             }
             other => panic!("unexpected prompt before targets chosen: {other:?}"),
