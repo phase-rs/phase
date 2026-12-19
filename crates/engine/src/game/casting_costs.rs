@@ -3267,6 +3267,151 @@ fn handle_decide_kicker_cost(
     )
 }
 
+/// CR 702.33a + CR 601.2b: describe only the current declaration. Feasibility
+/// has already been established by the producer, before the player answers.
+pub(super) fn kicker_declaration(
+    state: &GameState,
+) -> Option<(ManaCost, super::derived_views::KickerFamily)> {
+    use super::derived_views::KickerFamily;
+    use crate::types::ability::{
+        AdditionalCostRepeatability::{Once, Repeatable},
+        KickerVariant::{First, Second},
+    };
+    use crate::types::game_state::SpellAlternativeCostElection::{Legacy, Offered};
+    let WaitingFor::OptionalCostChoice {
+        player,
+        cost,
+        times_kicked,
+        pending_cast: pending,
+        origin: AdditionalCostOrigin::Other,
+        gift_kind: None,
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    let AdditionalCost::Kicker {
+        costs: offered,
+        repeatability,
+    } = cost
+    else {
+        return None;
+    };
+    let Some(AdditionalCost::Kicker { costs, .. }) = &pending.additional_cost_flow else {
+        return None;
+    };
+    let spell = state.objects.get(&pending.object_id)?;
+    // CR 601.2a: proposing the spell moves its card to the stack. This entry
+    // represents it there; the engine keeps `obj.zone` at the origin until
+    // the cast is finalized.
+    let announcement = state
+        .stack
+        .iter()
+        .find(|entry| entry.id == pending.object_id)?;
+    if !matches!(announcement.kind, StackEntryKind::Spell { card_id, .. } if card_id == pending.card_id)
+        || announcement.controller != *player
+        || announcement.source_id != spell.id
+        || pending.activation_ability_index.is_some()
+        || spell.zone != pending.origin_zone
+        || spell.id != pending.object_id
+        || spell.card_id != pending.card_id
+        || pending.ability.controller != *player
+        || pending.ability.source_id != spell.id
+        || pending.additional_cost_prompt.is_some()
+        || pending.paying_additional_cost.is_some()
+        || !pending.additional_cost_queue.is_empty()
+        || matches!(pending.alternative_cost_election, Offered | Legacy)
+    {
+        return None;
+    }
+    let (position, current, mode) = next_kicker_option(state, *player, pending)?;
+    let paid = &pending.ability.context.kickers_paid;
+    let declared = u32::try_from(paid.len()).ok()?;
+    if declared != *times_kicked
+        || mode != *repeatability
+        || offered.as_slice() != std::slice::from_ref(&current)
+        || !matches!(optional_cost_options(cost).as_slice(), [OptionalCostOption::Pay(pay), OptionalCostOption::Decline] if *pay == current)
+    {
+        return None;
+    }
+    fn fixed(cost: &AbilityCost) -> Option<&ManaCost> {
+        match cost {
+            AbilityCost::Mana { cost } => match cost {
+                ManaCost::Cost { .. } => (!cost_has_x(cost)).then_some(cost),
+                ManaCost::NoCost
+                | ManaCost::SelfManaCost
+                | ManaCost::SelfManaValue
+                | ManaCost::SelfManaCostReduced { .. } => None,
+            },
+            AbilityCost::ManaDynamic { .. }
+            | AbilityCost::Tap
+            | AbilityCost::Untap
+            | AbilityCost::Loyalty { .. }
+            | AbilityCost::SayPhrase { .. }
+            | AbilityCost::Sacrifice(_)
+            | AbilityCost::PayLife { .. }
+            | AbilityCost::Discard { .. }
+            | AbilityCost::Exile { .. }
+            | AbilityCost::ExileMaterials { .. }
+            | AbilityCost::CollectEvidence { .. }
+            | AbilityCost::ExileWithAggregate { .. }
+            | AbilityCost::TapCreatures { .. }
+            | AbilityCost::RemoveCounter { .. }
+            | AbilityCost::PayEnergy { .. }
+            | AbilityCost::PaySpeed { .. }
+            | AbilityCost::ReturnToHand { .. }
+            | AbilityCost::Unattach
+            | AbilityCost::UnattachFrom { .. }
+            | AbilityCost::Mill { .. }
+            | AbilityCost::Exert
+            | AbilityCost::Blight { .. }
+            | AbilityCost::Reveal { .. }
+            | AbilityCost::Behold { .. }
+            | AbilityCost::Composite { .. }
+            | AbilityCost::OneOf { .. }
+            | AbilityCost::Waterbend { .. }
+            | AbilityCost::NinjutsuFamily { .. }
+            | AbilityCost::EffectCost { .. }
+            | AbilityCost::PerCounter { .. }
+            | AbilityCost::KeywordCostOfCastSpell { .. }
+            | AbilityCost::GetPlayerCounters { .. }
+            | AbilityCost::Unimplemented { .. } => None,
+        }
+    }
+    // CR 702.33b + CR 702.33c + CR 702.33d: two separate costs retain
+    // their positions. Only multikicker can repeat the first declaration.
+    let family = match (
+        mode,
+        costs.as_slice(),
+        position,
+        paid.as_slice(),
+        pending.declined_kickers.as_slice(),
+    ) {
+        (Once, [_], First, [], []) => KickerFamily::Single,
+        (Once, [first, second], _, _, _) => {
+            let first = fixed(first)?;
+            fixed(second)?;
+            let retained = match (
+                position,
+                paid.as_slice(),
+                pending.declined_kickers.as_slice(),
+            ) {
+                (First, [], []) | (Second, [], [First]) => None,
+                (Second, [First], []) => Some(first.clone()),
+                _ => return None,
+            };
+            KickerFamily::Independent { position, retained }
+        }
+        (Repeatable, [_], First, prior, []) if prior.iter().all(|v| *v == First) => {
+            KickerFamily::Repeatable {
+                declared,
+                next_total: declared.checked_add(1)?,
+            }
+        }
+        _ => return None,
+    };
+    Some((fixed(&current)?.clone(), family))
+}
+
 fn next_kicker_option(
     _state: &GameState,
     _player: PlayerId,
