@@ -22,6 +22,7 @@ import { useCardHover } from "../../hooks/useCardHover.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
+import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
@@ -36,6 +37,7 @@ import {
   type CardLunge,
 } from "../../animation/attackLungeLedger.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { elementInCardPreview } from "../../utils/cardHoverProbe.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
@@ -569,9 +571,11 @@ export const PermanentCard = memo(function PermanentCard({
 
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const leaveInspect = useUiStore((s) => s.leaveInspect);
+  const retainTouchPreview = useUiStore((s) => s.retainTouchPreview);
+  const { handlers: clickHandlers, takePointerType } = useClickPointerType();
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(
-    useCallback(() => {
-      inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId));
+    useCallback((pointerType: string) => {
+      inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId), pointerType);
     }, [inspectObjectSticky, objectId]),
   );
 
@@ -603,8 +607,10 @@ export const PermanentCard = memo(function PermanentCard({
   useEffect(() => (reportsTouch ? retainTouchTracking() : undefined), [reportsTouch]);
   const handlePointerEnter = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (isMobile || event.pointerType === "touch") return;
-    hoverObject(objectId); inspectObject(objectId);
-  }, [hoverObject, inspectObject, isMobile, objectId]);
+    hoverObject(objectId);
+    if (retainTouchPreview(hoverOwner(objectId))) return;
+    inspectObject(objectId);
+  }, [hoverObject, inspectObject, isMobile, objectId, retainTouchPreview]);
 
   // Composes with useLongPress's own `onPointerLeave` instead of replacing it —
   // this handler wins the key collision in the spread below, so dropping the
@@ -616,11 +622,13 @@ export const PermanentCard = memo(function PermanentCard({
     if (isMobile || event.pointerType === "touch") return;
     const nextObjectId = objectIdFromRelatedTarget(event.relatedTarget);
     hoverObject(nextObjectId);
+    // The touch overlay can cover this card under a stationary mouse.
+    if (retainTouchPreview(hoverOwner(objectId), elementInCardPreview(event.relatedTarget))) return;
     // Moving straight onto a neighbour still ends this card's own request: during a
     // refusal the neighbour's hover is dropped, so nothing else would close it.
     leaveInspect(objectId);
     if (nextObjectId != null) inspectObject(nextObjectId);
-  }, [cancelLongPress, hoverObject, inspectObject, isMobile, leaveInspect, objectId]);
+  }, [cancelLongPress, hoverObject, inspectObject, isMobile, leaveInspect, objectId, retainTouchPreview]);
 
   const controllerIdentity = useGameStore(
     (s) => obj && s.gameState?.players?.find((p) => p.id === obj.controller)?.commander_color_identity,
@@ -1102,6 +1110,7 @@ export const PermanentCard = memo(function PermanentCard({
   const attackSlide = isAttacking ? attackDirection * attackStep : 0;
 
   const handleClick = (e: React.MouseEvent) => {
+    const pointerType = takePointerType(e);
     if (longPressFired.current) { longPressFired.current = false; return; }
     if (useUiStore.getState().debugInteractionMode) {
       e.stopPropagation();
@@ -1242,7 +1251,7 @@ export const PermanentCard = memo(function PermanentCard({
       selectObject(objectId);
       showAttachmentFan();
     } else if (isMobile) {
-      inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId));
+      inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId), pointerType);
     } else {
       selectObject(isSelected ? null : objectId);
     }
@@ -1310,6 +1319,7 @@ export const PermanentCard = memo(function PermanentCard({
         ...(lungeScale ? { scale: lungeScale } : {}),
       }}
       transition={cardTransition}
+      {...clickHandlers}
       onClick={handleClick}
       {...longPressHandlers}
       onPointerEnter={handlePointerEnter}

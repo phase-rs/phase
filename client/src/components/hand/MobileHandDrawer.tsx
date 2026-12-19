@@ -11,6 +11,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
+import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
 import { cancelDrawPresentation } from "../../animation/director.ts";
@@ -426,8 +427,10 @@ const DrawerCard = memo(function DrawerCard({
   const { rose: refusalRose, nudge, roseShadow } = useUnplayableNudge();
   const cardRef = useRef<HTMLButtonElement>(null);
 
+  const { handlers: clickHandlers, takePointerType } = useClickPointerType();
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
+      const pointerType = takePointerType(e);
       if (firedRef.current) {
         firedRef.current = false;
         return;
@@ -445,10 +448,10 @@ const DrawerCard = memo(function DrawerCard({
         onPlay(objectId);
       } else {
         nudge(cardRef.current);
-        inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId));
+        inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId), pointerType);
       }
     },
-    [objectId, isPlayable, onPlay, onDebugOpen, inspectObjectSticky, firedRef, nudge],
+    [objectId, isPlayable, onPlay, onDebugOpen, inspectObjectSticky, firedRef, nudge, takePointerType],
   );
 
   // The button clips its children, so the open chooser's ring replaces the
@@ -468,6 +471,7 @@ const DrawerCard = memo(function DrawerCard({
       style={{ boxShadow: !isPlayable ? roseShadow : "", visibility: flightHidden ? "hidden" : undefined }}
       data-object-id={objectId}
       data-draw-hand-card={objectId}
+      {...clickHandlers}
       onClick={handleClick}
       {...handlers}
     >
