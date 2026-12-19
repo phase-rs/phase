@@ -453,10 +453,10 @@ describe("AttackTargetLines", () => {
       .toHaveAttribute("stroke-width", "6");
   });
 
-  // CR 724.1 / CR 724.3: turn control moves the RENDERED bottom seat to the
+  // CR 723.1 / CR 723.3: turn control moves the RENDERED bottom seat to the
   // piloted player while the client keeps its real seat. Emphasis and
   // visibility are display facts, so both follow the rendered seat.
-  describe("under a turn-control effect (CR 724.1 / CR 724.3)", () => {
+  describe("under a turn-control effect (CR 723.1 / CR 723.3)", () => {
     const turnControlSeat: Partial<GameState> = {
       players: buildPlayers([0, 1, 2, 3]),
       seat_order: [0, 1, 2, 3],
