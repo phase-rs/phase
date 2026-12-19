@@ -1602,7 +1602,8 @@ for (const layout of ["focused", "split"] as const) {
     await page.mouse.up();
     await expect.poll(async () => {
       const box = (await battlefield.boundingBox())!;
-      return Math.abs(box.y + box.height - await bandTop(300 + 120));
+      // The grip is drawn at the edge on screen, and the drag follows the pointer from there.
+      return Math.abs(box.y + box.height - (seamBefore - 120));
     }).toBeLessThan(0.6);
     // Reverting only the boundary measurement fails here: the dock did not move.
     await expect.poll(boundaryError).toBeLessThan(0.6);

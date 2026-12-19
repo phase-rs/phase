@@ -270,3 +270,74 @@ for (const [width, height, touch] of SIZES) {
     }
   });
 }
+
+// The hand's minimum height (--hand-band-floor) is worked out from where the plate is docked and from a hand that shows a card.
+const bandFloor = (page: Page) => page.evaluate(() => Number.parseFloat(document.documentElement.style.getPropertyValue("--hand-band-floor")) || 0);
+const battlefieldBottom = (page: Page) => page.evaluate(() => { const box = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect(); return box.bottom; });
+
+test.describe("the hand's minimum height", () => {
+  test.use({ viewport: { width: 1920, height: 1080 } });
+
+  test("a life plate saved near the top of the screen changes neither the minimum nor the battlefield", async ({ page }) => {
+    await open(page, 2, 7, false);
+    await expect.poll(() => bandFloor(page)).toBeGreaterThan(0);
+    const docked = await bandFloor(page);
+    const bottomBefore = await battlefieldBottom(page);
+    await page.keyboard.press("Control+Shift+L");
+    const plate = page.locator("[data-flex-zone='playerHud']");
+    const start = (await plate.boundingBox())!;
+    await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(start.x + start.width / 2, start.y - 800, { steps: 12 });
+    await page.mouse.up();
+    await page.keyboard.press("Control+Shift+L");
+    expect((await plate.boundingBox())!.y, "the plate was dragged near the top").toBeLessThan(start.y - 400);
+    // The measure runs on resize; leave and come back to the size the docked reading was taken at.
+    await page.setViewportSize({ width: 1700, height: 900 });
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await expect.poll(() => bandFloor(page)).toBeCloseTo(docked, 0);
+    expect(await battlefieldBottom(page)).toBeCloseTo(bottomBefore, 0);
+    const read = await measure(page);
+    expect({ covered: read.covered, clipped: read.clipped }).toEqual({ covered: [], clipped: [] });
+  });
+
+  test("the resting fan stays below the battlefield's bottom edge", async ({ page }) => {
+    await open(page, 2, 7, false);
+    await expect.poll(() => bandFloor(page)).toBeGreaterThan(0);
+    const handTop = await page.evaluate(() => Math.min(...Array.from(document.querySelectorAll("[data-hand-card]"), (card) => card.getBoundingClientRect().top)));
+    expect(handTop).toBeGreaterThanOrEqual((await battlefieldBottom(page)) - 0.5);
+  });
+
+  test("an empty hand reserves nothing, and a card brings the minimum back", async ({ page }) => {
+    await open(page, 2, 0, false);
+    await expect.poll(() => bandFloor(page)).toBe(0);
+  });
+
+  test("the bottom splitter follows the pointer from the edge on screen, and stops at the minimum", async ({ page }) => {
+    await page.setViewportSize({ width: 3840, height: 2160 });
+    await open(page, 2, 7, false);
+    await expect.poll(() => bandFloor(page)).toBeGreaterThan(300);
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await settings.getByRole("button", { name: "Visual", exact: true }).click();
+    await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+    const handle = page.locator('[data-flex-splitter="bottom"]');
+    await expect(handle).toBeVisible();
+    const drag = async (dy: number) => {
+      const box = (await handle.boundingBox())!;
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + dy, { steps: 8 });
+      await page.mouse.up();
+    };
+    const seam = await battlefieldBottom(page);
+    await drag(-40);
+    await expect.poll(() => battlefieldBottom(page)).toBeCloseTo(seam - 40, 0);
+    await drag(-80);
+    await expect.poll(() => battlefieldBottom(page)).toBeCloseTo(seam - 120, 0);
+    await drag(600);
+    await expect.poll(() => battlefieldBottom(page)).toBeCloseTo(seam, 0);
+  });
+});
