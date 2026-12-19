@@ -4538,7 +4538,8 @@ for (const { width, height, touch } of [
         };
       });
       expect(home.clearOfHalf, "the commander's home stays out of the opponent's half").toBe(true);
-      if (home.shown && height <= 520) {
+      if (height <= 520) {
+        expect(home.shown, "on a short screen the commander's outline is drawn").toBe(true);
         expect(home.onCard, "on a short screen the cost sits on the card").toBeGreaterThan(0);
         expect(home.pipsInside, "the cost on the card stays inside the card and its outline").toBe(true);
       }

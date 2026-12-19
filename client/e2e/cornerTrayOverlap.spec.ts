@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page, type Locator } from "@playwright/test";
 import { expectReach44 } from "./hitTargetReach";
+import { openOnlineFixture } from "./onlineGameFixture";
 
 interface SavedCard {
   id: number;
@@ -106,11 +107,11 @@ function withFullStack(state: ReturnType<typeof boardState>) {
 }
 
 async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
-  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false, commandZone = "inline", fullStack = false } = {}) {
+  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false, commandZone = "inline", fullStack = false, railOffset = null as { dx: number; dy: number } | null } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, display, railScale, collapseSupport, supportLeft, commandZone }) => {
+  await page.addInitScript(({ layout, display, railScale, collapseSupport, supportLeft, commandZone, railOffset }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
@@ -120,12 +121,12 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
         multiplayerSplitLayoutNudgeDismissed: true, priorityPassingMode: "FullControl",
         logPanelLastChoice: "closed", dismissedFlowHelpNudge: true,
         dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
-        ...(railScale === 1 && !supportLeft ? {} : { flexLayout: {
-          activePreset: "custom", widgets: {}, opponentHudByTableSize: {}, scales: { actionRail: railScale }, cellAlign: supportLeft ? { support: "left" } : {},
+        ...(railScale === 1 && !supportLeft && !railOffset ? {} : { flexLayout: {
+          activePreset: "custom", widgets: railOffset ? { actionRail: railOffset } : {}, opponentHudByTableSize: {}, scales: { actionRail: railScale }, cellAlign: supportLeft ? { support: "left" } : {},
         } }),
       },
     }));
-  }, { layout: seats === 2 ? "focused" : "split", display, railScale, collapseSupport, supportLeft, commandZone });
+  }, { layout: seats === 2 ? "focused" : "split", display, railScale, collapseSupport, supportLeft, commandZone, railOffset });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
@@ -1015,7 +1016,7 @@ for (const touch of [false, true]) test.describe(`commander home (${touch ? "tou
     const before = await readHome(page);
     checkHome(before, "before Undo", key);
     await expect.poll(() => commanderPartsClear(page), `${key} before Undo: every commander part on screen, in its outline, clear`).toEqual([]);
-    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
     await expect(page.locator("[data-undo-button]")).toBeVisible();
     await expect.poll(async () => {
       const layout = await geometry(page);
@@ -1067,6 +1068,21 @@ test(`at ${width}x${height} a full stack beside a full dock shows all five spell
   await page.setViewportSize({ width, height });
   await loadBoard(page, 2, "art_crop", { fullStack: true });
   await expect(page.locator("[data-stack-entry]")).toHaveCount(5, { timeout: 30_000 });
+  // The dock is full before the stack is looked at: the commander, the emblem and the damage row
+  // each have a box on screen (the stack floats over some of them, so this is their size and place,
+  // not what is on top). A row that stopped showing would make the checks below easier.
+  await expect.poll(() => page.evaluate(() => {
+    const home = document.querySelector("[data-commander-home]");
+    const onScreen = (selector: string) => Array.from(home?.querySelectorAll(selector) ?? []).some((part) => {
+      const b = part.getBoundingClientRect();
+      return b.width > 0 && b.height > 0 && b.top >= 0 && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth;
+    });
+    return {
+      commander: onScreen("[data-command-dock='player'] button[data-object-id]:not([data-testid='emblem-card'])"),
+      emblem: onScreen("[data-testid='emblem-card']"),
+      damage: onScreen("[data-testid='commander-damage-0']"),
+    };
+  })).toEqual({ commander: true, emblem: true, damage: true });
   const read = () => page.evaluate((names) => {
     const shown = (el: Element) => {
       const b = el.getBoundingClientRect();
@@ -1129,6 +1145,12 @@ test("with the compact command display, focus on the commander in its open panel
   expect(await focused()).toEqual({ onDock: true, inRail: false });
   await page.setViewportSize({ width: 1023, height: 768 });
   await expect.poll(focused).toEqual({ onDock: true, inRail: false });
+  // Going back up starts from a focused card in an open panel here too, not from wherever the first trip left it.
+  const board = page.locator("[data-command-dock='player']");
+  if (!(await panelCard.isVisible())) await board.getByRole("button").first().click();
+  await expect(panelCard).toBeVisible();
+  await panelCard.focus();
+  expect(await focused()).toEqual({ onDock: true, inRail: false });
   await page.setViewportSize({ width: 1025, height: 768 });
   await expect.poll(focused).toEqual({ onDock: true, inRail: true });
 });
@@ -1165,4 +1187,188 @@ test("with the compact command display, an open panel closes when the layout is 
   await dock.hover({ force: true });
   await page.waitForTimeout(300);
   expect(await panelCards()).toBe(0);
+});
+
+// A saved rail position is fitted to the board, whatever the log leaves of it: with the log open
+// the commander in the rail's home stays on screen and takes the pointer at both horizontal limits,
+// for a position saved in an earlier session as well as for a fresh drag.
+for (const [side, dx] of [["right", 4000], ["left", -4000]] as const)
+  test(`with the log open, a rail saved far to the ${side} still shows a commander that takes the pointer`, async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await loadBoard(page, 2, "art_crop", { railOffset: { dx, dy: 0 } });
+    await expect(page.locator("[data-command-dock='player'] button[data-object-id]").first()).toBeVisible({ timeout: 30_000 });
+    await openLog(page);
+    const reachable = () => page.evaluate(() => {
+      const card = document.querySelector("[data-commander-home] [data-command-dock='player'] button[data-object-id]");
+      const log = document.querySelector("[aria-label='Game log panel']")?.getBoundingClientRect();
+      if (!card) return { found: false };
+      const b = card.getBoundingClientRect();
+      const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      return {
+        found: true,
+        onScreen: b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight,
+        clearOfLog: !log || b.right <= log.left + 0.5 || b.left >= log.right - 0.5,
+        takesPointer: card.contains(top),
+      };
+    });
+    await expect.poll(reachable).toEqual({ found: true, onScreen: true, clearOfLog: true, takesPointer: true });
+  });
+
+test("with the log open, dragging the rail to either edge keeps the commander on screen and takes the pointer", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadBoard(page, 2, "art_crop");
+  await expect(page.locator("[data-command-dock='player'] button[data-object-id]").first()).toBeVisible({ timeout: 30_000 });
+  await openLog(page);
+  const rail = page.locator("[data-flex-zone='actionRail']");
+  const commander = page.locator("[data-commander-home] [data-command-dock='player'] button[data-object-id]").first();
+  const drag = async (dx: number) => {
+    const box = (await rail.boundingBox())!;
+    const at = { x: box.x + box.width / 2, y: box.y + box.height - 6 };
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + dx, at.y, { steps: 12 });
+    await page.mouse.up();
+  };
+  for (const dx of [1500, -3000]) {
+    // Dragged in the layout editor, then looked at in play: while editing, the home takes no pointer.
+    await page.keyboard.press("Control+Shift+L");
+    await expect(page.locator('[data-flex-splitter="top"]')).toBeVisible();
+    await drag(dx);
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-flex-splitter="top"]')).toHaveCount(0);
+    await expect.poll(() => commander.evaluate((card) => {
+      const log = document.querySelector("[aria-label='Game log panel']")?.getBoundingClientRect();
+      const b = card.getBoundingClientRect();
+      const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      return b.left >= 0 && b.right <= innerWidth && (!log || b.right <= log.left + 0.5 || b.left >= log.right - 0.5) && card.contains(top);
+    }), `dragged by ${dx}`).toBe(true);
+  }
+});
+
+// The commander's home grows with the rail, so it is part of what limits an enlargement beside the
+// player's own cards. A permanent is put where only the home (the tallest part of the rail) would
+// reach it at that scale, and the status line and the panel, which are lower, would not until later:
+// an enlarged rail stops there. Without the home in the limit it would grow on to its other limit.
+test("on the narrow rail, the commander's home is what stops an enlargement beside a permanent", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 768 });
+  await loadBoard(page, 2, "art_crop", { railScale: 2 });
+  await expect(page.locator("[data-commander-home] [data-command-dock='player']")).toBeVisible({ timeout: 30_000 });
+  const paintedScale = () => page.evaluate(() => {
+    const rail = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']")!;
+    return Math.round((rail.getBoundingClientRect().width / rail.offsetWidth) * 100) / 100;
+  });
+  // The enlargement is limited at all: 2x was asked for. The permanent then holds it to half way between 1x and that limit.
+  await expect.poll(paintedScale).toBeLessThan(2);
+  const limit = await paintedScale();
+  expect(limit).toBeGreaterThan(1.1);
+  const target = Math.round(((1 + limit) / 2) * 100) / 100;
+  await page.evaluate((target) => {
+    const rail = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']")!;
+    const box = rail.getBoundingClientRect();
+    const scale = box.width / rail.offsetWidth;
+    const home = document.querySelector("[data-commander-home] > *")!.getBoundingClientRect();
+    const reach = (box.bottom - home.top) / scale;
+    const card = document.createElement("div");
+    card.setAttribute("data-permanent-card", "probe");
+    card.setAttribute("data-probe-surface", "");
+    Object.assign(card.style, { position: "fixed", width: "40px", height: "40px", pointerEvents: "none", opacity: "0" });
+    document.querySelector("[data-testid='player-area-0']")!.append(card);
+    // Its bottom edge is level with where the home meets it at `target`; its right edge is near the rail's.
+    const wantBottom = box.bottom - target * reach;
+    const wantRight = box.right - 8;
+    card.style.left = `${wantRight - 40}px`;
+    card.style.top = `${wantBottom - 40}px`;
+    const got = card.getBoundingClientRect();
+    card.style.left = `${wantRight - 40 - (got.right - wantRight)}px`;
+    card.style.top = `${wantBottom - 40 - (got.bottom - wantBottom)}px`;
+  }, target);
+  await expect.poll(paintedScale).toBeLessThanOrEqual(target + 0.02);
+  expect(await paintedScale()).toBeGreaterThanOrEqual(target - 0.03);
+});
+
+// A reconnect makes the board out of date: the commander in the rail's home takes no input while the
+// banner is up (hover, tap, keyboard), a drag already under way sends nothing on release, and all of
+// it works again once the game is back. Modelled on the real reconnect in attackTargetPicker.spec.ts.
+test("the commander in the rail's home takes no input during a reconnect and casts again after it", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const state = boardState(2);
+  const commanderId = Number(Object.values(state.objects as Record<string, SavedCard & { id: number }>)
+    .find((object) => object.zone === "Command" && (object as unknown as { owner: number }).owner === 0)!.id);
+  const cast = { type: "CastSpell", data: { object_id: commanderId, card_id: commanderId, targets: [] } } as never;
+  let release!: () => void;
+  const back = new Promise<void>((resolve) => { release = resolve; });
+  const { sockets, actions } = await openOnlineFixture(page, state as never, {
+    database, playerCount: 2, yourPlayer: 0, resume: back,
+    legalActions: [cast], legalActionsByObject: { [commanderId]: [cast] },
+    preferences: { commandZoneDisplay: "inline", multiplayerBoardLayout: "focused" },
+  });
+  const card = page.locator("[data-commander-home] [data-command-dock='player'] button[data-object-id]").first();
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  const preview = page.locator("[data-card-preview]");
+  const centre = async () => { const b = (await card.boundingBox())!; return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+  const casts = () => actions.filter(({ action }) => action.type === "CastSpell").length;
+  // Each gesture, with what it should do: a hover or a tap shows the card, and the card takes keyboard focus.
+  const gestures = async (works: boolean) => {
+    const seen: Record<string, boolean> = {};
+    const settle = async () => { await page.mouse.move(2, 2); await page.keyboard.press("Escape"); await expect(preview).toHaveCount(0); };
+    // A preview comes and goes within moments: look for it while it lasts.
+    const quiet = async () => {
+      for (let sample = 0; sample < 12; sample++) {
+        if ((await preview.count()) > 0) return true;
+        await page.waitForTimeout(25);
+      }
+      return false;
+    };
+    let at = await centre();
+    await page.mouse.move(at.x, at.y);
+    seen.hover = await quiet();
+    await settle();
+    at = await centre();
+    await page.mouse.click(at.x, at.y);
+    seen.tap = await quiet();
+    await settle();
+    // The keyboard reaches the card only while the home is live: an inert home takes no focus.
+    await card.evaluate((el) => (el as HTMLElement).focus());
+    seen.keyboard = await card.evaluate((el) => document.activeElement === el);
+    await card.evaluate((el) => (el as HTMLElement).blur());
+    await settle();
+    expect(seen, works ? "after the reconnect" : "during the reconnect").toEqual({ hover: works, tap: works, keyboard: works });
+  };
+  await gestures(true);
+
+  // A drag begun before the banner: lifted, then the connection drops, then released.
+  let at = await centre();
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x, at.y - 140, { steps: 10 });
+  // Premise: the card is in the hand of the pointer.
+  await expect(page.locator("[data-command-card-carried]")).toHaveCount(1);
+  await sockets[0].close();
+  const reconnecting = page.getByText(/^Reconnecting… \(attempt/);
+  await expect(reconnecting).toBeVisible();
+  // The banner cancels the drag under way: the card goes home while the button is still held.
+  await expect(page.locator("[data-command-card-carried]")).toHaveCount(0);
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  expect(casts(), "a drag started before the banner sends nothing on release").toBe(0);
+
+  await gestures(false);
+  // A fresh drag during the banner does not start either.
+  at = await centre();
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x, at.y - 140, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  expect(casts()).toBe(0);
+
+  release();
+  await expect(reconnecting).toBeHidden();
+  await gestures(true);
+  at = await centre();
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x, at.y - 140, { steps: 10 });
+  await page.mouse.up();
+  await expect.poll(casts).toBe(1);
 });

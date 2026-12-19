@@ -26,13 +26,17 @@ describe("CommanderRailTab", () => {
   });
 
   // A board with one card level with the commander, its right edge `cardRight` px across.
-  function mountBoard(cardRight: number) {
+  function mountBoard(cardRight: number, railScale = 1) {
     const boxes = new Map<string, { left: number; top: number; right: number; bottom: number }>([
       ["rail", { left: 0, top: 0, right: 400, bottom: 400 }],
       ["dock", { left: 300, top: 100, right: 380, bottom: 210 }],
       ["panel", { left: 290, top: 260, right: 400, bottom: 400 }],
       ["card", { left: cardRight - 80, top: 120, right: cardRight, bottom: 200 }],
     ]);
+    // A rail scaled in the layout editor: its box shrinks while its own width does not.
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.box === "rail" ? 400 / railScale : 0;
+    });
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       const box = boxes.get(this.dataset.box ?? "") ?? { left: 0, top: 0, right: 0, bottom: 0 };
       return { ...box, x: box.left, y: box.top, width: box.right - box.left, height: box.bottom - box.top, toJSON: () => box } as DOMRect;
@@ -71,8 +75,19 @@ describe("CommanderRailTab", () => {
     expect(mountBoard(200).outlineLeft()).toBe(292);
   });
 
+  it("keeps the full 16 screen pixels to a card when the rail is scaled down", () => {
+    // The rail at 0.75x: 20px to the card leaves 4 screen pixels of padding, which is 16/3 rail
+    // units. Taking the 16 off after dividing by the scale would leave 12 pixels.
+    const { outlineLeft } = mountBoard(280, 0.75);
+    expect(outlineLeft()).toBeCloseTo(300 / 0.75 - 16 / 3, 5);
+    // On screen the outline stands 16px from the card.
+    expect(outlineLeft() * 0.75 - 280).toBeCloseTo(16, 5);
+  });
+
   it("measures again when a card only moves (the layout editor restyles its column)", async () => {
     const { boxes, outlineLeft } = mountBoard(279);
+    // Let the measurements asked for by mounting finish first, so only the move can change what is measured.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     expect(outlineLeft()).toBe(295);
     // The column moves its card 5px closer; nothing changes size.
     boxes.set("card", { left: 204, top: 120, right: 284, bottom: 200 });

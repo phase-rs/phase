@@ -49,6 +49,7 @@ import type {
 import { useDraftStore } from "../stores/draftStore";
 import { loadActiveQuickDraft } from "../services/quickDraftPersistence";
 import type { DraftMatchResult } from "../services/quickDraftPersistence";
+import { useRailDragBounds } from "../hooks/useRailDragBounds.ts";
 import { useNudgeYieldsToOpponentRows } from "../hooks/useNudgeYieldsToOpponentRows.ts";
 import { useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResolvedGridRows.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
@@ -1769,6 +1770,7 @@ function GamePageContent({
   // scale moves the reserve with it. Zero below `lg` and for a spectator (who
   // has no action buttons), so mobile geometry is unchanged.
   const reservesRail = !isMobile && !isSpectatorMode;
+  const railDragBounds = useRailDragBounds(reservesRail);
   useLayoutEffect(() => {
     const page = containerRef.current;
     if (!page || !reservesRail) return;
@@ -2385,6 +2387,7 @@ function GamePageContent({
         flexZone="actionRail"
         scaleKey="actionRail"
         maxScale={railMaxScale}
+        releaseLimits={railDragBounds}
         resizeCorner="bl"
         // The rail spans the middle of tablet boards. Only its actual controls
         // and its tooltip triggers (`.group`) should intercept pointer input; Flex

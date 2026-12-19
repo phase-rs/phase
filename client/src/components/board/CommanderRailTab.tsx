@@ -41,7 +41,8 @@ export function CommanderRailTab() {
         document.querySelectorAll("[data-rail-yield] :is([data-permanent-card], [data-zone-summary], [data-board-surface])"),
         (card) => card.getBoundingClientRect(),
       ).filter((r) => r.width && r.height && r.right <= d.left && r.bottom > d.top - PAD_PX && r.top < p.top).map((r) => r.right));
-      const pad = Math.max(0, Math.min(PAD_PX, (d.left - nearest) / scale - GAP_PX));
+      // The gap is 16 screen pixels, so it comes off before the distance turns into rail units.
+      const pad = Math.max(0, Math.min(PAD_PX, (d.left - nearest - GAP_PX) / scale));
       const left = (d.left - w.left) / scale - pad;
       const right = (p.right - w.left) / scale;
       // Nor does it reach into an opponent's half above it (short screens): its top padding
