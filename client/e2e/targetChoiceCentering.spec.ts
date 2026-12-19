@@ -111,7 +111,8 @@ for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160], [1024, 
 // Takes everything but the choices (and `kept`) out of the hit test, so no choice has a card or control under its face.
 // The opponents' names differ on every load and decide how the choices wrap, and so which of them lie over a card.
 const leaveOnlyChoicesTappable = (page: Page, kept = `${actionRow} > button`) => page.addStyleTag({
-  content: `*:not(${actionRow} > button, ${kept}, ${kept} *) { pointer-events: none !important; }`,
+  // What is kept is set to auto, since it may only inherit it; its own children keep theirs.
+  content: `*:not(:where(${kept} *)) { pointer-events: none !important; } ${actionRow} > button, ${kept} { pointer-events: auto !important; }`,
 });
 
 // These fixtures check at least 44px of tappable height for choices with no card or control under their faces: the button's own ::before
