@@ -3,7 +3,7 @@ import { choosePlateSpot } from "./railPlateSpot.ts";
 
 /** What the action rail draws over the board. */
 const RAIL_PARTS =
-  "[data-testid='turn-status-line'], button:not(.corner-action-offers button), .corner-action-offers, " +
+  "[data-testid='turn-status-line'], button:not(.corner-action-offers button, .corner-action-fading button), .corner-action-offers, " +
   ".corner-action-panel, [data-combat-phase-indicator]";
 /** Clear board kept between a card and the rail. */
 const RAIL_GAP_PX = 8;
@@ -89,7 +89,15 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     const resized = new ResizeObserver(schedule);
     // Enlarging or moving the rail writes the rail's own style, and its parts mount and leave.
     // Nothing inside is watched for restyling: an animating control would re-measure every frame.
-    const changed = new MutationObserver(schedule);
+    // The corner buttons' fading pictures come and go inside it too (useCornerMotion): they are not controls, and
+    // measuring the board again when one ends would land in the middle of a card's movement.
+    const fading = (node: Node) => node instanceof Element && node.matches(".corner-action-fading");
+    const changed = new MutationObserver((records) => {
+      if (records.every((record) => record.type === "childList"
+        && ((record.target as Element).closest?.(".corner-action-fading") !== null
+          || [...record.addedNodes, ...record.removedNodes].every(fading)))) return;
+      schedule();
+    });
     const reserve = () => {
       const current = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']");
       if (current !== rail) {

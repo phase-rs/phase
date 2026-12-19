@@ -69,6 +69,29 @@ describe("useCornerPressGuard", () => {
     expect(act).toHaveBeenCalledTimes(2);
   });
 
+  it("drops a press that lands on a picture of an old button still fading out, and takes one once it has gone", () => {
+    const { container } = render(<Panel press="endTurn" />);
+    const layer = document.createElement("div");
+    layer.className = "corner-action-fading";
+    const picture = document.createElement("div");
+    layer.append(picture);
+    container.firstElementChild!.append(layer);
+    const box = (left: number, top: number): DOMRect => ({ left, top, right: left + 100, bottom: top + 40, width: 100, height: 40, x: left, y: top, toJSON: () => ({}) });
+    picture.getBoundingClientRect = () => box(10, 10);
+    const press = (x: number, y: number) => {
+      fireEvent.pointerDown(label(), { clientX: x, clientY: y });
+      click();
+    };
+    picture.style.opacity = "0.4";
+    press(50, 30);
+    expect(act).not.toHaveBeenCalled();
+    // Beside the picture, or once its words have gone (opacity 0 from the half), the press acts.
+    press(500, 30);
+    picture.style.opacity = "0";
+    press(50, 30);
+    expect(act).toHaveBeenCalledTimes(2);
+  });
+
   it("drops the second click of a double click that landed on another action", () => {
     const view = render(<Panel press="endTurn" />);
     down();

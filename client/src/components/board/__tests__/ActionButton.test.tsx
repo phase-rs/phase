@@ -1276,5 +1276,51 @@ describe("ActionButton", () => {
         useAnimationStore.setState({ pace });
       }
     });
+
+    it("drops fading pictures and stops their motion when the system turns on reduced motion", () => {
+      const speed = usePreferencesStore.getState().animationSpeedMultiplier;
+      const pace = useAnimationStore.getState().pace;
+      const { animate, created } = fakeAnimations();
+      const original = window.matchMedia;
+      let reduced = false;
+      const listeners = new Set<() => void>();
+      window.matchMedia = ((query: string) => ({
+        get matches() { return reduced && query.includes("reduce"); },
+        media: query,
+        addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+        removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+      })) as unknown as typeof window.matchMedia;
+      try {
+        useAnimationStore.setState({ pace: null });
+        usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+        const waitingFor = priorityPrompt();
+        const base = createGameState(waitingFor);
+        useGameStore.setState({
+          gameState: { ...base, phase: "PreCombatMain", active_player: 0, auto_pass: {}, stack: [spellStackEntry()] },
+          waitingFor,
+          legalActions: [],
+        });
+        render(<ActionButton />);
+        created.length = 0;
+        act(() => {
+          useGameStore.setState((state) => ({
+            gameState: { ...state.gameState!, stack: [] },
+          }));
+        });
+        expect(document.querySelector(".corner-action-fading")).not.toBeNull();
+        expect(created.every(({ cancel }) => cancel.mock.calls.length === 0)).toBe(true);
+        act(() => {
+          reduced = true;
+          for (const listener of listeners) listener();
+        });
+        expect(document.querySelector(".corner-action-fading")).toBeNull();
+        expect(created.every(({ cancel }) => cancel.mock.calls.length > 0)).toBe(true);
+      } finally {
+        window.matchMedia = original;
+        animate.mockRestore();
+        usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+        useAnimationStore.setState({ pace });
+      }
+    });
   });
 });

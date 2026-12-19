@@ -1,6 +1,7 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
 
 import { controlMotionMs, easeControlMotion } from "../../animation/controlMotion.ts";
+import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 
 interface Box { x: number; y: number; w: number; h: number }
@@ -13,11 +14,15 @@ interface Shown {
   enter?: Animation;
 }
 /** One fading picture, still tracked by its place so a later change can take over from it. */
-interface Picture { copy: HTMLElement; fade: Animation; layer: HTMLElement; from: Box; to: Box }
+interface Picture {
+  copy: HTMLElement; fade: Animation; layer: HTMLElement; from: Box; to: Box;
+  /** The offers list the picture's row was in, when the picture is drawn over the panel and so cannot follow its scroll. */
+  list: HTMLElement | null; listTop: number;
+}
 /** One fading picture to append to a layer: the panel itself or the scroller that holds its row. */
 interface Fade {
   slot: string; copy: HTMLElement; at: Box; from: Box; to: Box; start: number;
-  host: HTMLElement; topDown: boolean;
+  host: HTMLElement; topDown: boolean; list: HTMLElement | null;
 }
 
 /** An element's offset from the panel's padding edge, through its offset parents. */
@@ -224,6 +229,8 @@ function pictureOf(el: HTMLElement): HTMLElement {
  */
 export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
   const pace = usePresentationPace();
+  // Read by `controlMotionMs`; listening makes the panel draw again when the system setting changes, so a fade in flight stops.
+  useMediaQuery("(prefers-reduced-motion: reduce)");
   const shown = useRef(new Map<string, Shown>());
   const pictures = useRef(new Map<string, Picture>());
   const width = useRef(0);
@@ -297,7 +304,7 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
           const copy = opacity > 0 ? pictureOf(prev.copy) : prev.copy;
           dropPicture(slot);
           if (opacity > 0 && host?.isConnected) {
-            fades.push({ slot, copy, at: cur, from: cur, to: cur, start: opacity, host, topDown: host !== panel });
+            fades.push({ slot, copy, at: cur, from: cur, to: cur, start: opacity, host, topDown: host !== panel, list: prev.list });
           }
         }
         // A new button shows in the second half, after anything that left has faded out.
@@ -342,7 +349,7 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
           }
           dropPicture(slot);
           if (start > 0) {
-            fades.push({ slot, copy, at, from: fadeFrom, to: toLocal, start, host: scroller, topDown: true });
+            fades.push({ slot, copy, at, from: fadeFrom, to: toLocal, start, host: scroller, topDown: true, list: null });
           }
         } else {
           const sameHost = prev && prev.layer.parentElement === panel ? prev : null;
@@ -363,7 +370,7 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
           }
           dropPicture(slot);
           if (was.visible && place.visible && start > 0) {
-            fades.push({ slot, copy, at, from: fadeFrom, to: box, start, host: panel, topDown: false });
+            fades.push({ slot, copy, at, from: fadeFrom, to: box, start, host: panel, topDown: false, list: scroller });
           }
         }
         // New words wait for the outgoing ones to go, also when a change takes over a running crossfade. When the outgoing
@@ -408,7 +415,7 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
           }
           dropPicture(slot);
           if (start > 0) {
-            fades.push({ slot, copy, at, from: fadeFrom, to: base, start, host: scroller, topDown: true });
+            fades.push({ slot, copy, at, from: fadeFrom, to: base, start, host: scroller, topDown: true, list: null });
           }
           continue;
         }
@@ -433,7 +440,7 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
         }
         dropPicture(slot);
         if (was.visible && start > 0) {
-          fades.push({ slot, copy, at, from: fadeFrom, to: was.box, start, host: panel, topDown: false });
+          fades.push({ slot, copy, at, from: fadeFrom, to: was.box, start, host: panel, topDown: false, list: scroller });
         }
       }
     }
@@ -464,10 +471,10 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
       });
       layerOf(host).append(copy);
     }
-    for (const { slot, copy, at, from, to, start, host } of fades) {
+    for (const { slot, copy, at, from, to, start, host, list } of fades) {
       const layer = layerOf(host);
       const fade = slide(copy, at, from, to, duration, true, start);
-      const picture: Picture = { copy, fade, layer, from, to };
+      const picture: Picture = { copy, fade, layer, from, to, list, listTop: list?.scrollTop ?? 0 };
       active.set(slot, picture);
       const clear = () => {
         if (active.get(slot) !== picture) return;
@@ -487,6 +494,15 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
     // by the next change.
     const scrolled = () => {
       if (!panel) return;
+      // A picture drawn over the panel cannot follow its list: once the list is scrolled, it would sit over another row.
+      for (const [slot, picture] of active) {
+        if (!picture.list || picture.list.scrollTop === picture.listTop) continue;
+        active.delete(slot);
+        picture.fade.cancel();
+        labelMoves.get(picture.fade)?.cancel();
+        picture.copy.remove();
+        if (picture.layer.childElementCount === 0) picture.layer.remove();
+      }
       for (const place of shown.current.values()) if (place.el.isConnected) Object.assign(place, placeOf(place.el, panel));
     };
     panel?.addEventListener("scroll", scrolled, { capture: true, passive: true });

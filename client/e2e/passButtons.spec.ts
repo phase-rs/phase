@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { expectCleanPanel, measureCornerPanel } from "./cornerPanelAudit";
+import { BOLT_SAVE, database as phoneCards } from "./phoneLayoutState";
 
 const read = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
 const envelope = read("../../fixtures/adapter-contract/state_update.json");
@@ -177,8 +178,8 @@ async function observeEngine(page: Page) {
   });
 }
 
-async function load(page: Page, st: unknown, language = "en", fullControl = false, speed = 0) {
-  await page.route("**/card-data.json", (r) => r.fulfill({ json: database }));
+async function load(page: Page, st: unknown, language = "en", fullControl = false, speed = 0, cards: unknown = database) {
+  await page.route("**/card-data.json", (r) => r.fulfill({ json: cards }));
   await page.route("**/scryfall-data.json", (r) => r.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (r) => r.fulfill({ json: {} }));
   await page.addInitScript(({ language, fullControl, speed }) => localStorage.setItem("phase-preferences", JSON.stringify({ version: 42, state: {
@@ -189,7 +190,7 @@ async function load(page: Page, st: unknown, language = "en", fullControl = fals
   // The load dialog is localized too, so its labels come from the same catalog.
   const menu = read(`../src/i18n/locales/${language}/menu.json`);
   await page.getByRole("button", { name: menu.home.load.title, exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(st));
+  await page.getByRole("textbox").fill(typeof st === "string" ? st : JSON.stringify(st));
   await page.getByRole("button", { name: menu.loadState.load, exact: true }).click();
   await page.getByTestId("player-area-0").waitFor();
 }
@@ -599,15 +600,18 @@ test.describe("the change between button sets", () => {
   for (const direction of ["resolveAll", "resolvingStack"] as const) {
     test(`Resolve all and Resolving Stack... swap in one place (${direction} first)`, async ({ page }) => {
       await observeEngine(page);
-      await load(page, state(2, "PreCombatMain", { populated: true, active: 0, stack: true }), "en", true, 4);
+      // The engine's own save of a four-seat game with Lightning Bolt being cast; its target is chosen below, and the
+      // printed spell then stays on the stack, because Full Control holds the viewer's priority.
+      await load(page, BOLT_SAVE, "en", true, 4, phoneCards);
       const panel = page.locator("[data-action-button-panel]");
       const resolveAll = panel.getByRole("button", { name: "Resolve all", exact: true });
       const resolvingStack = panel.getByRole("button", { name: "Resolving Stack...", exact: true });
-      await expect(resolveAll).toBeEnabled();
       await expect.poll(() => page.evaluate(() => {
         const seen = window as unknown as Observation;
         return seen.passPending === 0 && seen.passCompleted.includes("SetPriorityPassingMode");
       })).toBe(true);
+      await page.getByTestId("opponent-seat-header-1").locator("button[data-hud-target]").click();
+      await expect(resolveAll).toBeEnabled();
       await page.waitForTimeout(1500);
       if (direction === "resolvingStack") {
         // Start from a settled Resolving Stack... beside Resolve and End turn.
@@ -848,6 +852,107 @@ test.describe("the change between button sets", () => {
     expect(measured[0].opacity).toBeGreaterThan(0);
     await releaseChange(page);
     await expect(page.locator(".corner-action-fading")).toHaveCount(0);
+  });
+
+  test("paying the bottom offer of a list that still scrolls: its picture follows the list or goes when the list scrolls", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await load(page, offerState(), "en", true, 4);
+    const panel = page.locator("[data-action-button-panel]");
+    const offers = page.locator(".corner-action-offers");
+    await expect(offers.locator("button")).toHaveCount(6);
+    await expect(panel.getByRole("button", { name: "Pass Priority", exact: true })).toBeEnabled();
+    await page.waitForTimeout(1500);
+    await offers.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await expect.poll(() => offers.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    const paid = offers.locator("button").nth(5);
+    const paidText = (await paid.locator("[data-corner-label]").textContent() ?? "").trim();
+    await paid.click();
+    await expect(offers.locator("button")).toHaveCount(5);
+    expect(await offers.evaluate((el) => el.scrollHeight > el.clientHeight + 1)).toBe(true);
+    expect(await holdChange(page, 0.25)).toBeGreaterThan(0);
+    const readPictures = () => page.evaluate((paidText) => {
+      const list = document.querySelector(".corner-action-offers") as HTMLElement;
+      const rect = list.getBoundingClientRect();
+      return {
+        scrollTop: list.scrollTop,
+        pictures: Array.from(document.querySelectorAll(".corner-action-fading > *"))
+          .filter((picture) => (picture.querySelector("[data-corner-label]")?.textContent ?? "").trim() === paidText)
+          .map((picture) => {
+            const box = picture.getBoundingClientRect();
+            return { top: box.top, inside: box.left >= rect.left - 1.5 && box.right <= rect.right + 1.5 && box.top >= rect.top - 1.5 && box.bottom <= rect.bottom + 1.5 };
+          }),
+      };
+    }, paidText);
+    const before = await readPictures();
+    // Premise: the paid offer's picture is showing, at its old place.
+    expect(before.pictures.length).toBeGreaterThan(0);
+    await offers.evaluate((el, step) => { el.style.scrollSnapType = "none"; el.scrollTop -= step; }, 20);
+    await page.waitForTimeout(80);
+    const after = await readPictures();
+    const delta = after.scrollTop - before.scrollTop;
+    expect(delta).not.toBe(0);
+    // Either it has gone, or it moved with its list and is still clipped to it: never left over another row.
+    for (const [index, moved] of after.pictures.entries()) {
+      expect(moved.inside).toBe(true);
+      expect(Math.abs((moved.top - before.pictures[index].top) + delta)).toBeLessThanOrEqual(1.5);
+    }
+    await releaseChange(page);
+    await expect(page.locator(".corner-action-fading")).toHaveCount(0);
+  });
+
+  test("a press over the fading picture of a paid offer is dropped, and one after it has gone pays the offer shown", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await load(page, offerState(), "en", true, 4);
+    const panel = page.locator("[data-action-button-panel]");
+    const offers = page.locator(".corner-action-offers");
+    await expect(offers.locator("button")).toHaveCount(6);
+    await expect(panel.getByRole("button", { name: "Pass Priority", exact: true })).toBeEnabled();
+    await page.waitForTimeout(1500);
+    // Third row (a Calming Licid) paid: the first Convulsing Licid slides up into its place.
+    await offers.locator("button").nth(2).click();
+    await expect(offers.locator("button")).toHaveCount(5);
+    expect(await holdChange(page, 0.25)).toBeGreaterThan(0);
+    const point = await page.evaluate(() => {
+      const picture = document.querySelector(".corner-action-fading > *") as HTMLElement;
+      const box = picture.getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.bottom - 4 };
+    });
+    // Premise: an offer is under that point, showing its own words at full strength.
+    expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest(".corner-action-offers button") !== null, point)).toBe(true);
+    await page.mouse.click(point.x, point.y);
+    await page.waitForTimeout(300);
+    await expect(offers.locator("button")).toHaveCount(5);
+    expect(await holdChange(page, 0.75)).toBeGreaterThan(0);
+    await page.mouse.click(point.x, point.y);
+    await expect(offers.locator("button")).toHaveCount(4);
+    await releaseChange(page);
+  });
+
+  test("turning on reduced motion during a held fade shows the new label at once and accepts a press", async ({ page }) => {
+    await observeEngine(page);
+    await load(page, attackerPrompt(), "en", false, 4);
+    const panel = page.locator("[data-action-button-panel]");
+    const bears = page.locator('[data-permanent-card="101"]');
+    await expect(panel.getByRole("button", { name: "Attack with None", exact: true })).toBeEnabled();
+    await page.waitForTimeout(1500);
+    await bears.click();
+    const confirm = panel.getByRole("button", { name: "Confirm Attackers (1)", exact: true });
+    await expect(confirm).toBeVisible();
+    expect(await holdChange(page, 0.25)).toBeGreaterThan(0);
+    expect(await page.locator(".corner-action-fading").count()).toBeGreaterThan(0);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(page.locator(".corner-action-fading")).toHaveCount(0);
+    const opacity = await confirm.evaluate((button) => {
+      const root = button.closest("[data-action-button-panel]")!;
+      const label = button.querySelector("[data-corner-label]")!;
+      let value = 1;
+      for (let at: Element | null = label; at && at !== root.parentElement; at = at.parentElement) value *= Number(getComputedStyle(at).opacity);
+      return value;
+    });
+    expect(opacity).toBe(1);
+    const box = (await confirm.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect.poll(() => page.evaluate(() => (window as unknown as Observation).passCompleted.includes("DeclareAttackers"))).toBe(true);
   });
 });
 

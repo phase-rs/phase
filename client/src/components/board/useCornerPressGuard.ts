@@ -15,11 +15,25 @@ const wordsHidden = (button: HTMLElement) =>
   [button, ...button.querySelectorAll<HTMLElement>("[data-corner-label]")]
     .some((el) => el.getAnimations?.().some(hidesWords) ?? false);
 
+/** Whether a picture of an old label is still showing where the pointer went down: the press would land on words not yet shown. */
+const coveredByFading = (event: PointerEvent) => {
+  const panel = event.currentTarget as Element;
+  const within = (box: DOMRect) =>
+    event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+  return Array.from(panel.querySelectorAll<HTMLElement>(".corner-action-fading > *")).some((picture) => {
+    // A picture inside the offers list shows only where the list does.
+    const host = picture.parentElement?.parentElement;
+    return Number(getComputedStyle(picture).opacity) > 0 && within(picture.getBoundingClientRect())
+      && (!host || host === panel || within(host.getBoundingClientRect()));
+  });
+};
+
 /**
  * Keeps a pointer press on the action the player could see when they made it. The panel's buttons change under a resting
  * pointer as the game moves on, so a click is dropped when:
  * - the button offered another action when the pointer went down than it does on release;
- * - the pointer went down in the first half of a crossfade on that button, while its old words still showed;
+ * - the pointer went down in the first half of a crossfade on that button, while its old words still showed, or over a
+ *   picture of an old button that is still fading out (the offer that slid into its place shows its own words already);
  * - it is the fast second click of a double click, and the first one landed on another action (End turn turns into
  *   Stop passing in the same place, and Attack with None into its confirmation: the second click would act on words
  *   the player had not read).
@@ -33,7 +47,7 @@ export function useCornerPressGuard() {
   return {
     onPointerDownCapture: (event: PointerEvent) => {
       const button = buttonOf(event.target);
-      down.current = { press: button?.dataset.cornerPress ?? null, early: !!button && wordsHidden(button) };
+      down.current = { press: button?.dataset.cornerPress ?? null, early: !!button && (wordsHidden(button) || coveredByFading(event)) };
     },
     onClickCapture: (event: MouseEvent) => {
       const button = buttonOf(event.target);
