@@ -1,11 +1,9 @@
 import { useLayoutEffect, type RefObject } from "react";
 
-/** The horizontal offset a transform adds to the element (a screen shake), so
- *  a box measured from it follows the board's layout, not a frame of its shake. */
-function translateX(element: HTMLElement): number {
-  const transform = getComputedStyle(element).transform;
-  if (!transform || transform === "none" || typeof DOMMatrixReadOnly === "undefined") return 0;
-  return new DOMMatrixReadOnly(transform).m41;
+import { type GameLayout, measureGameLayout, watchGameLayout } from "./gameLayout";
+
+function insetsOf({ boardColumn, viewportWidth }: GameLayout): { left: number; right: number } {
+  return boardColumn ? { left: boardColumn.left, right: viewportWidth - boardColumn.right } : { left: 0, right: 0 };
 }
 
 /**
@@ -15,10 +13,7 @@ function translateX(element: HTMLElement): number {
  * The game log docked beside the board narrows it from the right.
  */
 export function boardColumnInsets(element: HTMLElement): { left: number; right: number } {
-  const box = element.getBoundingClientRect();
-  if (!box.width) return { left: 0, right: 0 };
-  const shift = translateX(element);
-  return { left: box.left - shift, right: window.innerWidth - (box.right - shift) };
+  return insetsOf(measureGameLayout(element));
 }
 
 /**
@@ -27,8 +22,9 @@ export function boardColumnInsets(element: HTMLElement): { left: number; right: 
  * span the whole window), so a live board cue can centre on the board with the
  * `game-board-x` and `game-board-center-x` utilities instead of on the window.
  * Kept current while mounted: the column narrows when the game log docks and
- * widens when it closes. An element attached after mount is picked up on the
- * next frame. Writes only changed values; no component rerenders. The two
+ * widens when it closes (read from the shared layout, `gameLayout.ts`). An
+ * element attached after mount is picked up on the next frame. Writes only
+ * changed values; no component rerenders. The two
  * elements are expected to live as long as the page that owns the hook (the
  * board column and the portal wrapper are unconditional in GamePage): the pair
  * found first is the pair followed.
@@ -49,20 +45,15 @@ export function usePublishBoardInsets(
       }
       let left = Number.NaN;
       let right = Number.NaN;
-      const measure = () => {
-        const next = boardColumnInsets(board);
+      const unwatch = watchGameLayout(board, (layout) => {
+        const next = insetsOf(layout);
         if (next.left !== left) target.style.setProperty("--game-board-left", `${next.left}px`);
         if (next.right !== right) target.style.setProperty("--game-board-right", `${next.right}px`);
         left = next.left;
         right = next.right;
-      };
-      measure();
-      const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-      observer?.observe(board);
-      window.addEventListener("resize", measure);
+      });
       detach = () => {
-        observer?.disconnect();
-        window.removeEventListener("resize", measure);
+        unwatch();
         target.style.removeProperty("--game-board-left");
         target.style.removeProperty("--game-board-right");
       };
