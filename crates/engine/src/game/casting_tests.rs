@@ -23868,7 +23868,7 @@ fn cancel_lightning_bolt_at_target_choice_emits_spell_cast_cancelled() {
             _ => None,
         })
         .collect();
-    assert_eq!(cancelled, vec![(P0, bolt, Zone::Hand)]);
+    assert_eq!(cancelled, vec![(P0, bolt, Some(Zone::Hand))]);
     assert_eq!(scenario.state.objects[&bolt].zone, Zone::Hand);
     assert!(scenario.state.players[0].hand.contains(&bolt));
 }
@@ -23928,7 +23928,7 @@ fn cancel_lightning_bolt_at_mana_payment_emits_spell_cast_cancelled() {
             _ => None,
         })
         .collect();
-    assert_eq!(cancelled, vec![(P0, bolt, Zone::Hand)]);
+    assert_eq!(cancelled, vec![(P0, bolt, Some(Zone::Hand))]);
     assert_eq!(scenario.state.objects[&bolt].zone, Zone::Hand);
     assert!(scenario.state.players[0].hand.contains(&bolt));
 }
@@ -23976,7 +23976,7 @@ fn cancel_flashback_think_twice_returns_to_graveyard() {
             _ => None,
         })
         .collect();
-    assert_eq!(cancelled, vec![(P0, think_twice, Zone::Graveyard)]);
+    assert_eq!(cancelled, vec![(P0, think_twice, Some(Zone::Graveyard))]);
     assert_eq!(scenario.state.objects[&think_twice].zone, Zone::Graveyard);
 }
 
@@ -24026,7 +24026,7 @@ fn cancel_commander_cast_returns_to_command_zone() {
             _ => None,
         })
         .collect();
-    assert_eq!(cancelled, vec![(P0, commander, Zone::Command)]);
+    assert_eq!(cancelled, vec![(P0, commander, Some(Zone::Command))]);
     assert_eq!(scenario.state.objects[&commander].zone, Zone::Command);
 }
 
@@ -24064,42 +24064,79 @@ fn completed_cast_emits_no_spell_cast_cancelled() {
         .any(|event| matches!(event, GameEvent::SpellCastCancelled { .. })));
 }
 
-/// CR 602.2b + CR 733.1: cancelling an activated ability emits no
-/// `SpellCastCancelled` because an ability has no card to return.
+/// CR 602.2b + CR 733.1: Prodigal Pyromancer ("{T}: This creature deals 1
+/// damage to any target.") cancelled at target choice emits no
+/// `SpellCastCancelled`, because an ability has no card to return. Cancelling a
+/// Lightning Bolt cast in the same game does emit one, so the silence is a
+/// decision about abilities and not an event that is never sent.
 #[test]
-fn cancelled_activated_ability_emits_no_spell_cast_cancelled() {
-    let mut state = setup_game_at_main_phase();
-    let source = create_object(
-        &mut state,
-        CardId(71),
-        PlayerId(0),
-        "Weird Relic".to_string(),
-        Zone::Battlefield,
-    );
-    let obj = state.objects.get_mut(&source).unwrap();
-    obj.card_types.core_types.push(CoreType::Artifact);
-    Arc::make_mut(&mut obj.abilities).push(AbilityDefinition::new(
-        AbilityKind::Activated,
-        Effect::DealDamage {
-            amount: QuantityExpr::Fixed { value: 1 },
-            target: TargetFilter::Any,
-            damage_source: None,
-            excess: None,
+fn cancelling_an_ability_emits_no_event_but_cancelling_a_spell_does() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pyromancer = scenario.add_real_card(P0, "Prodigal Pyromancer", Zone::Battlefield, db);
+    scenario
+        .state
+        .objects
+        .get_mut(&pyromancer)
+        .unwrap()
+        .summoning_sick = false;
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let bolt_card = scenario.state.objects[&bolt].card_id;
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    add_mana(&mut scenario.state, P0, ManaType::Red, 1);
+
+    let activated = apply_as_current(
+        &mut scenario.state,
+        GameAction::ActivateAbility {
+            source_id: pyromancer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         },
-    ));
+    )
+    .expect("Prodigal Pyromancer should announce its ability");
+    assert!(
+        matches!(activated.waiting_for, WaitingFor::TargetSelection { .. }),
+        "the activation reached target choice, got {:?}",
+        activated.waiting_for
+    );
+    let cancel_ability = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling the activation is legal");
+    assert!(
+        !cancel_ability
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::SpellCastCancelled { .. })),
+        "cancelling an ability reports no cancelled cast: {:?}",
+        cancel_ability.events
+    );
 
-    let waiting =
-        handle_activate_ability(&mut state, PlayerId(0), source, 0, &mut Vec::new()).unwrap();
-    let pending = match waiting {
-        WaitingFor::TargetSelection { pending_cast, .. } => *pending_cast,
-        other => panic!("expected target selection, got {other:?}"),
-    };
-    let mut events = Vec::new();
-    handle_cancel_cast(&mut state, &pending, &mut events);
-
-    assert!(!events
-        .iter()
-        .any(|event| matches!(event, GameEvent::SpellCastCancelled { .. })));
+    let announced = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: bolt,
+            card_id: bolt_card,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("Lightning Bolt should announce");
+    assert!(
+        matches!(announced.waiting_for, WaitingFor::TargetSelection { .. }),
+        "the spell reached target choice, got {:?}",
+        announced.waiting_for
+    );
+    let cancel_spell = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling the spell is legal");
+    assert_eq!(
+        cancel_spell
+            .events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::SpellCastCancelled { .. }))
+            .count(),
+        1,
+        "cancelling the spell reports it once"
+    );
 }
 
 /// CR 733.1: Young Pyromancer ("Whenever you cast an instant or sorcery spell,
@@ -24174,10 +24211,12 @@ fn cancelled_cast_does_not_trigger_young_pyromancer() {
 
 /// CR 702.37a + CR 708.2 + CR 733.1: Glacial Stalker ("Morph {4}{U} (You may
 /// cast this card face down as a 2/2 creature for {3}. Turn it face up any
-/// time for its morph cost.)") cast face down and cancelled returns to hand;
-/// the opponent receives the cancellation event and still sees the card hidden.
+/// time for its morph cost.)") cast face down and cancelled with `CancelCast`
+/// returns to hand.
+/// The caster, the opponent and a spectator each receive the cancellation
+/// exactly once, and the opponent and spectator still cannot see which card it was.
 #[test]
-fn cancelled_face_down_morph_cast_stays_hidden_from_opponent() {
+fn cancelled_face_down_morph_cast_reports_once_and_stays_hidden() {
     let db = crate::test_support::shared_card_db();
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -24185,6 +24224,9 @@ fn cancelled_face_down_morph_cast_stays_hidden_from_opponent() {
     let card_id = scenario.state.objects[&stalker].card_id;
     add_mana(&mut scenario.state, P0, ManaType::Colorless, 3);
 
+    // `GameAction::PlayFaceDown` always pays automatically and `CastSpell` casts a
+    // hand card face up, so the only way to pause a face-down cast at payment is
+    // the face-down cost choice handler with manual payment.
     let waiting = handle_face_down_cost_choice_with_payment_mode(
         &mut scenario.state,
         P0,
@@ -24201,24 +24243,42 @@ fn cancelled_face_down_morph_cast_stays_hidden_from_opponent() {
         "expected mana payment for the face-down {{3}} cost, got {:?}",
         scenario.state.waiting_for
     );
+    assert!(
+        scenario.state.objects[&stalker].face_down,
+        "the announced cast is face down"
+    );
 
     let cancel = apply_as_current(&mut scenario.state, GameAction::CancelCast)
         .expect("cancelling the face-down cast is legal");
     assert_eq!(scenario.state.objects[&stalker].zone, Zone::Hand);
 
-    let opponent_events =
-        crate::game::visibility::filter_events_for_viewer(&cancel.events, &scenario.state, P1);
-    assert!(
-        opponent_events.iter().any(|event| matches!(
-            event,
-            GameEvent::SpellCastCancelled {
-                object_id,
-                returned_to: Zone::Hand,
-                ..
-            } if *object_id == stalker
-        )),
-        "the opponent should receive the cancellation event"
-    );
+    let expected = GameEvent::SpellCastCancelled {
+        player_id: P0,
+        object_id: stalker,
+        returned_to: Some(Zone::Hand),
+    };
+    let spectator = PlayerId(u8::MAX);
+    for viewer in [P0, P1, spectator] {
+        let events = crate::game::visibility::filter_events_for_viewer(
+            &cancel.events,
+            &scenario.state,
+            viewer,
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, GameEvent::SpellCastCancelled { .. }))
+                .collect::<Vec<_>>(),
+            vec![&expected],
+            "viewer {viewer:?} receives the cancellation exactly once"
+        );
+        if viewer != P0 {
+            assert!(
+                !format!("{events:?}").contains("Glacial Stalker"),
+                "viewer {viewer:?} must not learn the card's identity: {events:?}"
+            );
+        }
+    }
     let opponent_state = crate::game::visibility::filter_state_for_viewer(&scenario.state, P1);
     let hidden = opponent_state
         .objects

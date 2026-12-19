@@ -1844,7 +1844,9 @@ pub enum GameEvent {
         player_id: PlayerId,
         object_id: ObjectId,
         /// CR 733.1: the zone the spell returned to (hand, graveyard for a flashback cast, exile, command zone, library).
-        returned_to: Zone,
+        /// `None` for a copy created outside the game (CR 707.13): outside the game
+        /// is not a zone (CR 400.11), so there is nowhere for it to return to.
+        returned_to: Option<Zone>,
     },
     CounterAdded {
         object_id: ObjectId,

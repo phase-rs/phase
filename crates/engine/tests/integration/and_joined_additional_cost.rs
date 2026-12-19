@@ -141,7 +141,7 @@ fn ruthless_disposal_without_a_creature_is_not_cast() {
         vec![GameEvent::SpellCastCancelled {
             player_id: P0,
             object_id: board.spell,
-            returned_to: Zone::Hand,
+            returned_to: Some(Zone::Hand),
         }],
         "the reversed cast reports only its cancellation"
     );

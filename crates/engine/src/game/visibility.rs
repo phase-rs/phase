@@ -11483,26 +11483,6 @@ mod tests {
         );
     }
 
-    /// CR 400.2 + CR 405.1 + CR 601.2a: the spell was announced to everyone,
-    /// and `SpellCastCancelled` carries only ids and a zone, so the caster,
-    /// opponent and spectator all receive it unchanged.
-    #[test]
-    fn spell_cast_cancelled_is_visible_to_caster_opponent_and_spectator() {
-        let state = GameState::new_two_player(42);
-        let events = vec![GameEvent::SpellCastCancelled {
-            player_id: PlayerId(0),
-            object_id: ObjectId(7),
-            returned_to: Zone::Hand,
-        }];
-        for viewer in [PlayerId(0), PlayerId(1), PlayerId(u8::MAX)] {
-            assert_eq!(
-                filter_events_for_viewer(&events, &state, viewer),
-                events,
-                "viewer {viewer:?} should receive the cancellation event unchanged"
-            );
-        }
-    }
-
     #[test]
     fn state_projection_redacts_retained_spell_cast_facts() {
         use crate::types::events::TriggeredAbilityOrigin;
