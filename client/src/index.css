@@ -2719,7 +2719,8 @@ select.select-dark option {
     --k: clamp(1, calc(100dvh / 768px), 2.2);
     --player-bar-height: calc(40px * var(--k));
   }
-  html[data-strip="1"] [data-two-mains] { --two-mains-h: calc(40px * var(--k)); zoom: 1; }
+  /* The HUD widget is already zoomed by --screen-scale; the strip scales by --k alone, so cancel it. */
+  html[data-strip="1"] [data-two-mains] { --two-mains-h: calc(40px * var(--k)); zoom: calc(1 / var(--screen-scale, 1)); }
   html[data-strip="1"] [data-two-mains] [data-testid="priority-mode-chips"] { zoom: var(--k); }
   html[data-strip="1"] [data-glide="mana"], html[data-strip="1"] [data-plate-badges] { zoom: var(--k); }
   /* The table edge: a lit top line that fades at both ends, a soft turn-owner tint, rounded shoulders. */
