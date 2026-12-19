@@ -335,8 +335,8 @@ describe("saved grid boundary", () => {
   });
 
   it("starts a bottom drag from the hand's minimum when that holds the band above its saved height, and stops there", () => {
-    // Saved 18% of 1000 = 150px; the resting hand needs 400px, so 400px is what the grip is drawn at.
-    document.documentElement.style.setProperty("--hand-band-floor", "400px");
+    // Saved 18% of 1000 = 150px; the resting hand needs 300px, so 300px is what the grip is drawn at.
+    document.documentElement.style.setProperty("--hand-band-floor", "300px");
     try {
       render(createElement(ZoneSplitter, { side: "bottom", top: 600 }));
       const separator = screen.getByRole("separator");
@@ -346,9 +346,9 @@ describe("saved grid boundary", () => {
       });
       fireEvent.pointerDown(separator, { pointerId: 1, clientY: 600 });
       fireEvent.pointerMove(separator, { pointerId: 1, clientY: 560 }); // 40px up
-      expect(usePreferencesStore.getState().flexLayout.gridBands.bottom.pxCap).toBe(440);
+      expect(usePreferencesStore.getState().flexLayout.gridBands.bottom.pxCap).toBe(340);
       fireEvent.pointerMove(separator, { pointerId: 1, clientY: 900 }); // far down: no lower than the minimum
-      expect(usePreferencesStore.getState().flexLayout.gridBands.bottom.pxCap).toBe(400);
+      expect(usePreferencesStore.getState().flexLayout.gridBands.bottom.pxCap).toBe(300);
     } finally {
       document.documentElement.style.removeProperty("--hand-band-floor");
     }
