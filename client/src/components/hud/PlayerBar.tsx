@@ -8,6 +8,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import type { Phase, PlayerId } from "../../adapter/types.ts";
@@ -408,11 +409,15 @@ export function PlayerBar({
       const width = slotContentWidth(widthSource);
       if (!force && width === lastWidth) return;
       lastWidth = width;
-      setLayout("full");
-      setCapStep(0);
-      setFold(0);
-      setDensity(0);
-      bumpMeasureRevision((revision) => revision + 1);
+      // A resize callback runs after layout and before paint, but React would schedule these updates after the paint:
+      // the first frame at a new width would show the old fit. Flushing makes the whole ladder settle before that frame.
+      flushSync(() => {
+        setLayout("full");
+        setCapStep(0);
+        setFold(0);
+        setDensity(0);
+        bumpMeasureRevision((revision) => revision + 1);
+      });
     };
     const onWindowResize = () => remeasure(true);
     window.addEventListener("resize", onWindowResize);
