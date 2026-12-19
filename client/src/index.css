@@ -1190,9 +1190,6 @@ select.select-dark option {
   :root {
     --game-mobile-hand-lift: 1rem;
     --game-player-row-height: min(calc(0.24 * (100dvh - var(--game-top-overlay-offset, 0px))), 190px);
-    /* The portrait hand row is taller than the default 18% band: the band holds the whole row, or the
-       hand covers the field. A slim bar's hand publishes its own, larger, floor over this. */
-    --hand-band-floor: var(--game-player-row-height);
     --game-mobile-pile-lift: 16rem;
     --game-mobile-command-lift: 0.5rem;
     --game-mobile-player-hud-lift: 0.5rem;
@@ -1257,6 +1254,15 @@ select.select-dark option {
   [data-mobile-action-left],
   [data-mobile-action-right] {
     width: min(calc((100vw - 3rem) / 2), 9.5rem);
+  }
+}
+
+/* The upright tablet's hand row is taller than the default 18% band: the band holds the whole row, or
+   the hand covers the field. A slim bar's hand publishes its own, larger, floor over this. Phones (under
+   40rem) keep their own lifted hand and the saved band. */
+@media (40rem <= width < 64rem) and (orientation: portrait) {
+  :root {
+    --hand-band-floor: var(--game-player-row-height);
   }
 }
 
