@@ -43,7 +43,7 @@ import { CardInspector, type InspectedCardInfo } from "./workspace/CardInspector
 import { PreferencesModal } from "../settings/PreferencesModal";
 import type { WorkspaceOrderingSnapshot } from "./workspace/usePoolOrdering";
 import { useDraftWorkspaceDrag } from "./workspace/useDraftWorkspaceDrag";
-import { workspaceStatesEqual, type DraftWorkspaceState, type WorkspaceEditBaseline } from "./workspace/types";
+import { workspaceStatesEqual, type DraftCardPlacement, type DraftWorkspaceState, type WorkspaceEditBaseline } from "./workspace/types";
 import {
   activateWorkspaceInstance,
   clearWorkspaceDeck,
@@ -700,6 +700,9 @@ function useWorkspaceDeckAnalysis(
       .filter((basic) => workspace.placements[basic.instanceId]?.zone === "deck")
       .map((basic) => ({ instance_id: basic.instanceId, name: basic.name, zone: "deck" }));
     return {
+      deck_columns: Object.fromEntries(Object.entries(workspace.placements)
+        .filter(([, placement]) => placement.zone === "deck")
+        .map(([id, placement]) => [id, placement.column])),
       physical_deck: view.pool.filter((card) => workspace.placements[card.instance_id]?.zone === "deck"),
       virtual_deck: virtualDeck,
       authorized_addition_names: [...new Set([
@@ -793,7 +796,7 @@ export type LocalDeckBuilderController = WorkspaceDeckBuilderControllerBase & {
     baseline: WorkspaceEditBaseline,
   ) => DraftWorkspaceState | null;
   /** Add one copy of an authorized name; `false` reports that the store refused it. */
-  onAddBasicLand: (name: string) => boolean | void;
+  onAddBasicLand: (name: string, stack?: Pick<DraftCardPlacement, "row" | "column">) => boolean | void;
   onRemoveBasicLand: (name: string) => void;
   onAutoSuggestDeck?: () => void | Promise<void>;
   onAutoSuggestLands?: () => void | Promise<void>;
@@ -1104,8 +1107,8 @@ function WorkspaceDeckBuilder({
   const phoneLayout = responsiveLayout === "phone-portrait" || responsiveLayout === "phone-landscape";
   const tabletLayout = responsiveLayout === "tablet-portrait" || responsiveLayout === "tablet-landscape";
   const tabletLandscapeLayout = responsiveLayout === "tablet-landscape";
-  const inspectorLayout = resolveDraftBuilderLayout(preferences.builderLayout, responsiveLayout, poolChangesEnabled)
-    === "inspector";
+  const builderLayout = resolveDraftBuilderLayout(preferences.builderLayout, responsiveLayout, poolChangesEnabled);
+  const inspectorLayout = builderLayout === "inspector";
   const phoneDrawer = resolveDraftPhoneBuilderLayout(preferences.phoneBuilderLayout, responsiveLayout, poolChangesEnabled)
     === "drawer";
 
@@ -1210,6 +1213,17 @@ function WorkspaceDeckBuilder({
   const pickerIncrementDisabled = (name: string) => requestedLandTotal >= remainingMaterialization
     || (requestedLands[name] ?? 0) >= additionCapacity(name);
   const landColor = (name: string) => LAND_COLOR_CLASSES[name.replace(/^Snow-Covered /, "")] ?? "bg-neutral-300";
+  // The picker and the commander filler controls add through the same
+  // store operation. Only board geometry can clamp the engine's destination.
+  const addCard = (controller: LocalDeckBuilderController, name: string) => {
+    const stack = builderLayout === "stacks" && preferences.deck.sort === "cmc"
+      ? additionsByName.get(name)?.spell_stack : null;
+    if (!stack) return controller.onAddBasicLand(name);
+    return controller.onAddBasicLand(name, {
+      row: preferences.deck.rows === "one" ? 0 : stack.row,
+      column: Math.min(stack.column, preferences.deck.columnCount - 1),
+    });
+  };
   const handleAddLands = (close: () => void) => {
     if (interactionLocked || editableController === null || requestedLandTotal === 0) return;
     // Re-validated at confirmation: a queue the engine no longer admits in
@@ -1225,7 +1239,7 @@ function WorkspaceDeckBuilder({
     const remaining: Record<string, number> = { ...requestedLands };
     for (const name of pickerNames) {
       while ((remaining[name] ?? 0) > 0) {
-        if (editableController.onAddBasicLand(name) === false) {
+        if (addCard(editableController, name) === false) {
           setRequestedLands(remaining);
           setPickerNotice("refused");
           return;
@@ -1241,21 +1255,16 @@ function WorkspaceDeckBuilder({
   const basicLandIds = new Set(displayedAnalysis?.basic_land_ids ?? []);
   const physicalBasics = deckCards.filter(({ instance_id }) => basicLandIds.has(instance_id));
   const virtualBasics = deckVirtualBasics.filter(({ instanceId }) => basicLandIds.has(instanceId));
-  const phoneDeckBasicIds = new Set([
-    ...physicalBasics.map(({ instance_id }) => instance_id),
-    ...virtualBasics.map(({ instanceId }) => instanceId),
-  ]);
-  const phoneBasicCounts = new Map<string, number>();
-  for (const { name } of [...physicalBasics, ...virtualBasics]) {
-    phoneBasicCounts.set(name, (phoneBasicCounts.get(name) ?? 0) + 1);
-  }
+  const basicLandCount = displayedAnalysis?.basic_land_count ?? 0;
+  const landRows = displayedAnalysis?.sections.find((section) => section.kind === "lands")?.rows ?? [];
+  const phoneBasicCounts = new Map(landRows.filter((row) => row.basic_land).map((row) => [row.name, row.count]));
   // One stepper per basic: adds an authorized copy, and removes an added copy
   // before returning a drafted one to the Pool.
   const basicLandRow = (name: string, controller: LocalDeckBuilderController) => (
     <LandRow key={name} name={name} colorClass={landColor(name)} count={phoneBasicCounts.get(name) ?? 0}
       locked={interactionLocked}
       incrementDisabled={additionCapacity(name) <= 0}
-      onIncrement={() => controller.onAddBasicLand(name)}
+      onIncrement={() => addCard(controller, name)}
       onDecrement={() => {
         if (virtualBasics.some((card) => card.name === name)) {
           controller.onRemoveBasicLand(name);
@@ -1270,7 +1279,7 @@ function WorkspaceDeckBuilder({
   );
   const phoneDeckSection = editableController && phoneBasicCounts.size > 0 && (
     <section className="space-y-2 border-t border-white/10 p-3">
-      <h3 className="text-xs font-semibold">{t("limitedDeck.basicLandsCount", { count: phoneDeckBasicIds.size })}</h3>
+      <h3 className="text-xs font-semibold">{t("limitedDeck.basicLandsCount", { count: basicLandCount })}</h3>
       {[...phoneBasicCounts.keys()].map((name) => basicLandRow(name, editableController))}
     </section>
   );
@@ -1332,8 +1341,7 @@ function WorkspaceDeckBuilder({
   }));
   // The Stacks rail's other lands: the engine's land rows that are not basics,
   // which have their own steppers.
-  const otherLandRows = (deckSections.find((section) => section.kind === "lands")?.rows ?? [])
-    .filter((row) => !row.basic_land);
+  const otherLandRows = landRows.filter((row) => !row.basic_land);
   // Focus for a copy moved into the Deck by keyboard where no board shows it: a
   // closed Drawer's toggle at once; otherwise, once the engine has listed this
   // workspace, the row that holds the copy, else (a basic in the Stacks rail)
@@ -1343,6 +1351,7 @@ function WorkspaceDeckBuilder({
       drawerToggleRef.current?.focus();
       return;
     }
+    if (inspectorLayout) setInspectorTab("deck");
     setDeckFocusRequest(instanceId);
   };
   useLayoutEffect(() => {
@@ -1690,7 +1699,7 @@ function WorkspaceDeckBuilder({
         <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="compact" />
       )}
       <section data-stacks-lands className="space-y-2">
-        <h3 className="text-xs font-semibold text-fg">{t("limitedDeck.basicLandsCount", { count: phoneDeckBasicIds.size })}</h3>
+        <h3 className="text-xs font-semibold text-fg">{t("limitedDeck.basicLandsCount", { count: basicLandCount })}</h3>
         {stepperBasicNames.map((name) => basicLandRow(name, editableController))}
       </section>
       {otherLandRows.length > 0 && (
@@ -1733,7 +1742,7 @@ function WorkspaceDeckBuilder({
       fixedPool={!poolChangesEnabled}
       deckOnlyIds={deckOnlyIds}
       phoneActions={<div className="flex flex-wrap gap-1 p-2">{suggestDeckControl}{compactLandControls}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}</div>}
-      phoneDeckBasicIds={phoneDeckBasicIds}
+      phoneDeckBasicIds={basicLandIds}
       phoneDeckSection={phoneDeckSection}
       phoneAnalysis={(
         <aside data-mobile-builder-analysis className="shrink-0 px-3 pb-3">
@@ -1748,6 +1757,7 @@ function WorkspaceDeckBuilder({
       onOpenLayoutSettings={() => setLayoutSettingsOpen(true)}
       layoutSettingsButtonRef={layoutSettingsButtonRef}
       stacksRailFooter={!tabletLayout && editableController && desktopSubmitControl}
+      deckAnalysis={displayedAnalysis ?? undefined}
       deckLandIds={deckLandIds}
       deckLandIdsPending={deckAnalysisState.status === "pending"}
       onDeckFocusFallback={requestDeckFocus}
@@ -1798,7 +1808,7 @@ function WorkspaceDeckBuilder({
               locked={interactionLocked}
               incrementDisabled={additionCapacity(granted.card_name) <= 0}
               onDecrement={() => editableController.onRemoveBasicLand(granted.card_name)}
-              onIncrement={() => editableController.onAddBasicLand(granted.card_name)}
+              onIncrement={() => addCard(editableController, granted.card_name)}
             />
           )}
         </div>
@@ -2139,7 +2149,7 @@ function WorkspaceDeckBuilder({
                 />
                 {editableController && (
                   <section data-phone-deck-drawer-lands className="space-y-2">
-                    <h3 className="text-xs font-semibold text-fg">{t("limitedDeck.basicLandsCount", { count: phoneDeckBasicIds.size })}</h3>
+                    <h3 className="text-xs font-semibold text-fg">{t("limitedDeck.basicLandsCount", { count: basicLandCount })}</h3>
                     {stepperBasicNames.map((name) => basicLandRow(name, editableController))}
                   </section>
                 )}

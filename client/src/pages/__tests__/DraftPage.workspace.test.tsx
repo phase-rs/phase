@@ -819,6 +819,22 @@ describe("DraftPage local deckbuilding wiring", () => {
     }
   });
 
+  it("keeps Settings layouts saved in setup through Sealed and the next preference save", async () => {
+    useDraftStore.setState({ phase: "setup", view: null, adapter: null });
+    render(<MemoryRouter><DraftPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: "Sealed" }));
+    expect(captured.local).toBeNull();
+    const choices = { builderLayout: "inspector", phoneBuilderLayout: "drawer" } as const;
+    act(() => { saveDraftBuilderLayoutChoices(choices); });
+    wasm.start_sealed_draft.mockReturnValue(view({ kind: "Sealed", status: "Deckbuilding" }));
+    await act(async () => { await useDraftStore.getState().startSealedDraft("pool", "TST", "Test", 2); });
+    fireEvent.click(screen.getByTestId("complete-opening"));
+    await screen.findByTestId("limited-deck-builder");
+    expect(captured.local!.preferences).toMatchObject(choices);
+    act(() => captured.local!.onPreferencesChange({ ...captured.local!.preferences, packScale: 1.2 }));
+    expect(JSON.parse(localStorage.getItem(DRAFT_WORKSPACE_PREFERENCES_KEY)!)).toMatchObject({ ...choices, packScale: 1.2 });
+  });
+
   it("preserves the workspace across the sealed opening to deckbuilding transition", async () => {
     wasm.start_sealed_draft.mockReturnValue(view({ kind: "Sealed", status: "Deckbuilding" }));
     await act(async () => {

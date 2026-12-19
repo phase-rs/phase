@@ -529,6 +529,9 @@ pub struct DraftWorkspaceDeckRequest {
     /// The physical pool instances placed in the Deck.
     #[serde(default)]
     pub physical_deck: Vec<DraftCardInstance>,
+    /// Actual board positions, including manual placements and custom sorts.
+    #[serde(default)]
+    pub deck_columns: HashMap<String, usize>,
     /// The virtual additions placed in the Deck (or awaiting their default
     /// Deck seat).
     #[serde(default)]
@@ -550,6 +553,14 @@ pub struct DraftWorkspaceAddition {
     pub land: Option<bool>,
     /// CR 205.4a: the Snow supertype.
     pub snow: Option<bool>,
+    /// Default two-row mana-value stack for an authorized spell.
+    pub spell_stack: Option<DraftSpellStack>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftSpellStack {
+    pub row: usize,
+    pub column: usize,
 }
 
 /// One card-type row of the deck statistics.
@@ -644,6 +655,11 @@ pub struct DraftWorkspaceDeckAnalysis {
     /// CR 205.2b + CR 300.2a: every Deck copy that is a land, whatever its
     /// other card types: the copies a layout shows among its lands.
     pub land_ids: Vec<String>,
+    pub basic_land_count: usize,
+    /// Sparse (column, visible copies) pairs. Lands appear in the rail.
+    pub stack_counts: Vec<(usize, usize)>,
+    /// Arrangement input only. Never part of the physical pool.
+    pub virtual_spells: Vec<DraftCardInstance>,
 }
 
 /// The builder's type rows, in display order.
@@ -662,9 +678,28 @@ struct ResolvedCard {
     card_type: CardType,
     mana_value: u32,
     mana_costs: Vec<ManaCost>,
+    colors: Vec<String>,
 }
 
 impl ResolvedCard {
+    fn curve_bucket(&self) -> usize {
+        usize::try_from(self.mana_value).map_or(6, |value| value.min(6))
+    }
+
+    fn spell_stack(&self) -> Option<DraftSpellStack> {
+        let row = match deck_section_kind(self) {
+            DraftWorkspaceDeckSectionKind::Creatures => 0,
+            DraftWorkspaceDeckSectionKind::NoncreatureSpells => 1,
+            DraftWorkspaceDeckSectionKind::Lands | DraftWorkspaceDeckSectionKind::Unresolved => {
+                return None
+            }
+        };
+        Some(DraftSpellStack {
+            row,
+            column: self.curve_bucket(),
+        })
+    }
+
     fn is_land(&self) -> bool {
         self.card_type.core_types.contains(&CoreType::Land)
     }
@@ -688,6 +723,7 @@ fn resolve_card(db: &CardDatabase, name: &str) -> Option<ResolvedCard> {
         card_type: entry.off_stack_card_type().clone(),
         mana_value: entry.off_stack_mana_value(),
         mana_costs: entry.off_stack_mana_costs().to_vec(),
+        colors: crate::cube::card_colors(db, &entry),
     })
 }
 
@@ -719,6 +755,7 @@ pub fn analyze_workspace_deck(
                 card_type: Some(card.card_type.clone()),
                 basic_land: Some(card.is_basic_land()),
                 land: Some(card.is_land()),
+                spell_stack: card.spell_stack(),
                 snow: Some(card.card_type.supertypes.contains(&Supertype::Snow)),
             },
             None => DraftWorkspaceAddition {
@@ -727,6 +764,7 @@ pub fn analyze_workspace_deck(
                 basic_land: None,
                 land: None,
                 snow: None,
+                spell_stack: None,
             },
         })
         .collect();
@@ -778,10 +816,40 @@ pub fn analyze_workspace_deck(
         .map(|(instance_id, _)| instance_id.to_string())
         .collect();
     let sections = deck_sections(&deck, lookup);
+    let mut stack_counts = BTreeMap::new();
+    for (id, name) in &deck {
+        if !lookup(name).is_some_and(ResolvedCard::is_land) {
+            if let Some(&column) = request.deck_columns.get(*id) {
+                *stack_counts.entry(column).or_default() += 1;
+            }
+        }
+    }
+    let virtual_spells = request
+        .virtual_deck
+        .iter()
+        .filter_map(|copy| {
+            let card = lookup(&copy.name).filter(|card| !card.is_land())?;
+            Some(DraftCardInstance {
+                instance_id: copy.instance_id.clone(),
+                name: copy.name.clone(),
+                cmc: u8::try_from(card.mana_value).unwrap_or(u8::MAX),
+                colors: card.colors.clone(),
+                type_line: crate::cube::type_line(&card.card_type),
+                rarity: String::new(),
+                set_code: String::new(),
+                collector_number: String::new(),
+                printing: None,
+                draft_effect: None,
+            })
+        })
+        .collect();
 
     DraftWorkspaceDeckAnalysis {
         additions,
         total: deck.len(),
+        basic_land_count: basic_land_ids.len(),
+        stack_counts: stack_counts.into_iter().collect(),
+        virtual_spells,
         basic_land_ids,
         nonbasic_physical_deck_ids,
         removable_virtual_ids,
@@ -888,8 +956,7 @@ fn deck_statistics(deck: &[&ResolvedCard]) -> DraftWorkspaceDeckStatistics {
         }
         spells += 1;
         mana_value_sum += u64::from(card.mana_value);
-        let bucket = usize::try_from(card.mana_value).map_or(6, |value| value.min(6));
-        curve[bucket] += 1;
+        curve[card.curve_bucket()] += 1;
     }
     let mean_mana_value = if spells == 0 {
         0.0
@@ -1665,16 +1732,28 @@ mod tests {
         let analysis = analyze_workspace_deck(
             &fixture_db(&[]),
             &DraftWorkspaceDeckRequest {
+                deck_columns: [("elves", 1), ("ruins", 0), ("corpse", 2)]
+                    .into_iter()
+                    .map(|(id, column)| (id.to_owned(), column))
+                    .collect(),
+                authorized_addition_names: names(&["Walking Corpse"]),
                 physical_deck: vec![physical("elves", "Llanowar Elves", "Creature — Elf Druid")],
                 virtual_deck: vec![
                     copy("ruins", "Academy Ruins", DraftWorkspaceZone::Deck),
                     copy("corpse", "Walking Corpse", DraftWorkspaceZone::Deck),
                 ],
-                authorized_addition_names: Vec::new(),
             },
         );
         let statistics = analysis.statistics.expect("every Deck card resolved");
         assert_eq!(analysis.total, 3);
+        assert_eq!(analysis.stack_counts, [(1, 1), (2, 1)]);
+        assert_eq!(
+            analysis.additions[0].spell_stack,
+            Some(DraftSpellStack { row: 0, column: 2 })
+        );
+        assert_eq!(analysis.virtual_spells.len(), 1);
+        assert_eq!(analysis.virtual_spells[0].instance_id, "corpse");
+        assert_eq!(analysis.virtual_spells[0].cmc, 2);
         assert_eq!((statistics.lands, statistics.spells), (1, 2));
         assert_eq!(statistics.basic_lands, 0);
         assert_eq!(statistics.curve, [0, 1, 1, 0, 0, 0, 0]);
@@ -1713,7 +1792,7 @@ mod tests {
                     copy("island-v", "Island", DraftWorkspaceZone::Deck),
                     copy("fire", "Fire", DraftWorkspaceZone::Deck),
                 ],
-                authorized_addition_names: Vec::new(),
+                ..Default::default()
             },
         );
         // A section's kind, copy count, and each row's name with its copies.
@@ -1975,6 +2054,7 @@ mod tests {
                     "Walking Corpse",
                     "Unknown Addition",
                 ]),
+                ..Default::default()
             },
         );
         assert_eq!(analysis.basic_land_ids, names(&["wastes", "snow-wastes"]));

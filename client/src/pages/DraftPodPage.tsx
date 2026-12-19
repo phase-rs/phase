@@ -56,6 +56,7 @@ import {
   type DraftWorkspacePreferences,
   type ResponsiveDraftLayout,
 } from "../components/draft/workspace/workspacePreferences";
+import { useDraftWorkspacePreferences } from "../components/draft/workspace/useDraftWorkspacePreferences";
 import { DraftWorkspace } from "../components/draft/workspace/DraftWorkspace";
 import type { WorkspaceOrderingSnapshot } from "../components/draft/workspace/usePoolOrdering";
 import { DEFAULT_PHYSICAL_DRAFT_ZONE, NO_DECK_ONLY_IDS, resolveWorkspacePickPlacement } from "../components/draft/workspace/workspacePlacement";
@@ -1031,11 +1032,11 @@ function BetweenGamesView({
   const view = useMultiplayerDraftStore((s) => s.view);
   const intergameWorkspace = useMultiplayerDraftStore((s) => s.intergameWorkspaceState);
   const tabletLayout = responsiveLayout === "tablet-portrait" || responsiveLayout === "tablet-landscape";
-  const [workspacePreferences, setWorkspacePreferences] = useState<DraftWorkspacePreferences>(loadDraftWorkspacePreferences);
+  const [workspacePreferences, setWorkspacePreferences] = useDraftWorkspacePreferences();
   const handlePreferencesChange = useCallback((next: DraftWorkspacePreferences) => {
     setWorkspacePreferences(next);
     saveDraftWorkspacePreferences(next);
-  }, []);
+  }, [setWorkspacePreferences]);
 
   // Play/draw choice prompt (shown to the loser of the previous game)
   if (playDrawPrompt) {
@@ -1194,7 +1195,7 @@ function DraftingPhaseContent({
   const draftDoubleClickConfirmPick = usePreferencesStore((s) => s.draftDoubleClickConfirmPick);
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
   const [introDismissed, setIntroDismissed] = useState(false);
-  const [workspacePreferences, setWorkspacePreferences] = useState<DraftWorkspacePreferences>(loadDraftWorkspacePreferences);
+  const [workspacePreferences, setWorkspacePreferences] = useDraftWorkspacePreferences();
   const view = useMultiplayerDraftStore((s) => s.view);
   const selectedCard = useMultiplayerDraftStore((s) => s.selectedCard);
   const workspaceState = useMultiplayerDraftStore((s) => s.workspaceState);
@@ -1228,7 +1229,7 @@ function DraftingPhaseContent({
     // columns. This is the only path that changes `deck`: the scale setters
     // below spread `current` and touch one numeric field.
     setArrivingCardBoardPreferences(next.sideboard);
-  }, []);
+  }, [setWorkspacePreferences]);
   // Mount only. The change path publishes for itself, above.
   useEffect(() => {
     setArrivingCardBoardPreferences(loadDraftWorkspacePreferences().sideboard);
@@ -1239,7 +1240,7 @@ function DraftingPhaseContent({
       saveDraftWorkspacePreferences(updated);
       return updated;
     });
-  }, []);
+  }, [setWorkspacePreferences]);
   // The pile surface's own scale, stored beside the pack surface's and never
   // shared with it: see `DRAFT_WORKSPACE_PILE_SCALE_DEFAULT`.
   const setPileScale = useCallback((next: number) => {
@@ -1248,7 +1249,7 @@ function DraftingPhaseContent({
       saveDraftWorkspacePreferences(updated);
       return updated;
     });
-  }, []);
+  }, [setWorkspacePreferences]);
   const handleDrop = useCallback((request: DraftDropRequest) => {
     const state = useMultiplayerDraftStore.getState();
     const outcome = request.source.kind === "pick"
@@ -1551,7 +1552,7 @@ function PodDeckBuilder({
   const submissionError = usePodErrorMessage(useMultiplayerDraftStore((s) => s.error));
   // The native server has no land-suggestion command, so its builder offers none.
   const nativeSession = useMultiplayerDraftStore((s) => s.transport === "native");
-  const [preferences, setPreferences] = useState<DraftWorkspacePreferences>(loadDraftWorkspacePreferences);
+  const [preferences, setPreferences] = useDraftWorkspacePreferences();
   const [confirmOpen, setConfirmOpen] = useState(false);
   // Single-use: `ConfirmDialog` exits through `AnimatePresence`, which keeps
   // the exiting buttons clickable with their previous handlers. Each handler
@@ -1561,7 +1562,7 @@ function PodDeckBuilder({
   const handlePreferencesChange = useCallback((next: DraftWorkspacePreferences) => {
     setPreferences(next);
     saveDraftWorkspacePreferences(next);
-  }, []);
+  }, [setPreferences]);
 
   if (!view || !workspace) return null;
 
@@ -1618,7 +1619,7 @@ function PodDeckBuilder({
             ? useMultiplayerDraftStore.getState().workspaceState
             : null),
           onPreferencesChange: handlePreferencesChange,
-          onAddBasicLand: (name) => useMultiplayerDraftStore.getState().addBasicLand(name),
+          onAddBasicLand: (name, stack) => useMultiplayerDraftStore.getState().addBasicLand(name, stack),
           onRemoveBasicLand: (name) => useMultiplayerDraftStore.getState().removeBasicLand(name),
           onAutoSuggestLands: autoSuggestLands,
           onSubmitDeck: confirmSubmitDeck,

@@ -13,6 +13,7 @@ import type { DraftCardInstance, DraftPoolGroups } from "../../../adapter/draft-
 import { HoverCardPreview } from "../../card/HoverCardPreview";
 import type { InspectedCardInfo } from "./CardInspector";
 import { CardPoolColumn, CardPoolColumnHeader } from "./CardPoolColumn";
+import type { DeckTypeCountsProps } from "./DeckTypeCounts";
 import { DraftWorkspaceToolbar } from "./DraftWorkspaceToolbar";
 import {
   buildCardPoolBoardModel,
@@ -54,7 +55,7 @@ export interface CardPoolBoardProps {
   focusInstanceId?: string;
   onCrossZoneFocus?(zone: DraftZone, instanceId: string): void;
   onFocusRestored?(): void;
-  deckTypeCounts?: { creatures: number; lands: number };
+  deckTypeCounts?: DeckTypeCountsProps["counts"];
   deckControls?: ReactNode;
   trailingControls?: ReactNode;
   zone: DraftZone;
@@ -127,6 +128,9 @@ export interface CardPoolBoardProps {
    * nor counts them.
    */
   hiddenInstanceIds?: ReadonlySet<string>;
+  /** Engine totals by actual column, excluding the lands on the rail. */
+  stackCounts?: ReadonlyMap<number, number>;
+  virtualSpells?: readonly DraftCardInstance[];
   /** Shown between the toolbar and the cards, such as the pool filters. */
   toolbarPanel?: ReactNode;
   /**
@@ -264,6 +268,8 @@ export function CardPoolBoard({
   dropPlaceholder,
   visiblePoolIds,
   hiddenInstanceIds,
+  stackCounts,
+  virtualSpells,
   toolbarPanel,
   onResort,
   onCardHover,
@@ -297,6 +303,7 @@ export function CardPoolBoard({
     workspace,
     resolvedPreferences,
     dropState,
+    virtualSpells,
   );
   // A filter hides physical copies; placements and column geometry stay as they are.
   const filteredModel: WorkspaceBoardModel = visiblePoolIds === undefined ? model : {
@@ -315,9 +322,9 @@ export function CardPoolBoard({
     columns: filteredModel.columns.map((column) => {
       const rows = column.rows.map((row) => {
         const cards = row.cards.filter((card) => !hiddenInstanceIds.has(card.instanceId));
-        return { ...row, cards, count: cards.length };
+        return { ...row, cards };
       });
-      const count = rows.reduce((total, row) => total + row.count, 0);
+      const count = stackCounts?.get(column.column) ?? 0;
       return { ...column, rows, count, header: { ...column.header, count } };
     }),
   };

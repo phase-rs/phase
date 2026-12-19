@@ -11851,6 +11851,7 @@ mod workspace_bridge_tests {
                 "collector_number": "183", "rarity": "common"
             }],
             "virtual_deck": [{ "instance_id": "ruins", "name": "Academy Ruins", "zone": "deck" }],
+            "deck_columns": { "wastes": 0, "ruins": 3 },
             "authorized_addition_names": ["Academy Ruins"]
         })
         .to_string();
@@ -11880,6 +11881,9 @@ mod workspace_bridge_tests {
             serde_json::to_value(workspace_analysis_inner(&request).expect("loaded")).unwrap();
         assert_eq!(analysis["total"], json!(2));
         assert_eq!(analysis["basic_land_ids"], json!(["wastes"]));
+        assert_eq!(analysis["basic_land_count"], json!(1));
+        assert_eq!(analysis["stack_counts"], json!([]));
+        assert_eq!(analysis["virtual_spells"], json!([]));
         assert_eq!(analysis["removable_virtual_ids"], json!(["ruins"]));
         assert_eq!(analysis["statistics"]["lands"], json!(2));
         assert_eq!(analysis["statistics"]["basic_lands"], json!(1));
@@ -11892,7 +11896,7 @@ mod workspace_bridge_tests {
             json!([{
                 "name": "Academy Ruins",
                 "card_type": { "supertypes": ["Legendary"], "core_types": ["Land"], "subtypes": [] },
-                "basic_land": false, "land": true, "snow": false
+                "basic_land": false, "land": true, "snow": false, "spell_stack": null
             }])
         );
     }

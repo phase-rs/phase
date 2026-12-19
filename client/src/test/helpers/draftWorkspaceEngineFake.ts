@@ -244,16 +244,33 @@ export async function analyzeWorkspaceDeckFake(request: DraftWorkspaceDeckReques
     manaValueSum += card.mana_value ?? 0;
     curve[Math.min(6, card.mana_value ?? 0)] += 1;
   }
+  const stackCounts = new Map<number, number>();
+  for (const { id, card } of deck) {
+    const column = request.deck_columns?.[id];
+    if (column !== undefined && !(card && isLand(card))) stackCounts.set(column, (stackCounts.get(column) ?? 0) + 1);
+  }
   return {
+    stack_counts: [...stackCounts],
+    basic_land_count: resolvedDeck.filter(isBasicLand).length,
+    virtual_spells: request.virtual_deck.flatMap(({ instance_id, name }) => {
+      const card = resolve(name);
+      return !card || isLand(card) ? [] : [{
+        instance_id, name, cmc: card.mana_value ?? 0, colors: [], rarity: "",
+        type_line: card.core_types.join(" "), set_code: "", collector_number: "",
+      }];
+    }),
     additions: request.authorized_addition_names.map((name) => {
       const card = resolve(name);
       return card === null
-        ? { name, card_type: null, basic_land: null, land: null, snow: null }
+        ? { name, card_type: null, basic_land: null, land: null, snow: null, spell_stack: null }
         : {
             name,
             card_type: { supertypes: card.supertypes ?? [], core_types: card.core_types, subtypes: card.subtypes ?? [] },
             basic_land: isBasicLand(card),
             land: isLand(card),
+            spell_stack: isLand(card) ? null : {
+              row: sectionKind(card) === "creatures" ? 0 : 1, column: Math.min(6, card.mana_value ?? 0),
+            },
             snow: (card.supertypes ?? []).includes("Snow"),
           };
     }),

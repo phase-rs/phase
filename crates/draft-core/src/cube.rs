@@ -129,7 +129,7 @@ pub fn cube_cards_from_entries(
 
         let entry_card = DeckEntry::from_resolved_face(db, face, 1);
         for copy in 0..entry.count {
-            cards.push(card_instance_from_entry(&entry_card, cards.len(), copy));
+            cards.push(card_instance_from_entry(db, &entry_card, cards.len(), copy));
         }
     }
 
@@ -179,7 +179,12 @@ pub fn resolve_addable_cards(
 /// a double-faced, flip or adventurer card listed by any face is its front
 /// face (name, type line, rules text), and a split card's mana value is the
 /// combined value of both halves, with the card types of either half.
-fn card_instance_from_entry(entry: &DeckEntry, index: usize, copy: u32) -> DraftCardInstance {
+fn card_instance_from_entry(
+    db: &CardDatabase,
+    entry: &DeckEntry,
+    index: usize,
+    copy: u32,
+) -> DraftCardInstance {
     let face = entry.off_stack_face();
     DraftCardInstance {
         instance_id: format!("cube-source-{index}-{copy}"),
@@ -188,13 +193,7 @@ fn card_instance_from_entry(entry: &DeckEntry, index: usize, copy: u32) -> Draft
         collector_number: format!("{}", index + 1),
         printing: None,
         rarity: "cube".to_string(),
-        // CR 903.4d: the color identity the card data records covers the
-        // whole card, a double-faced card's back face included; WUBRG order.
-        colors: ManaColor::ALL
-            .iter()
-            .filter(|color| face.color_identity.contains(color))
-            .map(mana_color_letter)
-            .collect(),
+        colors: card_colors(db, entry),
         cmc: u8::try_from(entry.off_stack_mana_value()).unwrap_or(u8::MAX),
         type_line: type_line(entry.off_stack_card_type()),
         draft_effect: face
@@ -202,6 +201,13 @@ fn card_instance_from_entry(entry: &DeckEntry, index: usize, copy: u32) -> Draft
             .as_deref()
             .and_then(draft_effect_from_oracle_text),
     }
+}
+
+pub(crate) fn card_colors(db: &CardDatabase, entry: &DeckEntry) -> Vec<String> {
+    db.off_stack_colors_for_face(entry.off_stack_face())
+        .iter()
+        .map(mana_color_letter)
+        .collect()
 }
 
 fn mana_color_letter(color: &ManaColor) -> String {
@@ -215,7 +221,7 @@ fn mana_color_letter(color: &ManaColor) -> String {
     .to_string()
 }
 
-fn type_line(card_type: &CardType) -> String {
+pub(crate) fn type_line(card_type: &CardType) -> String {
     let core = card_type
         .core_types
         .iter()
@@ -475,7 +481,44 @@ mod tests {
                 ("Seat of the Synod", 0, "Artifact Land"),
             ]
         );
-        // CR 903.4d: color identity covers the whole card.
+        // CR 105.2 + CR 709.4b: both halves contribute colors, rules text does not.
+        assert!(cards[4].colors.is_empty());
+        assert_eq!(cards[2].colors, ["G"]);
+        use crate::view::{
+            project_pool_listing, DraftPoolGroupKind, PoolGroupingKey, PoolListingRequest,
+        };
+        for (color, group, ids) in [
+            (
+                DraftPoolGroupKind::Colorless,
+                DraftPoolGroupKind::Colorless,
+                vec!["cube-source-4-0"],
+            ),
+            (
+                DraftPoolGroupKind::Blue,
+                DraftPoolGroupKind::Multicolor,
+                vec!["cube-source-0-0", "cube-source-1-0"],
+            ),
+            (
+                DraftPoolGroupKind::Red,
+                DraftPoolGroupKind::Multicolor,
+                vec!["cube-source-0-0", "cube-source-1-0"],
+            ),
+        ] {
+            let listing = project_pool_listing(
+                &cards,
+                &PoolListingRequest {
+                    grouping: PoolGroupingKey::Color,
+                    order: None,
+                    filter: crate::view::PoolFilter {
+                        colors: vec![color],
+                        ..Default::default()
+                    },
+                },
+            );
+            assert_eq!(listing.groups.len(), 1);
+            assert_eq!(listing.groups[0].kind, group);
+            assert_eq!(listing.groups[0].instance_ids, ids);
+        }
         assert_eq!(cards[0].colors, ["U", "R"]);
         assert_eq!(cards[1].colors, ["U", "R"]);
 

@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import type { DraftWorkspaceCapabilities } from "../../../adapter/draft-adapter";
 import { PopoverMenu } from "../../menu/PopoverMenu";
-import { DeckTypeCounts } from "./DeckTypeCounts";
+import { DeckTypeCounts, type DeckTypeCountsProps } from "./DeckTypeCounts";
 import { PoolOrderingControls } from "./PoolOrderingControls";
 import {
   DRAFT_WORKSPACE_COLUMN_MAX,
@@ -15,7 +15,7 @@ import {
 
 interface DraftWorkspaceToolbarProps {
   heading?: string;
-  deckTypeCounts?: { creatures: number; lands: number };
+  deckTypeCounts?: DeckTypeCountsProps["counts"];
   deckControls?: ReactNode;
   trailingControls?: ReactNode;
   preferences: DraftBoardPreferences;

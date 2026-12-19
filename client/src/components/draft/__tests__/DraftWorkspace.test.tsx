@@ -16,10 +16,11 @@ import {
   DraftAdapter,
   type DraftCardInstance,
   type DraftPoolGroups,
+  type DraftWorkspaceDeckAnalysis,
   type PoolListingProjection,
   type PoolListingRequest,
 } from "../../../adapter/draft-adapter";
-import { projectPoolListingFake } from "../../../test/helpers/draftWorkspaceEngineFake";
+import { analyzeWorkspaceDeckFake, projectPoolListingFake } from "../../../test/helpers/draftWorkspaceEngineFake";
 import { useMultiplayerDraftStore } from "../../../stores/multiplayerDraftStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { CompactSideboard } from "../workspace/CompactSideboard";
@@ -354,6 +355,7 @@ function StatefulWorkspace({
   inspectorRailFooter,
   onOpenLayoutSettings,
   deckLandIds,
+  deckAnalysis,
 }: {
   cards: readonly DraftCardInstance[];
   initialWorkspace: DraftWorkspaceState;
@@ -376,6 +378,7 @@ function StatefulWorkspace({
   inspectorRailFooter?: ReactNode;
   onOpenLayoutSettings?: () => void;
   deckLandIds?: ReadonlySet<string>;
+  deckAnalysis?: DraftWorkspaceDeckAnalysis;
 }) {
   const [workspace, setWorkspace] = useState(initialWorkspace);
   const [defaultGroups] = useState(() => groups(cards));
@@ -400,6 +403,7 @@ function StatefulWorkspace({
       inspectorRailFooter={inspectorRailFooter}
       onOpenLayoutSettings={onOpenLayoutSettings}
       deckLandIds={deckLandIds}
+      deckAnalysis={deckAnalysis}
       onWorkspaceChange={(next) => {
         workspaceChanges(next);
         setWorkspace(next);
@@ -4345,6 +4349,7 @@ describe("builder Stacks layout", () => {
   const renderStacks = (
     responsiveLayout: "desktop" | "tablet-landscape" = "desktop",
     initialPreferences = createDefaultDraftWorkspacePreferences(),
+    deckAnalysis?: DraftWorkspaceDeckAnalysis,
   ) => {
     const preferenceChanges = vi.fn();
     const workspaceChanges = vi.fn();
@@ -4352,7 +4357,7 @@ describe("builder Stacks layout", () => {
       cards={cards} initialWorkspace={initialWorkspace} initialPreferences={initialPreferences}
       poolGroups={stackGroups()} preferenceChanges={preferenceChanges} workspaceChanges={workspaceChanges}
       responsiveLayout={responsiveLayout} responsiveContext="builder" poolFirst
-      deckLandIds={deckLandIds} stacksRail={<p data-testid="stacks-rail-content">Status, curve and lands</p>}
+      deckLandIds={deckLandIds} deckAnalysis={deckAnalysis} stacksRail={<p data-testid="stacks-rail-content">Status, curve and lands</p>}
       stacksRailFooter={<button type="button">Submit Deck</button>}
     />);
     return { ...rendered, preferenceChanges, workspaceChanges };
@@ -4362,7 +4367,11 @@ describe("builder Stacks layout", () => {
     "arranges the %s Deck as two rows of mana-value stacks beside its rail, above the Pool tray", async (responsiveLayout) => {
       const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
         .mockImplementation(projectPoolListingFake());
-      const { container, preferenceChanges, workspaceChanges } = renderStacks(responsiveLayout);
+      const analysis = await analyzeWorkspaceDeckFake({
+        physical_deck: [creature, spell, land], virtual_deck: [], authorized_addition_names: [],
+        deck_columns: { creature: 2, spell: 2, land: 0 },
+      });
+      const { container, preferenceChanges, workspaceChanges } = renderStacks(responsiveLayout, undefined, analysis);
       chooseBuilderLayout("Stacks");
       // Choosing Stacks groups the Deck by mana value in two rows, one stack per value.
       await waitFor(() => expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -4404,7 +4413,7 @@ describe("builder Stacks layout", () => {
       expect(deck.querySelector('[data-instance-id="land"]')).toBeNull();
       expect(within(deck).getByRole("heading", { name: "Deck (3 cards)" })).toBeInTheDocument();
       expect([...deck.querySelectorAll("[data-card-count]")].map((count) => count.textContent))
-        .not.toContain("3");
+        .toEqual(["0", "0", "2", "0", "0", "0", "0"]);
       // Smaller Deck cards, so two rows of stacks fit above the tray.
       expect(deck.querySelector<HTMLElement>("[data-board-columns]")!.style.gridTemplateColumns)
         .toBe("repeat(7, minmax(0, 100px))");
@@ -4421,6 +4430,24 @@ describe("builder Stacks layout", () => {
         expect(toolbar).not.toContainElement(builderLayoutControl());
       }
     });
+
+  it("retries Stacks after a Deck edit invalidates its deferred projection", async () => {
+    const held = heldProjection();
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing")
+      .mockImplementationOnce(held.answer).mockImplementation(projectPoolListingFake());
+    const { container, workspaceChanges } = renderStacks();
+    chooseBuilderLayout("Stacks");
+    expect(order).toHaveBeenCalledWith([creature, spell, land], expect.objectContaining({ grouping: "mana_value" }));
+    fireEvent.click(copyIn(container, "sideboard", "pooled")!);
+    expect(lastWorkspaceChange(workspaceChanges).placements.pooled.zone).toBe("deck");
+    await act(async () => { held.resolve(["creature", "spell", "land"]); });
+    await waitFor(() => expect(order).toHaveBeenCalledWith([creature, spell, land, pooled],
+      expect.objectContaining({ grouping: "mana_value" })));
+    expect(lastWorkspaceChange(workspaceChanges).placements).toMatchObject({
+      pooled: { zone: "deck", column: 3, row: 0 },
+      spell: { zone: "deck", column: 2, row: 1 },
+    });
+  });
 
   it("moves copies between the stacks and the tray by click, and folds the tray away", () => {
     const { container, workspaceChanges } = renderStacks("desktop", {

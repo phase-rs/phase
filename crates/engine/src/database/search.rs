@@ -390,6 +390,12 @@ impl CardDatabase {
             .collect()
     }
 
+    /// CR 105.2 + CR 709.4b + CR 712.8a: the card's colors off the stack,
+    /// combining split halves and reading only the front of double-faced cards.
+    pub fn off_stack_colors_for_face(&self, face: &CardFace) -> Vec<ManaColor> {
+        self.off_stack_colors(FaceHeaderView::of_face(face))
+    }
+
     /// CR 202.3d + CR 709.4b + CR 712.8a: off-stack mana value of the whole card
     /// `face` belongs to — the combined mana value of both halves for a split
     /// card, else its front face's mana value.

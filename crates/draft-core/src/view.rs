@@ -2843,6 +2843,26 @@ mod tests {
             draft_card("Basin", &[], 0, "Land"),
             copy,
         ];
+        // Same color, different rarities. Name and id alone put the rare
+        // copy after both common copies.
+        let by_rarity = project_pool_listing(
+            &pool,
+            &PoolListingRequest {
+                grouping: PoolGroupingKey::Color,
+                order: Some(PoolOrderKey::Rarity),
+                filter: PoolFilter::default(),
+            },
+        );
+        let white = by_rarity
+            .groups
+            .iter()
+            .find(|group| group.kind == DraftPoolGroupKind::White)
+            .unwrap();
+        assert_eq!(
+            white.instance_ids,
+            ["adept-rare", "adept-1", "adept-2", "Zenith"]
+        );
+
         for card in &mut pool {
             card.rarity = "cube".to_string();
         }

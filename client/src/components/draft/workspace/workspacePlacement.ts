@@ -222,11 +222,12 @@ export function addWorkspaceAddition(
   state: DraftWorkspaceState,
   view: WorkspacePolicyView,
   name: string,
+  stack?: Pick<DraftCardPlacement, "row" | "column">,
 ): DraftWorkspaceState | null {
   const { workspace } = reconcileDraftWorkspace(state, view);
   if (workspaceAdditionCapacity(resolveDraftWorkspacePolicy(workspace, view), name) <= 0) return null;
   const instanceId = makeInteractiveVirtualBasicInstanceId(workspace, view.pool);
-  const next = addVirtualBasic(workspace, view.pool, { instanceId, name });
+  const next = addVirtualBasic(workspace, view.pool, { instanceId, name }, stack);
   return next === workspace ? null : next;
 }
 
@@ -809,12 +810,11 @@ export function projectionGrouping(sort: DraftBoardSort): PoolGroupingKey {
 }
 
 /**
- * Lays out one zone from the engine's projection of its physical copies
+ * Lays out one zone from the engine's projection of its listed copies
  * (`project_pool_listing` for the zone's grouping and secondary order). The
  * engine decides every copy's group and final order; this only maps groups to
  * columns (mana value straight onto its column, any other axis through the
- * column allocator) and keeps virtual additions, which the engine does not
- * project, in the last column.
+ * column allocator). Unlisted copies stay together in the last column.
  */
 export function rebuildWorkspaceZone(
   state: DraftWorkspaceState,
@@ -840,7 +840,7 @@ export function rebuildWorkspaceZone(
   const { recordedSortLayouts, ...workspace } = state;
   const nextLayouts = { ...recordedSortLayouts };
   const { sort, columnCount } = effective;
-  // The engine's groups, holding only the zone's live physical copies.
+  // The engine's groups, holding only the zone's live listed copies.
   const groups = projection.groups.flatMap((group) => {
     const ids = group.instance_ids.filter((instanceId) => poolById.has(instanceId) && affectedIds.has(instanceId));
     return ids.length === 0 ? [] : [{ kind: group.kind, ids }];
@@ -872,8 +872,7 @@ export function rebuildWorkspaceZone(
         columnIds[column].push(instanceId);
       }
     }
-    // A physical copy the projection did not cover (it reached the zone after
-    // the request), then the virtual additions: the last column, as placed.
+    // Unlisted copies, including virtual lands, keep their relative order.
     const residualIds = [...affectedIds]
       .filter((instanceId) => (
         rowFor(instanceId) === row
@@ -1223,10 +1222,12 @@ export function buildCardPoolBoardModel(
   workspace: DraftWorkspaceState,
   preferences: DraftBoardPreferences,
   dropState: WorkspaceDropState = { zoneActive: false, column: null, row: null },
+  virtualSpells: readonly DraftCardInstance[] = [],
 ): WorkspaceBoardModel {
   const effective = clampedPreferences(preferences, poolGroups.workspace_capabilities);
   const rowCount = effective.rows === "two" ? 2 : 1;
   const poolById = new Map(pool.map((card) => [card.instance_id, card]));
+  const spellById = new Map(virtualSpells.map((card) => [card.instance_id, card]));
   const basicsById = new Map(workspace.virtualBasics.map((basic) => [basic.instanceId, basic]));
   const ranks = fallbackRanks(workspace, pool);
   const activeGroups = axisGroups(effective.sort, poolGroups);
@@ -1304,9 +1305,10 @@ export function buildCardPoolBoardModel(
     const renderedCards = rows.flatMap((row) => row.cards);
     const descriptors: WorkspaceHeaderDescriptor[] = [];
     if (effective.sort === "cmc") {
-      const manaValues = renderedCards.flatMap((card) => (
-        card.isVirtualBasic ? [] : [poolById.get(card.instanceId)?.cmc ?? Number.NaN]
-      ));
+      const manaValues = renderedCards.flatMap(({ instanceId }) => {
+        const card = poolById.get(instanceId) ?? spellById.get(instanceId);
+        return card ? [card.cmc] : [];
+      });
       // An occupied column adopts its cards' shared mana value; an empty one reverts to its own.
       const headerManaValue = manaValues.length === 0
         ? column
@@ -1374,7 +1376,7 @@ export function buildCardPoolBoardModel(
         });
       }
     }
-    if (renderedCards.some((card) => card.isVirtualBasic)) {
+    if (renderedCards.some((card) => card.isVirtualBasic && !spellById.has(card.instanceId))) {
       descriptors.push({ kind: "added-basics", labelKey: "workspace.headers.addedBasics" });
     }
     if (renderedCards.some((card) => (

@@ -1488,6 +1488,7 @@ export interface DraftRegistration {
 
 export interface DraftWorkspaceDeckRequest {
   physical_deck: DraftCardInstance[];
+  deck_columns?: Record<string, number>;
   virtual_deck: DraftWorkspaceVirtualCopy[];
   authorized_addition_names: string[];
 }
@@ -1500,6 +1501,7 @@ export interface DraftWorkspaceAddition {
   basic_land: boolean | null;
   land: boolean | null;
   snow: boolean | null;
+  spell_stack: { row: number; column: number } | null;
 }
 
 export type DraftWorkspaceTypeRowKind =
@@ -1532,6 +1534,9 @@ export interface DraftWorkspaceDeckAnalysis {
   additions: DraftWorkspaceAddition[];
   total: number;
   basic_land_ids: string[];
+  basic_land_count: number;
+  stack_counts: [number, number][];
+  virtual_spells: DraftCardInstance[];
   nonbasic_physical_deck_ids: string[];
   removable_virtual_ids: string[];
   unresolved_ids: string[];
@@ -2231,13 +2236,6 @@ export class DraftAdapter {
     );
   }
 
-  /**
-   * Narrow a limited-pool listing through the ENGINE's filtering authority
-   * (#7546 review). Each instance is classified inside draft-core — the
-   * wire-delivered groups are not an input, so a legacy (pre-v11) view
-   * filters every collapsed copy correctly. Stateless — works for P2P
-   * guests; no draft session is required.
-   */
   /**
    * The engine's final projection of physical copies for one display request
    * (`draft_core::view::project_pool_listing`): the copies the filter keeps by

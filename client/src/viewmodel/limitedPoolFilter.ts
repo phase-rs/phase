@@ -1,7 +1,6 @@
 import {
   DraftAdapter,
   type DraftCardInstance,
-  type DraftPoolGroup,
   type DraftPoolGroupKind,
   type PoolFilter,
   type PoolFilterOptions,
@@ -44,14 +43,6 @@ export function toggleKind(
   return selected.includes(kind)
     ? selected.filter((k) => k !== kind)
     : [...selected, kind];
-}
-
-/**
- * The chips one axis offers: exactly the groups the engine delivered for this
- * pool, in engine order — no hand-kept kind list, no empty chips.
- */
-export function axisKinds(groups: DraftPoolGroup[]): DraftPoolGroupKind[] {
-  return groups.map((group) => group.kind);
 }
 
 /**

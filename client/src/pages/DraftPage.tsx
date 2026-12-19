@@ -38,6 +38,7 @@ import {
   type DraftWorkspacePreferences,
   type ResponsiveDraftLayout,
 } from "../components/draft/workspace/workspacePreferences";
+import { useDraftWorkspacePreferences } from "../components/draft/workspace/useDraftWorkspacePreferences";
 import { DraftProgress } from "../components/draft/DraftProgress";
 import { LlmDrafterStatus } from "../components/draft/LlmDrafterStatus";
 import { LimitedDeckBuilder } from "../components/draft/LimitedDeckBuilder";
@@ -415,7 +416,7 @@ export function DraftPage() {
   const [endError, setEndError] = useState<string | null>(null);
   const launchInFlight = useRef(false);
   const endInFlight = useRef(false);
-  const [workspacePreferences, setWorkspacePreferences] = useState<DraftWorkspacePreferences>(loadDraftWorkspacePreferences);
+  const [workspacePreferences, setWorkspacePreferences] = useDraftWorkspacePreferences();
   const [responsiveViewport, setResponsiveViewport] = useState(() => ({
     width: window.innerWidth,
     height: window.innerHeight,
@@ -611,7 +612,7 @@ export function DraftPage() {
     // This is the only path that changes `deck`; `setPackScale` below spreads
     // `workspacePreferences` and touches one numeric field.
     setArrivingCardBoardPreferences(next.sideboard);
-  }, []);
+  }, [setWorkspacePreferences]);
   // Mount only. The change path publishes for itself, above.
   useEffect(() => {
     setArrivingCardBoardPreferences(loadDraftWorkspacePreferences().sideboard);
@@ -908,7 +909,7 @@ export function DraftPage() {
                 ? useDraftStore.getState().workspaceState
                 : null),
               onPreferencesChange: handleWorkspacePreferencesChange,
-              onAddBasicLand: (name) => useDraftStore.getState().addBasicLand(name),
+              onAddBasicLand: (name, stack) => useDraftStore.getState().addBasicLand(name, stack),
               onRemoveBasicLand: (name) => useDraftStore.getState().removeBasicLand(name),
               onAutoSuggestDeck: () => useDraftStore.getState().autoSuggestDeck(),
               onAutoSuggestLands: () => useDraftStore.getState().autoSuggestLands(),

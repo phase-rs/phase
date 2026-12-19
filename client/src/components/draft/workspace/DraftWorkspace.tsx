@@ -13,6 +13,7 @@ import { useTranslation } from "react-i18next";
 
 import type {
   DraftCardInstance,
+  DraftWorkspaceDeckAnalysis,
   DraftPoolGroups,
   PoolFilter,
   PoolFilterOptions,
@@ -236,6 +237,7 @@ export interface DraftWorkspaceProps {
    * its spell stacks; its rail shows them instead.
    */
   deckLandIds?: ReadonlySet<string>;
+  deckAnalysis?: DraftWorkspaceDeckAnalysis;
   /**
    * Whether `deckLandIds` still awaits the engine's reading of this workspace:
    * a keyboard move into the Stacks Deck waits for it before deciding whether
@@ -298,6 +300,7 @@ export function DraftWorkspace({
   onOpenLayoutSettings,
   layoutSettingsButtonRef,
   deckLandIds,
+  deckAnalysis,
   deckLandIdsPending = false,
   onDeckFocusFallback,
   tabletDeckBarStatus,
@@ -458,7 +461,13 @@ export function DraftWorkspace({
     (totals, placement) => ({ ...totals, [placement.zone]: totals[placement.zone] + 1 }),
     { deck: 0, sideboard: 0 },
   );
-  const deckTypeCounts = pool.reduce(
+  // Drafting has no card-database analysis. Only that context uses the
+  // legacy preview while picks arrive. Builders display the engine snapshot.
+  const statistics = deckAnalysis?.statistics;
+  const deckTypeCounts = responsiveContext === "builder" ? {
+    creatures: statistics?.type_rows.find((row) => row.core_type === "Creature")?.count,
+    lands: statistics?.lands,
+  } : pool.reduce(
     (totals, card) => {
       if (normalized.placements[card.instance_id]?.zone !== "deck") return totals;
       return {
@@ -728,7 +737,24 @@ export function DraftWorkspace({
   if (liftedDrag?.source.kind === "workspace") dragZones.add(liftedDrag.source.canonicalTarget.zone);
   if (liftedDrag?.landing) dragZones.add(liftedDrag.landing.zone);
   if (dragController?.activeTarget) dragZones.add(dragController.activeTarget.zone);
+  // Only Deck arrangement sees additions. The Pool, filtering, printing and
+  // removal paths retain the exact physical instances and their identities.
+  const deckGroups = useMemo(() => {
+    if (!deckAnalysis?.virtual_spells.length) return poolGroups;
+    const creatureIds = deckAnalysis.sections.find((section) => section.kind === "creatures")
+      ?.rows.flatMap((row) => row.instance_ids) ?? [];
+    const rows = poolGroups.workspace_row_classification;
+    return {
+      ...poolGroups,
+      workspace_row_classification: {
+        ...rows,
+        creature_instance_ids: [...new Set([...rows.creature_instance_ids, ...creatureIds])],
+      },
+    };
+  }, [deckAnalysis, poolGroups]);
   const { resortZone, compactProjection, publishWorkspace, publishPreferences } = usePoolOrdering({
+    virtualSpells: deckAnalysis?.virtual_spells,
+    deckGroups,
     sources: orderingSources,
     pool,
     groups: poolGroups,
@@ -859,6 +885,8 @@ export function DraftWorkspace({
   // as its own Group by, rows and columns would, through the engine's
   // projection. Inside Stacks the player's own Sort choices stand.
   const stacksSettled = useRef(false);
+  const [stacksRetry, setStacksRetry] = useState(0);
+  const waitingForSpells = deckLandIdsPending && workspace.virtualBasics.length > 0;
   const resortZoneRef = useRef(resortZone);
   useLayoutEffect(() => { resortZoneRef.current = resortZone; });
   const deckDragged = dragZones.has("deck");
@@ -872,7 +900,7 @@ export function DraftWorkspace({
       stacksSettled.current = false;
       return;
     }
-    if (stacksSettled.current || interactionLocked || deckDragged || !deckBoardShown) return;
+    if (stacksSettled.current || interactionLocked || deckDragged || !deckBoardShown || waitingForSpells) return;
     stacksSettled.current = true;
     if (deckArrangedAsStacks) return;
     void resortZoneRef.current("board:deck", {
@@ -880,11 +908,14 @@ export function DraftWorkspace({
       order: deckOrder,
       rows: "two",
       columnCount: STACKS_DECK_COLUMN_COUNT,
-    }).then((arranged) => {
-      // A refused arrangement (the Deck changed meanwhile) is tried again.
-      if (!arranged) stacksSettled.current = false;
-    });
-  }, [deckArrangedAsStacks, deckBoardShown, deckDragged, deckOrder, interactionLocked, stacksLayout]);
+    }, { retry: () => {
+      // Only a superseded snapshot retries. An engine error or an owner
+      // refusal must not start an unbounded loop of projections.
+      stacksSettled.current = false;
+      setStacksRetry((attempt) => attempt + 1);
+    } });
+  }, [deckArrangedAsStacks, deckBoardShown, deckDragged, deckOrder, interactionLocked, stacksLayout,
+    stacksRetry, waitingForSpells]);
   // Layout choices saved elsewhere (the Settings popup's Deck builder section)
   // reach the owner's preferences here, so it never saves its older copy over
   // them. A wide layout the builder offers is chosen as its own control would.
@@ -997,7 +1028,7 @@ export function DraftWorkspace({
             : <>{filterControl("board:deck")}{phoneDraftVisualControls ?? visualBuilderControls}</>}
           zone="deck"
           pool={pool}
-          poolGroups={poolGroups}
+          poolGroups={deckGroups}
           workspace={normalized}
           preferences={preferences.deck}
           cardPreviewMode={cardPreviewMode}
@@ -1005,6 +1036,8 @@ export function DraftWorkspace({
           oppositeZonePreferences={preferences.sideboard}
           visiblePoolIds={editableBuilder ? undefined : visiblePoolIds}
           hiddenInstanceIds={stacksLayout ? deckLandIds : undefined}
+          virtualSpells={deckAnalysis?.virtual_spells}
+          stackCounts={stacksLayout ? new Map(deckAnalysis?.stack_counts) : undefined}
           maxColumnWidthPx={stacksLayout ? STACKS_DECK_COLUMN_MAX_WIDTH_PX : undefined}
           density={stacksLayout ? "dense" : "comfortable"}
           onResort={(next) => { void resortZone("board:deck", next); }}

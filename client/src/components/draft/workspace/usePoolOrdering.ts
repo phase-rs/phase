@@ -50,6 +50,8 @@ const SOURCE_ZONE: Readonly<Record<OrderingSource, DraftZone>> = {
 };
 
 interface OrderingInput extends WorkspaceOrderingSnapshot {
+  virtualSpells?: readonly DraftCardInstance[];
+  deckGroups?: DraftPoolGroups;
   preferences: DraftWorkspacePreferences;
   view: DraftWorkspaceView;
   /** The ordering controls on screen. */
@@ -128,6 +130,9 @@ export function usePoolOrdering(input: OrderingInput) {
   const live = useRef(input);
   const mounted = useRef(false);
   const revisions = useRef<Record<DraftZone, number>>({ deck: 0, sideboard: 0 });
+  // A newer explicit sort supersedes initialization even if the Deck
+  // also changed before the initial projection arrived.
+  const lastSort = useRef<Record<DraftZone, number>>({ deck: 0, sideboard: 0 });
   // Bumped whenever a control leaves the screen, so a request it launched
   // cannot commit even if the control comes back or another control of the
   // same zone stays visible.
@@ -199,11 +204,16 @@ export function usePoolOrdering(input: OrderingInput) {
    * and column count over the zone's current preferences); resolves whether
    * the owner accepted the layout. The request lives only while that control does.
    */
-  async function resortZone(source: OrderingSource, requested: Partial<DraftBoardPreferences>): Promise<boolean> {
+  async function resortZone(
+    source: OrderingSource,
+    requested: Partial<DraftBoardPreferences>,
+    initializeStacks?: { retry: () => void },
+  ): Promise<boolean> {
     const before = live.current;
     const zone = SOURCE_ZONE[source];
     if (!before.sources.has(source) || before.locked || before.dragZones.has(zone)) return false;
     const revision = ++revisions.current[zone];
+    lastSort.current[zone] = revision;
     const generation = sourceGenerations.current.get(source) ?? 0;
     const merged = { ...before.preferences[zone], ...requested };
     const zonePreferences: DraftBoardPreferences = {
@@ -213,9 +223,11 @@ export function usePoolOrdering(input: OrderingInput) {
     const request = arrangementRequest(zonePreferences);
     // A compact list renders every copy by group, so it projects the whole pool.
     const wholePool = before.view === "compact";
+    const arrangementPool = !wholePool && zone === "deck" && before.virtualSpells?.length
+      ? [...before.pool, ...before.virtualSpells] : before.pool;
     let projection: PoolListingProjection | undefined;
     try {
-      const listing = wholePool ? before.pool : before.pool.filter(
+      const listing = wholePool ? before.pool : arrangementPool.filter(
         (card) => before.workspace.placements[card.instance_id]?.zone === zone,
       );
       projection = await requestArrangement(listing, request);
@@ -226,8 +238,12 @@ export function usePoolOrdering(input: OrderingInput) {
 
     // Apply to the latest workspace so edits in the other zone survive.
     const current = live.current;
-    if (!mounted.current || current.locked || revision !== revisions.current[zone]
-      || !current.sources.has(source) || generation !== (sourceGenerations.current.get(source) ?? 0)) return false;
+    if (!mounted.current || lastSort.current[zone] !== revision || !current.sources.has(source)
+      || generation !== (sourceGenerations.current.get(source) ?? 0)) return false;
+    if (current.locked || revision !== revisions.current[zone]) {
+      initializeStacks?.retry();
+      return false;
+    }
     const snapshot = current.readLatest?.();
     if (current.readLatest !== undefined && (
       snapshot === undefined || snapshot.locked || snapshot.pool !== before.pool || snapshot.groups !== before.groups
@@ -236,13 +252,17 @@ export function usePoolOrdering(input: OrderingInput) {
       ...current,
       workspace: normalizeWorkspaceForBoardGeometry(snapshot.workspace, snapshot.pool, snapshot.groups, current.preferences),
     };
-    if (zoneChanged(before, latest, zone)) return false;
+    if (zoneChanged(before, latest, zone)) {
+      initializeStacks?.retry();
+      return false;
+    }
     const nextPreferences = { ...latest.preferences, [zone]: zonePreferences };
     // Rows first, by the engine's creature classification; then the columns.
-    const rowsArranged = zonePreferences.rows === latest.preferences[zone].rows
+    const groups = zone === "deck" ? latest.deckGroups ?? latest.groups : latest.groups;
+    const rowsArranged = zonePreferences.rows === latest.preferences[zone].rows && !initializeStacks
       ? latest.workspace
-      : rebuildWorkspaceZoneRows(latest.workspace, zone, latest.groups, zonePreferences);
-    const nextWorkspace = rebuildWorkspaceZone(rowsArranged, zone, latest.pool, latest.groups, zonePreferences, projection);
+      : rebuildWorkspaceZoneRows(latest.workspace, zone, groups, zonePreferences);
+    const nextWorkspace = rebuildWorkspaceZone(rowsArranged, zone, arrangementPool, groups, zonePreferences, projection);
     // The owner can reject a layout (an exclusive operation such as a deck
     // submission, or an ended sideboarding prompt). Publish the matching
     // preferences only after the layout is accepted.

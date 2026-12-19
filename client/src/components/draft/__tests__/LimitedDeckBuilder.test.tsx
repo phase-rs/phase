@@ -5,11 +5,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { DeckColorDistributionEntry } from "../../../services/deckCompatibility";
 import type { DeckCompatibilityResult } from "../../../services/deckCompatibility";
 import { LimitedDeckBuilder as LiveLimitedDeckBuilder } from "../LimitedDeckBuilder";
-import type { DraftPlayerView } from "../../../adapter/draft-adapter";
+import { DraftAdapter, type DraftPlayerView } from "../../../adapter/draft-adapter";
 import { addWorkspaceAddition, reconcileWorkspaceState, createDraftWorkspaceState } from "../workspace/workspacePlacement";
 import { addVirtualBasic, removeVirtualBasic } from "../workspace/workspaceProjection";
 import {
   analyzeWorkspaceDeckFake,
+  projectPoolListingFake,
   forgetFakeWorkspaceCards,
   registerFakeWorkspaceCards,
   resetFakeWorkspaceCards,
@@ -4936,11 +4937,12 @@ interface ReviewInstall {
  * the live workspace.
  */
 function ReviewBuilder({
-  view, initial, layout = "desktop", transaction, suggestDeck, suggestLands, submit, added, refuse,
+  view, initial, initialPreferences, layout = "desktop", transaction, suggestDeck, suggestLands, submit, added, refuse,
 }: {
   view: BuilderView;
   initial: DraftWorkspaceState;
   layout?: ReviewLayout;
+  initialPreferences?: ReturnType<typeof createDefaultDraftWorkspacePreferences>;
   transaction?: (next: DraftWorkspaceState, baseline: WorkspaceEditBaseline) => boolean;
   suggestDeck?: (store: ReviewInstall) => Promise<void>;
   suggestLands?: (store: ReviewInstall) => Promise<void>;
@@ -4952,7 +4954,7 @@ function ReviewBuilder({
   const [workspace, setWorkspace] = useState(() => reconcileWorkspaceState(initial, view.pool));
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
-  const [preferences, setPreferences] = useState(createDefaultDraftWorkspacePreferences);
+  const [preferences, setPreferences] = useState(initialPreferences ?? createDefaultDraftWorkspacePreferences);
   const install = (next: DraftWorkspaceState) => {
     const installed = reconcileWorkspaceState(next, view.pool);
     workspaceRef.current = installed;
@@ -4966,9 +4968,9 @@ function ReviewBuilder({
     onWorkspaceTransaction: (next, baseline) => (transaction?.(next, baseline) === false ? null : install(next)),
     onPreferencesChange: setPreferences,
     onSubmitDeck: (commanders) => submit?.(commanders),
-    onAddBasicLand: (name) => {
+    onAddBasicLand: (name, stack) => {
       if (refuse?.(name) === true) return false;
-      const next = addWorkspaceAddition(workspaceRef.current, view, name);
+      const next = addWorkspaceAddition(workspaceRef.current, view, name, stack);
       if (next === null) return false;
       const installed = install(next);
       added?.(installed);
@@ -5004,6 +5006,21 @@ describe("review round: Deck analysis from the engine", () => {
       "Walking Corpse": { core_types: ["Creature"], subtypes: ["Zombie"], mana_value: 2, pips: [0, 0, 1, 0, 0] },
     });
   }
+
+  it.each(["boards", "columns", "stacks"] as const)("uses engine type counts for virtual spells on %s", async (builderLayout) => {
+    registerFixtureCards();
+    const view = { ...TEST_VIEW, addable_cards: ["Walking Corpse"] };
+    const initial = addVirtualBasic(createDraftWorkspaceState(), view.pool, { name: "Walking Corpse", instanceId: "corpse" });
+    const defaults = createDefaultDraftWorkspacePreferences();
+    const { container } = render(<ReviewBuilder view={view} initial={initial} initialPreferences={{
+      ...defaults, builderLayout, deck: { ...defaults.deck, sort: "cmc", rows: "two", columnCount: 7 },
+    }} />);
+    await settleWorkspaceAnalysis();
+    const counts = within(container.querySelector<HTMLElement>("[data-deck-type-counts]")!);
+    expect(counts.getByLabelText("1 Creature")).toBeInTheDocument();
+    expect(counts.getByLabelText("0 Land")).toBeInTheDocument();
+    expect(container.querySelector("[data-deck-status]")).toHaveTextContent("1 spell + 0 lands");
+  });
 
   // R3: virtual Academy Ruins and Walking Corpse count by their engine type in
   // the footer, the curve, the type rows and the mana symbols alike.
@@ -5177,6 +5194,41 @@ describe("review round: authorized additions in the Add Lands picker", () => {
     fireEvent.click(screen.getByRole("button", { name: label }));
     return within(screen.getByRole("dialog", { name: label }));
   }
+
+  it("seats a virtual spell on addition and rebuilds its creature stack through the Deck listing", async () => {
+    registerFakeWorkspaceCards({ "Walking Corpse": { core_types: ["Creature"], mana_value: 2 } });
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake());
+    onTestFinished(() => { order.mockRestore(); });
+    const added = vi.fn();
+    const defaults = createDefaultDraftWorkspacePreferences();
+    const first = render(<ReviewBuilder view={view} initial={createDraftWorkspaceState()} added={added}
+      initialPreferences={{ ...defaults, builderLayout: "stacks", deck: { ...defaults.deck, sort: "cmc", rows: "two", columnCount: 7 } }}
+    />);
+    await settleWorkspaceAnalysis();
+    const picker = openPicker("Add Cards");
+    fireEvent.click(picker.getByRole("button", { name: "Add Walking Corpse" }));
+    fireEvent.click(picker.getByRole("button", { name: "Add Cards" }));
+    await settleWorkspaceAnalysis();
+    const installed: DraftWorkspaceState = added.mock.calls[0][0];
+    const id = installed.virtualBasics[0].instanceId;
+    const stack = `[data-zone="deck"] [data-board-column="2"] [data-board-row="0"] [data-instance-id="${id}"] > button`;
+    expect(installed.placements[id]).toMatchObject({ column: 2, row: 0 });
+    expect(first.container.querySelector(stack)).toBeInTheDocument();
+    const counts = [...first.container.querySelectorAll('[data-zone="deck"] [data-card-count]')];
+    expect(counts.map((count) => count.textContent)).toEqual(["0", "0", "1", "0", "0", "0", "0"]);
+    first.unmount();
+
+    const next = render(<ReviewBuilder view={view}
+      initial={{ ...installed, placements: { ...installed.placements, [id]: deckAt(0) } }}
+      initialPreferences={{ ...defaults, builderLayout: "stacks" }}
+    />);
+    await waitFor(() => expect(next.container.querySelector(stack)).toBeInTheDocument());
+    expect(order).toHaveBeenCalledWith([expect.objectContaining({ instance_id: id, cmc: 2 })],
+      expect.objectContaining({ grouping: "mana_value" }));
+    fireEvent.click(next.container.querySelector(stack)!);
+    await settleWorkspaceAnalysis();
+    expect(next.container.querySelector(`[data-instance-id="${id}"]`)).toBeNull();
+  });
 
   it("lists every authorized addition by its engine classification under both snow settings", async () => {
     registerFakeWorkspaceCards({
@@ -5849,6 +5901,20 @@ describe("review: the builder's layouts read the engine's Deck listing", () => {
     fireEvent.keyDown(card, { key: "ArrowRight", ctrlKey: true, shiftKey: true });
     await settleWorkspaceAnalysis();
     expect(rowFor(container, "card-1")).toHaveAccessibleName("Move Wind Drake to Pool");
+    expect(rowFor(container, "card-1")).toHaveFocus();
+  });
+
+  it("reveals and focuses a keyboard move from Inspector Stats", async () => {
+    const { container } = render(<Builder placements={placed(["bears"])}
+      preferences={{ ...createDefaultDraftWorkspacePreferences(), builderLayout: "inspector" }} />);
+    await settleWorkspaceAnalysis();
+    fireEvent.click(screen.getByRole("tab", { name: "Stats" }));
+    expect(rowFor(container, "bears")).toBeUndefined();
+    const card = container.querySelector<HTMLButtonElement>('[data-zone="sideboard"] [data-instance-id="card-1"] > button')!;
+    card.focus();
+    fireEvent.keyDown(card, { key: "ArrowRight", ctrlKey: true, shiftKey: true });
+    await settleWorkspaceAnalysis();
+    expect(rowFor(container, "card-1")).toBeVisible();
     expect(rowFor(container, "card-1")).toHaveFocus();
   });
 
