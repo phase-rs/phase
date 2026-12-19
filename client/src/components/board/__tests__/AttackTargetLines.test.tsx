@@ -619,6 +619,67 @@ describe("AttackTargetLines", () => {
     });
   });
 
+  it("grows the orange arrow of the viewer's own fresh attack declaration", () => {
+    // Three seats: a two-player game draws no arrow at a player (the one-on-one rule).
+    const attacker = buildGameObject({ name: "Arrow Test Permanent", id: 100, controller: 0 });
+    const combat = (attackers: { object_id: number; defending_player: number; attack_target: { type: "Player"; data: number } }[]) => ({
+      attackers,
+      blocker_assignments: {},
+      blocker_to_attacker: {},
+      blockers_declared_by: [],
+      pending_blocker_declaration_events: [],
+      damage_assignments: {},
+      first_strike_done: false,
+      damage_step_index: null,
+      pending_damage: [],
+      regular_damage_done: false,
+    });
+    const before = buildGameState({
+      players: buildPlayers([0, 1, 2]),
+      seat_order: [0, 1, 2],
+      objects: buildObjectMap(attacker),
+      combat: combat([]),
+    });
+    useGameStore.setState({ gameState: before, waitingFor: before.waiting_for });
+
+    const attackerAnchor = document.createElement("div");
+    attackerAnchor.dataset.objectId = "100";
+    const defenderHud = document.createElement("div");
+    defenderHud.dataset.playerHud = "1";
+    document.body.append(attackerAnchor, defenderHud);
+
+    const animate = vi
+      .spyOn(Element.prototype, "animate")
+      .mockImplementation(() => ({ cancel: vi.fn() }) as unknown as Animation);
+
+    render(<AttackTargetLines />);
+    act(() => {
+      rafCallbacks.shift()?.(0);
+    });
+    expect(document.querySelector("[data-arrow-line]")).toBeNull();
+
+    // CR 508.1: the viewer declares the attack on the board that is already up.
+    const after = buildGameState({
+      ...before,
+      derived: { attack_targets: { "100": { type: "Player", data: 1 } } },
+      combat: combat([{ object_id: 100, defending_player: 1, attack_target: { type: "Player", data: 1 } }]),
+    });
+    act(() => {
+      useGameStore.setState({ gameState: after, waitingFor: after.waiting_for });
+    });
+    act(() => {
+      document.dispatchEvent(new Event("transitionend"));
+    });
+    act(() => {
+      for (let frame = 0; frame < 10; frame++) rafCallbacks.shift()?.(0);
+    });
+    expect(document.querySelector("[data-arrow-line]")).not.toBeNull();
+    // A new declaration grows in over the arrow's growth time instead of appearing already drawn.
+    expect(animate).toHaveBeenCalled();
+    const [, options] = animate.mock.calls[0] as [Keyframe[], KeyframeAnimationOptions];
+    expect(options.duration).toBeGreaterThan(0);
+  });
+
   it("does not regrow an attack whose anchor left the board past the retire window", () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     vi.setSystemTime(new Date(0));
