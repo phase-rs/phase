@@ -2341,12 +2341,6 @@ function GamePageContent({
               at `GAME_Z.slimBar`, above every resting hand card and below a
               hovered, selected or carried one. */}
           {slimBar && (
-            <>
-              <div data-strip-dock="life" className="strip-dock strip-dock-life" style={{ zIndex: GAME_Z.slimBar }} />
-              <div data-strip-dock="modes" className="strip-dock strip-dock-modes" style={{ zIndex: GAME_Z.slimBar }} />
-            </>
-          )}
-          {slimBar && (
             <div
               data-player-bar-slot=""
               className="@container pointer-events-none absolute inset-x-0 flex justify-center"
@@ -2372,6 +2366,12 @@ function GamePageContent({
                 {playerHud}
               </DraggableWidget>
             </div>
+          )}
+          {slimBar && (
+            <>
+              <div data-strip-dock="life" className="strip-dock strip-dock-life" style={{ zIndex: GAME_Z.slimBar }} />
+              <div data-strip-dock="modes" className="strip-dock strip-dock-modes" style={{ zIndex: GAME_Z.slimBar }} />
+            </>
           )}
         </div>
       </div>
