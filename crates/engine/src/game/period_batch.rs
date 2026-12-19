@@ -642,6 +642,15 @@ impl Drop for TallyingOccurrences {
     }
 }
 
+/// Runs `f` with a fresh tally in the held guard's settle mode, restoring the held tally after.
+pub(crate) fn with_tally_set_aside<R>(f: impl FnOnce() -> R) -> R {
+    let fresh = TALLY.with(|tally| {
+        (tally.borrow().as_ref()).map(|(settles, _)| (*settles, OccurrenceTally::Idle))
+    });
+    let _held = TallyingOccurrences(TALLY.with(|tally| tally.replace(fresh)));
+    f()
+}
+
 /// The held guard's settle mode and run state, or `None` outside the guard.
 pub(crate) fn with_tally<R>(read: impl FnOnce(&mut (Settles, OccurrenceTally)) -> R) -> Option<R> {
     TALLY.with(|tally| tally.borrow_mut().as_mut().map(read))

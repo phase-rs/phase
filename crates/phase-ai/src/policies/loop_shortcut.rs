@@ -915,6 +915,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -938,6 +939,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -1236,6 +1238,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         let point = either_seat_point(&slot);
         let published = seat_declaration(&[(&slot, P1)]);

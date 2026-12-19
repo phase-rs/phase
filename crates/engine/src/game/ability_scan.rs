@@ -6398,10 +6398,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
         TriggerCondition::PlacedByAbilitySource => Axes::NONE,
         // A per-turn per-ability ledger keyed by this occurrence's own identity,
         // like `AbilityCondition::AbilityUseCountThisTurn`: it reads neither the
-        // triggering event nor a sibling's output. `project_out_resources` clears
-        // the ledger, so this projected classification is what keeps
-        // `fire_time_conditions_read_projected_resource` fail-closed while such a
-        // trigger is live.
+        // triggering event nor a sibling's output.
         TriggerCondition::AddedManaWithThisAbilityThisTurn => Axes {
             event: false,
             sibling: SiblingReads::None,
@@ -8008,15 +8005,21 @@ pub(crate) fn ability_refers_to_its_player(ability: &ResolvedAbility) -> bool {
 pub(crate) fn departure_observer_player_loss(
     def: &TriggerDefinition,
 ) -> Option<(i64, &PlayerFilter)> {
-    let execute = def.execute.as_deref()?;
     let Effect::DamageEachPlayer {
         amount: QuantityExpr::Fixed { value },
         player_filter,
         damage_source: None,
-    } = &*execute.effect
+    } = bare_trigger_effect(def)?
     else {
         return None;
     };
+    (*value > 0).then_some((i64::from(*value), player_filter))
+}
+
+/// CR 603.2 + CR 603.4: the whole resolution of a mandatory, unbatched trigger with no
+/// unless-cost, intervening "if" or trigger constraint, when it is one effect and nothing more.
+pub(crate) fn bare_trigger_effect(def: &TriggerDefinition) -> Option<&Effect> {
+    let execute = def.execute.as_deref()?;
     let mut bare = AbilityDefinition::new(execute.kind, (*execute.effect).clone());
     bare.description = execute.description.clone();
     (!def.optional
@@ -8024,9 +8027,22 @@ pub(crate) fn departure_observer_player_loss(
         && def.unless_pay.is_none()
         && def.condition.is_none()
         && def.constraint.is_none()
-        && *value > 0
         && bare == *execute)
-        .then_some((i64::from(*value), player_filter))
+        .then_some(&*execute.effect)
+}
+
+/// CR 122.1a + CR 122.6: the fixed number of +1/+1 counters a bare trigger puts on its own
+/// source each time it resolves, when that is all it does.
+pub(crate) fn own_counter_write(def: &TriggerDefinition) -> Option<i64> {
+    let Effect::PutCounter {
+        counter_type: crate::types::counter::CounterType::Plus1Plus1,
+        count: QuantityExpr::Fixed { value },
+        target: TargetFilter::SelfRef,
+    } = bare_trigger_effect(def)?
+    else {
+        return None;
+    };
+    (*value > 0).then_some(i64::from(*value))
 }
 
 /// Axis 3 on a bare trigger fire-time `condition` (CR 603.4 intervening-if) —
@@ -9207,11 +9223,7 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
         // Gond Gate, Harvester Druid, Star Compass) reads the mana abilities of
         // every permanent its `land_filter` surveys (CR 106.7), so by this
         // function's invariant it should self-assert a filtered ABILITIES sibling
-        // read like the Types arm below. It stays COUNT-DRIVEN on purpose: that is
-        // the classification these cards had before #11883 (`OpponentLandColors` /
-        // count-only `AnyOneColor`), and reporting the read makes the CR 732.2a
-        // counter firewall (`analysis::resource::counter_growth_is_observed`)
-        // decline counter collapses the clause cannot observe. This under-reports
+        // read like the Types arm below. This under-reports
         // the clause's read to both consumers until #11973 is fixed. The
         // restore-time last-turn damage diagnostic still comes from the scanned
         // filter (only that bit is ORed, preserving the count-driven axes).
@@ -12500,6 +12512,180 @@ mod tests {
             for def in &refused {
                 assert_eq!(departure_observer_player_loss(def), None, "{name}");
             }
+        }
+    }
+
+    const PRIDEMATE: &str = "Whenever you gain life, put a +1/+1 counter on this creature.";
+
+    /// The trigger count of a printed creature and the own-counter writes among its triggers.
+    fn own_counter_writes(name: &str, oracle: &str) -> (usize, Vec<i64>) {
+        let triggers = printed_creature(name, oracle).triggers;
+        let writes = triggers.iter().filter_map(own_counter_write).collect();
+        (triggers.len(), writes)
+    }
+
+    /// Ajani's Pridemate's trigger with one field changed by `edit`.
+    fn edited_pridemate(edit: impl FnOnce(&mut TriggerDefinition)) -> Option<i64> {
+        let mut def = printed_creature("Ajani's Pridemate", PRIDEMATE)
+            .triggers
+            .remove(0);
+        edit(&mut def);
+        own_counter_write(&def)
+    }
+
+    /// Ajani's Pridemate's `PutCounter` with one field changed by `edit`.
+    fn edited_put(
+        edit: impl FnOnce(&mut CounterType, &mut QuantityExpr, &mut TargetFilter),
+    ) -> Option<i64> {
+        edited_pridemate(|def| {
+            let Effect::PutCounter {
+                counter_type,
+                count,
+                target,
+            } = &mut *def.execute.as_mut().expect("execute").effect
+            else {
+                panic!("Ajani's Pridemate puts a counter");
+            };
+            edit(counter_type, count, target);
+        })
+    }
+
+    /// CR 122.1a + CR 122.6: a bare trigger putting a fixed number of +1/+1 counters on its own
+    /// source is a writer; one with a rider, a target, another recipient, a counted amount or any
+    /// trigger restriction is not.
+    #[test]
+    fn own_counter_write_admits_only_a_fixed_bare_self_plus_one_counter() {
+        let written = [
+            (
+                "Slogurk, the Overslime",
+                "Trample\nWhenever a land card is put into your graveyard from anywhere, put a \
+                 +1/+1 counter on Slogurk.\nRemove three +1/+1 counters from Slogurk: Return it \
+                 to its owner's hand.\nWhen Slogurk leaves the battlefield, return up to three \
+                 target land cards from your graveyard to your hand.",
+                1,
+            ),
+            (
+                "Countryside Crusher",
+                "At the beginning of your upkeep, reveal the top card of your library. If it's a \
+                 land card, put it into your graveyard and repeat this process.\nWhenever a land \
+                 card is put into your graveyard from anywhere, put a +1/+1 counter on this \
+                 creature.",
+                1,
+            ),
+            ("Ajani's Pridemate", PRIDEMATE, 1),
+            (
+                "Titanbones, Towering Heart",
+                "Reach\nWhenever you gain life, put two +1/+1 counters on Titanbones.\nWhen you \
+                 discard this card, you gain 3 life.",
+                2,
+            ),
+            (
+                "Exemplar of Light",
+                "Flying\nWhenever you gain life, put a +1/+1 counter on this creature.\nWhenever \
+                 you put one or more +1/+1 counters on this creature, draw a card. This ability \
+                 triggers only once each turn.",
+                1,
+            ),
+        ];
+        for (name, oracle, n) in written {
+            assert_eq!(own_counter_writes(name, oracle).1, [n], "{name}");
+        }
+        let exemplar = written[4];
+        assert_eq!(
+            own_counter_writes(exemplar.0, exemplar.1).0,
+            2,
+            "reach: Exemplar of Light's draw trigger parses"
+        );
+        let refused = [
+            (
+                "Trelasarra, Moon Dancer",
+                "Whenever you gain life, put a +1/+1 counter on Trelasarra and scry 1. (Look at \
+                 the top card of your library. You may put that card on the bottom.)",
+            ),
+            (
+                "Archangel of Thune",
+                "Flying\nLifelink (Damage dealt by this creature also causes you to gain that \
+                 much life.)\nWhenever you gain life, put a +1/+1 counter on each creature you \
+                 control.",
+            ),
+            (
+                "Heliod, Sun-Crowned",
+                "Indestructible\nAs long as your devotion to white is less than five, Heliod \
+                 isn't a creature.\nWhenever you gain life, put a +1/+1 counter on target \
+                 creature or enchantment you control.\n{1}{W}: Another target creature gains \
+                 lifelink until end of turn.",
+            ),
+            (
+                "Cleric of Life's Bond",
+                "Whenever another Cleric you control enters, you gain 1 life.\nWhenever you gain \
+                 life for the first time each turn, put a +1/+1 counter on this creature.",
+            ),
+            (
+                "Voracious Brood",
+                "This creature enters with a +1/+1 counter on it for each creature card in your \
+                 graveyard.\nWhenever one or more creature cards are put into your graveyard \
+                 from anywhere, put that many +1/+1 counters on this creature.",
+            ),
+        ];
+        for (name, oracle) in refused {
+            let (triggers, writes) = own_counter_writes(name, oracle);
+            assert!(triggers > 0, "reach: {name}");
+            assert_eq!(writes, Vec::<i64>::new(), "{name}");
+        }
+
+        assert_eq!(edited_pridemate(|_| {}), Some(1), "reach: unedited");
+        let fields = [
+            ("batched", edited_pridemate(|def| def.batched = true)),
+            ("optional", edited_pridemate(|def| def.optional = true)),
+            (
+                "unless_pay",
+                edited_pridemate(|def| {
+                    def.unless_pay = Some(UnlessPayModifier {
+                        cost: AbilityCost::Tap,
+                        payer: TargetFilter::Controller,
+                    })
+                }),
+            ),
+            (
+                "condition",
+                edited_pridemate(|def| def.condition = Some(TriggerCondition::LostLife)),
+            ),
+            (
+                "constraint",
+                edited_pridemate(|def| def.constraint = Some(TriggerConstraint::OncePerGame)),
+            ),
+            (
+                "execute.sub_ability",
+                edited_pridemate(|def| {
+                    let execute = def.execute.as_mut().expect("execute");
+                    execute.sub_ability = Some(Box::new((**execute).clone()));
+                }),
+            ),
+            (
+                "counter_type",
+                edited_put(|counter_type, _, _| *counter_type = CounterType::Minus1Minus1),
+            ),
+            (
+                "target",
+                edited_put(|_, _, target| *target = TargetFilter::Any),
+            ),
+            (
+                "count zero",
+                edited_put(|_, count, _| *count = QuantityExpr::Fixed { value: 0 }),
+            ),
+            (
+                "count ref",
+                edited_put(|_, count, _| {
+                    *count = QuantityExpr::Ref {
+                        qty: QuantityRef::LifeTotal {
+                            player: PlayerScope::Controller,
+                        },
+                    }
+                }),
+            ),
+        ];
+        for (field, verdict) in fields {
+            assert_eq!(verdict, None, "{field}");
         }
     }
 
