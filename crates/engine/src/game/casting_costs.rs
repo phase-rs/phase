@@ -3300,8 +3300,9 @@ pub(super) fn kicker_declaration(
         return None;
     };
     let spell = state.objects.get(&pending.object_id)?;
-    // CR 601.2a: the provisional spell is on the stack while the physical
-    // card remains in its origin zone until casting finishes.
+    // CR 601.2a: proposing the spell moves its card to the stack. This entry
+    // represents it there; the engine keeps `obj.zone` at the origin until
+    // the cast is finalized.
     let announcement = state
         .stack
         .iter()
