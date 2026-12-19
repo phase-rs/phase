@@ -1,3 +1,6 @@
+/** Card width over height (63 × 88 mm). */
+export const CARD_ASPECT = 63 / 88;
+
 /** Tilt angle in degrees for attacking/blocking creatures. */
 export const COMBAT_TILT_DEGREES = 15;
 
@@ -46,6 +49,8 @@ export const GAME_Z = {
   modal: 50,
   floatingOverlay: 60,
   nestedDialog: 70,
+  mobileHandBackdrop: 90,
+  mobileHandDrawer: 91,
   debugPanel: 9999,
 } as const;
 

@@ -3493,20 +3493,31 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // invariant, not for a live card.
     if let Some(optional_player) = &modifiers.optional_player {
         if let Some(ability) = execute.as_deref_mut() {
-            if ability.optional_player.is_none() && ability.optional_for.is_none() {
-                ability.optional_player = Some(optional_player.clone());
-                // CR 608.2d + CR 118.12: the stamped announcer is also the payer
-                // when the head is a still-default-payer `PayCost` — the "they
-                // may <cost>" shape in a trigger whose subject names no player
-                // (Bow to My Command's "they may tap … with total power 8 or
-                // greater" under a phase head). Subject injection never rebound
-                // the payer there (no player `affected`), so without this the
-                // stamped opponent would announce whether the CONTROLLER pays.
-                // Heads whose payer subject injection already bound (Horn of
-                // Plenty, Wandering Archaic: TriggeringPlayer) are untouched.
+            if ability.optional_for.is_none() {
+                // CR 608.2d + CR 118.12: the trigger head's "they may" names the
+                // triggering player. A clause-subject producer may already have
+                // written the generic loop-iterator `ScopedPlayer` for the same
+                // pronoun (Jace, Multiverse Architect's phase head); the
+                // trigger-head provenance is the precise replacement in that
+                // one shape. Every other pre-existing clause anaphor is kept.
+                let announcer = match ability.optional_player.take() {
+                    None | Some(TargetFilter::ScopedPlayer) => optional_player.clone(),
+                    Some(actor) => actor,
+                };
+                ability.optional_player = Some(announcer.clone());
+                // CR 608.2d + CR 118.12: the same stamped announcer is also the
+                // payer when the head is a still-default-payer `PayCost` — the
+                // "they may <cost>" shape in a trigger whose subject names no
+                // player (Bow to My Command's "they may tap … with total power 8
+                // or greater" under a phase head). Subject injection never
+                // rebound the payer there (no player `affected`), so without
+                // this the stamped opponent would announce whether the
+                // CONTROLLER pays. Heads whose payer subject injection already
+                // bound (Horn of Plenty, Wandering Archaic: TriggeringPlayer)
+                // are untouched.
                 if let Effect::PayCost { payer, cost, .. } = ability.effect.as_mut() {
                     if matches!(payer, TargetFilter::Controller) {
-                        *payer = optional_player.clone();
+                        *payer = announcer;
                         // CR 805.4 + CR 805.6: under a phase head, "they" is the
                         // team whose turn it is — not the singular active seat
                         // `TriggeringPlayer` resolves to. The stamped announcer
@@ -14331,6 +14342,43 @@ fn capitalize_first(s: &str) -> String {
         None => String::new(),
         Some(c) => c.to_uppercase().to_string() + chars.as_str(),
     }
+}
+
+/// CR 603.1 + CR 603.4: recheck the printed boundary before reminder removal.
+/// Only the leading intervening condition may separate the head from the body.
+pub(crate) fn printed_trigger_body(
+    line: &str,
+    card_name: &str,
+    trigger: &TriggerIr,
+) -> Option<String> {
+    // split_trigger slices the original at lowercase byte offsets. Width
+    // changes on opposite sides of the comma can cancel in the total length.
+    if !line.is_ascii()
+        && line
+            .chars()
+            .any(|c| c.to_lowercase().map(char::len_utf8).sum::<usize>() != c.len_utf8())
+    {
+        return None;
+    }
+    let lower = line.to_lowercase();
+    let (head, effect) = split_trigger(TextPair::new(line, &lower));
+    if trigger.modifiers.intervening_if.is_none() {
+        return Some(effect);
+    }
+    if parse_if_keyword(&effect.to_lowercase()).is_err() {
+        return None;
+    }
+    let head = head.to_lowercase();
+    let extraction = extract_if_condition_with_card_name(
+        &effect,
+        card_name,
+        Some(&trigger.modifiers.trigger_subject),
+        trigger_head_dies_zone_change(&head),
+        trigger_head_enters_battlefield(&head),
+        attack_head_scope(&head).as_ref(),
+    );
+    (extraction.condition == trigger.modifiers.intervening_if && !extraction.leading_guard_refused)
+        .then_some(extraction.text)
 }
 
 fn split_trigger(tp: TextPair<'_>) -> (String, String) {
