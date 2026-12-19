@@ -6633,8 +6633,8 @@ mod tests {
     /// CR 608.2c: instructions are followed in the order written. Verdant
     /// Mastery puts a land under an opponent first, then two under your control;
     /// only the FIRST "put" clause may form a split, and that one is not the
-    /// cultivate-class grammar, so the search carries no split and the put
-    /// clauses stay separate moves in written order.
+    /// cultivate-class grammar, so the search carries no split and uses the
+    /// existing fallback.
     #[test]
     fn verdant_mastery_is_not_read_as_a_later_put_clause_split() {
         let parsed = crate::parser::parse_oracle_text(
@@ -6659,8 +6659,7 @@ mod tests {
             )),
             "no node may carry a split: {nodes:#?}"
         );
-        // The written order survives: the search is followed by the first
-        // "put" clause as its own move, not by a later clause's split.
+        // The existing fallback still emits a battlefield move after the search.
         assert!(
             matches!(
                 nodes[1].effect.as_ref(),
@@ -6669,7 +6668,7 @@ mod tests {
                     ..
                 }
             ),
-            "the first put clause is the first move after the search: {nodes:#?}"
+            "the fallback emits a battlefield move after the search: {nodes:#?}"
         );
     }
 }
