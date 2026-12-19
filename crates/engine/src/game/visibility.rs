@@ -4738,7 +4738,12 @@ pub(crate) fn viewer_has_private_access_to_player(
 /// through `GameEvent::CardDrawn` (specific `object_id`) and
 /// `GameEvent::ZoneChanged` records emitted on library → hand or hand → library
 /// moves (the `ZoneChangeRecord` embeds the full card name and type line).
-/// The structured game log already excludes these events; this closes the same
+/// A viewer with private access to the drawer keeps the raw `CardDrawn`; every
+/// other viewer receives an identity-free `CardsDrawn { count: 1 }` projection
+/// (CR 121.2 + CR 402.3 + CR 401.3 + CR 400.2) gated on the card having
+/// arrived in the hand, and `ZoneChanged` records on library → hand or hand →
+/// library moves stay hidden from viewers without private access. The
+/// structured game log already excludes these events; this closes the same
 /// hole on the raw event channel clients also consume.
 type HiddenSearchAudiences = HashMap<ObjectIncarnationRef, HashSet<PlayerId>>;
 
@@ -4883,11 +4888,12 @@ pub fn filter_events_for_viewer(
     };
     events
         .iter()
+        .enumerate()
         .zip(hidden_search_viewers.iter())
-        .filter(|(event, hidden_search_viewers)| {
+        .filter(|((_, event), hidden_search_viewers)| {
             event_visible_to_viewer(event, state, viewer, hidden_search_viewers)
         })
-        .map(|(event, _)| match event {
+        .filter_map(|((index, event), _)| match event {
             // CR 401.2: a revealed card that now sits in a library at a hidden
             // position keeps its name (reveal order, no position) but loses the
             // object id that would locate it in the projected library order.
@@ -4898,7 +4904,7 @@ pub fn filter_events_for_viewer(
                 card_ids,
                 card_names,
                 occurrences: _,
-            } => GameEvent::CardsRevealed {
+            } => Some(GameEvent::CardsRevealed {
                 player: *player,
                 card_ids: card_ids
                     .iter()
@@ -4907,11 +4913,11 @@ pub fn filter_events_for_viewer(
                     .collect(),
                 card_names: card_names.clone(),
                 occurrences: Vec::new(),
-            },
+            }),
             GameEvent::EffectResolved { .. } | GameEvent::Explored { .. } => {
                 let mut event = event.clone();
                 redact_hidden_library_event(&mut event, &hidden_library);
-                event
+                Some(event)
             }
             // `causes` are engine bookkeeping for the observer matcher; no viewer
             // receives them (same treatment as `CardsRevealed.occurrences`).
@@ -4921,14 +4927,17 @@ pub fn filter_events_for_viewer(
                 controller,
                 origin,
                 ..
-            } => GameEvent::AbilityTriggered {
+            } => Some(GameEvent::AbilityTriggered {
                 stack_entry: *stack_entry,
                 source_id: *source_id,
                 controller: *controller,
                 origin: *origin,
                 causes: Vec::new(),
-            },
-            other => other.clone(),
+            }),
+            GameEvent::CardDrawn { .. } => {
+                project_card_drawn_for_viewer(event, events, index, state, viewer)
+            }
+            other => Some(other.clone()),
         })
         .map(|mut event| {
             match &mut event {
@@ -4959,9 +4968,12 @@ fn event_visible_to_viewer(
 
     match event {
         GameEvent::HiddenSearchViewed { audience, .. } => audience.contains(&viewer),
-        // Individual draws identify the exact library card — only viewers with
-        // private-zone authority for the drawer may see them.
-        GameEvent::CardDrawn { player_id, .. } => can_view_private_for_player(*player_id),
+        // A draw passes the visibility filter for every viewer: the projection
+        // step decides what each viewer receives. `project_card_drawn_for_viewer`
+        // keeps the raw `CardDrawn` for private-access viewers and projects
+        // everyone else to an identity-free `CardsDrawn { count: 1 }` (or drops
+        // it when the card never reached the hand).
+        GameEvent::CardDrawn { .. } => true,
         GameEvent::ZoneChanged {
             object_id,
             from,
@@ -5097,6 +5109,10 @@ fn event_visible_to_viewer(
                 _ => true,
             }
         }
+        // CR 400.2 + CR 405.1: the stack is public, the spell was announced to
+        // everyone (CR 601.2a); the event carries only ids and a zone, no card
+        // identity.
+        GameEvent::SpellCastCancelled { .. } => true,
         _ => true,
     }
 }
@@ -5494,6 +5510,58 @@ fn redact_observed_face_down_stack_to_battlefield_event(
         }
         _ => {}
     }
+}
+
+/// CR 121.2 + CR 402.3 + CR 401.3 + CR 400.2: project a draw event for a
+/// viewer without private access to the drawer. Draws happen one card at a
+/// time (CR 121.2), so each `CardDrawn` becomes a single-card
+/// `CardsDrawn { count: 1 }`. Anyone may count the cards in another player's
+/// hand and library (CR 402.3, CR 401.3), but hand and library are hidden
+/// zones (CR 400.2), so the projected event carries no `object_id` and no
+/// `nth_in_turn` / `nth_in_step` ordinals.
+///
+/// A viewer with private access to the drawer keeps the raw `CardDrawn`.
+///
+/// Delivery gate: `record_drawn_card` records a draw whenever the drawn object
+/// leaves the library, even when a replacement leaves it outside the hand.
+/// Only a card that actually arrived in the hand produces a draw flight for an
+/// opponent, so look back to the LAST earlier `ZoneChanged` for the same
+/// `object_id` in this batch and project only when that move's destination is
+/// `Zone::Hand`. With no earlier move, or any other destination, drop the
+/// event (fail closed).
+fn project_card_drawn_for_viewer(
+    event: &GameEvent,
+    events: &[GameEvent],
+    index: usize,
+    state: &GameState,
+    viewer: PlayerId,
+) -> Option<GameEvent> {
+    let GameEvent::CardDrawn {
+        player_id,
+        object_id,
+        ..
+    } = event
+    else {
+        return Some(event.clone());
+    };
+    if viewer_has_private_access_to_player(state, viewer, *player_id) {
+        return Some(event.clone());
+    }
+    let last_earlier_destination = events[..index]
+        .iter()
+        .rev()
+        .find_map(|earlier| match earlier {
+            GameEvent::ZoneChanged {
+                object_id: moved,
+                to,
+                ..
+            } if moved == object_id => Some(*to),
+            _ => None,
+        });
+    (last_earlier_destination == Some(Zone::Hand)).then_some(GameEvent::CardsDrawn {
+        player_id: *player_id,
+        count: 1,
+    })
 }
 
 /// CR 400.2 + CR 708.5: projected casts keep their public stack references.
@@ -9492,6 +9560,7 @@ mod tests {
                     player: owner,
                     available: Vec::new(),
                     max_total: None,
+                    min_total: 0,
                     optionality: Default::default(),
                     result_producer: None,
                     pending_effect: effect(),
@@ -11167,38 +11236,268 @@ mod tests {
         }
     }
 
-    #[test]
-    fn filters_library_draw_events_for_non_drawer() {
-        let state = GameState::new_two_player(42);
+    /// Library -> Hand move followed by the `CardDrawn` it records, in
+    /// production order. The record names a real printed card (Brainstorm:
+    /// "Draw three cards, then put two cards from your hand on top of your
+    /// library in any order."; Divination: "Draw two cards.").
+    fn hand_draw_events(
+        object_id: ObjectId,
+        drawer: PlayerId,
+        nth_in_turn: u32,
+        nth_in_step: u32,
+    ) -> Vec<GameEvent> {
         let mut record = crate::types::game_state::ZoneChangeRecord::test_minimal(
-            ObjectId(99),
+            object_id,
             Some(Zone::Library),
             Zone::Hand,
         );
-        record.name = "Secret Card".to_string();
-        record.owner = PlayerId(0);
-        record.arrival.owner = PlayerId(0);
-
-        let events = vec![
-            GameEvent::CardDrawn {
-                player_id: PlayerId(0),
-                object_id: ObjectId(99),
-                nth_in_turn: 1,
-                nth_in_step: 1,
-            },
+        record.name = "Brainstorm".to_string();
+        record.owner = drawer;
+        record.arrival.owner = drawer;
+        // Production order: `record_drawn_card` runs after the zone move, so
+        // the Library -> Hand `ZoneChanged` precedes the `CardDrawn`.
+        vec![
             GameEvent::ZoneChanged {
-                object_id: ObjectId(99),
+                object_id,
                 from: Some(Zone::Library),
                 to: Zone::Hand,
                 record: Box::new(record),
             },
-        ];
+            GameEvent::CardDrawn {
+                player_id: drawer,
+                object_id,
+                nth_in_turn,
+                nth_in_step,
+            },
+        ]
+    }
 
+    #[test]
+    fn filters_library_draw_events_for_non_drawer() {
+        let state = GameState::new_two_player(42);
+        let events = hand_draw_events(ObjectId(99), PlayerId(0), 1, 1);
+
+        // Test 1: the drawer keeps the raw CardDrawn with its ordinals intact.
         let drawer = filter_events_for_viewer(&events, &state, PlayerId(0));
-        assert_eq!(drawer.len(), 2);
+        assert_eq!(drawer, events);
+        assert!(matches!(
+            &drawer[1],
+            GameEvent::CardDrawn {
+                player_id,
+                object_id,
+                nth_in_turn,
+                nth_in_step,
+            } if *player_id == PlayerId(0)
+                && *object_id == ObjectId(99)
+                && *nth_in_turn == 1
+                && *nth_in_step == 1
+        ));
 
+        // Tests 2 + 7: the opponent gets exactly the identity-free projection;
+        // the Library -> Hand ZoneChanged stays hidden.
         let opponent = filter_events_for_viewer(&events, &state, PlayerId(1));
-        assert!(opponent.is_empty());
+        assert_eq!(
+            opponent,
+            vec![GameEvent::CardsDrawn {
+                player_id: PlayerId(0),
+                count: 1,
+            }]
+        );
+        let json = serde_json::to_string(&opponent[0]).expect("projected draw serializes");
+        assert!(!json.contains("object_id"), "{json}");
+        assert!(!json.contains("nth_in_"), "{json}");
+        assert!(!json.contains("Brainstorm"), "{json}");
+    }
+
+    #[test]
+    fn library_draw_projection_reaches_spectator() {
+        let state = GameState::new_two_player(42);
+        let events = hand_draw_events(ObjectId(99), PlayerId(0), 1, 1);
+
+        assert_eq!(
+            filter_events_for_viewer(&events, &state, PlayerId(u8::MAX)),
+            vec![GameEvent::CardsDrawn {
+                player_id: PlayerId(0),
+                count: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn four_player_draw_projection_reaches_every_non_drawing_seat() {
+        let state = GameState::new(FormatConfig::free_for_all(), 4, 42);
+        let drawer = PlayerId(2);
+        let events = hand_draw_events(ObjectId(99), drawer, 3, 3);
+
+        assert_eq!(filter_events_for_viewer(&events, &state, drawer), events);
+        for seat in 0..4u8 {
+            let viewer = PlayerId(seat);
+            if viewer == drawer {
+                continue;
+            }
+            assert_eq!(
+                filter_events_for_viewer(&events, &state, viewer),
+                vec![GameEvent::CardsDrawn {
+                    player_id: drawer,
+                    count: 1,
+                }],
+                "seat {seat} must receive the identity-free projection"
+            );
+        }
+    }
+
+    #[test]
+    fn consecutive_opponent_draws_keep_order_interleaved_with_public_events() {
+        let state = GameState::new_two_player(42);
+        let drawer = PlayerId(1);
+        let mut events = Vec::new();
+        for nth in 1..=3u32 {
+            events.extend(hand_draw_events(
+                ObjectId(100 + u64::from(nth)),
+                drawer,
+                nth,
+                nth,
+            ));
+            if nth == 1 {
+                events.push(GameEvent::PriorityPassed {
+                    player_id: PlayerId(0),
+                });
+            }
+        }
+
+        // Divination ("Draw two cards.") and Brainstorm draw one card at a time
+        // (CR 121.2): three draws become three projections in their original
+        // positions, with the public PriorityPassed keeping its slot.
+        let projected = GameEvent::CardsDrawn {
+            player_id: drawer,
+            count: 1,
+        };
+        assert_eq!(
+            filter_events_for_viewer(&events, &state, PlayerId(0)),
+            vec![
+                projected.clone(),
+                GameEvent::PriorityPassed {
+                    player_id: PlayerId(0),
+                },
+                projected.clone(),
+                projected,
+            ]
+        );
+    }
+
+    /// `record_drawn_card` records a draw whenever the drawn object leaves the
+    /// library, wherever it ends up. The projection requires the last earlier
+    /// move for the same object to end in the hand.
+    ///
+    /// The event lists below are made-up inputs for the filter: they pin its
+    /// gate on the last earlier move, not engine output. The Hand → Graveyard
+    /// list in particular is not something a draw produces. The real draw run
+    /// through the engine is `cr121_opponent_draw_projection`.
+    #[test]
+    fn draw_projection_is_gated_on_last_arrival_in_hand() {
+        let state = GameState::new_two_player(42);
+        let drawer = PlayerId(0);
+        let opponent = PlayerId(1);
+        let zone_changed = |object_id: ObjectId, from: Zone, to: Zone, name: &str| {
+            let mut record =
+                crate::types::game_state::ZoneChangeRecord::test_minimal(object_id, Some(from), to);
+            record.name = name.to_string();
+            record.owner = drawer;
+            record.arrival.owner = drawer;
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(from),
+                to,
+                record: Box::new(record),
+            }
+        };
+        let drawn = |object_id: ObjectId, nth: u32| GameEvent::CardDrawn {
+            player_id: drawer,
+            object_id,
+            nth_in_turn: nth,
+            nth_in_step: nth,
+        };
+        let is_draw = |event: &GameEvent| {
+            matches!(
+                event,
+                GameEvent::CardDrawn { .. } | GameEvent::CardsDrawn { .. }
+            )
+        };
+
+        // Library -> Exile (a replacement that sends the drawn card to exile) then
+        // CardDrawn: the opponent gets no draw event; the drawer still gets
+        // the raw CardDrawn.
+        let exiled = vec![
+            zone_changed(ObjectId(99), Zone::Library, Zone::Exile, "Island"),
+            drawn(ObjectId(99), 1),
+        ];
+        let opponent_exiled = filter_events_for_viewer(&exiled, &state, opponent);
+        assert!(
+            !opponent_exiled.iter().any(is_draw),
+            "a card sent to Exile is not a hand draw: {opponent_exiled:?}"
+        );
+        let drawer_exiled = filter_events_for_viewer(&exiled, &state, drawer);
+        assert!(
+            drawer_exiled.iter().any(|event| matches!(
+                event,
+                GameEvent::CardDrawn {
+                    player_id,
+                    object_id,
+                    ..
+                } if *player_id == drawer && *object_id == ObjectId(99)
+            )),
+            "the drawer still receives the raw CardDrawn: {drawer_exiled:?}"
+        );
+
+        // Library -> Hand then CardDrawn: the opponent gets the projection.
+        let to_hand = hand_draw_events(ObjectId(99), drawer, 1, 1);
+        assert_eq!(
+            filter_events_for_viewer(&to_hand, &state, opponent),
+            vec![GameEvent::CardsDrawn {
+                player_id: drawer,
+                count: 1,
+            }]
+        );
+
+        // A CardDrawn with no earlier ZoneChanged in the slice fails closed.
+        let orphan = vec![drawn(ObjectId(99), 1)];
+        assert!(!filter_events_for_viewer(&orphan, &state, opponent)
+            .iter()
+            .any(is_draw));
+
+        // Two earlier ZoneChanged for one object: the look-back anchors on the
+        // LAST one before the CardDrawn. Library -> Hand then Hand -> Graveyard
+        // leaves the card in the graveyard, so no draw event is projected.
+        let moved_on = vec![
+            zone_changed(ObjectId(99), Zone::Library, Zone::Hand, "Island"),
+            zone_changed(ObjectId(99), Zone::Hand, Zone::Graveyard, "Island"),
+            drawn(ObjectId(99), 1),
+        ];
+        let opponent_moved_on = filter_events_for_viewer(&moved_on, &state, opponent);
+        assert!(
+            !opponent_moved_on.iter().any(is_draw),
+            "the last earlier move ended in the graveyard, not the hand: {opponent_moved_on:?}"
+        );
+
+        // The reverse ordering proves the last move wins: Library -> Exile then
+        // Exile -> Hand then CardDrawn projects.
+        let returned = vec![
+            zone_changed(ObjectId(99), Zone::Library, Zone::Exile, "Island"),
+            zone_changed(ObjectId(99), Zone::Exile, Zone::Hand, "Island"),
+            drawn(ObjectId(99), 1),
+        ];
+        let opponent_returned = filter_events_for_viewer(&returned, &state, opponent);
+        assert!(
+            opponent_returned.iter().any(|event| matches!(
+                event,
+                GameEvent::CardsDrawn { player_id, count }
+                    if *player_id == drawer && *count == 1
+            )),
+            "the last earlier move into the hand projects the draw: {opponent_returned:?}"
+        );
+        assert!(!opponent_returned
+            .iter()
+            .any(|event| matches!(event, GameEvent::CardDrawn { .. })));
     }
 
     #[test]
@@ -11295,17 +11594,17 @@ mod tests {
         record.owner = drawer;
         record.arrival.owner = drawer;
         let events = vec![
-            GameEvent::CardDrawn {
-                player_id: drawer,
-                object_id: ObjectId(99),
-                nth_in_turn: 1,
-                nth_in_step: 1,
-            },
             GameEvent::ZoneChanged {
                 object_id: ObjectId(99),
                 from: Some(Zone::Library),
                 to: Zone::Hand,
                 record: Box::new(record),
+            },
+            GameEvent::CardDrawn {
+                player_id: drawer,
+                object_id: ObjectId(99),
+                nth_in_turn: 1,
+                nth_in_step: 1,
             },
         ];
 
@@ -11315,9 +11614,13 @@ mod tests {
             events,
             "the controller of the active shared team must receive the teammate's private draw events"
         );
-        assert!(
-            filter_events_for_viewer(&events, &state, observer).is_empty(),
-            "an observer without turn-control authority must not receive the teammate's private draw events"
+        assert_eq!(
+            filter_events_for_viewer(&events, &state, observer),
+            vec![GameEvent::CardsDrawn {
+                player_id: drawer,
+                count: 1,
+            }],
+            "an observer without turn-control authority receives only the identity-free draw projection"
         );
     }
 

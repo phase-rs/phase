@@ -2210,6 +2210,7 @@
     "additionalCollectEvidence": "+ Beweise sammeln {{amount}}",
     "additionalDiscard": "+ Eine Karte abwerfen",
     "additionalTapCreatures": "+ Kreaturen tappen",
+    "additionalUntapCreatures": "+ Kreaturen enttappen",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2253,7 +2254,9 @@
       "again": "Reproduktion erneut bezahlen? ({{times}}× bezahlt)",
       "decline": "Fertig",
       "tapSubtype": "Tappe einen ungetappten {{subtype}}, den du kontrollierst",
+      "untapSubtype": "Enttappe eine getappte {{subtype}}, die du kontrollierst",
       "tapCreature": "Tappe eine ungetappte Kreatur",
+      "untapCreature": "Enttappe eine getappte Kreatur",
       "payEnergy": "Bezahle {{amount}} Energie"
     },
     "gift": {

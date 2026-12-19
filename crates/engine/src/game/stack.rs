@@ -1445,10 +1445,21 @@ fn finish_spell_stack_exit(
     // AdventureCreature permission: the player who exiled it may play the card
     // from exile (the engine grants the owner; see the variant doc) — cast its
     // permanent face, or play a land face as a land (CR 116.2a).
+    // A Vengeance spell (Dark Tutor) states only "Then exile it." — it has no
+    // Comprehensive Rules entry, so the Adventure follow-on cast (CR 715.3d,
+    // which names "a spell that was cast as an Adventure") isn't granted.
     if casting_variant == CastingVariant::Adventure {
         if let Some(obj) = state.objects.get_mut(&spell_id) {
-            obj.casting_permissions
-                .push(crate::types::ability::CastingPermission::AdventureCreature);
+            let vengeance = obj.back_face.as_ref().is_some_and(|face| {
+                face.card_types
+                    .subtypes
+                    .iter()
+                    .any(|subtype| subtype == "Vengeance")
+            });
+            if !vengeance {
+                obj.casting_permissions
+                    .push(crate::types::ability::CastingPermission::AdventureCreature);
+            }
         }
     }
     if casting_variant == CastingVariant::Omen {
@@ -2393,7 +2404,9 @@ fn resolved_spell_destination(
         // queued by `arm_rebound`.
         Zone::Exile
     } else if casting_variant == CastingVariant::Adventure {
-        // CR 715.3d: Adventure spell resolves → exile with casting permission.
+        // CR 715.3d: an Adventure spell is exiled as it resolves. A Vengeance spell
+        // (Dark Tutor) shares this destination for its printed "Then exile it." The
+        // follow-on casting permission is handled at stack exit.
         Zone::Exile
     } else if casting_variant == CastingVariant::Omen {
         // CR 720.3d: Omen spell resolves → shuffle into owner's library.

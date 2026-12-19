@@ -86,6 +86,7 @@ import { DebugCardContextMenu } from "../components/chrome/DebugCardContextMenu.
 import { DebugLibraryViewer } from "../components/chrome/DebugLibraryViewer.tsx";
 import { AttackTargetLines } from "../components/board/AttackTargetLines.tsx";
 import { BlockAssignmentLines } from "../components/board/BlockAssignmentLines.tsx";
+import { SharedArrowMeasurementsProvider } from "../hooks/useSharedArrowMeasurements.tsx";
 import { BlockRequirementBadges } from "../components/combat/BlockRequirementBadges.tsx";
 import { AttackRequirementBadges } from "../components/combat/AttackRequirementBadges.tsx";
 import { BlockerConstraintBadges } from "../components/combat/BlockerConstraintBadges.tsx";
@@ -2746,8 +2747,10 @@ function GamePageContent({
           <UnActionsHost />
 
           {/* Combat SVG overlays: blocker assignments + attack target arrows */}
-          <BlockAssignmentLines effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout} />
-          <AttackTargetLines effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout} />
+          <SharedArrowMeasurementsProvider>
+            <BlockAssignmentLines />
+            <AttackTargetLines />
+          </SharedArrowMeasurementsProvider>
           {/* Per-attacker "needs N blockers" badges (menace / "blocked by N or more").
               Self-gates: renders nothing unless the local player is assigning blockers
               to attackers that carry a minimum-blocker requirement. */}
