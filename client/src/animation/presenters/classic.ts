@@ -8,7 +8,7 @@
 import { audioManager } from "../../audio/AudioManager.ts";
 import { applyScreenShake } from "../../components/animation/ScreenShake.tsx";
 import { swingHome, travellingCard } from "../../components/animation/CardSlamAnimation.tsx";
-import { battlefieldSummary, creaturePileButton, measureDrawHand, measureQuietRemovalCardPose, permanentSurface, playerHudSurface, playerStruckRect, zoneSurface } from "../../components/animation/cardVfx/cardAnchors.ts";
+import { battlefieldSummary, creaturePileButton, isDrawerHandCard, measureDrawHand, measureQuietRemovalCardPose, permanentSurface, playerHudSurface, playerStruckRect, zoneSurface } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import type { ParticleCanvasHandle } from "../../components/animation/ParticleCanvas.tsx";
 import { currentSnapshot } from "../../hooks/useGameDispatch.ts";
@@ -196,10 +196,11 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
     const bounds = presentingBounds();
     const state = useGameStore.getState().gameState;
     const source = from === "Library" ? null : zoneSurface(from, id, owner);
+    const layer: "drawer" | undefined = source && isDrawerHandCard(source) ? "drawer" : undefined;
     const pose = source && measureQuietRemovalCardPose(source, { left: 0, top: 0 } as DOMRectReadOnly, from, bounds);
     if (pose && pose.w > 0 && pose.h > 0) {
       const { x, y, w, h, angleDeg } = pose;
-      return { x: x - w / 2, y: y - h / 2, width: w, height: h, angleDeg };
+      return { x: x - w / 2, y: y - h / 2, width: w, height: h, angleDeg, ...(layer && { layer }) };
     }
     const visibleAnchor = (selector: string) => {
       for (const el of document.querySelectorAll(selector)) {
@@ -219,7 +220,7 @@ export function createClassicPresenter(deps: ClassicPresenterDeps): ClassicPrese
     const point = source
       ? visibleAnchor(hud) ?? visibleAnchor(destinationPile)
       : origin ?? visibleAnchor(destinationPile) ?? visibleAnchor(hud);
-    return point ? { x: point.x - 40, y: point.y - 56, width: 80, height: 112 } : null;
+    return point ? { x: point.x - 40, y: point.y - 56, width: 80, height: 112, ...(layer && { layer }) } : null;
   };
 
   const particles: ClassicPresenter["particles"] = {

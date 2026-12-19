@@ -4,14 +4,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent, GameObject, GameState } from "../../../adapter/types.ts";
 import type { QuietRemoval } from "../../../animation/presenters/types.ts";
-import { director } from "../../../animation/director.ts";
+import { cancelDrawFlights, director } from "../../../animation/director.ts";
+import { isDrawEffect } from "../../../animation/cardDrawFlights.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { AnimationOverlay } from "../AnimationOverlay.tsx";
 
 const motion = vi.hoisted(() => ({ reduced: false }));
@@ -58,6 +60,22 @@ vi.mock("framer-motion", async (importOriginal) => ({
 const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
 const ELVES = 21;
 const FOREST = 22;
+const DRAWN = 31;
+
+/** Lantern of the Lost: "Exile all cards from all graveyards, then draw a card."
+ *  Ten graveyard cards cap the exile wave at 400 + 800 = 1200 ms. */
+const LANTERN_WAVE: readonly (readonly [number, string])[] = [
+  [ELVES, "Llanowar Elves"],
+  [FOREST, "Forest"],
+  [23, "Island"],
+  [24, "Mountain"],
+  [25, "Plains"],
+  [26, "Swamp"],
+  [27, "Sol Ring"],
+  [28, "Grizzly Bears"],
+  [29, "Lightning Bolt"],
+  [30, "Giant Growth"],
+];
 
 /** Bojuka Bog: "When Bojuka Bog enters, exile target player's graveyard." */
 function bogExile(): GameEvent[] {
@@ -66,8 +84,13 @@ function bogExile(): GameEvent[] {
   }));
 }
 
-const card = (id: number, name: string, zone: "Graveyard" | "Exile"): GameObject =>
-  gameObjectFactory.withId(id).named(name).params({ zone, display_visible_to_viewer: true }).build();
+const card = (
+  id: number,
+  name: string,
+  zone: "Graveyard" | "Exile" | "Library" | "Hand",
+  visible = true,
+): GameObject =>
+  gameObjectFactory.withId(id).named(name).params({ zone, display_visible_to_viewer: visible }).build();
 
 function states(): { pre: GameState; post: GameState } {
   const pre = buildGameState({
@@ -85,10 +108,10 @@ function states(): { pre: GameState; post: GameState } {
   return { pre, post };
 }
 
-function graveyardPile(rect: DOMRect) {
+function graveyardPile(rect: DOMRect, ids: readonly number[] = [ELVES, FOREST]) {
   const pile = document.createElement("div");
   pile.setAttribute("data-graveyard-pile", "0");
-  pile.setAttribute("data-grouped-ids", `${ELVES} ${FOREST}`);
+  pile.setAttribute("data-grouped-ids", ids.join(" "));
   pile.getBoundingClientRect = () => rect;
   Object.defineProperty(pile, "offsetWidth", { configurable: true, value: rect.width });
   Object.defineProperty(pile, "offsetHeight", { configurable: true, value: rect.height });
@@ -101,6 +124,93 @@ function hud() {
   seat.setAttribute("data-player-hud", "0");
   seat.getBoundingClientRect = () => new DOMRect(700, 600, 120, 32);
   document.body.append(seat);
+}
+
+type MotionQuery = EventTarget & { matches: boolean };
+
+function stubMotionQuery(): MotionQuery {
+  const query = new EventTarget() as MotionQuery;
+  Object.defineProperty(query, "matches", { configurable: true, get: () => motion.reduced });
+  vi.stubGlobal("matchMedia", () => query);
+  return query;
+}
+
+function fireReducedMotion(query: MotionQuery): void {
+  query.dispatchEvent(Object.assign(new Event("change"), { matches: true }));
+}
+
+function handSurface() {
+  const hand = document.createElement("div");
+  hand.setAttribute("data-player-hand", "");
+  hand.setAttribute("data-draw-hand", "0");
+  Object.defineProperty(hand, "offsetWidth", { configurable: true, value: 1000 });
+  hand.getBoundingClientRect = () => new DOMRect(0, 500, 1000, 227);
+  document.body.append(hand);
+  // Lay out the inert prediction row the way the real fan lays out its slots.
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this === hand) return new DOMRect(0, 500, 1000, 227);
+    const row = this.parentElement;
+    if (row?.style.position === "absolute" && row.parentElement === hand) {
+      Object.defineProperty(this, "offsetWidth", { configurable: true, value: 64 });
+      Object.defineProperty(this, "offsetHeight", { configurable: true, value: 90 });
+      return new DOMRect(420, 520, 64, 90);
+    }
+    return new DOMRect(0, 0, 0, 0);
+  });
+}
+
+function lanternStates(): { pre: GameState; post: GameState } {
+  const pre = gameStateFactory
+    .withPlayers({ id: 0, hand: [], library: [DRAWN] }, 1)
+    .withObjects(
+      ...LANTERN_WAVE.map(([id, name]) => card(id, name, "Graveyard")),
+      card(DRAWN, "Opt", "Library", false),
+    )
+    .build();
+  const post = gameStateFactory
+    .withPlayers({ id: 0, hand: [DRAWN], library: [] }, 1)
+    .withObjects(
+      ...LANTERN_WAVE.map(([id, name]) => card(id, name, "Exile")),
+      card(DRAWN, "Opt", "Hand"),
+    )
+    .build();
+  return { pre, post };
+}
+
+function lanternEvents(extra: GameEvent[] = []): GameEvent[] {
+  return [
+    ...extra,
+    ...LANTERN_WAVE.map(([object_id]): GameEvent => ({
+      type: "ZoneChanged", data: { object_id, from: "Graveyard", to: "Exile" },
+    })),
+    { type: "ZoneChanged", data: { object_id: DRAWN, from: "Library", to: "Hand" } },
+    { type: "CardDrawn", data: { object_id: DRAWN, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } },
+  ];
+}
+
+async function playLantern({ extraEvents = [] }: { extraEvents?: GameEvent[] } = {}) {
+  const { pre, post } = lanternStates();
+  const steps = normalizeEvents(lanternEvents(extraEvents), {
+    preEventState: pre,
+    postEventState: post,
+    quietRemovalPresentation: "classic",
+  });
+  expect(steps).toHaveLength(1);
+  expect(steps[0].duration).toBe(1200);
+  expect(steps[0].effects.find(isDrawEffect)?.duration).toBe(450);
+  useUiStore.setState({ handFilter: "none" });
+  graveyardPile(new DOMRect(-400, 100, 80, 120), LANTERN_WAVE.map(([id]) => id));
+  hud();
+  handSurface();
+  act(() => {
+    useGameStore.setState({ gameState: pre, lastCommittedSeq: 0 });
+  });
+  const { container, rerender, unmount } = render(<AnimationOverlay containerRef={containerRef} />);
+  let run!: Promise<void>;
+  await act(async () => {
+    run = director.play({ steps, snapshotSeq: 1, state: post });
+  });
+  return { container, rerender, unmount, run };
 }
 
 beforeEach(() => {
@@ -308,6 +418,70 @@ describe("AnimationOverlay quiet removal wait", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(489); });
       expect(useAnimationStore.getState().activeStep).not.toBeNull();
       act(() => { for (const box of activeBox.boxes) box.complete(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(useAnimationStore.getState().activeStep).toBeNull();
+      await act(async () => { await run; });
+    } finally {
+      unmount();
+    }
+  });
+
+  it.each(["quiet-first", "draw-first"] as const)(
+    "settles a Lantern of the Lost step as soon as reduced motion cancels both cues (%s)",
+    async (order) => {
+      const query = stubMotionQuery();
+      const { rerender, unmount, run } = await playLantern();
+      try {
+        expect(activeBox.boxes).toHaveLength(LANTERN_WAVE.length);
+        expect(document.querySelector("[data-hand-draw-flight]"), "the draw flew").not.toBeNull();
+        await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+        expect(useAnimationStore.getState().activeStep).not.toBeNull();
+
+        motion.reduced = true;
+        if (order === "quiet-first") rerender(<AnimationOverlay containerRef={containerRef} />);
+        fireReducedMotion(query);
+        if (order === "draw-first") rerender(<AnimationOverlay containerRef={containerRef} />);
+
+        // Well before both the 450 ms draw and the 1200 ms exile wave.
+        await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+        expect(useAnimationStore.getState().activeStep).toBeNull();
+        await act(async () => { await run; });
+      } finally {
+        unmount();
+      }
+    },
+  );
+
+  it("does not restore the Lantern of the Lost exile wave wait when the draw drops after the quiet cues ended", async () => {
+    const { unmount, run } = await playLantern();
+    try {
+      expect(document.querySelector("[data-hand-draw-flight]"), "the draw flew").not.toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      act(() => { for (const box of activeBox.boxes) box.complete(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(useAnimationStore.getState().activeStep).not.toBeNull();
+
+      act(() => { cancelDrawFlights(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(useAnimationStore.getState().activeStep).toBeNull();
+      await act(async () => { await run; });
+    } finally {
+      unmount();
+    }
+  });
+
+  it("keeps a longer plain effect's remaining wait when the Lantern quiet wave and draw are cancelled", async () => {
+    const spellCast: GameEvent = { type: "SpellCast", data: { card_id: 7, controller: 0, object_id: 7 } };
+    const { unmount, run } = await playLantern({ extraEvents: [spellCast] });
+    try {
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      act(() => {
+        for (const box of activeBox.boxes) box.complete();
+        cancelDrawFlights();
+      });
+      // The 500 ms plain effect keeps its own remaining 400 ms.
+      await act(async () => { await vi.advanceTimersByTimeAsync(399); });
+      expect(useAnimationStore.getState().activeStep).not.toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(1); });
       expect(useAnimationStore.getState().activeStep).toBeNull();
       await act(async () => { await run; });

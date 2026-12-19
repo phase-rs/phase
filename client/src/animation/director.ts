@@ -22,6 +22,17 @@ export interface DirectorInput {
   legalActionsByObject?: LegalActionsResult["legalActionsByObject"];
 }
 
+/** Per-category longest waits the overlay showed for a step, so the Director
+ *  can recompute the beat from whichever cues are still live. */
+export interface LiveCues {
+  /** Longest non-draw, non-quiet effect. */
+  plainMs: number;
+  /** Longest quiet departure shown. */
+  quietMs: number;
+  /** Longest draw that flew. */
+  drawMs: number;
+}
+
 export interface Director {
   /** Queue one action's presentation and resolve once its last step has played. */
   play(input: DirectorInput): Promise<void>;
@@ -42,15 +53,17 @@ export interface Director {
   /** The presenter has scheduled `step`'s own cues: start the beat's clock now.
    *  `drawWaitMs` is how long the draws it actually showed take (default: the
    *  step's); `nonDrawWaitMs` is the non-draw time it actually showed (default:
-   *  every non-draw effect's duration). */
+   *  every non-draw effect's duration). `cues` separate the shown waits when a
+   *  quiet departure shares the step, so either category can end alone. */
   presented(step: AnimationStep, options?: {
     drawsFlew?: boolean;
     drawWaitMs?: number;
     nonDrawWaitMs?: number;
+    cues?: LiveCues;
   }): void;
-  /** Every quiet departure in `step` has ended. Shorten the armed wait to the
-   *  non-quiet time it still needs; never lengthen an already shorter timer. */
-  quietCuesEnded(step: AnimationStep, withoutQuietMs: number): void;
+  /** Every quiet departure in `step` has ended. Recompute the armed wait from
+   *  the cues still live; never lengthen an already shorter timer. */
+  quietCuesEnded(step: AnimationStep): void;
   /** Session boundary: settle every in-flight `play()` and clear the presentation. */
   abandon(): void;
 }
@@ -90,9 +103,13 @@ let stopWaitingForLanding: (() => void) | null = null;
 let stopWatchingDrawMotion: (() => void) | undefined;
 /** Cuts the draws out of the active step, leaving its other effects their time. */
 let dropActiveDraw: (() => void) | undefined;
-let activeTiming: {
+type ActiveTiming = {
   startMs: number; pace: number; durationMs: number; withoutDrawMs: number; presented: boolean; skipDraw: boolean;
-} | undefined;
+  cues?: LiveCues;
+  quietLive: boolean;
+  drawLive: boolean;
+};
+let activeTiming: ActiveTiming | undefined;
 /** Launch delays of the active step's draws whose sound has no timer yet. */
 let drawCues: number[] = [];
 /** Started draw sounds still to come, with the number of cards each one covers. */
@@ -191,21 +208,28 @@ function handleStepChange(): void {
     ? step.effects.reduce((duration, effect) => isDrawEffect(effect) ? duration : Math.max(duration, effect.duration), 0)
     : step.duration;
   const skipDraw = query?.matches ?? false;
-  const timing = activeTiming = {
+  const timing: ActiveTiming = activeTiming = {
     startMs: performance.now(),
     pace: effectivePace(state),
     durationMs: skipDraw ? withoutDraw : step.duration,
     withoutDrawMs: withoutDraw,
     presented: false,
     skipDraw,
+    quietLive: false,
+    drawLive: !skipDraw,
   };
   const grace = presenters > 0 ? PRESENT_GRACE_MS : 0;
   if (draw) {
     dropActiveDraw = () => {
       if (timing.skipDraw || activeTiming !== timing) return;
       timing.skipDraw = true;
-      timing.durationMs = timing.withoutDrawMs;
       flushDrawCues();
+      if (timing.presented && timing.cues) {
+        timing.drawLive = false;
+        settleLiveCues(step, timing);
+        return;
+      }
+      timing.durationMs = timing.withoutDrawMs;
       const remaining = timing.withoutDrawMs * timing.pace - (performance.now() - timing.startMs);
       if (timing.presented) armPresentedStep(step, remaining);
       // Effects other than the draw keep the presenter's grace: it has not reported them yet.
@@ -251,10 +275,11 @@ function attachPresenter(): () => void {
  */
 function presented(
   step: AnimationStep,
-  { drawsFlew = true, drawWaitMs, nonDrawWaitMs }: {
+  { drawsFlew = true, drawWaitMs, nonDrawWaitMs, cues }: {
     drawsFlew?: boolean;
     drawWaitMs?: number;
     nonDrawWaitMs?: number;
+    cues?: LiveCues;
   } = {},
 ): void {
   const state = useAnimationStore.getState();
@@ -273,6 +298,11 @@ function presented(
   } else if (!timing.skipDraw) {
     if (drawWaitMs !== undefined) timing.durationMs = Math.max(timing.withoutDrawMs, drawWaitMs);
     else if (nonDrawWaitMs !== undefined) timing.durationMs = nonDrawWaitMs;
+  }
+  if (cues) {
+    timing.cues = cues;
+    timing.quietLive = true;
+    timing.drawLive = !timing.skipDraw;
   }
   startDrawCues(timing.skipDraw ? 0 : timing.pace);
   armPresentedStep(step, timing.durationMs * timing.pace);
@@ -296,16 +326,32 @@ function armPresentedStep(step: AnimationStep, delayMs: number): void {
   }, Math.max(0, delayMs));
 }
 
-/** The step's quiet departures have all ended: shorten its wait to the
- *  non-quiet time it actually needs. Only ever shortens the armed timer. */
-export function quietCuesEnded(step: AnimationStep, withoutQuietMs: number): void {
+/** Shorten the armed wait to the longest cue still live in `step`. Only ever
+ *  shortens. */
+function settleLiveCues(step: AnimationStep, timing: ActiveTiming): void {
+  const cues = timing.cues;
+  if (!cues) return;
+  const needed = Math.max(
+    cues.plainMs,
+    timing.drawLive ? cues.drawMs : 0,
+    timing.quietLive ? cues.quietMs : 0,
+  );
+  const elapsed = performance.now() - timing.startMs;
+  const remaining = needed * timing.pace - elapsed;
+  if (remaining >= timing.durationMs * timing.pace - elapsed) return;
+  timing.durationMs = needed;
+  armPresentedStep(step, Math.max(0, remaining));
+}
+
+/** The step's quiet departures have all ended: recompute its wait from the
+ *  cues still live. Only ever shortens the armed timer; with no per-cue
+ *  timings supplied there is nothing to settle. */
+export function quietCuesEnded(step: AnimationStep): void {
   const timing = activeTiming;
   if (useAnimationStore.getState().activeStep !== step || !timing || !timing.presented) return;
-  const elapsed = performance.now() - timing.startMs;
-  const remaining = withoutQuietMs * timing.pace - elapsed;
-  if (remaining >= timing.durationMs * timing.pace - elapsed) return;
-  timing.durationMs = withoutQuietMs;
-  armPresentedStep(step, Math.max(0, remaining));
+  if (!timing.cues) return;
+  timing.quietLive = false;
+  settleLiveCues(step, timing);
 }
 
 /** A hidden tab renders no frames and nobody hears it: settle the presentation at once. */

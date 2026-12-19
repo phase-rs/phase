@@ -40,6 +40,7 @@ import {
   type CardPose,
   battlefieldSummary,
   exileGhostNode,
+  isDrawerHandCard,
   measureCardPose,
   measureQuietRemovalCardPose,
   ownPermanentSurface,
@@ -131,6 +132,24 @@ function skipsQuietRemoval(removal: NonNullable<CardFlightSpec["removal"]>) {
     || usePreferencesStore.getState().animationSpeedMultiplier <= 0;
 }
 
+/** Tracks a quiet removal's face wait from the moment it is offered, so a
+ *  cancel settles the departure before any cue starts. */
+function trackQuietOffer(
+  snapshotSeq: number,
+  removal: NonNullable<CardFlightSpec["removal"]>,
+): { cancelled: () => boolean; untrack: () => void } {
+  let cancelled = false;
+  let untrack = () => {};
+  const cancel = () => {
+    if (cancelled) return;
+    cancelled = true;
+    untrack();
+    removal.onLanded?.();
+  };
+  untrack = trackFlight(snapshotSeq, cancel);
+  return { cancelled: () => cancelled, untrack: () => untrack() };
+}
+
 /** A flight waiting for its face image. Later presents for the same object
  *  join it: one flight from the first source to the last destination. */
 interface PendingStart {
@@ -150,6 +169,8 @@ interface PendingStart {
   rest: BoardSurface | null | undefined;
   /** The loaded face, while the rest still loads. */
   image: HTMLImageElement | null;
+  /** Stops the quiet offer's cancellation tail once the face wait is over. */
+  untrackOffer?: () => void;
 }
 
 /** Where a shatter breaks, as fractions of the card: somewhere central. */
@@ -464,6 +485,10 @@ class CardVfxController {
       return;
     }
     const source = spec.draw ? null : sourceElement(spec.route, spec.sourceId);
+    if (source && isDrawerHandCard(source)) {
+      classic();
+      return;
+    }
     const from = this.measureSource(spec, source);
     if (spec.drain && (!from || !this.canvas
       || this.quietGraveyardAim(spec.route, objectId, this.canvas.getBoundingClientRect()).kind === "hold")) {
@@ -479,12 +504,30 @@ class CardVfxController {
       this.start(scene, spec, presentedMs, from, null, null, [classic]);
       return;
     }
-    const token = this.requestFace(
+    const offer = spec.removal ? trackQuietOffer(spec.snapshotSeq, spec.removal) : null;
+    let token = 0;
+    const settleCancelledOffer = () => {
+      offer?.untrack();
+      if (!offer?.cancelled()) return false;
+      const pending = this.takePending(objectId, token);
+      if (!pending) return true;
+      pending.rest?.surface.dispose();
+      // Covered events still run; the quiet flight's own Classic does not.
+      runAll(pending.classics.slice(1));
+      return true;
+    };
+    token = this.requestFace(
       face,
       "normal",
       spec.owningStepMs,
-      (image) => this.finishPending(objectId, token, image),
-      () => this.fallBack(objectId, token),
+      (image) => {
+        if (settleCancelledOffer()) return;
+        this.finishPending(objectId, token, image);
+      },
+      () => {
+        if (settleCancelledOffer()) return;
+        this.fallBack(objectId, token);
+      },
     );
     // A card waiting to leave the battlefield rests as its tile until it goes.
     const tile = spec.route.from === "Battlefield" && spec.delayMs > 0 ? ownPermanentSurface(objectId) : null;
@@ -498,6 +541,7 @@ class CardVfxController {
       classics: [classic],
       rest: tile ? undefined : null,
       image: null,
+      ...(offer && { untrackOffer: offer.untrack }),
     };
     this.pending.set(objectId, waiting);
     if (!tile) return;
@@ -569,12 +613,19 @@ class CardVfxController {
     const settle = () => {
       if (this.pendingBoard.get(objectId) === covered) this.pendingBoard.delete(objectId);
     };
+    const offer = removal ? trackQuietOffer(spec.snapshotSeq, removal) : null;
     this.withBoardSurface(
       el,
       spec.face,
       spec.owningStepMs,
       (scene, surface) => {
+        offer?.untrack();
         settle();
+        if (offer?.cancelled()) {
+          surface.surface.dispose();
+          runAll(covered);
+          return;
+        }
         if (removal && skipsQuietRemoval(removal)) {
           surface.surface.dispose();
           removal.onLanded?.();
@@ -615,7 +666,12 @@ class CardVfxController {
         }
       },
       () => {
+        offer?.untrack();
         settle();
+        if (offer?.cancelled()) {
+          runAll(covered);
+          return;
+        }
         classic();
         runAll(covered);
       },
@@ -937,6 +993,7 @@ class CardVfxController {
   private takePending(objectId: ObjectId, token: number): PendingStart | null {
     const pending = this.pending.get(objectId);
     if (pending?.token !== token) return null;
+    pending.untrackOffer?.();
     this.takeFace(token);
     this.pending.delete(objectId);
     return pending;

@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { QuietRemoval } from "../../animation/presenters/types.ts";
 import { QUIET_REMOVAL_BOX_MS } from "../../animation/quietRemoval.ts";
+import { GAME_Z } from "../../constants/ui.ts";
 
 export function QuietRemovalAnimation({ box }: { box: QuietRemoval }) {
   const { t } = useTranslation("game");
@@ -28,7 +29,15 @@ export function QuietRemovalAnimation({ box }: { box: QuietRemoval }) {
       animate={exile ? { opacity: [1, 1, 0], y: [0, -26] } : { opacity: [1, 1, 0], scale: [1, 1, 0.8] }}
       transition={{ duration, times: [0, 0.25, 1], ease: "linear", y: { duration, ease: "easeInOut" } }}
       onAnimationComplete={box.complete}
-      style={{ position: "fixed", left: x, top: y, width, height, zIndex: 45, pointerEvents: "none" }}
+      style={{
+        position: "fixed",
+        left: x,
+        top: y,
+        width,
+        height,
+        zIndex: box.layer === "drawer" ? GAME_Z.mobileHandDrawer + 1 : 45,
+        pointerEvents: "none",
+      }}
     >
       <div
         className="absolute inset-0 flex items-center justify-center overflow-hidden rounded-md bg-black/60 p-1.5 text-center text-xs leading-tight text-white"

@@ -34,10 +34,18 @@ export interface CardRect extends Point {
   height: number;
 }
 
+/** The box a quiet removal paints, and the surface layer it must paint above. */
+export interface QuietRemovalPosition extends CardRect {
+  angleDeg?: number;
+  layer?: "drawer";
+}
+
 export interface QuietRemovalRequest extends QuietRemovalVeilOptions {
   objectId: ObjectId;
   look: QuietRemovalLook;
   position: CardRect & { angleDeg?: number };
+  /** A drawer hand card paints above the mobile drawer. */
+  layer?: "drawer";
   cardName: string | null;
   timeScale: number;
   delayMs: number;
@@ -231,7 +239,7 @@ export interface ClassicPresenter {
   spawnQuietRemoval(request: QuietRemovalRequest): void;
   quietRemovalPosition(
     objectId: ObjectId, from: Zone, look: QuietRemovalLook, ownerId: PlayerId, libraryPileSeat?: PlayerId,
-  ): QuietRemovalRequest["position"] | null;
+  ): QuietRemovalPosition | null;
   /** The board column's viewport box, shared with effects that test whether
    *  a source card is unclipped. */
   presentingBounds(): PresentingBounds;
