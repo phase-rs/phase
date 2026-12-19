@@ -26459,17 +26459,19 @@ impl GameState {
         self.for_each_trigger_event_carrier(&mut |event| invalid |= missing(event, &mut observed));
 
         // A prompt can hold its own copy independently of the pending trigger.
-        for prompt in std::iter::once(&mut self.waiting_for)
+        // The prompt visitor requires mutable access, so inspect a copy.
+        for mut prompt in std::iter::once(&self.waiting_for)
             .chain(
                 self.pending_trigger_order
-                    .iter_mut()
-                    .filter_map(|order| order.resume_after_ordering.as_deref_mut()),
+                    .iter()
+                    .filter_map(|order| order.resume_after_ordering.as_deref()),
             )
             .chain(
                 self.payment_transaction
-                    .iter_mut()
-                    .map(|tx| &mut tx.base_waiting_for),
+                    .iter()
+                    .map(|tx| &tx.base_waiting_for),
             )
+            .cloned()
         {
             prompt.for_each_prompt_trigger_event_mut(&mut |event| {
                 invalid |= missing(event, &mut observed)
