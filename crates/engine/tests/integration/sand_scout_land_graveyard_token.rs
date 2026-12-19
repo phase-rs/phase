@@ -448,7 +448,7 @@ fn b5_only_your_graveyard_triggers() {
     assert_sand_warriors(&runner, 1);
 }
 
-/// B6 (CR 603.6, CR 603.2c): a land card milled from the library into P0's
+/// B6 (CR 603.6, CR 603.6c): a land card milled from the library into P0's
 /// graveyard triggers the token.
 #[test]
 fn b6_land_from_library_triggers() {
