@@ -41,6 +41,7 @@ export interface FakeWorkspaceCard {
   supertypes?: string[];
   subtypes?: string[];
   mana_value?: number;
+  colors?: string[];
   /** Mana symbols per color, WUBRG. */
   pips?: readonly [number, number, number, number, number];
 }
@@ -255,7 +256,7 @@ export async function analyzeWorkspaceDeckFake(request: DraftWorkspaceDeckReques
     virtual_spells: request.virtual_deck.flatMap(({ instance_id, name }) => {
       const card = resolve(name);
       return !card || isLand(card) ? [] : [{
-        instance_id, name, cmc: card.mana_value ?? 0, colors: [], rarity: "",
+        instance_id, name, cmc: card.mana_value ?? 0, colors: card.colors ?? [], rarity: "",
         type_line: card.core_types.join(" "), set_code: "", collector_number: "",
       }];
     }),

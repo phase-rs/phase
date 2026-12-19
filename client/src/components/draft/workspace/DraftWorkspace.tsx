@@ -17,6 +17,7 @@ import type {
   DraftPoolGroups,
   PoolFilter,
   PoolFilterOptions,
+  PoolGroupingKey,
   PoolListingProjection,
 } from "../../../adapter/draft-adapter";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
@@ -50,6 +51,7 @@ import type {
 import type { WorkspaceDropPlaceholderTarget, WorkspaceLiftedSource } from "./WorkspaceCard";
 import {
   normalizeWorkspaceForBoardGeometry,
+  projectionGrouping,
   resolveWorkspaceRow,
 } from "./workspacePlacement";
 import type { DraftWorkspaceFilter, DraftWorkspaceState, DraftZone, WorkspaceEditBaseline } from "./types";
@@ -100,30 +102,25 @@ interface VisualColumnCapDescriptor {
   target: VisualColumnCapPreferenceTarget;
 }
 
-/**
- * The engine's filtered projection of `listing` (`project_pool_listing`): which
- * copies the filter keeps and how many of the listing's copies match. Only the
- * matching ids and the counts are read, so any grouping serves. The answer is
- * returned only for exactly this listing and filter: while a newer request is
- * pending, or after it failed, there is none.
- */
-function useFilteredListing(
+/** Only render a projection for the requested copies, filter and grouping. */
+function useListingProjection(
   listing: readonly DraftCardInstance[],
   filter: PoolFilter,
   enabled: boolean,
+  grouping: PoolGroupingKey = "color",
 ): PoolListingProjection | undefined {
-  const key = listing.map((card) => card.instance_id).join("\u0000");
+  const key = JSON.stringify([grouping, listing.map((card) => [card.instance_id, card.name])]);
   const listingRef = useRef(listing);
   const [answer, setAnswer] = useState<{ key: string; filter: PoolFilter; projection: PoolListingProjection }>();
   useLayoutEffect(() => { listingRef.current = listing; });
   useLayoutEffect(() => {
     if (!enabled) return;
     let current = true;
-    projectPoolListing(listingRef.current, { grouping: "color", order: null, filter }).then((projection) => {
+    projectPoolListing(listingRef.current, { grouping, order: null, filter }).then((projection) => {
       if (current) setAnswer({ key, filter, projection });
     }).catch(() => {});
     return () => { current = false; };
-  }, [enabled, filter, key]);
+  }, [enabled, filter, grouping, key]);
   return answer?.key === key && answer.filter === filter ? answer.projection : undefined;
 }
 
@@ -328,6 +325,7 @@ export function DraftWorkspace({
   const deckPanelId = useId();
   const deckBarLabelId = useId();
   const deckBarStatusId = useId();
+  const [moveAnnouncement, setMoveAnnouncement] = useState("");
   const [moveFocus, setMoveFocus] = useState<{ zone: DraftZone; instanceId: string } | null>(null);
   const editableBuilder = responsiveContext === "builder" && !fixedPool;
   const [filter, setFilter] = useState<DraftWorkspaceFilter>("deck");
@@ -720,9 +718,9 @@ export function DraftWorkspace({
   const filterCountsShown = (filterOpen && inlineFiltersShown) || inspectorLayout;
   // The whole pool's matching copies decide what shows: a move between zones
   // never changes which copies match.
-  const filteredPool = useFilteredListing(pool, poolFilter, filterActive || (filterCountsShown && !editableBuilder));
+  const filteredPool = useListingProjection(pool, poolFilter, filterActive || (filterCountsShown && !editableBuilder));
   const poolZoneCopies = pool.filter((card) => normalized.placements[card.instance_id]?.zone === "sideboard");
-  const filteredPoolZone = useFilteredListing(poolZoneCopies, poolFilter, filterCountsShown && editableBuilder);
+  const filteredPoolZone = useListingProjection(poolZoneCopies, poolFilter, filterCountsShown && editableBuilder);
   // A result belongs to the exact pool and filter that produced it: while a newer
   // request is pending or after it failed, the unfiltered pool shows.
   const visiblePoolIds = useMemo(
@@ -737,6 +735,14 @@ export function DraftWorkspace({
   if (liftedDrag?.source.kind === "workspace") dragZones.add(liftedDrag.source.canonicalTarget.zone);
   if (liftedDrag?.landing) dragZones.add(liftedDrag.landing.zone);
   if (dragController?.activeTarget) dragZones.add(dragController.activeTarget.zone);
+  // Project additions independently so they never affect Pool counts or filters.
+  const virtualSpells = deckAnalysis?.virtual_spells ?? [];
+  const virtualGroups = useListingProjection(
+    virtualSpells,
+    EMPTY_POOL_FILTER,
+    virtualSpells.length > 0 && preferences.deck.sort !== "cmc",
+    projectionGrouping(preferences.deck.sort),
+  );
   // Only Deck arrangement sees additions. The Pool, filtering, printing and
   // removal paths retain the exact physical instances and their identities.
   const deckGroups = useMemo(() => {
@@ -832,6 +838,7 @@ export function DraftWorkspace({
       }
       // A copy moved into a folded-away Pool takes focus there, so the Pool opens.
       if (collapsiblePool && destination === "sideboard") setPoolTrayOpen(true);
+      setMoveAnnouncement("");
       setMoveFocus({ zone: destination, instanceId });
     },
     onFocusRestored: () => setMoveFocus(null),
@@ -853,10 +860,21 @@ export function DraftWorkspace({
     // No board takes this focus: the surface that lists the copy does, and the
     // request is spent at once.
     if (moveFocus.zone === "deck" && !deckFocusWaiting && !movedCopyOnDeckBoard) {
+      const card = pool.find((copy) => copy.instance_id === moveFocus.instanceId);
+      if (card) {
+        const surface = phoneDrawer ? t("workspace.phoneLayout.drawer")
+          : stacksLayout ? t("limitedDeck.list.lands")
+          : inspectorLayout ? t("workspace.builderLayout.inspector")
+          : t("workspace.builderLayout.list");
+        setMoveAnnouncement(t("workspace.announcement.movedToSurface", {
+          card: card.name, zone: t("workspace.zone.deck"), surface,
+        }));
+      }
       onDeckFocusFallback?.(moveFocus.instanceId);
       setMoveFocus(null);
     }
-  }, [deckFocusWaiting, moveFocus, movedCopyOnDeckBoard, movedCopyZone, onDeckFocusFallback]);
+  }, [deckFocusWaiting, inspectorLayout, moveFocus, movedCopyOnDeckBoard, movedCopyZone,
+    onDeckFocusFallback, phoneDrawer, pool, stacksLayout, t]);
   const landscapeBuilder = editableBuilder && tabletLandscapeLayout;
   // Boards and Stacks put the Pool below the Deck, Columns above it, and the
   // rail sits beside it.
@@ -1036,7 +1054,8 @@ export function DraftWorkspace({
           oppositeZonePreferences={preferences.sideboard}
           visiblePoolIds={editableBuilder ? undefined : visiblePoolIds}
           hiddenInstanceIds={stacksLayout ? deckLandIds : undefined}
-          virtualSpells={deckAnalysis?.virtual_spells}
+          virtualSpells={virtualSpells}
+          virtualGroups={virtualGroups?.groups}
           stackCounts={stacksLayout ? new Map(deckAnalysis?.stack_counts) : undefined}
           maxColumnWidthPx={stacksLayout ? STACKS_DECK_COLUMN_MAX_WIDTH_PX : undefined}
           density={stacksLayout ? "dense" : "comfortable"}
@@ -1564,6 +1583,9 @@ export function DraftWorkspace({
       {!editableBuilder && poolFiltersPanel}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
         {interactionLocked ? t("workspace.locked") : dragController?.announcement ?? ""}
+      </div>
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {moveAnnouncement}
       </div>
       <fieldset disabled={interactionLocked} className="contents">
         {editableBuilder ? (phoneLayout ? editablePhone : editableBoards)

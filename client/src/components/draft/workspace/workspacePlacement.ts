@@ -19,6 +19,7 @@ import {
   type DraftWorkspaceZone,
   type PoolGroupingKey,
   type PoolListingProjection,
+  type PoolListingGroup,
 } from "../../../adapter/draft-adapter";
 import type { SourcePrinting } from "../../../hooks/useCardImage";
 import type { CardHoverInfo } from "../../card/CardPreview";
@@ -1223,6 +1224,7 @@ export function buildCardPoolBoardModel(
   dropState: WorkspaceDropState = { zoneActive: false, column: null, row: null },
   virtualSpells: readonly DraftCardInstance[] = [],
   stacks?: { landIds: ReadonlySet<string>; counts?: ReadonlyMap<number, number> },
+  virtualGroups: readonly PoolListingGroup[] = [],
 ): WorkspaceBoardModel {
   const effective = clampedPreferences(preferences, poolGroups.workspace_capabilities);
   const rowCount = effective.rows === "two" ? 2 : 1;
@@ -1230,16 +1232,8 @@ export function buildCardPoolBoardModel(
   const spellById = new Map(virtualSpells.map((card) => [card.instance_id, card]));
   const basicsById = new Map(workspace.virtualBasics.map((basic) => [basic.instanceId, basic]));
   const ranks = fallbackRanks(workspace, pool);
-  const activeGroups = axisGroups(effective.sort, poolGroups);
-  const memberships = new Map<string, DraftPoolGroupKind[]>();
-  for (const group of activeGroups) {
-    for (const entry of group.cards) {
-      for (const instanceId of entry.instance_ids) {
-        const kinds = memberships.get(instanceId) ?? [];
-        if (!kinds.includes(group.kind)) memberships.set(instanceId, [...kinds, group.kind]);
-      }
-    }
-  }
+  const activeGroups = [...deliveredGroupsProjection(effective.sort, poolGroups).groups, ...virtualGroups];
+  const memberships = new Set(activeGroups.flatMap((group) => group.instance_ids));
   const cmcMemberships = new Map<string, DraftPoolGroupKind[]>();
   for (const group of poolGroups.cmc_groups) {
     for (const entry of group.cards) {
@@ -1344,9 +1338,7 @@ export function buildCardPoolBoardModel(
       const renderedIds = new Set(renderedCards.map((card) => card.instanceId));
       for (const group of activeGroups) {
         if (HEADER_PRESENTATIONS[group.kind].kind === "numeric-badge") continue;
-        const contributes = [...renderedIds].some((instanceId) => (
-          memberships.get(instanceId)?.includes(group.kind) === true
-        ));
+        const contributes = group.instance_ids.some((instanceId) => renderedIds.has(instanceId));
         if (contributes && !descriptors.some((descriptor) => (
           descriptor.kind === "engine-group" && descriptor.groupKind === group.kind
         ))) {
@@ -1358,9 +1350,9 @@ export function buildCardPoolBoardModel(
           });
         }
       }
-      const nonVirtualCards = renderedCards.filter((card) => !card.isVirtualBasic);
-      const cmcKinds = nonVirtualCards.map((card) => cmcMemberships.get(card.instanceId) ?? []);
-      const homogeneousCmc = nonVirtualCards.length > 0
+      const spellsAndPhysical = renderedCards.filter((card) => !card.isVirtualBasic || spellById.has(card.instanceId));
+      const cmcKinds = spellsAndPhysical.map((card) => cmcMemberships.get(card.instanceId) ?? []);
+      const homogeneousCmc = spellsAndPhysical.length > 0
         && cmcKinds.every((kinds) => kinds.length === 1 && kinds[0] === cmcKinds[0]?.[0])
         ? cmcKinds[0][0]
         : null;

@@ -741,6 +741,7 @@
   "workspace": {
     "deckBar": "套牌（{{count}}）",
     "announcement": {
+      "movedToSurface": "已将 {{card}} 移到 {{zone}}（{{surface}}）。",
       "columnRemoved": "已移除列 {{column}} 并重建牌板。",
       "moved": "已将 {{card}} 移到 {{zone}}，列 {{column}}，位置 {{position}}。"
     },

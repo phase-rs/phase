@@ -344,6 +344,7 @@
     "drag": { "started": "Arrastrando {{card}}.", "target": "Soltar en {{zone}}, columna {{column}}.", "success": "Se eligió {{card}}.", "moved": "Se movió {{card}}.", "cancelled": "Elección cancelada.", "rejected": "No se pudo elegir {{card}} y se restauró.", "dispatchError": "No se pudo enviar {{card}}. Inténtalo de nuevo." },
     "announcement": {
       "moved": "Se movió {{card}} a {{zone}}, columna {{column}}, posición {{position}}.",
+      "movedToSurface": "Se movió {{card}} a {{zone}} ({{surface}}).",
       "columnRemoved": "Se quitó la columna {{column}} y se reconstruyó el tablero."
     }
   },

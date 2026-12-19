@@ -5213,6 +5213,40 @@ describe("review round: authorized additions in the Add Lands picker", () => {
     await settleWorkspaceAnalysis();
   }
 
+  it.each([
+    ["type", "Creature", "Instant"],
+    ["color", "Black", "Blue"],
+  ] as const)("labels virtual-only and mixed Deck columns by %s", async (sort, label, physicalLabel) => {
+    registerFakeWorkspaceCards({ "Walking Corpse": { core_types: ["Creature"], colors: ["B"], mana_value: 2 } });
+    const projection = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(projectPoolListingFake());
+    onTestFinished(() => projection.mockRestore());
+    const card = { ...view.pool[0], name: "Opt", type_line: "Instant", cmc: 1 };
+    const cards = [{ card, count: 1, instance_ids: [card.instance_id] }];
+    const defaults = createDefaultDraftWorkspacePreferences();
+    const { container } = render(<ReviewBuilder
+      view={{ ...view, pool: [card], pool_groups: {
+        ...view.pool_groups,
+        type_groups: [{ kind: "instant", total: 1, cards }],
+        color_groups: [{ kind: "blue", total: 1, cards }],
+      } }}
+      initial={{
+        ...createDraftWorkspaceState(),
+        virtualBasics: ["alone", "mixed"].map((instanceId) => ({ instanceId, name: "Walking Corpse" })),
+        placements: { alone: deckAt(0), mixed: { ...deckAt(1), column: 1 }, "card-1": { ...deckAt(0), column: 1 } },
+      }}
+      initialPreferences={{ ...defaults, builderLayout: "boards", deck: { ...defaults.deck, sort, showHeaders: true } }}
+    />);
+    await settleWorkspaceAnalysis();
+    const header = (id: string) => container.querySelector(`[data-zone="deck"] [data-instance-id="${id}"]`)!
+      .closest("[data-board-column]")!.querySelector("header")!;
+    expect(header("alone")).toHaveAccessibleName(`Column 1: ${label}, 1 card`);
+    const designation = header("alone").querySelector("[data-sort-designation]");
+    expect(designation).toBeVisible();
+    expect(designation).toHaveAttribute("title", label);
+    expect(header("mixed")).toHaveAccessibleName(`Column 2: ${physicalLabel} and ${label}, 2 cards`);
+    expect(header("mixed").querySelector("[data-sort-designation]")).toBeNull();
+  });
+
   it("keeps the creature destination through a Stacks to List round trip", async () => {
     registerFakeWorkspaceCards({ "Walking Corpse": { core_types: ["Creature"], mana_value: 2 } });
     const { container, added } = mountedStacks(view);
@@ -5966,6 +6000,12 @@ describe("review: the builder's layouts read the engine's Deck listing", () => {
     expect(within(otherLands).getByRole("button", { name: "Move Dryad Arbor to Pool" })).toBeInTheDocument();
   });
 
+  function expectMoveAnnouncement(container: HTMLElement, message: string) {
+    const moves = [...container.querySelectorAll('[aria-live="polite"]')]
+      .map((region) => region.textContent).filter((text) => text?.startsWith("Moved "));
+    expect(moves).toEqual([message]);
+  }
+
   it("gives a copy moved into the List Deck by keyboard its list row's focus", async () => {
     const { container } = render(<Builder
       placements={placed(["bears"])}
@@ -5978,6 +6018,7 @@ describe("review: the builder's layouts read the engine's Deck listing", () => {
     await settleWorkspaceAnalysis();
     expect(rowFor(container, "card-1")).toHaveAccessibleName("Move Wind Drake to Pool");
     expect(rowFor(container, "card-1")).toHaveFocus();
+    expectMoveAnnouncement(container, "Moved Wind Drake to Deck (List).");
   });
 
   it("reveals and focuses a keyboard move from Inspector Stats", async () => {
@@ -5992,6 +6033,7 @@ describe("review: the builder's layouts read the engine's Deck listing", () => {
     await settleWorkspaceAnalysis();
     expect(rowFor(container, "card-1")).toBeVisible();
     expect(rowFor(container, "card-1")).toHaveFocus();
+    expectMoveAnnouncement(container, "Moved Wind Drake to Deck (Inspector).");
   });
 
   it("gives a land moved into the Stacks Deck by keyboard its rail row's focus", async () => {
@@ -6005,6 +6047,7 @@ describe("review: the builder's layouts read the engine's Deck listing", () => {
     const row = rowFor(container, "wilds");
     expect(container.querySelector("[data-stacks-other-lands]")).toContainElement(row!);
     expect(row).toHaveFocus();
+    expectMoveAnnouncement(container, "Moved Evolving Wilds to Deck (Lands).");
   });
 
   it("gives a copy moved into the phone Drawer's Deck by keyboard the drawer toggle's focus", async () => {
@@ -6020,6 +6063,7 @@ describe("review: the builder's layouts read the engine's Deck listing", () => {
     await settleWorkspaceAnalysis();
     expect(container.querySelector('[data-zone="sideboard"] [data-instance-id="card-1"]')).toBeNull();
     expect(screen.getByRole("button", { name: "View deck" })).toHaveFocus();
+    expectMoveAnnouncement(container, "Moved Wind Drake to Deck (Drawer).");
   });
 
   it("returns focus to the Settings button on screen after a layout chosen in Settings moved it", async () => {

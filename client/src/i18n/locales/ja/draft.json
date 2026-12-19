@@ -427,6 +427,7 @@
     },
     "announcement": {
       "moved": "{{card}}を{{zone}}の列{{column}}、位置{{position}}に移動しました。",
+      "movedToSurface": "{{card}}を{{zone}}（{{surface}}）に移動しました。",
       "columnRemoved": "列{{column}}を削除し、ボードを再配置しました。"
     }
   },

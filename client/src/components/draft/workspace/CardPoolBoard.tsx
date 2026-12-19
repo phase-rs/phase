@@ -9,7 +9,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { DraftCardInstance, DraftPoolGroups } from "../../../adapter/draft-adapter";
+import type { DraftCardInstance, DraftPoolGroups, PoolListingGroup } from "../../../adapter/draft-adapter";
 import { HoverCardPreview } from "../../card/HoverCardPreview";
 import type { InspectedCardInfo } from "./CardInspector";
 import { CardPoolColumn, CardPoolColumnHeader } from "./CardPoolColumn";
@@ -131,6 +131,7 @@ export interface CardPoolBoardProps {
   /** Engine totals by actual column, excluding the lands on the rail. */
   stackCounts?: ReadonlyMap<number, number>;
   virtualSpells?: readonly DraftCardInstance[];
+  virtualGroups?: readonly PoolListingGroup[];
   /** Shown between the toolbar and the cards, such as the pool filters. */
   toolbarPanel?: ReactNode;
   /**
@@ -270,6 +271,7 @@ export function CardPoolBoard({
   hiddenInstanceIds,
   stackCounts,
   virtualSpells,
+  virtualGroups,
   toolbarPanel,
   onResort,
   onCardHover,
@@ -305,6 +307,7 @@ export function CardPoolBoard({
     dropState,
     virtualSpells,
     hiddenInstanceIds && { landIds: hiddenInstanceIds, counts: stackCounts },
+    virtualGroups,
   );
   // A filter hides physical copies; placements and column geometry stay as they are.
   const visibleModel: WorkspaceBoardModel = visiblePoolIds === undefined ? model : {
@@ -365,6 +368,17 @@ export function CardPoolBoard({
   useLayoutEffect(() => { visibleModelRef.current = visibleModel; });
   useLayoutEffect(() => {
     if (focusInstanceId === undefined) return;
+    const shown = visibleModelRef.current;
+    const location = cardLocation(shown, focusInstanceId);
+    if (zone === "deck" && location) {
+      const card = shown.columns[location.column].rows[location.row].cards[location.index];
+      setAnnouncement(t("workspace.announcement.moved", {
+        card: card.name,
+        zone: t(`workspace.zone.${zone}`),
+        column: location.column + 1,
+        position: location.index + 1,
+      }));
+    }
     const element = cardRefs.current.get(focusInstanceId);
     if (element !== undefined) {
       element.focus();
@@ -380,7 +394,7 @@ export function CardPoolBoard({
         : cardRefs.current.get(fallback.key))?.focus();
     }
     onFocusRestored?.();
-  }, [focusInstanceId, onFocusRestored, workspace, zone]);
+  }, [focusInstanceId, onFocusRestored, t, workspace, zone]);
 
   const dispatchMove = (card: WorkspaceCardEntryModel, target: WorkspaceMoveTarget, keyboard = false): boolean => {
     if (interactionLocked) return false;
@@ -395,7 +409,14 @@ export function CardPoolBoard({
     );
     if (next === workspace || onWorkspaceChange(next) === false) return false;
     if (target.zone === zone) pendingCardFocus.current = card.key;
-    else if (keyboard) onCrossZoneFocus?.(target.zone, card.instanceId);
+    else if (keyboard && onCrossZoneFocus) {
+      onCrossZoneFocus(target.zone, card.instanceId);
+      // Only the Deck knows whether the copy will appear on a board or in a list.
+      if (target.zone === "deck") {
+        setAnnouncement("");
+        return true;
+      }
+    }
     const destinationModel = buildCardPoolBoardModel(
       target.zone,
       pool,

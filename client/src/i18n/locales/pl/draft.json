@@ -344,6 +344,7 @@
     "drag": { "started": "Przeciąganie {{card}}.", "target": "Upuść w {{zone}}, kolumna {{column}}.", "success": "Wybrano {{card}}.", "moved": "Przeniesiono {{card}}.", "cancelled": "Anulowano wybór.", "rejected": "Nie udało się wybrać {{card}}. Karta została przywrócona.", "dispatchError": "Nie udało się wysłać {{card}}. Spróbuj ponownie." },
     "announcement": {
       "moved": "Przeniesiono {{card}} do {{zone}}, kolumna {{column}}, pozycja {{position}}.",
+      "movedToSurface": "Przeniesiono {{card}} do {{zone}} ({{surface}}).",
       "columnRemoved": "Usunięto kolumnę {{column}} i przebudowano planszę."
     }
   },

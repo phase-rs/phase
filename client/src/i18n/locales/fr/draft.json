@@ -344,6 +344,7 @@
     "drag": { "started": "Déplacement de {{card}}.", "target": "Déposer dans {{zone}}, colonne {{column}}.", "success": "{{card}} choisie.", "moved": "{{card}} déplacée.", "cancelled": "Choix annulé.", "rejected": "Impossible de choisir {{card}}. Elle a été restaurée.", "dispatchError": "Impossible d’envoyer {{card}}. Réessayez." },
     "announcement": {
       "moved": "{{card}} déplacé vers {{zone}}, colonne {{column}}, position {{position}}.",
+      "movedToSurface": "{{card}} déplacé vers {{zone}} ({{surface}}).",
       "columnRemoved": "Colonne {{column}} supprimée et plateau reconstruit."
     }
   },

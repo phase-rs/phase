@@ -352,6 +352,7 @@
     },
     "announcement": {
       "moved": "Moved {{card}} to {{zone}}, column {{column}}, position {{position}}.",
+      "movedToSurface": "Moved {{card}} to {{zone}} ({{surface}}).",
       "columnRemoved": "Removed column {{column}} and rebuilt the board."
     }
   },

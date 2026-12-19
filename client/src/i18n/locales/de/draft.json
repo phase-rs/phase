@@ -344,6 +344,7 @@
     "drag": { "started": "{{card}} wird gezogen.", "target": "In {{zone}}, Spalte {{column}} ablegen.", "success": "{{card}} gewählt.", "moved": "{{card}} verschoben.", "cancelled": "Pick abgebrochen.", "rejected": "{{card}} konnte nicht gewählt werden und wurde wiederhergestellt.", "dispatchError": "{{card}} konnte nicht gesendet werden. Versuche es erneut." },
     "announcement": {
       "moved": "{{card}} nach {{zone}}, Spalte {{column}}, Position {{position}} verschoben.",
+      "movedToSurface": "{{card}} nach {{zone}} ({{surface}}) verschoben.",
       "columnRemoved": "Spalte {{column}} entfernt und Board neu aufgebaut."
     }
   },

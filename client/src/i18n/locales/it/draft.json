@@ -344,6 +344,7 @@
     "drag": { "started": "Trascinamento di {{card}}.", "target": "Rilascia in {{zone}}, colonna {{column}}.", "success": "{{card}} scelta.", "moved": "{{card}} spostata.", "cancelled": "Scelta annullata.", "rejected": "Impossibile scegliere {{card}}. È stata ripristinata.", "dispatchError": "Impossibile inviare {{card}}. Riprova." },
     "announcement": {
       "moved": "{{card}} spostata in {{zone}}, colonna {{column}}, posizione {{position}}.",
+      "movedToSurface": "{{card}} spostata in {{zone}} ({{surface}}).",
       "columnRemoved": "Colonna {{column}} rimossa e tabellone ricostruito."
     }
   },
