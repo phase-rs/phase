@@ -29357,6 +29357,7 @@ fn grouped_graveyard_arrivals_keep_explicit_limits_separate_from_event_qualifier
         combined.execute.unwrap().effect.as_ref(),
         Effect::Token { .. }
     ));
+    // SHAPE — No printed card combines Hedge Shredder’s library origin with Crawling Sensation’s first land event (CR 603.1).
     let named = parse_trigger_line(
         "Whenever one or more land cards are put into your graveyard from your library for the first time each turn, create a 1/1 green Insect creature token.",
         "Test",
