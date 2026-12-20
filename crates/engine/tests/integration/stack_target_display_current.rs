@@ -121,6 +121,12 @@ fn held_spell_target_omits_current_before_a_blink_and_emits_false_after() {
         serde_json::json!(false),
         "after the blink the held row emits `current: false`"
     );
+    let opponent_wire = wire_targets(&r, P1, spell_entry);
+    assert_eq!(
+        opponent_wire[0].get("current"),
+        after_wire[0].get("current"),
+        "the opponent sees the same currency on the public stack row"
+    );
 }
 
 fn blink_bears(r: &mut GameRunner, blink: ObjectId, bears: ObjectId) {
@@ -314,4 +320,35 @@ fn stale_activation_does_not_group_with_two_current_activations_at_the_same_id()
     assert_eq!(old.count, 1);
     assert_eq!(new.member_ids, [first, second]);
     assert_eq!(new.count, 2);
+
+    let expected_groups = serde_json::json!([
+        { "representative": stale, "count": 1, "member_ids": [stale] },
+        { "representative": first, "count": 2, "member_ids": [first, second] },
+    ]);
+    for viewer in [P0, P1] {
+        let wire = serde_json::to_value(ClientGameStateRef::wrap(r.state(), Some(viewer)))
+            .expect("client snapshot serializes");
+        let derived = &wire["derived"];
+        assert_eq!(
+            derived["stack_display_groups"], expected_groups,
+            "stack display groups for {viewer:?}"
+        );
+
+        for (entry, expected_current) in [
+            (stale, Some(serde_json::Value::Bool(false))),
+            (first, None),
+            (second, None),
+        ] {
+            let targets = &derived["stack_entry_details"][entry.0.to_string()]["targets"];
+            let Some([serde_json::Value::Object(slot)]) = targets.as_array().map(Vec::as_slice)
+            else {
+                panic!("expected one target on entry {entry:?} for {viewer:?}, got {targets}");
+            };
+            assert_eq!(
+                slot.get("current"),
+                expected_current.as_ref(),
+                "target currency on entry {entry:?} for {viewer:?}"
+            );
+        }
+    }
 }
