@@ -565,5 +565,47 @@
       "unreachable": "Impossibile raggiungere l'endpoint. Controlla l'URL e che il provider consenta richieste dal browser.",
       "oversized": "L'endpoint ha restituito molti più dati di una risposta di chat."
     }
+  },
+  "deckBuilder": {
+    "saveFailed": "Impossibile salvare la disposizione.",
+    "title": "Costruttore di mazzi",
+    "wideLayout": "Layout desktop e tablet",
+    "phoneLayout": "Layout telefono",
+    "layouts": {
+      "rail": {
+        "label": "Mazzo laterale",
+        "description": "Il pool riempie lo schermo; il mazzo è una colonna stretta a destra."
+      },
+      "boards": {
+        "label": "Tavole",
+        "description": "Il mazzo occupa tutta la larghezza sopra un pool più piccolo e richiudibile."
+      },
+      "columns": {
+        "label": "Colonne",
+        "description": "Il pool è una fila di carte scorrevole sopra il mazzo a tutta larghezza."
+      },
+      "stacks": {
+        "label": "Pile",
+        "description": "Pile per valore di mana di creature e altre magie, terre in un pannello, pool in un vassoio."
+      },
+      "list": {
+        "label": "Elenco",
+        "description": "Il pool riempie lo schermo; il mazzo è un elenco testuale a destra."
+      },
+      "inspector": {
+        "label": "Ispettore",
+        "description": "Filtri a sinistra, pool al centro, carta indicata e mazzo a destra."
+      }
+    },
+    "phoneLayouts": {
+      "tabs": {
+        "label": "Schede",
+        "description": "Passa dagli elenchi del pool a quelli del mazzo."
+      },
+      "drawer": {
+        "label": "Cassetto",
+        "description": "Il pool come griglia di carte, il mazzo in un cassetto in basso."
+      }
+    }
   }
 }

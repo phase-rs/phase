@@ -17,6 +17,7 @@ import {
 } from "../../viewmodel/cardActionChoice.ts";
 import { COUNTER_COLORS, formatCounterType } from "../../viewmodel/cardProps.ts";
 import { getWaitingForObjectChoiceIds } from "../../viewmodel/gameStateView.ts";
+import { TARGET_MARK } from "../../viewmodel/boardAffordance.ts";
 import { CardImage } from "../card/CardImage.tsx";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 
@@ -179,7 +180,7 @@ export function DialogAttachmentCard({ objectId, widthPx, readOnly = false, onDi
   const glowClass = choosing
     ? ""
     : isValidTarget
-      ? "outline outline-2 outline-black/80 ring-4 ring-lime-300 shadow-[0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]"
+      ? TARGET_MARK
       : isActivatable
         ? "ring-2 ring-cyan-400 shadow-[0_0_14px_4px_rgba(34,211,238,0.55)]"
         : "";

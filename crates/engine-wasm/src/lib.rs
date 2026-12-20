@@ -1601,12 +1601,15 @@ pub fn get_card_face_data(name: &str) -> JsValue {
             #[serde(flatten)]
             face: &'a engine::types::CardFace,
             round_trip_name: String,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            other_faces: Vec<&'a engine::types::CardFace>,
         }
 
         match db.get_face_by_name(name) {
             Some(face) => to_js(&FaceData {
                 face,
                 round_trip_name: engine::game::deck_loading::round_trip_name(db, face),
+                other_faces: db.other_faces_of_card(face),
             }),
             None => JsValue::NULL,
         }

@@ -40580,7 +40580,7 @@ pub enum ActivationManaPaymentRestriction {
 
 /// Structured spell-casting restrictions parsed from Oracle text.
 /// These describe when — and, for `CantSpendMana`, how; for `OnlyFromZones`,
-/// from where — a spell may be cast.
+/// from where — a spell may be cast; `MinimumX` bounds which X may be announced.
 /// Runtime enforcement can be added independently of parsing/export support.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
@@ -40621,6 +40621,16 @@ pub enum CastingRestriction {
     /// Parameterized over the allowed mana colors for paying {X}.
     SpendOnlyOnX {
         colors: Vec<ManaColor>,
+    },
+    /// CR 601.2b + CR 107.3a: "X can't be 0." — the lowest value the caster may
+    /// announce for the spell's X. Rides the object (copied from the face) so it
+    /// reaches an X announced only for an additional cost of a spell with no spell
+    /// ability: a permanent spell's "Kicker {X}" (Thieving Skydiver). A spell's or an
+    /// activated ability's own floor stays `AbilityDefinition::min_x_value`; the cast
+    /// announces at least the larger of the two (`casting::announced_x_floor`). Bounds
+    /// the announcement, never the timing or origin.
+    MinimumX {
+        value: u32,
     },
     /// CR 601.3 + CR 113.6f: "You may cast this card from your graveyard, but
     /// not from anywhere else." (Haakon, Stromgald Scourge) — restricts WHERE

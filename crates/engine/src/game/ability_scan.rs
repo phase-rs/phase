@@ -10262,7 +10262,8 @@ fn scan_casting_restriction(restriction: &CastingRestriction, mode: ScanMode) ->
                 scan_parsed_condition(condition, mode)
             })
         }
-        // Timing windows, mana-color allowances and zone pools are leaf selectors.
+        // Timing windows, mana-color allowances, zone pools and the announced-X
+        // floor are leaf selectors.
         CastingRestriction::AsSorcery
         | CastingRestriction::DuringCombat
         | CastingRestriction::DuringOpponentsTurn
@@ -10281,7 +10282,8 @@ fn scan_casting_restriction(restriction: &CastingRestriction, mode: ScanMode) ->
         | CastingRestriction::AfterCombat
         | CastingRestriction::CantSpendMana
         | CastingRestriction::SpendOnlyOnX { colors: _ }
-        | CastingRestriction::OnlyFromZones { zones: _, pool: _ } => Axes::NONE,
+        | CastingRestriction::OnlyFromZones { zones: _, pool: _ }
+        | CastingRestriction::MinimumX { value: _ } => Axes::NONE,
     }
 }
 

@@ -935,6 +935,14 @@ fn declaration_offerable_reserving(
     declaration_offerable_with_payment_root(state, player, pending, cost, reserved_life)
 }
 
+/// CR 107.3a: whether the cast announces an X in its printed cost, its current
+/// cost, or a declared additional mana cost (Kicker {X}).
+fn pending_announces_x(pending: &PendingCast) -> bool {
+    pending.base_cost.as_ref().is_some_and(cost_has_x)
+        || cost_has_x(&pending.cost)
+        || pending.declared_mana_additions.iter().any(cost_has_x)
+}
+
 fn declaration_offerable_with_payment_root(
     state: &GameState,
     player: PlayerId,
@@ -973,6 +981,16 @@ fn declaration_offerable_with_payment_root(
     }
     let mut pending = pending.clone();
     pending.declared_mana_additions.extend(split.declared);
+    // CR 601.2h + CR 107.3a: an unannounced X with a floor can be announced only
+    // at or above it, and the total is non-decreasing in X (CR 601.2f), so the
+    // declaration is payable for some legal X iff it is payable at the floor.
+    // `pending` is this preview's own clone; the live cast is untouched.
+    if pending.ability.chosen_x.is_none() && pending_announces_x(&pending) {
+        let floor = super::casting::announced_x_floor(state, &pending);
+        if floor > 0 {
+            pending.ability.chosen_x = Some(floor);
+        }
+    }
     // CR 601.2f + CR 702.119a + CR 702.48c: preview against the total the cast
     // will lock in, including the reduction an Emerge or Offering sacrifice
     // already earned, so an optional cost the pool pays beside the reduced
@@ -4070,6 +4088,49 @@ pub(crate) fn restore_additional_cost_prompt_key(state: &mut GameState) {
             }
         }
     });
+}
+
+/// CR 601.2b + CR 601.2h + CR 107.3a: whether a restored kicker prompt still
+/// offers the kicker the live offer authority (`next_offerable_kicker_option`)
+/// offers on the same board. An earlier writer decided the offer with the
+/// cast's unannounced X priced at 0; the live declaration preview prices it at
+/// the announced floor (`casting::announced_x_floor`), which needs the printed
+/// floor the host rehydrates (`CastingRestriction::MinimumX`). Only a prompt
+/// whose X is unannounced and has a floor is re-read: on any other the two
+/// previews agree. The prompt raised for the same board is judged in the same
+/// context the live raise uses; a preview error means the live path could not
+/// have raised the prompt either.
+pub(crate) fn restored_kicker_offer_stands(state: &mut GameState) -> bool {
+    let WaitingFor::OptionalCostChoice {
+        player,
+        cost: AdditionalCost::Kicker {
+            costs,
+            repeatability,
+        },
+        pending_cast,
+        ..
+    } = &state.waiting_for
+    else {
+        return true;
+    };
+    if pending_cast.ability.chosen_x.is_some()
+        || super::casting::announced_x_floor(state, pending_cast) == 0
+    {
+        return true;
+    }
+    let player = *player;
+    let offered = (costs.first().cloned(), *repeatability);
+    let mut pending = (**pending_cast).clone();
+    let context = if pending.deferred_target_selection {
+        KickerOfferContext::Announcement
+    } else {
+        KickerOfferContext::TargetsDeclared
+    };
+    matches!(
+        next_offerable_kicker_option(state, player, &mut pending, context),
+        Ok(Some((_, ref cost, live_repeatability)))
+            if (Some(cost), live_repeatability) == (offered.0.as_ref(), offered.1)
+    )
 }
 
 pub(crate) fn validate_restored_replicate_payment(state: &GameState) -> Result<(), String> {
@@ -15517,7 +15578,8 @@ fn pay_additional_cost_with_source(
             } else {
                 cost_max
             };
-            let min = pending.ability.min_x_value;
+            // CR 601.2b: the announced X's floor has one authority (ability and object floors).
+            let min = super::casting::announced_x_floor(state, &pending);
             if min > max {
                 super::casting::handle_cancel_cast(state, &pending, events);
                 return Err(EngineError::ActionNotAllowed(format!(
@@ -23835,17 +23897,23 @@ pub(super) fn max_x_value_excluding(
     // order is safe. The explicit `!probe(0)` early return below reproduces the
     // old linear loop's `saturating_sub(1)` floor exactly: when even X=0
     // overshoots, the cap is 0 (not an underflow).
-    // CR 601.2b: the announced X can also live only in an ADDITIONAL cost
-    // (kicker {X}: Thieving Skydiver, Toxic Deluge, Hatred, …). The recompute
-    // above reads `pending.base_cost`, so its predicate does not depend on X
-    // when the printed cost has none. In that shape `formula_max`, calculated
-    // from the complete pending cost, is the finite authority; use the existing
-    // bounded search instead of an unbounded exponential probe.
+    // CR 601.2b + CR 107.3a + CR 601.2f: the concrete total depends on X when X
+    // is in the printed cost OR in a declared additional mana cost (Kicker {X}:
+    // Thieving Skydiver, Verdeloth the Ancient): the recompute concretizes both.
+    // Each point of X adds at least one generic while reductions subtract an
+    // X-independent amount and floors are maxima, so the predicate is a monotone
+    // gate that turns false: the exponential probe finds a finite ceiling above
+    // the symbolic estimate, which clips excess reductions (Urza's Incubator)
+    // while X is still a shard. X found only in a non-mana additional cost
+    // (Toxic Deluge's and Hatred's life) leaves the predicate constant in X, so
+    // `formula_max`, calculated from the complete pending cost, stays the finite
+    // bound and the bounded search is used instead of an unbounded probe.
     let predicate = |x| {
         super::casting::recompute_pending_mana_total(state, player, pending, Some(x)).mana_value()
             <= available
     };
-    if cost_has_x(base_cost) {
+    let x_in_mana = cost_has_x(base_cost) || pending.declared_mana_additions.iter().any(cost_has_x);
+    if x_in_mana {
         largest_x_satisfying(formula_max, predicate)
     } else {
         largest_x_satisfying_at_most(formula_max, predicate)
@@ -24120,7 +24188,8 @@ pub fn enter_payment_step(
                 pending.activation_ability_index.is_some() || pending.base_cost.is_some(),
                 "spell-cast PendingCast reached X announcement without a captured base_cost",
             );
-            let min = pending.ability.min_x_value;
+            // CR 601.2b: the announced X's floor has one authority (ability and object floors).
+            let min = super::casting::announced_x_floor(state, pending);
             let excluded_sources = pending
                 .activation_cost
                 .as_ref()
