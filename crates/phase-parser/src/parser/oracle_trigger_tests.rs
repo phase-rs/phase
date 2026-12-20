@@ -29134,13 +29134,14 @@ fn trigger_face_down_creature_dies() {
 
 #[test]
 fn trigger_put_into_your_graveyard_no_origin() {
-    // "is put into your graveyard" without "from" clause
+    // CR 109.2 + CR 110.1: "creature" (not "creature card") names a
+    // battlefield permanent, so an unqualified graveyard move defaults there.
     let def = parse_trigger_line(
         "Whenever a creature is put into your graveyard, draw a card.",
         "Some Card",
     );
     assert_eq!(def.mode, TriggerMode::ChangesZone);
-    assert_eq!(def.origin, None);
+    assert_eq!(def.origin, Some(Zone::Battlefield));
     assert_eq!(def.destination, Some(Zone::Graveyard));
     assert_eq!(
         def.valid_target,
@@ -32244,12 +32245,14 @@ fn trigger_is_exiled_from_anywhere_other_than_the_battlefield_excludes_it() {
 /// unearthed" condition).
 #[test]
 fn trigger_is_exiled_without_origin_stays_unconstrained() {
+    // CR 109.2 + CR 110.1: "creature you control" names a battlefield
+    // permanent, so an unqualified exile move defaults there.
     let def = parse_trigger_line(
         "Whenever a creature you control is exiled, draw a card.",
         "Test Card",
     );
     assert_eq!(def.mode, TriggerMode::Exiled);
-    assert_eq!(def.origin, None);
+    assert_eq!(def.origin, Some(Zone::Battlefield));
     assert!(def.origin_zones.is_empty());
 }
 
@@ -52985,4 +52988,83 @@ fn spell_quality_disjunction_does_not_split_property_or_inside_relative_clause()
             "the {spell_type:?} leg must keep the artifact-or-land target restriction, got {leg:?}"
         );
     }
+}
+
+// -----------------------------------------------------------------------
+// CR 109.2 + CR 603.10a: permanent-naming zone-change subjects default to a
+// battlefield origin (graveyard and exile), while "card" subjects and printed
+// "from anywhere" tails stay unrestricted.
+// -----------------------------------------------------------------------
+
+#[test]
+fn permanent_subject_put_into_exile_halves_default_to_battlefield_origin() {
+    let vondam = parse_trigger_lines(
+        "Whenever another creature you control dies or is put into exile, put a +1/+1 counter on Syr Vondam and you gain 1 life.",
+        "Syr Vondam, Sunstar Exemplar",
+    );
+    let vondam_exile = vondam
+        .iter()
+        .find(|def| def.destination == Some(Zone::Exile))
+        .expect("Syr Vondam must have an exile leg");
+    assert_eq!(vondam_exile.mode, TriggerMode::ChangesZone);
+    assert_eq!(vondam_exile.origin, Some(Zone::Battlefield));
+
+    let kaya = parse_trigger_lines(
+        "When enchanted permanent dies or is put into exile, return that card to the battlefield under your control.",
+        "Kaya's Ghostform",
+    );
+    let kaya_exile = kaya
+        .iter()
+        .find(|def| def.destination == Some(Zone::Exile))
+        .expect("Kaya's Ghostform must have an exile leg");
+    assert_eq!(kaya_exile.mode, TriggerMode::ChangesZone);
+    assert_eq!(kaya_exile.origin, Some(Zone::Battlefield));
+}
+
+#[test]
+fn enchanted_permanent_graveyard_subjects_default_to_battlefield_origin() {
+    let genju = parse_trigger_line(
+        "When enchanted Forest is put into a graveyard, you may return this card from your graveyard to your hand.",
+        "Genju of the Cedars",
+    );
+    assert_eq!(genju.mode, TriggerMode::ChangesZone);
+    assert_eq!(genju.origin, Some(Zone::Battlefield));
+    assert_eq!(genju.destination, Some(Zone::Graveyard));
+
+    let gremlin = parse_trigger_line(
+        "When enchanted artifact is put into a graveyard, create a 2/2 red Gremlin creature token.",
+        "Gremlin Infestation",
+    );
+    assert_eq!(gremlin.mode, TriggerMode::ChangesZone);
+    assert_eq!(gremlin.origin, Some(Zone::Battlefield));
+    assert_eq!(gremlin.destination, Some(Zone::Graveyard));
+}
+
+#[test]
+fn card_subjects_and_from_anywhere_keep_unrestricted_origin() {
+    let exile_card = parse_trigger_line(
+        "Whenever a creature card is put into exile from anywhere, draw a card.",
+        "Some Card",
+    );
+    assert_eq!(exile_card.mode, TriggerMode::ChangesZone);
+    assert_eq!(exile_card.origin, None);
+    assert_eq!(exile_card.destination, Some(Zone::Exile));
+
+    let graveyard_card = parse_trigger_line(
+        "Whenever a creature card is put into a graveyard from anywhere, draw a card.",
+        "Some Card",
+    );
+    assert_eq!(graveyard_card.mode, TriggerMode::ChangesZone);
+    assert_eq!(graveyard_card.origin, None);
+    assert_eq!(graveyard_card.destination, Some(Zone::Graveyard));
+
+    // A disjunction that includes a creature card in the graveyard names a
+    // non-battlefield object, so the subject must not default to Battlefield.
+    let kaya = parse_trigger_line(
+        "Whenever one or more creatures you control and/or creature cards in your graveyard are put into exile, you may choose a creature card from among them.",
+        "Kaya, Spirits' Justice",
+    );
+    assert_eq!(kaya.mode, TriggerMode::ChangesZone);
+    assert_eq!(kaya.origin, None);
+    assert_eq!(kaya.destination, Some(Zone::Exile));
 }
