@@ -1740,9 +1740,12 @@ impl<'a> PlannerServices<'a> {
             // partially-quiesced state to the cheap leaf evaluator is the same
             // approximation the deadline makes elsewhere. This breaks AFTER the
             // crossing apply (at loop-top on the next iteration), so quiesce is
-            // bounded to at most one in-flight apply past expiry. It does NOT
-            // bound intra-step cost inside `deterministic_choice` (Case 3); low
-            // risk because the Ugin cascade resolves via Case 1 forced-pass.
+            // bounded to at most one in-flight apply past expiry. Case 3 passes
+            // the deadline into `deterministic_choice_with_deadline`, whose
+            // `DeclareAttackers` arm hands it to the engine swarm witness (checked
+            // between block declarations); other Case-3 arms remain unbounded
+            // intra-step, low risk because the Ugin cascade resolves via Case 1
+            // forced-pass.
             if self.deadline.expired() {
                 break;
             }
@@ -1817,12 +1820,13 @@ impl<'a> PlannerServices<'a> {
                 .waiting_for
                 .acting_player()
                 .unwrap_or(self.ai_player);
-            if let Some(action) = crate::search::deterministic_choice(
+            if let Some(action) = crate::search::deterministic_choice_with_deadline(
                 cursor.state(),
                 acting_player,
                 self.config,
                 &actions,
                 None,
+                self.deadline,
             ) {
                 match self.quiesce_step(node, &mut cursor, action) {
                     QuiesceStep::Advanced(next) => {
@@ -3409,6 +3413,89 @@ pub(crate) mod tests {
             unchanged.stack.len(),
             stack_before,
             "revert-failing: quiesce must break at loop top on an expired deadline"
+        );
+    }
+
+    /// Quiescence's Case 3 hands the planner's deadline to
+    /// `deterministic_choice_with_deadline`, whose `DeclareAttackers` arm hands it
+    /// to the engine swarm witness, so the witness's replay ends with the search's
+    /// budget rather than after every declaration.
+    ///
+    /// Three Hill Giants and Wind Drake ("Flying"; Grizzly Bears and Hill Giant
+    /// have no text) attack P1 at 2 life, who controls four Grizzly Bears and two
+    /// Hill Giants. No blocker can block the Drake (CR 702.9b), so its 2 damage is
+    /// lethal at 2 life under every one of the 4096 declarations and the replay
+    /// cannot stop early. The window: the lower bound holds because the deadline
+    /// can only be observed expired at or after 200 ms from `started`, so Case 3
+    /// reached the witness and ran it until the deadline cut it; the upper bound
+    /// holds because the witness honored the planner's deadline, where a
+    /// quiescence that passed none runs the whole 4096-declaration replay, about
+    /// 8 s in the test profile.
+    #[test]
+    fn quiescence_bounds_the_swarm_witness_by_the_search_deadline() {
+        use engine::game::scenario_db::GameScenarioDbExt;
+
+        let db = crate::test_support::shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..3 {
+            scenario.add_real_card(P0, "Hill Giant", Zone::Battlefield, db);
+        }
+        scenario.add_real_card(P0, "Wind Drake", Zone::Battlefield, db);
+        for _ in 0..4 {
+            scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        }
+        for _ in 0..2 {
+            scenario.add_real_card(P1, "Hill Giant", Zone::Battlefield, db);
+        }
+        scenario.with_life(P1, 2);
+        let mut runner = scenario.build();
+        runner.advance_to_combat();
+        let state = runner.state().clone();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::DeclareAttackers {
+                    player: PlayerId(0),
+                    ..
+                }
+            ),
+            "fixture must reach P0's DeclareAttackers: {:?}",
+            state.waiting_for
+        );
+
+        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        assert!(
+            !config.execution_mode.is_measurement(),
+            "config must be non-measurement so the injected deadline is honored"
+        );
+        let policies = PolicyRegistry::default();
+        let started = std::time::Instant::now();
+        let mut services = PlannerServices::with_deadline(
+            PlayerId(0),
+            &config,
+            &policies,
+            crate::context::AiContext::empty(&config.weights),
+            Some(engine::util::Deadline::after(200)),
+        );
+        let quiesced = services.quiesce(&state);
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed >= std::time::Duration::from_millis(200),
+            "reach guard: Case 3 must run the witness until the deadline cuts it: {elapsed:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(600),
+            "quiescence must hand its deadline to the swarm witness: {elapsed:?}"
+        );
+        assert_eq!(
+            quiesced
+                .combat
+                .as_ref()
+                .map(|combat| combat.attackers.len()),
+            Some(4),
+            "reach guard: Case 3 applied the DeclareAttackers answer"
         );
     }
 

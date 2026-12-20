@@ -49,7 +49,8 @@ pub(crate) struct BlockLegalitySlices<'a> {
     can_block_shadow_exists: bool,
 }
 
-/// Engine-issued attack domain and the bounded root-comparison allowance.
+/// Engine-issued attack domain, the bounded root-comparison allowance, and the
+/// search deadline.
 /// Keeping these inputs together prevents callers from accidentally threading
 /// aggregate targets without the per-attacker support that constrains them.
 pub(crate) struct AttackTargetingContext<'a> {
@@ -57,6 +58,10 @@ pub(crate) struct AttackTargetingContext<'a> {
     pub(crate) valid_attack_targets: Option<&'a [AttackTarget]>,
     pub(crate) valid_attack_targets_by_attacker: Option<&'a HashMap<ObjectId, Vec<AttackTarget>>>,
     pub(crate) comparison_deadline: Option<Deadline>,
+    /// The search's shared wall-clock deadline. It bounds the engine swarm
+    /// witness's reducer replay, which no caller can interrupt;
+    /// `Deadline::none()` when the caller has no budget.
+    pub(crate) search_deadline: Deadline,
 }
 
 impl<'a> AttackTargetingContext<'a> {
@@ -67,6 +72,7 @@ impl<'a> AttackTargetingContext<'a> {
             valid_attack_targets: None,
             valid_attack_targets_by_attacker: None,
             comparison_deadline: Some(Deadline::none()),
+            search_deadline: Deadline::none(),
         }
     }
 }
@@ -248,6 +254,7 @@ pub fn choose_attackers_with_targets_with_profile(
             valid_attack_targets,
             valid_attack_targets_by_attacker: None,
             comparison_deadline: Some(Deadline::none()),
+            search_deadline: Deadline::none(),
         },
         None,
     )
@@ -292,6 +299,7 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_threat(
             valid_attack_targets,
             valid_attack_targets_by_attacker: None,
             comparison_deadline: Some(Deadline::none()),
+            search_deadline: Deadline::none(),
         },
         opponent_threat,
     )
@@ -447,7 +455,12 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
             .map(|&id| (id, AttackTarget::Player(opponents[0])))
             .collect();
         if matches!(
-            adversarial_swarm_witness(state, player, &certified_attacks),
+            adversarial_swarm_witness(
+                state,
+                player,
+                &certified_attacks,
+                targeting.search_deadline
+            ),
             SwarmWitnessResult::Certified(witness)
                 if witness.is_lethal && witness.binds_declaration(state, &certified_attacks)
         ) {
@@ -5534,6 +5547,7 @@ mod tests {
                 ]),
                 valid_attack_targets_by_attacker: Some(&targets_by_attacker),
                 comparison_deadline: Some(Deadline::none()),
+                search_deadline: Deadline::none(),
             },
         );
 
@@ -6534,6 +6548,7 @@ mod tests {
                 valid_attack_targets: Some(&[AttackTarget::Player(PlayerId(2))]),
                 valid_attack_targets_by_attacker: Some(&targets_by_attacker),
                 comparison_deadline: Some(Deadline::after(0)),
+                search_deadline: Deadline::none(),
             },
         );
         let (entries, pairs, completed) = expanded_comparison_counters();
@@ -6593,6 +6608,7 @@ mod tests {
                 valid_attack_targets: Some(&valid_attack_targets),
                 valid_attack_targets_by_attacker: valid_attack_targets_by_attacker.as_ref(),
                 comparison_deadline: Some(Deadline::none()),
+                search_deadline: Deadline::none(),
             },
         );
         assert_eq!(
@@ -6617,6 +6633,7 @@ mod tests {
                 valid_attack_targets: Some(&valid_attack_targets),
                 valid_attack_targets_by_attacker: valid_attack_targets_by_attacker.as_ref(),
                 comparison_deadline: Some(Deadline::after(0)),
+                search_deadline: Deadline::none(),
             },
         );
         assert_eq!(
@@ -6692,6 +6709,7 @@ mod tests {
                 ]),
                 valid_attack_targets_by_attacker: Some(&targets),
                 comparison_deadline: Some(Deadline::none()),
+                search_deadline: Deadline::none(),
             },
         );
         let restricted_receipt = expanded_comparison_receipt();
@@ -6896,6 +6914,7 @@ mod tests {
                 valid_attack_targets: Some(&[AttackTarget::Player(PlayerId(2))]),
                 valid_attack_targets_by_attacker: None,
                 comparison_deadline: Some(Deadline::none()),
+                search_deadline: Deadline::none(),
             },
         );
 
@@ -8296,7 +8315,12 @@ mod tests {
             .copied()
             .map(|id| (id, AttackTarget::Player(PlayerId(1))))
             .collect();
-        let result = adversarial_swarm_witness(runner.state(), PlayerId(0), &alpha_attacks);
+        let result = adversarial_swarm_witness(
+            runner.state(),
+            PlayerId(0),
+            &alpha_attacks,
+            Deadline::none(),
+        );
         let SwarmWitnessResult::Certified(witness) = result else {
             panic!("equal-count flying alpha must certify: {result:?}");
         };
@@ -8362,7 +8386,7 @@ mod tests {
             .map(|id| (id, AttackTarget::Player(PlayerId(1))))
             .collect();
         assert!(matches!(
-            adversarial_swarm_witness(runner.state(), PlayerId(0), &alpha_attacks),
+            adversarial_swarm_witness(runner.state(), PlayerId(0), &alpha_attacks, Deadline::none()),
             SwarmWitnessResult::Certified(witness) if witness.is_lethal
         ));
         assert!(
@@ -8402,67 +8426,8 @@ mod tests {
     /// strike, leaves at least 10 damage.
     #[test]
     fn reducer_certified_swarm_lethal_through_two_first_strike_blockers() {
-        use engine::types::counter::CounterType;
-        use engine::types::mana::ManaColor;
-        use engine::types::zones::Zone;
-        const MIKAEUS_THE_LUNARCH: &str = "Mikaeus enters with X +1/+1 counters on it.\n\
-            {T}: Put a +1/+1 counter on Mikaeus.\n\
-            {T}, Remove a +1/+1 counter from Mikaeus: Put a +1/+1 counter on each other creature you control.";
-
-        let db = crate::test_support::shared_integration_card_db();
-        let mut scenario = engine::game::scenario::GameScenario::new();
-        scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
-        let marshal =
-            scenario.add_real_card(PlayerId(0), "Benalish Marshal", Zone::Battlefield, db);
-        let vanguard = scenario.add_real_card(PlayerId(0), "Elite Vanguard", Zone::Battlefield, db);
-        let pantheon = scenario.add_real_card(
-            PlayerId(0),
-            "Soldier of the Pantheon",
-            Zone::Battlefield,
-            db,
-        );
-        scenario.add_real_card(PlayerId(0), "Glorious Anthem", Zone::Battlefield, db);
-        let mut soldier_token = || {
-            scenario
-                .add_creature(PlayerId(0), "Soldier", 1, 1)
-                .with_color(vec![ManaColor::White])
-                .with_subtypes(vec!["Soldier"])
-                .id()
-        };
-        let tokens = [soldier_token(), soldier_token()];
-        scenario.add_real_card(PlayerId(1), "Archetype of Courage", Zone::Battlefield, db);
-        let mikaeus = scenario
-            .add_creature_from_oracle(
-                PlayerId(1),
-                "Mikaeus, the Lunarch",
-                0,
-                0,
-                MIKAEUS_THE_LUNARCH,
-            )
-            .id();
-        scenario.with_counter(mikaeus, CounterType::Plus1Plus1, 3);
-        scenario.add_real_card(PlayerId(1), "Blind Obedience", Zone::Battlefield, db);
-        scenario.with_life(PlayerId(1), 3);
-        let mut runner = scenario.build();
-        for token in tokens {
-            runner
-                .state_mut()
-                .objects
-                .get_mut(&token)
-                .expect("Soldier token body")
-                .is_token = true;
-        }
-        runner.advance_to_combat();
-        let mikaeus_object = &runner.state().objects[&mikaeus];
-        assert_eq!(
-            (
-                mikaeus_object.power(Reader::Outside),
-                mikaeus_object.toughness(Reader::Outside)
-            ),
-            (Some(3), Some(3)),
-            "Mikaeus with three +1/+1 counters is a 3/3"
-        );
-        assert!(mikaeus_object.has_keyword(&Keyword::FirstStrike));
+        let (mut runner, [marshal, vanguard, pantheon, token_a, token_b]) =
+            crate::test_support::issue_12273_board();
 
         let (valid_attacker_ids, valid_attack_targets) = match &runner.state().waiting_for {
             WaitingFor::DeclareAttackers {
@@ -8476,11 +8441,16 @@ mod tests {
             }
             other => panic!("fixture must reach DeclareAttackers, got {other:?}"),
         };
-        let alpha_attacks: Vec<_> = [marshal, vanguard, pantheon, tokens[0], tokens[1]]
+        let alpha_attacks: Vec<_> = [marshal, vanguard, pantheon, token_a, token_b]
             .into_iter()
             .map(|id| (id, AttackTarget::Player(PlayerId(1))))
             .collect();
-        let result = adversarial_swarm_witness(runner.state(), PlayerId(0), &alpha_attacks);
+        let result = adversarial_swarm_witness(
+            runner.state(),
+            PlayerId(0),
+            &alpha_attacks,
+            Deadline::none(),
+        );
         let SwarmWitnessResult::Certified(witness) = result else {
             panic!("the issue #12273 alpha strike must certify: {result:?}");
         };
@@ -8555,7 +8525,12 @@ mod tests {
                 )
                 .collect();
         assert!(matches!(
-            adversarial_swarm_witness(runner.state(), PlayerId(0), &complete_action),
+            adversarial_swarm_witness(
+                runner.state(),
+                PlayerId(0),
+                &complete_action,
+                Deadline::none()
+            ),
             SwarmWitnessResult::Indeterminate(
                 engine::ai_support::SwarmWitnessIndeterminate::DamageChoice
             )
@@ -8606,7 +8581,7 @@ mod tests {
             .map(|id| (id, AttackTarget::Player(PlayerId(1))))
             .collect();
         assert!(matches!(
-            adversarial_swarm_witness(runner.state(), PlayerId(0), &certified_attacks),
+            adversarial_swarm_witness(runner.state(), PlayerId(0), &certified_attacks, Deadline::none()),
             SwarmWitnessResult::Certified(witness) if witness.is_lethal
         ));
         assert!(
@@ -8666,7 +8641,7 @@ mod tests {
             .map(|id| (id, AttackTarget::Player(PlayerId(1))))
             .collect();
         assert!(matches!(
-            adversarial_swarm_witness(runner.state(), PlayerId(0), &certified_attacks),
+            adversarial_swarm_witness(runner.state(), PlayerId(0), &certified_attacks, Deadline::none()),
             SwarmWitnessResult::Certified(witness)
                 if witness.is_lethal && witness.resulting_life_loss == 12
         ));
@@ -8749,7 +8724,12 @@ mod tests {
             .map(|id| (id, AttackTarget::Player(PlayerId(1))))
             .collect();
         assert!(matches!(
-            adversarial_swarm_witness(runner.state(), PlayerId(0), &alpha_attacks),
+            adversarial_swarm_witness(
+                runner.state(),
+                PlayerId(0),
+                &alpha_attacks,
+                Deadline::none()
+            ),
             SwarmWitnessResult::Indeterminate(
                 engine::ai_support::SwarmWitnessIndeterminate::DamageChoice
             )
@@ -8767,6 +8747,175 @@ mod tests {
             )
             .is_empty(),
             "without a Certified(lethal) engine witness, the hostile alpha strike must abstain"
+        );
+    }
+
+    /// CR 101.2 + CR 104.2a + CR 704.5a: the policy never sends an alpha strike
+    /// the engine witness certifies as non-lethal because an effect keeps the
+    /// defending player in the game.
+    ///
+    /// Two Boggart Brutes ("Menace (This creature can't be blocked except by two
+    /// or more creatures.)") into P1 at 3 life, who controls Platinum Angel
+    /// ("Flying / You can't lose the game and your opponents can't win the
+    /// game.") with and without Grizzly Bears. Every declaration leaves P1 at 0
+    /// or less life, but the Angel survives each one (CR 702.111b), so P1 is
+    /// still in the game. With the Bears, the Angel and the Bears can double-block
+    /// one Brute, which makes this alpha strike hostile, so without a lethal
+    /// witness the policy abstains. Without the Bears no legal block exists, so
+    /// attacking with both Brutes is a sound non-lethal play the cards do not
+    /// decide; only the witness is asserted there. Paired positive: Hill Giant in
+    /// place of the Angel, where every declaration ends the game.
+    #[test]
+    fn swarm_alpha_abstains_when_platinum_angel_keeps_the_defending_player_in_the_game() {
+        use engine::types::zones::Zone;
+
+        let db = crate::test_support::shared_integration_card_db();
+        for (defender, with_bears) in [
+            ("Platinum Angel", true),
+            ("Platinum Angel", false),
+            ("Hill Giant", true),
+        ] {
+            let mut scenario = engine::game::scenario::GameScenario::new();
+            scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+            let first = scenario.add_real_card(PlayerId(0), "Boggart Brute", Zone::Battlefield, db);
+            let second =
+                scenario.add_real_card(PlayerId(0), "Boggart Brute", Zone::Battlefield, db);
+            scenario.add_real_card(PlayerId(1), defender, Zone::Battlefield, db);
+            if with_bears {
+                scenario.add_real_card(PlayerId(1), "Grizzly Bears", Zone::Battlefield, db);
+            }
+            scenario.with_life(PlayerId(1), 3);
+            let mut runner = scenario.build();
+            runner.advance_to_combat();
+
+            let (valid_attacker_ids, valid_attack_targets) = match &runner.state().waiting_for {
+                WaitingFor::DeclareAttackers {
+                    valid_attacker_ids,
+                    valid_attack_targets,
+                    ..
+                } => (valid_attacker_ids.clone(), valid_attack_targets.clone()),
+                other => panic!("fixture must reach DeclareAttackers, got {other:?}"),
+            };
+            let alpha_attacks: Vec<_> = [first, second]
+                .into_iter()
+                .map(|id| (id, AttackTarget::Player(PlayerId(1))))
+                .collect();
+            let witness = adversarial_swarm_witness(
+                runner.state(),
+                PlayerId(0),
+                &alpha_attacks,
+                Deadline::none(),
+            );
+            let lethal = matches!(witness, SwarmWitnessResult::Certified(ref w) if w.is_lethal);
+            let chosen = || {
+                choose_attackers_with_targets_with_profile(
+                    runner.state(),
+                    PlayerId(0),
+                    &AiProfile::default(),
+                    CombatLookahead::Disabled,
+                    Some(&valid_attacker_ids),
+                    Some(&valid_attack_targets),
+                    None,
+                )
+            };
+            if defender == "Platinum Angel" {
+                assert!(
+                    !lethal,
+                    "Platinum Angel keeps P1 in the game (with Grizzly Bears: {with_bears}): \
+                     {witness:?}"
+                );
+                if with_bears {
+                    assert!(
+                        chosen().is_empty(),
+                        "without a Certified(lethal) engine witness, the hostile alpha strike \
+                         into Platinum Angel must abstain"
+                    );
+                }
+            } else {
+                assert!(lethal, "every declaration ends the game: {witness:?}");
+                assert_eq!(
+                    chosen(),
+                    alpha_attacks,
+                    "the engine Certified(lethal) witness promotes the alpha strike"
+                );
+            }
+        }
+    }
+
+    /// The policy hands its search deadline to the engine swarm witness, and
+    /// `deterministic_choice_with_deadline`'s `DeclareAttackers` arm hands its own
+    /// to the policy: an expired deadline stops the witness, so the issue #12273
+    /// alpha strike is not promoted, while no deadline still promotes it.
+    ///
+    /// Issue #12273's board (`test_support::issue_12273_board`): Benalish Marshal
+    /// ("Other creatures you control get +1/+1."), Glorious Anthem ("Creatures you
+    /// control get +1/+1.") and three more attackers into Archetype of Courage
+    /// ("Creatures you control have first strike. …") and Mikaeus, the Lunarch at 3
+    /// life; every legal block leaves at least 10 damage.
+    #[test]
+    fn swarm_witness_honors_the_search_deadline_on_the_attack_paths() {
+        let (runner, [marshal, vanguard, pantheon, token_a, token_b]) =
+            crate::test_support::issue_12273_board();
+        let alpha_attacks: Vec<_> = [marshal, vanguard, pantheon, token_a, token_b]
+            .into_iter()
+            .map(|id| (id, AttackTarget::Player(PlayerId(1))))
+            .collect();
+        let (valid_attacker_ids, valid_attack_targets) = match &runner.state().waiting_for {
+            WaitingFor::DeclareAttackers {
+                valid_attacker_ids,
+                valid_attack_targets,
+                ..
+            } => (valid_attacker_ids.clone(), valid_attack_targets.clone()),
+            other => panic!("fixture must reach DeclareAttackers, got {other:?}"),
+        };
+        let choose = |search_deadline: Deadline| {
+            choose_attackers_with_targets_with_profile_and_deadline(
+                runner.state(),
+                PlayerId(0),
+                &AiProfile::default(),
+                CombatLookahead::Disabled,
+                None,
+                AttackTargetingContext {
+                    valid_attacker_ids: Some(&valid_attacker_ids),
+                    valid_attack_targets: Some(&valid_attack_targets),
+                    valid_attack_targets_by_attacker: None,
+                    comparison_deadline: Some(Deadline::none()),
+                    search_deadline,
+                },
+            )
+        };
+        assert_eq!(
+            choose(Deadline::none()),
+            alpha_attacks,
+            "reach guard: with no deadline the witness certifies the alpha strike"
+        );
+        assert_ne!(
+            choose(Deadline::after(0)),
+            alpha_attacks,
+            "an expired search deadline must stop the witness before it certifies"
+        );
+
+        let config = crate::config::AiConfig::default();
+        let alpha_action = Some(GameAction::DeclareAttackers {
+            attacks: alpha_attacks.clone(),
+            bands: vec![],
+        });
+        assert_eq!(
+            crate::search::deterministic_choice(runner.state(), PlayerId(0), &config, &[], None),
+            alpha_action,
+            "reach guard: with no context the arm runs the witness with no deadline"
+        );
+        assert_ne!(
+            crate::search::deterministic_choice_with_deadline(
+                runner.state(),
+                PlayerId(0),
+                &config,
+                &[],
+                None,
+                Deadline::after(0),
+            ),
+            alpha_action,
+            "the arm must hand its expired search deadline to the witness"
         );
     }
 
@@ -10864,6 +11013,7 @@ mod tests {
                 valid_attack_targets: Some(valid_attack_targets),
                 valid_attack_targets_by_attacker: valid_attack_targets_by_attacker.as_ref(),
                 comparison_deadline,
+                search_deadline: Deadline::none(),
             },
         )
     }
@@ -10999,6 +11149,7 @@ mod tests {
                 valid_attack_targets: Some(&attackable),
                 valid_attack_targets_by_attacker: Some(&targets_by_attacker),
                 comparison_deadline: Some(Deadline::none()),
+                search_deadline: Deadline::none(),
             };
             // The legal target stays. The illegal one is dropped, not moved onto
             // P2: that is a different defending player (CR 508.5), whose blocks
@@ -11353,6 +11504,7 @@ mod tests {
                 valid_attack_targets: Some(valid_attack_targets),
                 valid_attack_targets_by_attacker: valid_attack_targets_by_attacker.as_ref(),
                 comparison_deadline,
+                search_deadline: Deadline::none(),
             };
             assert_eq!(
                 retarget_prevented_player_attacks(

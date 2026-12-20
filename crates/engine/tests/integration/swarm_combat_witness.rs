@@ -9,6 +9,8 @@ use engine::ai_support::{
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
+#[cfg(feature = "test-support")]
+use engine::game::sba::player_has_cant_lose;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -24,11 +26,14 @@ use engine::types::identifiers::ObjectId;
 #[cfg(feature = "test-support")]
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost};
+#[cfg(feature = "test-support")]
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::statics::StaticMode;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
+use engine::util::Deadline;
 
 fn attacks(ids: &[ObjectId]) -> Vec<(ObjectId, AttackTarget)> {
     ids.iter()
@@ -112,6 +117,7 @@ fn swarm_witness_caps_before_enumerating_many_flying_attackers() {
             runner.state(),
             P0,
             &attacks(&attackers),
+            Deadline::none(),
             &mut counters
         ),
         SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::DeclarationCap),
@@ -147,6 +153,7 @@ fn swarm_witness_reaches_equal_count_fliers_against_ground_blockers() {
         runner.state(),
         P0,
         &declared_attacks,
+        Deadline::none(),
         &mut counters,
     );
     let SwarmWitnessResult::Certified(witness) = result else {
@@ -181,7 +188,8 @@ fn swarm_witness_certifies_lethal_after_worst_legal_block() {
     runner.state_mut().players[P1.0 as usize].life = 5;
     runner.advance_to_combat();
 
-    let result = adversarial_swarm_witness(runner.state(), P0, &attacks(&attackers));
+    let result =
+        adversarial_swarm_witness(runner.state(), P0, &attacks(&attackers), Deadline::none());
     let SwarmWitnessResult::Certified(witness) = result else {
         panic!("ordinary one-blocker combat must produce a witness: {result:?}");
     };
@@ -212,7 +220,8 @@ fn swarm_witness_reports_near_miss_from_actual_life_loss() {
     runner.state_mut().players[P1.0 as usize].life = 7;
     runner.advance_to_combat();
 
-    let result = adversarial_swarm_witness(runner.state(), P0, &attacks(&attackers));
+    let result =
+        adversarial_swarm_witness(runner.state(), P0, &attacks(&attackers), Deadline::none());
     let SwarmWitnessResult::Certified(witness) = result else {
         panic!("ordinary one-blocker combat must produce a witness: {result:?}");
     };
@@ -236,7 +245,7 @@ fn swarm_witness_fails_closed_on_declaration_cap() {
     runner.advance_to_combat();
 
     assert_eq!(
-        adversarial_swarm_witness(runner.state(), P0, &attacks(&attackers)),
+        adversarial_swarm_witness(runner.state(), P0, &attacks(&attackers), Deadline::none()),
         SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::DeclarationCap),
         "revert guard: an unbounded blocker cartesian product must never certify lethal"
     );
@@ -250,7 +259,7 @@ fn swarm_witness_fails_closed_on_topology_invalid_step_and_nonplayer_target() {
     let mut multiplayer = multiplayer.build();
     multiplayer.advance_to_combat();
     assert_eq!(
-        adversarial_swarm_witness(multiplayer.state(), P0, &[]),
+        adversarial_swarm_witness(multiplayer.state(), P0, &[], Deadline::none()),
         SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::UnsupportedTopology)
     );
 
@@ -258,7 +267,7 @@ fn swarm_witness_fails_closed_on_topology_invalid_step_and_nonplayer_target() {
     precombat.at_phase(Phase::PreCombatMain);
     let precombat = precombat.build();
     assert_eq!(
-        adversarial_swarm_witness(precombat.state(), P0, &[]),
+        adversarial_swarm_witness(precombat.state(), P0, &[], Deadline::none()),
         SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::InvalidAttack)
     );
 
@@ -272,7 +281,7 @@ fn swarm_witness_fails_closed_on_topology_invalid_step_and_nonplayer_target() {
         engine::types::game_state::WaitingFor::DeclareAttackers { .. }
     ));
     assert_eq!(
-        adversarial_swarm_witness(empty_declaration.state(), P0, &[]),
+        adversarial_swarm_witness(empty_declaration.state(), P0, &[], Deadline::none()),
         SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::InvalidAttack)
     );
 
@@ -285,7 +294,8 @@ fn swarm_witness_fails_closed_on_topology_invalid_step_and_nonplayer_target() {
         adversarial_swarm_witness(
             runner.state(),
             P0,
-            &[(attacker, AttackTarget::Planeswalker(ObjectId(999)))]
+            &[(attacker, AttackTarget::Planeswalker(ObjectId(999)))],
+            Deadline::none()
         ),
         SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::NonPlayerTarget)
     );
@@ -301,7 +311,7 @@ fn swarm_witness_fails_closed_on_damage_and_extra_block_choices() {
     let mut trample = trample.build();
     trample.advance_to_combat();
     assert_eq!(
-        adversarial_swarm_witness(trample.state(), P0, &attacks(&[trampler])),
+        adversarial_swarm_witness(trample.state(), P0, &attacks(&[trampler]), Deadline::none()),
         SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::DamageChoice)
     );
 
@@ -321,7 +331,12 @@ fn swarm_witness_fails_closed_on_damage_and_extra_block_choices() {
         }));
     multiblock.advance_to_combat();
     assert_eq!(
-        adversarial_swarm_witness(multiblock.state(), P0, &attacks(&[attacker])),
+        adversarial_swarm_witness(
+            multiblock.state(),
+            P0,
+            &attacks(&[attacker]),
+            Deadline::none()
+        ),
         SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::MultiBlockChoice)
     );
 }
@@ -355,7 +370,7 @@ fn swarm_witness_fails_closed_on_combat_tax_and_attack_trigger() {
         );
     tax.advance_to_combat();
     assert_eq!(
-        adversarial_swarm_witness(tax.state(), P0, &attacks(&[attacker])),
+        adversarial_swarm_witness(tax.state(), P0, &attacks(&[attacker]), Deadline::none()),
         SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::CostOrPrompt)
     );
 
@@ -381,7 +396,7 @@ fn swarm_witness_fails_closed_on_combat_tax_and_attack_trigger() {
         );
     trigger.advance_to_combat();
     assert_eq!(
-        adversarial_swarm_witness(trigger.state(), P0, &attacks(&[attacker])),
+        adversarial_swarm_witness(trigger.state(), P0, &attacks(&[attacker]), Deadline::none()),
         SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::TriggerOrReplacement)
     );
 }
@@ -408,7 +423,7 @@ fn swarm_witness_fails_closed_on_combat_damage_replacement() {
     runner.advance_to_combat();
 
     assert_eq!(
-        adversarial_swarm_witness(runner.state(), P0, &attacks(&[attacker])),
+        adversarial_swarm_witness(runner.state(), P0, &attacks(&[attacker]), Deadline::none()),
         SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::TriggerOrReplacement),
         "a live combat-damage replacement must prevent a raw-damage swarm certificate"
     );
@@ -438,7 +453,7 @@ fn swarm_witness_fails_closed_on_replacement_applied_during_combat() {
         .push(skip_declare_blockers);
 
     assert_eq!(
-        adversarial_swarm_witness(runner.state(), P0, &attacks(&[attacker])),
+        adversarial_swarm_witness(runner.state(), P0, &attacks(&[attacker]), Deadline::none()),
         SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::TriggerOrReplacement),
         "a replacement applied while advancing combat must prevent a swarm certificate"
     );
@@ -568,6 +583,7 @@ fn swarm_witness_certifies_issue_12273_board_through_two_first_strike_blockers()
         runner.state(),
         P0,
         &declared_attacks,
+        Deadline::none(),
         &mut counters,
     );
     let SwarmWitnessResult::Certified(witness) = result else {
@@ -646,7 +662,7 @@ fn swarm_witness_answers_the_attackers_division_for_a_double_block() {
     );
     assert_eq!(blockers.len(), 2);
 
-    let result = adversarial_swarm_witness(runner.state(), P0, &declared_attacks);
+    let result = adversarial_swarm_witness(runner.state(), P0, &declared_attacks, Deadline::none());
     let SwarmWitnessResult::Certified(witness) = result else {
         panic!("the attacker's last-step division must not block certification: {result:?}");
     };
@@ -742,6 +758,7 @@ fn swarm_witness_replays_every_menace_declaration_when_each_is_lethal() {
         runner.state(),
         P0,
         &declared_attacks,
+        Deadline::none(),
         &mut counters,
     );
     let SwarmWitnessResult::Certified(witness) = result else {
@@ -791,6 +808,7 @@ fn witness_with_counters(
         runner.state(),
         P0,
         &attacks(attackers),
+        Deadline::none(),
         &mut counters,
     );
     (result, counters)
@@ -967,6 +985,437 @@ fn swarm_witness_abstains_when_the_attacker_may_assign_as_though_unblocked() {
             raw_leaves: 2,
             legal_leaves: 2,
             candidate_clone_applies: 2,
+        }
+    );
+}
+
+/// CR 101.2 + CR 104.2a + CR 704.5a: the witness reads the game's own result, not
+/// the defending player's life total. A defending player at 0 or less life whom an
+/// effect says can't lose the game is still in it, so the attack is not lethal.
+///
+/// Two Boggart Brutes ("Menace (This creature can't be blocked except by two or
+/// more creatures.)") attack P1 at 3 life, who controls Platinum Angel ("Flying /
+/// You can't lose the game and your opponents can't win the game."), with and
+/// without Grizzly Bears. With the Bears, the legal declarations are no block, or
+/// the Angel and the Bears both blocking one Brute (CR 702.111b); without them,
+/// only no block. Either way the first replayed declaration (no block) deals 6,
+/// P1 is at −3 and still in the game, so the witness stops there, non-lethal.
+#[cfg(feature = "test-support")]
+#[test]
+fn swarm_witness_is_not_lethal_while_platinum_angel_keeps_the_defending_player_in_the_game() {
+    let db = shared_card_db().expect("integration card fixture");
+    for with_bears in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let first = scenario.add_real_card(P0, "Boggart Brute", Zone::Battlefield, db);
+        let second = scenario.add_real_card(P0, "Boggart Brute", Zone::Battlefield, db);
+        let angel = scenario.add_real_card(P1, "Platinum Angel", Zone::Battlefield, db);
+        let bears =
+            with_bears.then(|| scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db));
+        scenario.with_life(P1, 3);
+        let mut runner = scenario.build();
+        runner.advance_to_combat();
+        assert!(
+            player_has_cant_lose(runner.state(), P1),
+            "Platinum Angel must say P1 can't lose the game (with Grizzly Bears: {with_bears})"
+        );
+
+        if let Some(bears) = bears {
+            // Reach: the real combat path to the double-block damage prompt, where
+            // the Angel keeps P1 in the game at 0 life.
+            let mut reach = GameRunner::from_state(runner.state().clone());
+            reach
+                .declare_attackers(&attacks(&[first, second]))
+                .expect("both Boggart Brutes attack");
+            pass_while_priority(&mut reach);
+            assert!(matches!(
+                reach.state().waiting_for,
+                WaitingFor::DeclareBlockers { player: P1, .. }
+            ));
+            reach
+                .act(GameAction::DeclareBlockers {
+                    assignments: vec![(angel, first), (bears, first)],
+                })
+                .expect("CR 702.111b: Platinum Angel and Grizzly Bears may block one Brute");
+            pass_while_priority(&mut reach);
+            let WaitingFor::AssignCombatDamage {
+                player: P0,
+                total_damage,
+                blockers,
+                assignment_modes,
+                trample: None,
+                ..
+            } = reach.state().waiting_for.clone()
+            else {
+                panic!(
+                    "the double block must prompt P0's division: {:?}",
+                    reach.state().waiting_for
+                );
+            };
+            assert_eq!(
+                assignment_modes.as_slice(),
+                [CombatDamageAssignmentMode::Normal]
+            );
+            assert_eq!(blockers.len(), 2);
+            // All 3 damage to the Angel, the most it can take: it still survives.
+            reach
+                .act(GameAction::AssignCombatDamage {
+                    mode: CombatDamageAssignmentMode::Normal,
+                    assignments: vec![(angel, total_damage), (bears, 0)],
+                    trample_damage: 0,
+                    controller_damage: 0,
+                })
+                .expect("P0 divides the blocked Brute's damage");
+            let state = reach.state();
+            assert_eq!(state.players[P1.0 as usize].life, 0);
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(state.objects[&angel].zone, Zone::Battlefield);
+            assert!(state
+                .combat
+                .as_ref()
+                .is_some_and(|combat| combat.regular_damage_done));
+        }
+
+        let (result, counters) = witness_with_counters(&runner, &[first, second]);
+        let SwarmWitnessResult::Certified(witness) = result else {
+            panic!("the no-block declaration must certify (with Grizzly Bears: {with_bears}): {result:?}");
+        };
+        assert!(
+            !witness.is_lethal,
+            "Platinum Angel keeps P1 in the game (with Grizzly Bears: {with_bears})"
+        );
+        assert_eq!(witness.resulting_life_loss, 6);
+        assert!(witness.worst_declaration.is_empty());
+        assert_eq!(
+            counters,
+            SwarmWitnessCounters {
+                root_clone_applies: 1,
+                raw_leaves: 1,
+                legal_leaves: 1,
+                candidate_clone_applies: 1,
+            },
+            "the replay must stop at the first declaration after which P1 is still in the game"
+        );
+    }
+}
+
+/// CR 509.1c + CR 510.1c + CR 704.5g + CR 704.3 + CR 101.2: while an effect says
+/// the defending player can't lose the game, the attacker's division among
+/// blockers can decide whether that effect's source is destroyed, and so whether
+/// the game ends; the witness leaves that division a choice and abstains.
+///
+/// Gollum, Silent Slinker ("Menace (This creature can't be blocked except by two
+/// or more creatures.)", 4/3) enchanted by Lure ("Enchant creature / All creatures
+/// able to block enchanted creature do so.") and Boggart Brute ("Menace …") attack
+/// P1 at 3 life, who controls Platinum Angel ("Flying / You can't lose the game
+/// and your opponents can't win the game.", 4/4) and Grizzly Bears, in both
+/// orders. Lure makes both blocking Gollum the only legal declaration. The Brute
+/// deals 3 and P1 is at 0. Gollum's 4 all to the Angel destroys it, and P1 loses
+/// on the repeated state-based action check; 2 and 2 leaves the Angel and P1 in the
+/// game. Paired positive: Hill Giant in place of the Angel, where no effect stops
+/// P1 losing, so the division is answered and the attack is lethal.
+#[cfg(feature = "test-support")]
+#[test]
+fn swarm_witness_abstains_when_a_division_decides_whether_platinum_angel_survives() {
+    let db = shared_card_db().expect("integration card fixture");
+    for (first, second) in [
+        ("Platinum Angel", "Grizzly Bears"),
+        ("Grizzly Bears", "Platinum Angel"),
+        ("Hill Giant", "Grizzly Bears"),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(P0, lure_mana());
+        let gollum = scenario.add_real_card(P0, "Gollum, Silent Slinker", Zone::Battlefield, db);
+        let brute = scenario.add_real_card(P0, "Boggart Brute", Zone::Battlefield, db);
+        let lure = scenario.add_real_card(P0, "Lure", Zone::Hand, db);
+        let first_blocker = scenario.add_real_card(P1, first, Zone::Battlefield, db);
+        let second_blocker = scenario.add_real_card(P1, second, Zone::Battlefield, db);
+        scenario.with_life(P1, 3);
+        let mut runner = scenario.build();
+        runner.cast(lure).target_object(gollum).resolve();
+        assert_eq!(
+            runner.state().objects[&lure]
+                .attached_to
+                .and_then(|target| target.as_object()),
+            Some(gollum),
+            "reach: Lure resolved onto Gollum ({first}, {second})"
+        );
+        runner.advance_to_combat();
+        let angel = [(first, first_blocker), (second, second_blocker)]
+            .into_iter()
+            .find_map(|(name, id)| (name == "Platinum Angel").then_some(id));
+        assert_eq!(
+            player_has_cant_lose(runner.state(), P1),
+            angel.is_some(),
+            "only Platinum Angel says P1 can't lose the game ({first}, {second})"
+        );
+
+        // Reach: Lure's requirement leaves one legal declaration, which prompts
+        // P0's division of Gollum's 4 damage.
+        let mut reach = GameRunner::from_state(runner.state().clone());
+        reach
+            .declare_attackers(&attacks(&[gollum, brute]))
+            .expect("Gollum and Boggart Brute attack");
+        pass_while_priority(&mut reach);
+        assert!(matches!(
+            reach.state().waiting_for,
+            WaitingFor::DeclareBlockers { player: P1, .. }
+        ));
+        let both_on_gollum = vec![(first_blocker, gollum), (second_blocker, gollum)];
+        for (declaration, legal) in [
+            (vec![], false),
+            (vec![(first_blocker, brute), (second_blocker, brute)], false),
+            (both_on_gollum.clone(), true),
+        ] {
+            assert_eq!(
+                engine::game::combat::validate_blockers_for_player(reach.state(), P1, &declaration)
+                    .is_ok(),
+                legal,
+                "CR 509.1c: {declaration:?} ({first}, {second})"
+            );
+        }
+        reach
+            .act(GameAction::DeclareBlockers {
+                assignments: both_on_gollum,
+            })
+            .expect("both creatures block Gollum");
+        pass_while_priority(&mut reach);
+        let WaitingFor::AssignCombatDamage {
+            player: P0,
+            attacker_id,
+            total_damage: 4,
+            blockers,
+            trample: None,
+            ..
+        } = &reach.state().waiting_for
+        else {
+            panic!(
+                "the double block must prompt P0's division of Gollum's 4 damage: {:?}",
+                reach.state().waiting_for
+            );
+        };
+        assert_eq!(*attacker_id, gollum);
+        if let Some(angel) = angel {
+            assert!(
+                blockers
+                    .iter()
+                    .any(|slot| slot.blocker_id == angel && slot.lethal_minimum == 4),
+                "all 4 of Gollum's damage can destroy Platinum Angel ({first}, {second})"
+            );
+        }
+
+        let (result, counters) = witness_with_counters(&runner, &[gollum, brute]);
+        if angel.is_some() {
+            assert_eq!(
+                result,
+                SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::DamageChoice),
+                "a division that decides whether Platinum Angel survives must abstain \
+                 ({first}, {second})"
+            );
+            assert_eq!(
+                counters,
+                SwarmWitnessCounters {
+                    root_clone_applies: 1,
+                    raw_leaves: 5,
+                    legal_leaves: 1,
+                    candidate_clone_applies: 1,
+                },
+                "({first}, {second})"
+            );
+        } else {
+            let SwarmWitnessResult::Certified(witness) = result else {
+                panic!("with no can't-lose effect the division must be answered: {result:?}");
+            };
+            assert!(witness.is_lethal);
+            assert_eq!(witness.resulting_life_loss, 3);
+            assert_eq!(
+                counters,
+                SwarmWitnessCounters {
+                    root_clone_applies: 1,
+                    raw_leaves: 9,
+                    legal_leaves: 1,
+                    candidate_clone_applies: 1,
+                }
+            );
+        }
+    }
+}
+
+/// Pool mana for Lure's {1}{G}{G} (CR 106.4), so the cast pipeline pays its
+/// printed cost.
+#[cfg(feature = "test-support")]
+fn lure_mana() -> Vec<ManaUnit> {
+    [ManaType::Green, ManaType::Green, ManaType::Colorless]
+        .into_iter()
+        .enumerate()
+        .map(|(i, kind)| ManaUnit::new(kind, ObjectId(9900 + i as u64), false, vec![]))
+        .collect()
+}
+
+/// CR 704.5c + CR 104.2a: the game's own result also decides a win that takes no
+/// life. Glistener Elf ("Infect (This creature deals damage to creatures in the
+/// form of -1/-1 counters and to players in the form of poison counters.)")
+/// attacks P1 on an empty board. At 9 poison counters its 1 damage gives P1 a
+/// tenth and P1 loses; at 8, P1 is still in the game.
+#[cfg(feature = "test-support")]
+#[test]
+fn swarm_witness_certifies_a_poison_win_from_the_games_result() {
+    let db = shared_card_db().expect("integration card fixture");
+    for (poison, lethal) in [(9, true), (8, false)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let elf = scenario.add_real_card(P0, "Glistener Elf", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        runner.state_mut().players[P1.0 as usize].poison_counters = poison;
+        runner.advance_to_combat();
+
+        let (result, counters) = witness_with_counters(&runner, &[elf]);
+        let SwarmWitnessResult::Certified(witness) = result else {
+            panic!("an unblocked infect attack must certify ({poison} poison): {result:?}");
+        };
+        assert_eq!(witness.is_lethal, lethal, "{poison} poison counters");
+        assert_eq!(witness.resulting_life_loss, 0, "{poison} poison counters");
+        assert_eq!(
+            counters,
+            SwarmWitnessCounters {
+                root_clone_applies: 1,
+                raw_leaves: 1,
+                legal_leaves: 1,
+                candidate_clone_applies: 1,
+            },
+            "{poison} poison counters"
+        );
+    }
+}
+
+/// The witness checks the caller's search deadline between block declarations and
+/// abstains once it expires, rather than certify from part of them.
+///
+/// Three Hill Giants and Wind Drake ("Flying") attack P1 at 2 life, who controls
+/// four Grizzly Bears and two Hill Giants. None of them can block Wind Drake
+/// (CR 702.9b), so each of the six can block one of the three Giants or nothing:
+/// 4⁶ = `SWARM_WITNESS_MAX_DECLARATIONS` declarations, and the Drake's 2 damage is
+/// lethal under every one, so only a complete replay could certify. Paired
+/// positive: the issue #12273 board still certifies with enough time.
+#[cfg(feature = "test-support")]
+#[test]
+fn swarm_witness_abstains_once_the_search_deadline_expires() {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mut giants: Vec<_> = (0..3)
+        .map(|_| scenario.add_real_card(P0, "Hill Giant", Zone::Battlefield, db))
+        .collect();
+    let drake = scenario.add_real_card(P0, "Wind Drake", Zone::Battlefield, db);
+    for _ in 0..4 {
+        scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    }
+    for _ in 0..2 {
+        scenario.add_real_card(P1, "Hill Giant", Zone::Battlefield, db);
+    }
+    scenario.with_life(P1, 2);
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    assert!(runner.state().objects[&drake].has_keyword(&Keyword::Flying));
+    let attackers: Vec<_> = giants.iter().copied().chain([drake]).collect();
+    let declared_attacks = attacks(&attackers);
+
+    // Reach guard: each of the six blockers can block exactly the three Giants, so
+    // the declaration product is the cap.
+    let mut reach = GameRunner::from_state(runner.state().clone());
+    reach
+        .declare_attackers(&declared_attacks)
+        .expect("three Hill Giants and Wind Drake attack");
+    pass_while_priority(&mut reach);
+    let WaitingFor::DeclareBlockers {
+        valid_block_targets,
+        ..
+    } = &reach.state().waiting_for
+    else {
+        panic!(
+            "fixture must reach the block declaration: {:?}",
+            reach.state().waiting_for
+        );
+    };
+    assert_eq!(valid_block_targets.len(), 6);
+    giants.sort_unstable();
+    assert!(valid_block_targets.values().all(|targets| {
+        let mut targets = targets.clone();
+        targets.sort_unstable();
+        targets == giants
+    }));
+    assert_eq!(
+        (giants.len() + 1).pow(valid_block_targets.len() as u32),
+        SWARM_WITNESS_MAX_DECLARATIONS
+    );
+
+    let mut counters = SwarmWitnessCounters::default();
+    assert_eq!(
+        adversarial_swarm_witness_with_counters(
+            runner.state(),
+            P0,
+            &declared_attacks,
+            Deadline::after(0),
+            &mut counters,
+        ),
+        SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::DeadlineExpired),
+        "an expired deadline must stop the replay without a lethal result"
+    );
+    assert_eq!(
+        counters,
+        SwarmWitnessCounters {
+            root_clone_applies: 1,
+            ..Default::default()
+        },
+        "an expired deadline must stop before the first declaration is replayed"
+    );
+
+    let mut counters = SwarmWitnessCounters::default();
+    assert_eq!(
+        adversarial_swarm_witness_with_counters(
+            runner.state(),
+            P0,
+            &declared_attacks,
+            Deadline::after(20),
+            &mut counters,
+        ),
+        SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::DeadlineExpired),
+        "a short deadline must stop the replay without a lethal result"
+    );
+    assert!(
+        counters.raw_leaves < SWARM_WITNESS_MAX_DECLARATIONS,
+        "a short deadline must stop before every declaration is replayed: {counters:?}"
+    );
+
+    let (issue_runner, issue_attackers, _) = build_issue_12273_board(db, |scenario| {
+        scenario.add_real_card(P1, "Archetype of Courage", Zone::Battlefield, db);
+        let mikaeus = scenario
+            .add_creature_from_oracle(P1, "Mikaeus, the Lunarch", 0, 0, MIKAEUS_THE_LUNARCH)
+            .id();
+        scenario.with_counter(mikaeus, CounterType::Plus1Plus1, 3);
+        scenario.add_real_card(P1, "Blind Obedience", Zone::Battlefield, db);
+    });
+    let mut counters = SwarmWitnessCounters::default();
+    let result = adversarial_swarm_witness_with_counters(
+        issue_runner.state(),
+        P0,
+        &attacks(&issue_attackers),
+        Deadline::after(60_000),
+        &mut counters,
+    );
+    let SwarmWitnessResult::Certified(witness) = result else {
+        panic!("the issue #12273 alpha strike must certify with enough time: {result:?}");
+    };
+    assert!(witness.is_lethal);
+    assert_eq!(witness.resulting_life_loss, 10);
+    assert_eq!(
+        counters,
+        SwarmWitnessCounters {
+            root_clone_applies: 1,
+            raw_leaves: 36,
+            legal_leaves: 36,
+            candidate_clone_applies: 36,
         }
     );
 }
