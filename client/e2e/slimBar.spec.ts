@@ -1355,15 +1355,29 @@ for (const [width, height, touch] of [[1024, 768, true], [1366, 1024, false], [1
     test("every step sets and clears with plain presses, saved as main saves it, shown in its scope colour", async ({ page }) => {
       await load(page, width, height, "closed");
       const bar = page.locator("[data-player-bar-layout]");
-      const more = bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true });
-      if (await more.count()) await more.click();
       const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!).state.phaseStops as { phase: string; scope: string }[]);
-      // Folded, the bar also shows main's current-step tile outside the popover: count the popover's own.
-      const steps = (await more.count() ? page.getByTestId("bar-phase-stops") : bar).getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
-      const names = await steps.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-phase") ?? node.getAttribute("aria-label")));
+      // The eleven steps in the turn's order. Where the row is at its tightest the steps sit in group tiles (the two mains stay
+      // single tiles): such a step is one tap further, in its group's menu, and where all eleven are gathered behind "Show more
+      // bar details" they are in that menu. Either way each is the same stop button, once.
+      const order = ["Upkeep", "Draw", "PreCombatMain", "BeginCombat", "DeclareAttackers", "DeclareBlockers", "CombatDamage", "EndCombat", "PostCombatMain", "End", "Cleanup"];
+      const stepButton = (phase: string) => page.locator(`button[data-phase="${phase}"]`).filter({ visible: true });
+      const reveal = async (phase: string) => {
+        if (await stepButton(phase).count() > 0) return;
+        const gathered = bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true });
+        const trigger = await gathered.count() ? gathered : bar.locator(`button[data-phase-group="${phase}"], button[data-phase-group^="${phase},"], button[data-phase-group$=",${phase}"], button[data-phase-group*=",${phase},"]`).filter({ visible: true });
+        await trigger.first().click();
+        await expect(stepButton(phase), `${phase} is in a menu one tap away`).toHaveCount(1);
+      };
+      const names: string[] = [];
+      for (const phase of order) {
+        await reveal(phase);
+        names.push(phase);
+        await page.keyboard.press("Escape");
+      }
       expect(names, "the eleven steps, once each").toHaveLength(11);
       // A press that cannot land says where the tile is and what covers it.
       const press = async (step: Locator, phase: string) => {
+        await reveal(phase);
         try {
           await step.click({ timeout: 4000 });
         } catch {
@@ -1378,9 +1392,9 @@ for (const [width, height, touch] of [[1024, 768, true], [1366, 1024, false], [1
       const scopes = ["AllTurns", "OwnTurn", "OpponentsTurns"];
       const hues = ["bg-amber-400", "bg-emerald-400", "bg-rose-400"];
       for (let index = 0; index < 11; index++) {
-        const step = steps.nth(index);
-        // Main's own tiles, in the menu, carry no data-phase: they run in the steps' order.
-        const phase = (await step.getAttribute("data-phase")) ?? ["Upkeep", "Draw", "PreCombatMain", "BeginCombat", "DeclareAttackers", "DeclareBlockers", "CombatDamage", "EndCombat", "PostCombatMain", "End", "Cleanup"][index];
+        const phase = order[index];
+        await reveal(phase);
+        const step = stepButton(phase);
         for (const [round, scope] of scopes.entries()) {
           await press(step, phase);
           expect(await saved()).toEqual([{ phase, scope }]);
