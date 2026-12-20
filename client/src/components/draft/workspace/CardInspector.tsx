@@ -40,7 +40,7 @@ function InspectedCard({ card }: { card: InspectedCardInfo }) {
   // The owner's opened printing, as the board card it came from shows it.
   const { src, rungs, displayName } = useDraftCardFace(card.name, card.sourcePrinting, card.printing);
   const face = useEngineCardData(card.name);
-  const typeLine = face === null ? null : face.localized_type_line ?? formatTypeLine(face.card_type);
+  const faces = face ? [face, ...(face.other_faces ?? [])] : [];
   return (
     <figure data-card-inspector={card.name} className="flex gap-3">
       <div className="w-40 shrink-0">
@@ -63,15 +63,22 @@ function InspectedCard({ card }: { card: InspectedCardInfo }) {
         )}
       </div>
       <figcaption className="flex min-w-0 flex-1 flex-col gap-1 text-xs">
-        <h3 className="font-display text-sm font-semibold text-fg">{face?.name ?? displayName}</h3>
-        {typeLine !== null && <p data-card-inspector-type className="text-fg-muted">{typeLine}</p>}
-        {face?.oracle_text != null && face.oracle_text !== "" && (
-          <RichLabel
-            text={face.oracle_text}
-            size="xs"
-            className="block whitespace-pre-line leading-snug text-fg"
-          />
-        )}
+        {!face && <h3 className="font-display text-sm font-semibold text-fg">{displayName}</h3>}
+        {faces.map((part) => (
+          <section key={part.name} className="flex flex-col gap-1 [&+section]:mt-2">
+            <h3 className="font-display text-sm font-semibold text-fg">{part.name}</h3>
+            <p data-card-inspector-type className="text-fg-muted">
+              {part.localized_type_line ?? formatTypeLine(part.card_type)}
+            </p>
+            {part.oracle_text && (
+              <RichLabel
+                text={part.oracle_text}
+                size="xs"
+                className="block whitespace-pre-line leading-snug text-fg"
+              />
+            )}
+          </section>
+        ))}
       </figcaption>
     </figure>
   );

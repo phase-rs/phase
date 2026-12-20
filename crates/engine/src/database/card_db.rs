@@ -1062,6 +1062,17 @@ impl CardDatabase {
         (self.lookup_key(&printed) == resolved.key).then_some(printed)
     }
 
+    /// Other printed faces for display, in face order. CR 709.4c: both halves
+    /// of a split card contribute types and abilities. Keep each face separate
+    /// for reference: alternate characteristics don't apply in the pool for
+    /// flip (CR 710.2), double-faced (CR 712.8a) or adventurer (CR 715.4) cards.
+    pub fn other_faces_of_card<'a>(&'a self, face: &'a CardFace) -> Vec<&'a CardFace> {
+        self.faces_of_card(face)
+            .into_iter()
+            .filter(|other| !std::ptr::eq(*other, face))
+            .collect()
+    }
+
     /// The faces stored under `face`'s oracle id, in `oracle_id_index` order;
     /// just `face` when it has no oracle id or none of that id's keys is
     /// indexed.

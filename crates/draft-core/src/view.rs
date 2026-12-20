@@ -454,7 +454,7 @@ impl DraftPoolGroups {
     ) -> Self {
         let (rarity_groups, rarity_group_order) = match source {
             DraftSource::Set { .. } => (
-                source_order_groups_for(pool, &RARITY_GROUP_ORDER, rarity_group),
+                PoolGroupingKey::Rarity.groups(pool, same_type_entry),
                 Some(RARITY_CAPABILITY_ORDER.to_vec()),
             ),
             DraftSource::Cube { .. } => (Vec::new(), None),
@@ -470,15 +470,9 @@ impl DraftPoolGroups {
         }
 
         Self {
-            color_groups: groups_for(pool, &COLOR_GROUP_ORDER, color_group, true, same_card_name),
-            type_groups: groups_for(pool, &TYPE_GROUP_ORDER, type_group, true, same_type_entry),
-            cmc_groups: groups_for(
-                pool,
-                &CMC_GROUP_ORDER,
-                mana_value_group,
-                false,
-                same_card_name,
-            ),
+            color_groups: PoolGroupingKey::Color.groups(pool, same_type_entry),
+            type_groups: PoolGroupingKey::Type.groups(pool, same_type_entry),
+            cmc_groups: PoolGroupingKey::ManaValue.groups(pool, same_type_entry),
             rarity_groups,
             type_filter_options: type_filter_options(pool),
             color_filter_options: color_filter_options(pool),
@@ -611,6 +605,20 @@ pub enum PoolGroupingKey {
 }
 
 impl PoolGroupingKey {
+    fn groups(
+        self,
+        pool: &[DraftCardInstance],
+        same_type_entry: fn(&DraftCardInstance, &DraftCardInstance) -> bool,
+    ) -> Vec<DraftPoolGroup> {
+        let (order, classify) = self.axis();
+        match self {
+            Self::Type => groups_for(pool, order, classify, true, same_type_entry),
+            Self::Color => groups_for(pool, order, classify, true, same_card_name),
+            Self::ManaValue => groups_for(pool, order, classify, false, same_card_name),
+            Self::Rarity => source_order_groups_for(pool, order, classify),
+        }
+    }
+
     fn axis(
         self,
     ) -> (
@@ -679,48 +687,45 @@ pub fn project_pool_listing(
             .position(|&kind| kind == group)
             .expect("the group order includes every classifier result")
     };
-    let mut kept: Vec<(usize, &DraftCardInstance)> = listing
-        .iter()
-        .filter(|card| matcher.matches(card))
-        .enumerate()
-        .collect();
-    // (group, secondary rank, name, instance id, listing position): the
-    // listing position keeps an unordered group in listing order.
-    kept.sort_by_cached_key(|&(position, card)| {
+    let matching = listing.iter().filter(|card| matcher.matches(card));
+    let Some(key) = request.order else {
+        // Reuse the published order, including Sealed's first-seen printing
+        // order within each name under Type.
+        let kept: Vec<_> = matching.cloned().collect();
+        let groups = request
+            .grouping
+            .groups(&kept, same_card_printing)
+            .into_iter()
+            .map(|group| PoolListingGroup {
+                kind: group.kind,
+                instance_ids: group
+                    .cards
+                    .into_iter()
+                    .flat_map(|entry| entry.instance_ids)
+                    .collect(),
+            })
+            .collect();
+        return PoolListingProjection {
+            groups,
+            matching: kept.len(),
+            total: listing.len(),
+        };
+    };
+    let mut kept: Vec<_> = matching.collect();
+    kept.sort_by_cached_key(|&card| {
         let group = group_rank(group_order, classify(card));
-        match request.order {
-            Some(key) => {
-                let rank = match key {
-                    PoolOrderKey::ManaValue => usize::from(card.cmc),
-                    PoolOrderKey::Color => group_rank(&COLOR_GROUP_ORDER, color_group(card)),
-                    PoolOrderKey::Type => group_rank(&TYPE_GROUP_ORDER, type_group(card)),
-                    PoolOrderKey::Rarity => group_rank(&RARITY_GROUP_ORDER, rarity_group(card)),
-                    PoolOrderKey::Name => 0,
-                };
-                (
-                    group,
-                    rank,
-                    card.name.as_str(),
-                    card.instance_id.as_str(),
-                    0,
-                )
-            }
-            None => match request.grouping {
-                PoolGroupingKey::Color | PoolGroupingKey::Type => (
-                    group,
-                    usize::from(card.cmc),
-                    card.name.as_str(),
-                    "",
-                    position,
-                ),
-                PoolGroupingKey::ManaValue => (group, 0, card.name.as_str(), "", position),
-                PoolGroupingKey::Rarity => (group, 0, "", "", position),
-            },
-        }
+        let rank = match key {
+            PoolOrderKey::ManaValue => usize::from(card.cmc),
+            PoolOrderKey::Color => group_rank(&COLOR_GROUP_ORDER, color_group(card)),
+            PoolOrderKey::Type => group_rank(&TYPE_GROUP_ORDER, type_group(card)),
+            PoolOrderKey::Rarity => group_rank(&RARITY_GROUP_ORDER, rarity_group(card)),
+            PoolOrderKey::Name => 0,
+        };
+        (group, rank, card.name.as_str(), card.instance_id.as_str())
     });
 
     let mut groups: Vec<PoolListingGroup> = Vec::new();
-    for (_, card) in &kept {
+    for card in &kept {
         let kind = classify(card);
         match groups.last_mut() {
             Some(group) if group.kind == kind => group.instance_ids.push(card.instance_id.clone()),
@@ -3000,6 +3005,38 @@ mod tests {
         pool[1].rarity = "rare".to_string();
         pool[4].rarity = "mythic".to_string();
         let groups = DraftPoolGroups::from_pool(&pool, &DraftSource::single_set("TST"));
+        assert_default_listing_order(&pool, &groups);
+    }
+
+    #[test]
+    fn sealed_listing_matches_published_groups_for_interleaved_printings() {
+        use engine::types::card_printing::CardPrinting;
+
+        let (mut session, _) = test_session(2);
+        session.kind = DraftKind::Sealed;
+        session.config.kind = session.kind;
+        session.status = DraftStatus::Deckbuilding;
+        session.pools[0] = [("ELD", "59"), ("DOM", "60"), ("ELD", "59")]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (set, number))| {
+                let mut card = draft_card("Opt", &["U"], 1, "Instant");
+                card.instance_id = format!("{set}-{index}");
+                card.set_code = set.into();
+                card.collector_number = number.into();
+                card.printing = Some(CardPrinting::owner(set, number));
+                card
+            })
+            .collect();
+        let view = filter_for_player(&session, 0);
+        assert_eq!(
+            view.pool_groups.type_groups[0].cards[0].instance_ids,
+            ["ELD-0", "ELD-2"]
+        );
+        assert_default_listing_order(&view.pool, &view.pool_groups);
+    }
+
+    fn assert_default_listing_order(pool: &[DraftCardInstance], groups: &DraftPoolGroups) {
         for (grouping, published) in [
             (PoolGroupingKey::Color, &groups.color_groups),
             (PoolGroupingKey::Type, &groups.type_groups),
@@ -3007,7 +3044,7 @@ mod tests {
             (PoolGroupingKey::Rarity, &groups.rarity_groups),
         ] {
             let projection = project_pool_listing(
-                &pool,
+                pool,
                 &PoolListingRequest {
                     grouping,
                     order: None,

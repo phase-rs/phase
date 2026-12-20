@@ -9,7 +9,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import initDraft from "@wasm/draft";
 import initEngine, {
   clear_game_state, export_game_state_json, get_legal_actions_js, submit_action, initialize_draft_match_game, initialize_game, load_card_database as loadEngineCards,
-  search_cards_js,
+  get_card_face_data, search_cards_js,
 } from "@wasm/engine";
 
 const { hostRoom, saveDraftHostSession } = vi.hoisted(() => ({
@@ -48,6 +48,8 @@ import type { CardPrinting, DeckPrinting, GameAction, GameState, ManaType } from
 import type { AcceptedLimitedRegistrations } from "../engine-worker-client";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 
+import { getSharedAdapter } from "../wasm-adapter";
+import { CardInspector } from "../../components/draft/workspace/CardInspector";
 import { LimitedDeckBuilder } from "../../components/draft/LimitedDeckBuilder";
 import { createDraftWorkspaceState } from "../../components/draft/workspace/workspacePlacement";
 import type { DraftWorkspaceState } from "../../components/draft/workspace/types";
@@ -207,6 +209,28 @@ describe("custom Cube submission to real Limited game", () => {
     expect(await adapter.loadCardDatabase(data)).toBeGreaterThan(0);
     loadEngineCards(data);
   }, 300_000);
+
+  it("shows both halves of a drafted Fire // Ice in Inspector", async () => {
+    const { view } = await draftTwenty(new DraftAdapter(), 20, "40 Fire // Ice");
+    // Use the database loaded above in place of the shared worker's database.
+    const lookup = vi.spyOn(getSharedAdapter(), "getCardFaceData")
+      .mockImplementation(async (name) => get_card_face_data(name));
+    try {
+      const { container } = render(createElement(CardInspector, {
+        card: { name: view.pool[0].name }, emptyLabel: "",
+      }));
+      const caption = container.querySelector("figcaption")!;
+      for (const [, record] of fixtureCardRecords(["Fire", "Ice"])) {
+        const face = record as { name: string; oracle_text: string };
+        await waitFor(() => expect(caption.textContent).toContain(face.oracle_text));
+        expect(screen.getByRole("heading", { name: face.name })).toBeInTheDocument();
+      }
+      expect(screen.getAllByText("Instant")).toHaveLength(2);
+    } finally {
+      cleanup();
+      lookup.mockRestore();
+    }
+  });
 
   it("resumes a mixed Cube workspace before clearing and restoring exact copies", async () => {
     const draft = useDraftStore.getState;
