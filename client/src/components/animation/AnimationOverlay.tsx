@@ -321,7 +321,6 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
             board: {
               from: currentBoard.from, aim: currentBoard.aim, mode: arc.mode, timing: launchedTiming,
               signal: lifetime.signal, complete,
-              ...(currentBoard.opponentRow && { opponentRow: true }),
               onFirstFrame: () => {
                 flushSync(() => {
                   setActiveCastArcs((previous) => previous.map((item) => (
