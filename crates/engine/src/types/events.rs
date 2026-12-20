@@ -1746,6 +1746,14 @@ pub enum GameEvent {
     CardsDrawn {
         player_id: PlayerId,
         count: u32,
+        /// Display index, set only on the count-only projection a viewer
+        /// without private access to the drawer receives (the engine's own
+        /// emission leaves it `None`). The index in the drawer's hand, as that
+        /// viewer's snapshot lists it, of the single card this event reports
+        /// drawn, so the viewer can place the draw without learning which card
+        /// it is. `None` when the card is not in the hand at the end of the batch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hand_slot: Option<u32>,
     },
     CardDrawn {
         player_id: PlayerId,

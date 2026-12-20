@@ -1102,6 +1102,21 @@ describe("CardVfxLayer present contract", () => {
     expect(card).toBeVisible();
   });
 
+  it("hands a draw into an opponent's row to Classic, which passes it under their life plate", async () => {
+    const { present } = await readyLayer();
+    anchor({ "data-library-pile": "0" }, 40, 700);
+    const own = drawSpec(X);
+    const opponent = drawSpec(X + 1);
+    opponent.draw = { ...opponent.draw!, anchors: { ...opponent.draw!.anchors, opponentRow: true } };
+
+    const ownClassic = present(own);
+    const opponentClassic = present(opponent);
+
+    // The canvas above the board would paint the card over the plate; only Classic clips around it.
+    expect(opponentClassic).toHaveBeenCalledTimes(1);
+    expect(ownClassic).not.toHaveBeenCalled();
+  });
+
   it("F1: a cancelled draw whose face times out runs no Classic fallback", async () => {
     const { present } = await readyLayer();
     anchor({ "data-library-pile": "0" }, 40, 700);
