@@ -3800,9 +3800,9 @@ fn local_fifo_booster_pack_pool_for_game_inner(
 ///
 /// CR 905.1a: each player drafts a card from the booster pack passed to them
 /// and passes the remaining cards on. CR 905.2a: there is no priority during a
-/// draft, so a bot seat holding a pack drafts at once. A refused action leaves
-/// the session unchanged; a bot step failing partway is the batch's loud
-/// invariant failure, with the commits before it kept.
+/// draft. The local runtime drives eligible engine bots before returning. A
+/// refused action leaves the session unchanged; a bot step failing partway is
+/// the batch's loud invariant failure, with the commits before it kept.
 fn apply_prepared_action_inner(
     owner: LocalOwner,
     action: DraftAction,
@@ -13156,8 +13156,7 @@ mod local_fifo_runtime_tests {
         reset();
     }
 
-    /// CR 905.1c: a seat sees and drafts only the pack it is drafting from. An
-    /// LLM seat's head is answered by its provider, so an explicit-time
+    /// An LLM seat's head is answered by its provider, so an explicit-time
     /// selection must not draft it.
     #[test]
     fn an_llm_seat_keeps_its_head_through_an_explicit_time_selection() {
