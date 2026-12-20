@@ -3426,8 +3426,9 @@ pub(crate) mod tests {
     /// `swarm_witness_abstains_once_the_search_deadline_expires`.
     ///
     /// Issue #12273's board (`test_support::issue_12273_board`): Benalish Marshal
-    /// ("Other creatures you control get +1/+1."), Glorious Anthem ("Creatures you
-    /// control get +1/+1.") and three more attackers into Archetype of Courage
+    /// ("Other creatures you control get +1/+1."), Elite Vanguard, Soldier of the
+    /// Pantheon and two Soldier tokens attack, with Glorious Anthem ("Creatures you
+    /// control get +1/+1.") on the battlefield, into Archetype of Courage
     /// ("Creatures you control have first strike. …") and Mikaeus, the Lunarch at
     /// 3 life. Every legal block leaves at least 10 damage, so under the planner's
     /// ten-minute deadline the witness replays all 36 declarations and certifies
