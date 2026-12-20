@@ -27056,6 +27056,18 @@ impl GameState {
                 found |= walk(self, ability);
             });
         }
+        // CR 601.2c + CR 601.2h: a cast suspended at mana payment (or any
+        // post-target cost step) carries its resolved ability on a pending-cast
+        // owner instead of on the stack. Check it only once target declaration
+        // is past: Proposal prompts (including target selection) still precede
+        // target declaration, so a save stopped at target selection must keep
+        // loading.
+        if !found && self.pending_cast_stage() == Some(PendingCastStage::Costs) {
+            found = PendingCastOwner::ALL.into_iter().any(|owner| {
+                self.pending_cast_at(owner)
+                    .is_some_and(|pending| walk(self, &pending.ability))
+            });
+        }
         if !found {
             found = self.resolution_stack.iter().any(|frame| match frame {
                 ResolutionFrame::OptionalEffect(frame) => walk(self, &frame.ability),

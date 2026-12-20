@@ -1527,6 +1527,110 @@ fn legacy_turn_face_up_stack_entry_without_target_is_refused_and_current_save_lo
     );
 }
 
+/// CR 601.2c + CR 601.2h + persisted restore: a current Break Open save stopped
+/// at target selection still loads; after choosing the target, a current save
+/// at manual mana payment restores and finishes turning it face up. A released
+/// v0.147.1 save paused at that same payment step has no recorded target on its
+/// pending cast and is refused before the player spends mana on it.
+#[test]
+fn break_open_pending_cast_during_manual_payment_refuses_legacy_targetless_save() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let break_open = break_open_spell(&mut scenario);
+    scenario.with_mana_pool(P0, mana_units(ManaType::Red, 2));
+    let sagu = scenario
+        .add_creature_to_hand_from_oracle(P1, "Sagu Archer", 2, 5, ORACLE_SAGU_ARCHER)
+        .id();
+    let glacial = scenario
+        .add_creature_to_hand_from_oracle(P1, "Glacial Stalker", 4, 5, ORACLE_GLACIAL_STALKER)
+        .id();
+    let mut runner = scenario.build();
+    stage_face_down_preexisting(&mut runner, P1, sagu);
+    stage_face_down_preexisting(&mut runner, P1, glacial);
+
+    let card_id = runner.state().objects[&break_open].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: break_open,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("manual cast reaches target selection");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ),
+        "reach-guard: two legal targets pause before declaration, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let target_save = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+        .expect("target-prompt save serializes");
+    let restored_target = serde_json::from_str::<PersistedGameState>(&target_save)
+        .expect("target-prompt save decodes")
+        .into_game_state()
+        .expect("a current save stopped at target selection must still load");
+    let _ = GameRunner::from_state(restored_target);
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(sagu)),
+        })
+        .expect("choose the Sagu Archer");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "reach-guard: manual payment pauses after target declaration, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let payment_save = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+        .expect("payment-prompt save serializes");
+    let restored_payment = serde_json::from_str::<PersistedGameState>(&payment_save)
+        .expect("payment-prompt save decodes")
+        .into_game_state()
+        .expect("a current save at manual payment must still load");
+    let mut resumed = GameRunner::from_state(restored_payment);
+    resumed
+        .act(GameAction::PassPriority)
+        .expect("confirm manual payment");
+    resolve_stack_until_prompt(&mut resumed);
+    assert!(
+        !resumed.state().objects[&sagu].face_down,
+        "the restored Break Open turned the chosen target face up"
+    );
+    assert_clean_priority(&resumed);
+
+    let mut legacy = runner.state().clone();
+    let pending = legacy
+        .pending_cast
+        .as_mut()
+        .expect("manual payment owns the pending cast");
+    assert!(
+        ability_contains_targeted_turn_face_up(&pending.ability),
+        "reach-guard: pending cast carries the TurnFaceUp instruction"
+    );
+    assert!(
+        !pending.ability.targets.is_empty(),
+        "reach-guard: this build recorded the chosen target before payment"
+    );
+    pending.ability.targets.clear();
+    pending.ability.target_pins.clear();
+    let legacy_save = serde_json::to_string(&PersistedGameState::capture(legacy))
+        .expect("legacy save serializes");
+    let error = serde_json::from_str::<PersistedGameState>(&legacy_save)
+        .expect("legacy save decodes")
+        .into_game_state()
+        .expect_err("a legacy save paused at Break Open payment without a target must be refused");
+    assert_eq!(
+        error,
+        PersistedRestoreError::UnsupportedStackObject(
+            "targeted TurnFaceUp stack object is missing its recorded target"
+        )
+    );
+}
+
 /// CR 701.40g + CR 608.2d + CR 708.7: Zimone's landfall manifests Murder as a
 /// face-down permanent; the otherwise turn-up reveals it and leaves it face
 /// down with no TurnedFaceUp event instead of putting an instant face up on the
