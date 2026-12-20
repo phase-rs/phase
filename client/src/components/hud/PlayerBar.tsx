@@ -456,17 +456,7 @@ export function PlayerBar({
       typeof ResizeObserver === "undefined" || slot === null
         ? null
         : new ResizeObserver(() => remeasure());
-    // Observe a zero-height probe with the slot's content width, not the slot: the flush re-renders the bar, which changes the slot's
-    // height in the same delivery (the browser's "ResizeObserver loop completed with undelivered notifications"). The probe's box
-    // changes with the slot's content width only, and the refit still runs before paint.
-    let probe: HTMLElement | null = null;
-    if (observer !== null && slot !== null) {
-      probe = document.createElement("div");
-      probe.setAttribute("aria-hidden", "true");
-      probe.style.cssText = "position:absolute;left:0;top:0;right:0;height:0;padding:inherit;visibility:hidden;pointer-events:none";
-      slot.appendChild(probe);
-      observer.observe(probe);
-    }
+    if (observer !== null && slot !== null) observer.observe(slot);
     // A badge, mana pip or counter can appear or disappear without this
     // component re-rendering (each one owns its own store subscription). Any
     // mutation gets a fresh measurement pass; the layout effect above compares
@@ -497,7 +487,6 @@ export function PlayerBar({
       disposed = true;
       window.removeEventListener("resize", onWindowResize);
       observer?.disconnect();
-      probe?.remove();
       mutations?.disconnect();
     };
   }, []);
