@@ -687,7 +687,9 @@ export function PlayerBar({
             {stepChip}
             {step.phase != null && hasTile ? <PhaseCurrentTile phase={step.phase} /> : null}
           </div>
-        ) : (
+        ) : gameState == null ? null : (
+          // Before the game state there is no step to show: the bar is main's placeholder (life 0 and the mode chips, no tiles),
+          // not a row of eleven unfitted tiles that the first state then regroups.
           <div ref={tilesRef} className="two-mains-steps flex shrink-0 items-center gap-1.5">
             {stepChip}
             <TwoMainsTrack grouped={density >= STRIP_GROUPED_DENSITY} gathered={gathered} />
