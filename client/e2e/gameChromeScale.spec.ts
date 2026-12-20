@@ -5054,3 +5054,74 @@ test("4-seat split layout: each pane keeps its dock in its area at the split siz
   expect(m.card!.w, "and well short of the inline size at that same pane scale").toBeLessThan(m.cardWidthAt.inline - 1);
   expect(m.docks, "one dock per opponent pane").toBe(3);
 });
+
+test("the corner labels hand back main's size when the slim game turns stacked", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await loadBoard(page, { seats: 4, scene: "stack-creature" });
+  const panel = page.locator("[data-action-button-panel]");
+  await expect(panel.getByRole("button", { name: "Resolve all", exact: true })).toBeVisible();
+  const readSizes = () => panel.evaluate((p) => ({
+    slim: !!p.closest("[data-slim-corner]"),
+    buttons: Array.from(p.querySelectorAll<HTMLButtonElement>("button:not(.corner-action-fading *)"), (b) => ({
+      font: b.style.fontSize,
+      lh: b.style.lineHeight,
+      fit: b.dataset.cornerFit ?? null,
+    })),
+  }));
+  const slim = await readSizes();
+  expect(slim.slim, "the 1024x768 game sits beside the slim bar").toBe(true);
+  expect(slim.buttons.some((b) => b.font !== ""), "the 160px panel shrinks a label like Resolve all").toBe(true);
+  await page.setViewportSize({ width: 1024, height: 480 });
+  await expect.poll(async () => (await readSizes()).slim).toBe(false);
+  // Below 500px tall the game is stacked again and its corner takes main's labels; a size the slim panel gave must not stay behind.
+  const stacked = await readSizes();
+  expect(stacked.buttons.length, "the panel keeps its buttons").toBeGreaterThan(0);
+  for (const b of stacked.buttons) expect(b).toEqual({ font: "", lh: "", fit: null });
+});
+
+test("a corner label React removes is no longer observed", async ({ page }) => {
+  await page.addInitScript(() => {
+    const recorded = window as unknown as { __observers: { targets: Set<Element> }[] };
+    recorded.__observers = [];
+    const Native = window.ResizeObserver;
+    class RecordedResizeObserver extends Native {
+      targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        super(callback);
+        recorded.__observers.push(this);
+      }
+      observe(target: Element, options?: ResizeObserverOptions) {
+        this.targets.add(target);
+        super.observe(target, options);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+        super.unobserve(target);
+      }
+      disconnect() {
+        this.targets.clear();
+        super.disconnect();
+      }
+    }
+    window.ResizeObserver = RecordedResizeObserver;
+  });
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await loadBoard(page, { seats: 4, scene: "held-response" });
+  const panel = page.locator("[data-action-button-panel]");
+  const stop = panel.getByRole("button", { name: "Stop passing", exact: true });
+  const end = panel.getByRole("button", { name: "End turn", exact: true });
+  for (let swap = 0; swap < 3; swap++) {
+    await stop.click();
+    await expect(end).toBeVisible();
+    await end.click();
+    await expect(stop).toBeVisible();
+  }
+  // Each label swap used to leave its old label observed until the panel was torn down.
+  const detached = await page.evaluate(() => {
+    const observers = (window as unknown as { __observers: { targets: Set<Element> }[] }).__observers;
+    return observers
+      .filter((observer) => Array.from(observer.targets).some((target) => target.matches("[data-corner-label]")))
+      .reduce((count, observer) => count + Array.from(observer.targets).filter((target) => !target.isConnected).length, 0);
+  });
+  expect(detached, "no detached corner label stays observed").toBe(0);
+});
