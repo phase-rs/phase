@@ -3788,7 +3788,8 @@ for (const seats of [2, 4] as const) {
         // This fixture saves a 40px bottom band, which main draws as is (the hand then covers the field). Here the band is raised to
         // the hand's own minimum (203px at 1080p), so the focused opponent's seat is 82px shorter than on main (348px against
         // 430px) and Large is fitted into less: it grows x1.03 at 4 seats and 1920x1080 (main x1.17) and x1.18 at 3840x2160. A stock
-        // band gives the field the same room as main or more. Those two cases still must grow; every other one takes the full step.
+        // band gives the field the same room as main or more: the field is smaller than main only for a saved band below the hand's
+        // minimum, because main draws the hand over the field in that case (the hand never covers the play field). Those two cases still must grow; every other one takes the full step.
         const step = seats === 4 && cardSize === "large" ? (viewport.width === 1920 ? 1.02 : 1.15) : 1.2;
         // The rows measure once more 900ms after the last change to them (OpponentPaintRow), and changes keep arriving while cards
         // load: read only after longer than that without one, so no re-measure is still to come.
