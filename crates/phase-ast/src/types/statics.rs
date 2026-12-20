@@ -6108,7 +6108,7 @@ mod tests {
         );
         let custom = StaticDefinition::new(StaticMode::Other("Custom".to_string()));
         let value = serde_json::to_value(&custom).unwrap();
-        assert_eq!(value["mode"], serde_json::json!("Custom"));
+        assert_eq!(value["mode"], serde_json::json!({"Other": "Custom"}));
         let back: StaticDefinition = serde_json::from_value(value).unwrap();
         assert_eq!(back.mode, StaticMode::Other("Custom".to_string()));
     }

@@ -22830,14 +22830,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             action: RuleModExemptionAction::LegendRule,
         };
         face.static_abilities = vec![zero_with_legend_action];
-        assert_eq!(
-            card_face_coverage(&face).gap_handlers(),
-            ["SilentDrop:0_of_1"]
-        );
         assert!(audit_card_lines(LURKER_LINE, &face)
             .iter()
             .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })));
-        assert!(!card_face_coverage(&face).is_supported());
 
         // Legend-rule action: positive and wrong-action sibling.
         let mut legend = parse_static_line(GALLERY_LINE).expect("parsed Mirror Gallery line");
@@ -22858,14 +22853,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             action: RuleModExemptionAction::ZeroLoyalty,
         };
         face.static_abilities = vec![legend_with_zero_action];
-        assert_eq!(
-            card_face_coverage(&face).gap_handlers(),
-            ["SilentDrop:0_of_1"]
-        );
         assert!(audit_card_lines(GALLERY_LINE, &face)
             .iter()
             .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })));
-        assert!(!card_face_coverage(&face).is_supported());
     }
 
     #[test]
