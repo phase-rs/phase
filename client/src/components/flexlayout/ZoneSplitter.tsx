@@ -1,6 +1,7 @@
 import { boardGridHeightPx } from "../../utils/gridHeight.ts";
 import { useRef } from "react";
 
+import { isStockBottomBand } from "../../hooks/useResolvedGridRows.ts";
 import { defaultFlexLayout, usePreferencesStore, type CappedTrack } from "../../stores/preferencesStore.ts";
 import { screenScale } from "../../utils/screenScale.ts";
 import { resizeBand } from "./gridBandMath.ts";
@@ -40,7 +41,8 @@ function bottomStartTrack(saved: CappedTrack): { track: CappedTrack; livePx: num
   const gridH = boardGridHeightPx();
   const savedPx = Math.min((saved.pct / 100) * gridH, saved.pxCap * scale);
   const floor = handBandFloorPx();
-  if (!(floor > savedPx)) return { track: saved, livePx: savedPx };
+  // The stock band beside the docked bar is drawn at the hand's minimum whatever the saved height says.
+  if (!(floor > savedPx) && !(floor > 0 && isStockBottomBand(saved))) return { track: saved, livePx: savedPx };
   return { track: { pct: (floor / gridH) * 100, pxCap: floor / scale }, livePx: floor };
 }
 

@@ -1,5 +1,6 @@
 import { useIsCompactHeight } from "./useIsCompactHeight.ts";
 import {
+  defaultFlexLayout,
   usePreferencesStore,
   type CappedTrack,
   type GridBands,
@@ -7,10 +8,18 @@ import {
 
 /** Stored pixel caps are reference-viewport lengths, scaled by the board.
  * Compact-height mode drops the cap and retains percentage-only bands. */
+const DEFAULT_BOTTOM = defaultFlexLayout().gridBands.bottom;
+
+/** Whether the bottom band is still the stock one: nobody has dragged its splitter. */
+export function isStockBottomBand(track: CappedTrack): boolean {
+  return track.pct === DEFAULT_BOTTOM.pct && track.pxCap === DEFAULT_BOTTOM.pxCap;
+}
+
 function band(track: CappedTrack, isCompactHeight: boolean, floor?: string, exactFloor = false): string {
-  // With the docked bar (1024px and up) the bottom band is exactly what the bar and the resting hand need, with
-  // no percentage minimum above it, so the field can grow past main's. Below that the saved band keeps its say.
-  if (floor && exactFloor) return `minmax(0,${floor})`;
+  // With the docked bar (1024px and up) the stock bottom band is exactly what the bar and the resting hand need, with
+  // no percentage minimum above it, so the field can grow past main's. A band the player has dragged keeps its say
+  // above that minimum, as does every band below that width.
+  if (floor && exactFloor && isStockBottomBand(track)) return `minmax(0,${floor})`;
   const size = isCompactHeight
     ? `${track.pct}%`
     : `min(${track.pct}%,calc(${track.pxCap}px * var(--screen-scale, 1)))`;
