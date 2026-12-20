@@ -1518,7 +1518,8 @@ mod tests {
         assert!(hosting.pending_rehost_tournaments().is_empty());
         assert_eq!(hosting.queue_rehost(&old), Some(("T".to_string(), pairing)));
         assert_eq!(hosting.game_code_for("T", pairing), None);
-        let retry = hosting.pending_rehost_matches("T", &tournaments);
+        let (waiting, retry) = hosting.pending_rehost_matches("T", &tournaments);
+        assert!(waiting.is_empty(), "a released binding is hosted again");
         assert_eq!(retry.len(), 1);
         assert_eq!(retry[0].pairing_id, pairing);
 
@@ -1531,7 +1532,7 @@ mod tests {
         assert!(spawns.is_empty());
         assert_eq!(games.game_count(), 0);
         assert_eq!(hosting.pending_rehost_tournaments(), ["T"]);
-        let retry = hosting.pending_rehost_matches("T", &tournaments);
+        let (_, retry) = hosting.pending_rehost_matches("T", &tournaments);
         let replacements =
             TournamentHostingManager::spawn_ready_matches("T", retry, &mut games, &db, &combos, 1)
                 .spawns;
@@ -1554,7 +1555,10 @@ mod tests {
                 &env,
             )
             .unwrap();
-        assert!(hosting.pending_rehost_matches("T", &tournaments).is_empty());
+        assert_eq!(
+            hosting.pending_rehost_matches("T", &tournaments),
+            (Vec::new(), Vec::new())
+        );
         assert!(hosting.pending_rehost_tournaments().is_empty());
     }
 
