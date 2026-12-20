@@ -112,6 +112,12 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
 // crept back into `--hand-card-w` would shrink both sides of a self-comparison
 // and pass, but not this one. The face is read untransformed (a card's fan tilt
 // would otherwise feed the hand count into the measurement).
+//
+// The slim hand's face is sized by the screen, not by main's width budget, so it differs from main's ten-card width
+// (main: 219.2 / 145.4px at 1920 closed / log open, 343.4 / 276.9 at 2560, 515.1 at 3840): smaller than main with the log
+// closed at every size, larger at 1920 with the log open. These are this head's measured faces (the same at every hand
+// size and log state); a screen-wide reduction fails against them even though the one/ten/thirty comparison would pass.
+const SLIM_FACE_WIDTH: Record<number, number> = { 1920: 203, 2560: 270.578, 3840: 405.875 };
 
 async function openLog(page: Page) {
   await page.getByRole("button", { name: "Game menu", exact: true }).click();
@@ -159,6 +165,7 @@ for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160]] as cons
         return (await measure(page)).faceWidth;
       };
       const one = await faceWidthAt(1);
+      expect(Math.abs(one - SLIM_FACE_WIDTH[width]), `the slim face is ${SLIM_FACE_WIDTH[width]}px wide at ${width}px`).toBeLessThanOrEqual(1);
       const ten = await faceWidthAt(10);
       expect(Math.abs(ten - one), "ten cards keep the one-card face width").toBeLessThanOrEqual(1);
       await expect.poll(async () => (await measure(page)).covered, { message: "no rail control covers a card" }).toEqual([]);
