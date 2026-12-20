@@ -40,13 +40,19 @@ describe("the hand's band floor", () => {
   const floor = "var(--hand-band-floor, 0px)";
 
   it("sizes the bottom band to exactly what the bar and the resting hand need", () => {
-    expect(resolveGridRows(defaultFlexLayout().gridBands, false, floor)).toBe(
+    expect(resolveGridRows(defaultFlexLayout().gridBands, false, floor, true)).toBe(
       "minmax(0,min(12%,calc(100px * var(--screen-scale, 1)))) 1fr minmax(0,var(--hand-band-floor, 0px))",
     );
   });
 
+  it("keeps the saved band as the minimum below the docked bar (phones, tablets)", () => {
+    expect(resolveGridRows(defaultFlexLayout().gridBands, false, floor)).toBe(
+      "minmax(0,min(12%,calc(100px * var(--screen-scale, 1)))) 1fr minmax(0,max(var(--hand-band-floor, 0px),min(18%,calc(150px * var(--screen-scale, 1)))))",
+    );
+  });
+
   it("applies to the split table's bottom band and to compact height", () => {
-    expect(resolveSplitGridRows(defaultFlexLayout().gridBands, true, floor)).toBe(
+    expect(resolveSplitGridRows(defaultFlexLayout().gridBands, true, floor, true)).toBe(
       "0px 1fr minmax(0,var(--hand-band-floor, 0px))",
     );
   });

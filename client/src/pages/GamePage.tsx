@@ -1187,8 +1187,8 @@ function GamePageContent({
   const railStripShown = useMediaQuery("(width < 64rem) and (orientation: landscape)");
   const cardCarried = useUiStore((s) => s.isDragging || s.cardCarrySettleOwners.size > 0);
   useGameViewportLock();
-  const focusedGridTemplateRows = useResolvedGridRows(HAND_BAND_FLOOR);
-  const splitGridTemplateRows = useResolvedSplitGridRows(HAND_BAND_FLOOR);
+  const focusedGridTemplateRows = useResolvedGridRows(HAND_BAND_FLOOR, slimBar);
+  const splitGridTemplateRows = useResolvedSplitGridRows(HAND_BAND_FLOOR, slimBar);
   useHandBandFloor(slimBar);
   useBandCentring(slimBar);
   const gameState = useGameStore((s) => s.gameState);
