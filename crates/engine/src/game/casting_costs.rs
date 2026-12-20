@@ -3945,6 +3945,49 @@ pub(crate) fn restore_additional_cost_prompt_key(state: &mut GameState) {
     });
 }
 
+/// CR 601.2b + CR 601.2h + CR 107.3a: whether a restored kicker prompt still
+/// offers the kicker the live offer authority (`next_offerable_kicker_option`)
+/// offers on the same board. An earlier writer decided the offer with the
+/// cast's unannounced X priced at 0; the live declaration preview prices it at
+/// the announced floor (`casting::announced_x_floor`), which needs the printed
+/// floor the host rehydrates (`CastingRestriction::MinimumX`). Only a prompt
+/// whose X is unannounced and has a floor is re-read: on any other the two
+/// previews agree. The prompt raised for the same board is judged in the same
+/// context the live raise uses; a preview error means the live path could not
+/// have raised the prompt either.
+pub(crate) fn restored_kicker_offer_stands(state: &mut GameState) -> bool {
+    let WaitingFor::OptionalCostChoice {
+        player,
+        cost: AdditionalCost::Kicker {
+            costs,
+            repeatability,
+        },
+        pending_cast,
+        ..
+    } = &state.waiting_for
+    else {
+        return true;
+    };
+    if pending_cast.ability.chosen_x.is_some()
+        || super::casting::announced_x_floor(state, pending_cast) == 0
+    {
+        return true;
+    }
+    let player = *player;
+    let offered = (costs.first().cloned(), *repeatability);
+    let mut pending = (**pending_cast).clone();
+    let context = if pending.deferred_target_selection {
+        KickerOfferContext::Announcement
+    } else {
+        KickerOfferContext::TargetsDeclared
+    };
+    matches!(
+        next_offerable_kicker_option(state, player, &mut pending, context),
+        Ok(Some((_, ref cost, live_repeatability)))
+            if (Some(cost), live_repeatability) == (offered.0.as_ref(), offered.1)
+    )
+}
+
 pub(crate) fn validate_restored_replicate_payment(state: &GameState) -> Result<(), String> {
     use crate::types::game_state::PendingCastOwner;
 

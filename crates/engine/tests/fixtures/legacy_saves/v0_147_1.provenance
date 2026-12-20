@@ -1,13 +1,27 @@
 Frozen unedited v0.147.1 saves for PR #12203 (F3 of the round-1 maintainer
-review, including its already-announced sibling): P0 casts Thieving Skydiver
+review, including its already-announced sibling, and F1 of the round-2 review:
+the save taken at the kicker choice): P0 casts Thieving Skydiver
 ("Kicker {X}. X can't be 0. (You may pay an additional {X} as you cast this
-spell.)") from hand with basic Islands on the battlefield and declares the
-kicker. The released writer recorded no printed X floor: the Skydiver object
+spell.)") from hand with basic Islands on the battlefield and (except at the
+kicker choice) declares the kicker. The released writer recorded no printed X floor: the Skydiver object
 carries no `casting_restrictions`, and the open X prompt stores `min: 0`
-(the ability floor only). The current reader rehydrates the printed face
+(the ability floor only), and its kicker offer priced the unannounced X at 0.
+The current reader rehydrates the printed face
 (`CastingRestriction::MinimumX { value: 1 }`) and re-reads the parked
 announcement against it.
 
+- skydiver_kicker_choice_two_islands (round 2): two Islands, Auto, saved at
+  the kicker choice before the kicker is declared: OptionalCostChoice
+  { player: P0, cost: Kicker { costs: [{X}] } }, pending_cast.ability.chosen_x
+  null, no Island tapped. The released writer offered the kicker with X priced
+  at 0; with the floor the only legal X (1) is unpayable, so the live offer
+  authority would not offer it, and restore is refused
+  (RESTORE_INCOMPATIBLE_X_ANNOUNCEMENT,
+  PersistedRestoreError::LegacyXAnnouncementBelowFloor).
+- skydiver_kicker_choice_three_islands (round 2, paired positive): three
+  Islands, Auto, saved at the same kicker choice. X = 1 is payable, so it
+  restores with the kicker still offered; declaring it opens the X prompt at
+  min 1, max 1.
 - kicked_skydiver_x_prompt_three_islands: three Islands, CastPaymentMode::Auto,
   saved with the X prompt open: ChooseXValue { player: P0, min: 0, max: 1 }.
   Restores with min raised to 1; X = 0 refused, X = 1 accepted.
@@ -26,7 +40,7 @@ announcement against it.
   under Auto the cast would finish and park nothing.
 
 No save parks a payment recovery checkpoint (`payment_transaction` is absent in
-all three, see the GEN output), so the recovery-checkpoint board is covered
+all five, see the GEN output), so the recovery-checkpoint board is covered
 structurally only.
 
 The maintainer review cited v0.145.0 (e45d94074c707dedbc6b871e57d946d2fec2ca7d).
@@ -43,6 +57,20 @@ value is that they are byte-for-byte what v0.147.1 wrote.
 
 Generating tag and commit: v0.147.1, e19c9d1f6e8046c6a66f8fc39e8e427a2c8debd0
 Toolchain: rustc 1.102.0-nightly (65ce8611f 2026-11-18) (the tag's rust-toolchain, nightly-2026-11-19)
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_147_1/skydiver_kicker_choice_two_islands.json.gz
+  gzip size: 4870 bytes
+  gzip SHA-256: d76f1a80fa4a01848442d8a2de4cf2f743e54be6ca4bbb664de83eefdd01c93a
+  uncompressed JSON: 36379 bytes, SHA-256
+    e330498b3bdaa985d1090873e13acf444e693d31dac47b1671a7ef6fb780dbfa
+  compressed with `gzip -9n` (deterministic header: mtime 0, no original name).
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_147_1/skydiver_kicker_choice_three_islands.json.gz
+  gzip size: 5067 bytes
+  gzip SHA-256: 88aad258ca43c220c2de498dd0bea04493928abe8922f755899c95b4a8125cd3
+  uncompressed JSON: 42518 bytes, SHA-256
+    bcdb2a7150804106ae051fda8e4e89ad2bf6ac2f9382b773867540b982ac63df
+  compressed with `gzip -9n` (deterministic header: mtime 0, no original name).
 
 Fixture: crates/engine/tests/fixtures/legacy_saves/v0_147_1/kicked_skydiver_x_prompt_three_islands.json.gz
   gzip size: 5470 bytes
@@ -67,6 +95,11 @@ Fixture: crates/engine/tests/fixtures/legacy_saves/v0_147_1/kicked_skydiver_x_an
 
 Two generator runs wrote byte-identical JSON for all three files.
 
+Round 2: the generator below (the round-1 generator extended with the
+`KickerChoice` park) was run twice more on a fresh v0.147.1 worktree. Both runs
+wrote byte-identical JSON for all five files, and the three round-1 files were
+byte-identical to the frozen ones (they were not rewritten).
+
 Writer: `PersistedGameState::capture(state)` after `state.capture_rng_word_pos()`,
   serialized with `serde_json::to_string`: the trusted envelope server-core's
   persist.rs writes, and the shape wasm `serialize_trusted_game_state`
@@ -78,6 +111,8 @@ build; every card is the integration fixture's real card, placed with
   - GameScenario::new(), at_phase(PreCombatMain) on P0's turn.
   - P0: Thieving Skydiver in hand; 3 (or 2) Islands on the battlefield.
   - CastSpell { Skydiver, payment_mode }; reach-assert OptionalCostChoice;
+    kicker-choice variants stop here, after reach-asserting the prompt is
+    P0's Kicker with chosen_x None and no Island tapped;
     DecideOptionalCost { index: 0 } (kicker declared); reach-assert
     ChooseXValue { player: P0, min: 0, max: islands - 2 } and that Skydiver's
     casting_restrictions is empty.
@@ -87,9 +122,13 @@ build; every card is the integration fixture's real card, placed with
 
 Saved prompt (jq on the uncompressed JSON):
   `.state.waiting_for` (min/max shown for ChooseXValue):
+    kicker_choice_two_islands:   {"type":"OptionalCostChoice","cost":"Kicker"}
+    kicker_choice_three_islands: {"type":"OptionalCostChoice","cost":"Kicker"}
     three_islands:  {"type":"ChooseXValue","min":0,"max":1}
     two_islands:    {"type":"ChooseXValue","min":0,"max":0}
     announced_zero: {"data":{"player":0},"type":"ManaPayment"}
+  `.state.waiting_for.data.pending_cast.ability.chosen_x`:
+    kicker_choice_two_islands: null; kicker_choice_three_islands: null
   `.state.pending_cast.ability.chosen_x`:
     three_islands: null; two_islands: null; announced_zero: 0
 
@@ -105,12 +144,33 @@ Commands (zsh, macOS):
   FIXTURE_DIR=<scratch>/v1471-save-out \
   cargo test -p phase-engine --test integration_5 generate_skydiver_x_prompt_save_v1471_fixture -- --nocapture
   gzip -9n -c <scratch>/v1471-save-out/<name>.json \
-    > crates/engine/tests/fixtures/legacy_saves/v0_147_1/<name>.json.gz   (all three names, in the PR worktree)
+    > crates/engine/tests/fixtures/legacy_saves/v0_147_1/<name>.json.gz   (round 1: the three round-1 names; round 2: the two kicker-choice names only; in the PR worktree)
   git -C <phase repo> worktree remove --force <checkout parent>/phase-v147
 
 Observed on that run (verbatim GEN output; the waiting_for lines are cut to
 their first 400 characters here, the full prompt is in the fixture; the scratch
 output path is shown as <scratch>):
+
+  Round 2 (the two new saves; the round-1 lines below are unchanged):
+
+  GEN [skydiver_kicker_choice_two_islands] islands=2 payment_mode=Auto park=KickerChoice
+  GEN [skydiver_kicker_choice_two_islands] ids: skydiver=ObjectId(1) islands=[ObjectId(2), ObjectId(3)]
+  GEN [skydiver_kicker_choice_two_islands] waiting_for={"data":{"cost":{"data":{"costs":[{"cost":{"generic":0,"shards":["X"],"type":"Cost"},"type":"Mana"}]},"type":"Kicker"},"origin":"Other","pending_cast":{"ability":{"chosen_target_slots":[],"condition":null,"context":{"additional_cost_paid":false,"alternative_mana_cost_paid":false,"optional_effect_performed":false},"controller":0,"detached_remainder":"NoProducer","duration":null,"effect":{"descripti …
+  GEN [skydiver_kicker_choice_two_islands] pending_cast.ability.chosen_x=None
+  GEN [skydiver_kicker_choice_two_islands] payment_transaction present=false
+  GEN [skydiver_kicker_choice_two_islands] skydiver zone=Hand casting_restrictions=[] printed_ref=Some(PrintedCardRef { oracle_id: "f509ac02-f22e-4d1a-9fe1-afa96dd7806d", face_name: "Thieving Skydiver" })
+  GEN [skydiver_kicker_choice_two_islands] islands tapped=[false, false]
+  GEN [skydiver_kicker_choice_two_islands] FIXTURE written to <scratch>/v1471-save-out/skydiver_kicker_choice_two_islands.json (36379 bytes)
+  GEN [skydiver_kicker_choice_three_islands] islands=3 payment_mode=Auto park=KickerChoice
+  GEN [skydiver_kicker_choice_three_islands] ids: skydiver=ObjectId(1) islands=[ObjectId(2), ObjectId(3), ObjectId(4)]
+  GEN [skydiver_kicker_choice_three_islands] waiting_for={"data":{"cost":{"data":{"costs":[{"cost":{"generic":0,"shards":["X"],"type":"Cost"},"type":"Mana"}]},"type":"Kicker"},"origin":"Other","pending_cast":{"ability":{"chosen_target_slots":[],"condition":null,"context":{"additional_cost_paid":false,"alternative_mana_cost_paid":false,"optional_effect_performed":false},"controller":0,"detached_remainder":"NoProducer","duration":null,"effect":{"descripti …
+  GEN [skydiver_kicker_choice_three_islands] pending_cast.ability.chosen_x=None
+  GEN [skydiver_kicker_choice_three_islands] payment_transaction present=false
+  GEN [skydiver_kicker_choice_three_islands] skydiver zone=Hand casting_restrictions=[] printed_ref=Some(PrintedCardRef { oracle_id: "f509ac02-f22e-4d1a-9fe1-afa96dd7806d", face_name: "Thieving Skydiver" })
+  GEN [skydiver_kicker_choice_three_islands] islands tapped=[false, false, false]
+  GEN [skydiver_kicker_choice_three_islands] FIXTURE written to <scratch>/v1471-save-out/skydiver_kicker_choice_three_islands.json (42518 bytes)
+
+  Round 1:
 
   GEN [kicked_skydiver_x_prompt_three_islands] islands=3 payment_mode=Auto park=OpenXPrompt
   GEN [kicked_skydiver_x_prompt_three_islands] ids: skydiver=ObjectId(1) islands=[ObjectId(2), ObjectId(3), ObjectId(4)]
@@ -137,10 +197,11 @@ output path is shown as <scratch>):
   GEN [kicked_skydiver_x_announced_zero_mana_payment] islands tapped=[false, false, false]
   GEN [kicked_skydiver_x_announced_zero_mana_payment] FIXTURE written to <scratch>/v1471-save-out/kicked_skydiver_x_announced_zero_mana_payment.json (54808 bytes)
 
-Generator source:
+Generator source (round 2; it also writes the three round-1 saves, byte-identically):
 
 //! Scratch generator for PR #12203's frozen released-writer save fixtures (F3
-//! of the round-1 maintainer review, including the already-announced sibling).
+//! of the round-1 maintainer review, including the already-announced sibling,
+//! and F1 of the round-2 review: the save taken at the kicker choice).
 //! Not for commit. Run on a clean worktree of v0.147.1 (e19c9d1f6) as
 //! crates/engine/tests/integration/zz_skydiver_x_prompt_save_v1471_fixture_gen.rs
 //! with a matching `mod zz_skydiver_x_prompt_save_v1471_fixture_gen;` line in
@@ -149,6 +210,8 @@ Generator source:
 //! P0 casts Thieving Skydiver ("Kicker {X}. X can't be 0. ...") from hand with
 //! basic Islands on the battlefield, declares the kicker, and the game is saved
 //! with the released writer (`PersistedGameState::capture`):
+//!   - at the kicker choice, before the kicker is declared (two Islands; three
+//!     Islands), or
 //!   - at the open X prompt (three Islands; two Islands), or
 //!   - after announcing X = 0 (which the released reader accepts) in Manual
 //!     payment mode, parked at the mana payment step.
@@ -157,6 +220,7 @@ Generator source:
 use engine::database::CardDatabase;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::AdditionalCost;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -165,6 +229,8 @@ use engine::types::zones::Zone;
 
 #[derive(Clone, Copy, Debug)]
 enum Park {
+    /// Saved at the kicker choice, before the kicker is declared.
+    KickerChoice,
     /// Saved with the kicked X prompt open.
     OpenXPrompt,
     /// X = 0 announced, saved at the mana payment step.
@@ -194,6 +260,23 @@ fn generate(db: &CardDatabase, name: &str, islands: usize, mode: CastPaymentMode
         "reach: kicker offered, got {:?}",
         runner.state().waiting_for
     );
+    if matches!(park, Park::KickerChoice) {
+        match &runner.state().waiting_for {
+            WaitingFor::OptionalCostChoice { player, cost, pending_cast, .. } => {
+                assert_eq!(*player, P0);
+                assert!(
+                    matches!(cost, AdditionalCost::Kicker { .. }),
+                    "reach: the prompt is the kicker, got {cost:?}"
+                );
+                assert_eq!(pending_cast.ability.chosen_x, None, "reach: no X announced yet");
+            }
+            other => panic!("reach: expected the kicker choice, got {other:?}"),
+        }
+        assert!(
+            island_ids.iter().all(|id| !runner.state().objects[id].tapped),
+            "reach: no Island tapped yet"
+        );
+    } else {
     runner
         .act(GameAction::DecideOptionalCost { index: 0 })
         .expect("P0 declares the kicker");
@@ -210,8 +293,10 @@ fn generate(db: &CardDatabase, name: &str, islands: usize, mode: CastPaymentMode
         "reach: the released face carries no casting restriction"
     );
 
+    }
+
     match park {
-        Park::OpenXPrompt => {}
+        Park::KickerChoice | Park::OpenXPrompt => {}
         Park::AnnouncedZeroAtManaPayment => {
             runner
                 .act(GameAction::ChooseX { value: 0 })
@@ -267,6 +352,8 @@ fn generate_skydiver_x_prompt_save_v1471_fixture() {
     };
     std::fs::create_dir_all(&out).unwrap();
     let db = CardDatabase::from_integration_fixture().expect("integration card db");
+    generate(&db, "skydiver_kicker_choice_two_islands", 2, CastPaymentMode::Auto, Park::KickerChoice, &out);
+    generate(&db, "skydiver_kicker_choice_three_islands", 3, CastPaymentMode::Auto, Park::KickerChoice, &out);
     generate(&db, "kicked_skydiver_x_prompt_three_islands", 3, CastPaymentMode::Auto, Park::OpenXPrompt, &out);
     generate(&db, "kicked_skydiver_x_prompt_two_islands", 2, CastPaymentMode::Auto, Park::OpenXPrompt, &out);
     generate(

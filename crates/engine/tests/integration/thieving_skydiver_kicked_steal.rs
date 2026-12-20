@@ -41,6 +41,12 @@
 //!     rehydrating restore path: an open X prompt is raised to the printed
 //!     floor, and a cast with no legal X or an X already announced below the
 //!     floor is refused with `LegacyXAnnouncementBelowFloor`.
+//!   * `released_v0_147_1_skydiver_kicker_choice_without_a_payable_x_is_refused`,
+//!     `released_v0_147_1_skydiver_kicker_choice_with_a_payable_x_restores` —
+//!     released saves taken at the kicker choice, before any X is announced:
+//!     with two Islands the released writer offered a kicker payable only at
+//!     X = 0, so the restore is refused with the same typed error; with three
+//!     Islands the kicker is still offered and X = 1 completes the cast.
 //!   * `activated_x_ignores_the_objects_spell_floor` — CR 602.2b + CR 107.3k:
 //!     an activated ability's X is independent of the object's spell floor.
 //!
@@ -74,7 +80,7 @@ use engine::game::printed_cards::{
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{CastingRestriction, EffectKind, TargetRef};
+use engine::types::ability::{AdditionalCost, CastingRestriction, EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
@@ -126,6 +132,11 @@ const RELEASED_TWO_ISLANDS_X_PROMPT: &[u8] = include_bytes!(
 );
 const RELEASED_ANNOUNCED_X_ZERO: &[u8] = include_bytes!(
     "../fixtures/legacy_saves/v0_147_1/kicked_skydiver_x_announced_zero_mana_payment.json.gz"
+);
+const RELEASED_TWO_ISLANDS_KICKER_CHOICE: &[u8] =
+    include_bytes!("../fixtures/legacy_saves/v0_147_1/skydiver_kicker_choice_two_islands.json.gz");
+const RELEASED_THREE_ISLANDS_KICKER_CHOICE: &[u8] = include_bytes!(
+    "../fixtures/legacy_saves/v0_147_1/skydiver_kicker_choice_three_islands.json.gz"
 );
 
 /// Thieving Skydiver in P0's hand, built through the MTGJSON-keyword parser route
@@ -1044,4 +1055,99 @@ fn released_v0_147_1_kicked_skydiver_announced_x_zero_is_refused() {
     assert!(error
         .to_string()
         .starts_with("RESTORE_INCOMPATIBLE_X_ANNOUNCEMENT:"));
+}
+
+/// Asserts the open prompt is P0's kicker choice with one cost and no X
+/// announced.
+fn open_kicker_choice(state: &GameState) {
+    match &state.waiting_for {
+        WaitingFor::OptionalCostChoice {
+            player,
+            cost: AdditionalCost::Kicker { costs, .. },
+            pending_cast,
+            ..
+        } => {
+            assert_eq!(*player, P0);
+            assert_eq!(costs.len(), 1, "one live kicker cost is offered");
+            assert_eq!(pending_cast.ability.chosen_x, None, "no X announced yet");
+        }
+        other => panic!("expected the kicker choice, got {other:?}"),
+    }
+}
+
+/// F1 (round 2). CR 601.2h + CR 107.3a: a v0.147.1 save taken at Skydiver's
+/// kicker choice with two untapped Islands. The released writer priced the
+/// unannounced X at 0 and offered the kicker; with the rehydrated "X can't be
+/// 0." the only legal X (1) is unpayable, so the live authority would not offer
+/// it. The restore is refused with the typed error. Before the fix the save
+/// restored with Pay offered, and choosing it failed with "Minimum legal X value
+/// 1 exceeds maximum payable X value 0".
+#[test]
+fn released_v0_147_1_skydiver_kicker_choice_without_a_payable_x_is_refused() {
+    let released = released_board(RELEASED_TWO_ISLANDS_KICKER_CHOICE);
+    open_kicker_choice(&released);
+    assert!(released.objects[&skydiver_in(&released)]
+        .casting_restrictions
+        .is_empty());
+    assert_eq!(
+        released
+            .battlefield
+            .iter()
+            .filter(|id| released.objects[id].name == "Island" && !released.objects[id].tapped)
+            .count(),
+        2,
+        "reach: exactly two untapped Islands"
+    );
+
+    let error = restore_with_card_db(RELEASED_TWO_ISLANDS_KICKER_CHOICE)
+        .expect_err("the offered kicker is unpayable: the restore is refused");
+    assert!(
+        matches!(error, PersistedRestoreError::LegacyXAnnouncementBelowFloor),
+        "unexpected error: {error:?}"
+    );
+    assert!(error
+        .to_string()
+        .starts_with("RESTORE_INCOMPATIBLE_X_ANNOUNCEMENT:"));
+}
+
+/// F1 (round 2), paired positive. CR 601.2b + CR 107.3a: the same save with
+/// three Islands. X = 1 is payable, so the restored kicker choice stands:
+/// declaring the kicker opens the X prompt at `min: 1`, and X = 1 completes the
+/// cast with all three Islands tapped.
+#[test]
+fn released_v0_147_1_skydiver_kicker_choice_with_a_payable_x_restores() {
+    let released = released_board(RELEASED_THREE_ISLANDS_KICKER_CHOICE);
+    open_kicker_choice(&released);
+    assert!(released.objects[&skydiver_in(&released)]
+        .casting_restrictions
+        .is_empty());
+
+    let restored = restore_with_card_db(RELEASED_THREE_ISLANDS_KICKER_CHOICE)
+        .expect("X = 1 is payable: the save restores");
+    open_kicker_choice(&restored);
+    let skydiver = skydiver_in(&restored);
+    assert!(restored.objects[&skydiver]
+        .casting_restrictions
+        .contains(&CastingRestriction::MinimumX { value: 1 }));
+
+    let mut runner = GameRunner::from_state(restored);
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("P0 declares the kicker");
+    assert_eq!(x_bounds(&runner), (1, 1));
+    runner
+        .act(GameAction::ChooseX { value: 1 })
+        .expect("X = 1 is legal");
+    let state = runner.state();
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(state.objects[&skydiver].zone, Zone::Stack);
+    assert_eq!(state.objects[&skydiver].cost_x_paid, Some(1));
+    assert!(
+        state
+            .battlefield
+            .iter()
+            .filter(|id| state.objects[id].name == "Island")
+            .all(|id| state.objects[id].tapped),
+        "{{1}}{{U}} + X = 1 taps all three Islands"
+    );
 }

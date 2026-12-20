@@ -27500,7 +27500,8 @@ pub enum PersistedRestoreError {
     LegacyOptionalPaymentChoiceNotRestorable,
     /// CR 601.2b + CR 107.3a: a cast saved by an earlier writer, which recorded
     /// no printed X floor, announced (or can only announce) an X below the floor
-    /// the card prints, so the cast cannot be continued.
+    /// the card prints, or was offered a kicker payable only at such an X, so the
+    /// cast cannot be continued.
     #[error("RESTORE_INCOMPATIBLE_X_ANNOUNCEMENT: This saved game was paused while casting a spell whose X an earlier version of the game allowed below this card's minimum. The cast cannot be continued. Load a save from before the cast or start a new game.")]
     LegacyXAnnouncementBelowFloor,
     /// CR 701.44c + CR 400.7: a writer that predates keyed explore pins parked
@@ -27793,6 +27794,21 @@ impl GameState {
         }
         Ok(())
     }
+
+    /// CR 601.2h + CR 107.3a: an open kicker prompt (`OptionalCostChoice`)
+    /// whose X is still unannounced is refused when the live offer authority no
+    /// longer offers its kicker (`casting_costs::restored_kicker_offer_stands`):
+    /// an earlier writer, which recorded no printed X floor, priced that X at 0
+    /// when it offered the kicker. The preview prices mana abilities and cost
+    /// statics, so it runs only after the layers are applied to the rehydrated
+    /// faces (CR 613.1).
+    fn validate_restored_kicker_offer(&mut self) -> Result<(), PersistedRestoreError> {
+        if crate::game::casting_costs::restored_kicker_offer_stands(self) {
+            Ok(())
+        } else {
+            Err(PersistedRestoreError::LegacyXAnnouncementBelowFloor)
+        }
+    }
 }
 
 impl PreparedPersistedGameState {
@@ -27899,6 +27915,16 @@ impl PreparedPersistedGameState {
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
         crate::game::engine::finalize_persisted_restore(&mut state, self.recovered_terminal_rest)?;
         state.validate_restored_optional_payment_choice()?;
+        // CR 601.2h + CR 107.3a: both boards have their layers applied (the
+        // live one by `finalize_persisted_restore`, the checkpoint above).
+        state.validate_restored_kicker_offer()?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
+        {
+            checkpoint.state.validate_restored_kicker_offer()?;
+        }
         // Check after rehydration and layer reconciliation, so only functioning
         // hand-size sources compete. The recovery checkpoint is restored state
         // too; its layer pass above supplies the same live-definition view.
