@@ -10,15 +10,16 @@ use engine::game::combat::AttackTarget;
 use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{Effect, EffectKind, StaticDefinition, TargetFilter, TargetRef};
+use engine::types::ability::{Effect, EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, PersistedGameState, PersistedRestoreError, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 
 // Verbatim Oracle text (MTGJSON 5.3.0+20261218) for every real card used below.
@@ -33,6 +34,7 @@ const ORACLE_EXPLORATION: &str = "You may play an additional land on each of you
 const ORACLE_BREAK_OPEN: &str = "Turn target face-down creature an opponent controls face up.";
 const ORACLE_SKIRK_ALARMIST: &str = "Haste\n{T}: Turn target face-down creature you control face up. At the beginning of the next end step, sacrifice it.";
 const ORACLE_BUSTLE: &str = "Creatures you control get +2/+2 and gain trample until end of turn. You may turn a creature you control face up.";
+const ORACLE_VEDALKEN_ORRERY: &str = "You may cast spells as though they had flash.";
 const ORACLE_ZIMONE: &str = "Landfall — Whenever a land you control enters, manifest dread if this is the first time this ability has resolved this turn. Otherwise, you may turn a permanent you control face up. (To manifest dread, look at the top two cards of your library. Put one onto the battlefield face down as a 2/2 creature and the other into your graveyard. Turn it face up any time for its mana cost if it's a creature card.)";
 const ORACLE_YARUS: &str = "Other creatures you control have haste.\nWhenever one or more face-down creatures you control deal combat damage to a player, draw a card.\nWhenever a face-down creature you control dies, return it to the battlefield face down under its owner's control if it's a permanent card, then turn it face up.";
 const ORACLE_MURDER: &str = "Destroy target creature.";
@@ -865,57 +867,120 @@ fn zimone_landfall_otherwise_selects_one_face_down_permanent() {
     assert_clean_priority(&runner);
 }
 
-/// CR 608.2d + CR 116.2b + CR 708.7: a face-down own permanent blocked by an
-/// active CantBeTurnedFaceUp static is not an eligible option for a described
-/// turn-up choice; the prompt excludes it and the chosen eligible candidate
-/// turns face up. Nearest printed card: Karlov Watchdog; the specific-object
-/// static is a synthetic fixture because no printed card isolates one own
-/// permanent.
-#[test]
-fn bustle_resolution_choice_excludes_cant_be_turned_face_up_candidate() {
+/// CR 608.2d + CR 116.2b + CR 708.7: real Karlov Watchdog ("Permanents your
+/// opponents control can't be turned face up during your turn.") removes a
+/// described turn-up choice. P0 is active and controls Watchdog; P1 casts Bustle
+/// through Vedalken Orrery, and P1's face-down creatures are blocked candidates.
+/// The printed single-permanent counterpart Unable to Scream ("As long as
+/// enchanted creature is face down, it can't be turned face up.") currently
+/// parses to a static with no effect — a parser gap this PR does not change.
+fn p1_flash_bustle_board(
+    with_watchdog: bool,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let bustle = bustle_spell(&mut scenario);
-    scenario.with_mana_pool(P0, mana_units(ManaType::Green, 6));
+    if with_watchdog {
+        scenario
+            .add_creature_from_oracle(P0, "Karlov Watchdog", 3, 2, ORACLE_KARLOV_WATCHDOG)
+            .id();
+    }
+    scenario
+        .add_artifact_from_oracle(P1, "Vedalken Orrery", ORACLE_VEDALKEN_ORRERY)
+        .id();
+    scenario.with_mana_pool(P1, mana_units(ManaType::Green, 6));
+    let bustle = scenario
+        .add_spell_to_hand_from_oracle(P1, "Bustle", false, ORACLE_BUSTLE)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 4,
+            shards: vec![ManaCostShard::RedGreen, ManaCostShard::RedGreen],
+        })
+        .id();
     let glacial = scenario
-        .add_creature_to_hand_from_oracle(P0, "Glacial Stalker", 4, 5, ORACLE_GLACIAL_STALKER)
+        .add_creature_to_hand_from_oracle(P1, "Glacial Stalker", 4, 5, ORACLE_GLACIAL_STALKER)
         .id();
     let sagu = scenario
-        .add_creature_to_hand_from_oracle(P0, "Sagu Archer", 2, 5, ORACLE_SAGU_ARCHER)
+        .add_creature_to_hand_from_oracle(P1, "Sagu Archer", 2, 5, ORACLE_SAGU_ARCHER)
         .id();
     let witness = scenario
         .add_creature_to_hand_from_oracle(
-            P0,
+            P1,
             "Witness of the Ages",
             4,
             4,
             ORACLE_WITNESS_OF_THE_AGES,
         )
         .id();
-    let _source = scenario
-        .add_creature(P0, "Synthetic Specific-Object Static Source", 1, 1)
-        .with_static_definition(
-            StaticDefinition::new(StaticMode::CantBeTurnedFaceUp)
-                .affected(TargetFilter::SpecificObject { id: glacial }),
-        )
-        .id();
     let mut runner = scenario.build();
+    stage_face_down_preexisting(&mut runner, P1, glacial);
+    stage_face_down_preexisting(&mut runner, P1, sagu);
+    stage_face_down_preexisting(&mut runner, P1, witness);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority in their own precombat main to P1");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1),
+        "reach-guard: P1 has priority during P0's turn for Orrery flash, got {:?}",
+        runner.state().waiting_for
+    );
+    (runner, bustle, glacial, sagu, witness)
+}
 
-    stage_face_down_preexisting(&mut runner, P0, glacial);
-    stage_face_down_preexisting(&mut runner, P0, sagu);
-    stage_face_down_preexisting(&mut runner, P0, witness);
+#[test]
+fn bustle_resolution_choice_excludes_cant_be_turned_face_up_candidate() {
+    // Printed Karlov Watchdog blocks P1's candidate, so the optional turn-up is
+    // impossible and is not offered; the pump still resolves.
+    let (mut blocked_runner, bustle, _glacial, _sagu, _witness) = p1_flash_bustle_board(true);
+    let outcome = blocked_runner
+        .cast(bustle)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    assert!(
+        matches!(outcome.final_waiting_for(), WaitingFor::Priority { .. }),
+        "CR 608.2d: Watchdog removes the only candidates, so no optional prompt opens, got {:?}",
+        outcome.final_waiting_for()
+    );
+    assert!(
+        !outcome.events().iter().any(|event| matches!(
+            event,
+            GameEvent::EffectResolved {
+                kind: EffectKind::TurnFaceUp,
+                ..
+            }
+        )),
+        "the blocked optional turn-up must decline rather than resolve"
+    );
+    assert_clean_priority(&blocked_runner);
+    evaluate_layers(blocked_runner.state_mut());
+    let face_down_powers: Vec<_> = blocked_runner
+        .state()
+        .objects
+        .values()
+        .filter(|obj| obj.zone == Zone::Battlefield && obj.face_down && obj.controller == P1)
+        .map(|obj| obj.power(Reader::Outside))
+        .collect();
+    assert!(
+        !face_down_powers.is_empty() && face_down_powers.iter().all(|power| *power == Some(4)),
+        "reach-guard: Bustle's +2/+2 still applied to P1's face-down creatures, got {face_down_powers:?}"
+    );
 
-    let outcome = runner.cast(bustle).commit().stop_at_optional().resolve();
+    // Positive control without Watchdog: the prompt offers all three P1
+    // face-down creatures and the chosen one turns face up.
+    let (mut allowed_runner, bustle, glacial, _sagu, witness) = p1_flash_bustle_board(false);
+    let outcome = allowed_runner
+        .cast(bustle)
+        .commit()
+        .stop_at_optional()
+        .resolve();
     assert!(
         matches!(
             outcome.final_waiting_for(),
-            WaitingFor::OptionalEffectChoice { player, .. } if *player == P0
+            WaitingFor::OptionalEffectChoice { player, .. } if *player == P1
         ),
-        "reach-guard: P0 is offered the optional turn-up, got {:?}",
+        "reach-guard: without Watchdog P1 is offered the optional turn-up, got {:?}",
         outcome.final_waiting_for()
     );
-
-    let accepted = runner
+    allowed_runner
         .act(GameAction::DecideOptionalEffect { accept: true })
         .expect("accept the optional turn-up");
     let WaitingFor::ChooseFromZoneChoice {
@@ -924,44 +989,40 @@ fn bustle_resolution_choice_excludes_cant_be_turned_face_up_candidate() {
         count,
         up_to,
         ..
-    } = runner.state().waiting_for.clone()
+    } = allowed_runner.state().waiting_for.clone()
     else {
         panic!(
             "expected ChooseFromZoneChoice, got {:?}",
-            runner.state().waiting_for
+            allowed_runner.state().waiting_for
         );
     };
-    assert_eq!(player, P0);
+    assert_eq!(player, P1);
     assert_eq!(count, 1);
     assert!(!up_to);
+    let expected_cards: Vec<ObjectId> = allowed_runner
+        .state()
+        .objects
+        .values()
+        .filter(|obj| obj.zone == Zone::Battlefield && obj.face_down && obj.controller == P1)
+        .map(|obj| obj.id)
+        .collect();
+    assert_eq!(expected_cards.len(), 3, "three face-down P1 creatures");
     assert_eq!(
         sorted_ids(cards),
-        sorted_ids(vec![sagu, witness]),
-        "the blocked Glacial Stalker is excluded from the offered options"
+        sorted_ids(expected_cards),
+        "all three face-down P1 creatures are offered without Watchdog"
     );
-
-    let mut events = accepted.events;
-    events.extend(
-        runner
-            .act(GameAction::SelectCards {
-                cards: vec![witness],
-            })
-            .expect("select the Witness of the Ages")
-            .events,
-    );
-    events.extend(drive_to_priority(&mut runner));
-
-    assert!(
-        !runner.state().objects[&witness].face_down,
-        "chosen witness turns face up"
-    );
-    assert!(runner.state().objects[&sagu].face_down);
-    assert!(
-        runner.state().objects[&glacial].face_down,
-        "the blocked candidate stays face down"
-    );
+    let mut events = allowed_runner
+        .act(GameAction::SelectCards {
+            cards: vec![witness],
+        })
+        .expect("select the Witness of the Ages")
+        .events;
+    events.extend(drive_to_priority(&mut allowed_runner));
+    assert!(!allowed_runner.state().objects[&witness].face_down);
+    assert!(allowed_runner.state().objects[&glacial].face_down);
     assert_eq!(unlocked_events(&events), vec![witness]);
-    assert_clean_priority(&runner);
+    assert_clean_priority(&allowed_runner);
 }
 
 /// CR 115.1 + CR 608.2b + CR 116.2b + CR 708.7: a targeted turn-up aimed at a
@@ -1263,6 +1324,143 @@ fn described_turn_up_if_you_do_rider_stays_gated_without_candidates() {
         runner.state().players[P0.0 as usize].hand.len(),
         hand_before,
         "the spell left hand and the if-you-do draw rider drew a replacement card"
+    );
+    assert_clean_priority(&runner);
+}
+
+/// CR 608.2b + persisted-stack admission: a v0.147.1 save whose targeted
+/// TurnFaceUp spell is on the stack with no recorded target is refused instead
+/// of loading and silently fizzling at resolution. A save written by this head
+/// (with the target recorded) still loads.
+#[test]
+fn legacy_turn_face_up_stack_entry_without_target_is_refused_and_current_save_loads() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let break_open = break_open_spell(&mut scenario);
+    scenario.with_mana_pool(P0, mana_units(ManaType::Red, 2));
+    let p1_sagu = scenario
+        .add_creature_to_hand_from_oracle(P1, "Sagu Archer", 2, 5, ORACLE_SAGU_ARCHER)
+        .id();
+    let mut runner = scenario.build();
+    stage_face_down_preexisting(&mut runner, P1, p1_sagu);
+    announce_spell(&mut runner, break_open);
+    assert_eq!(runner.state().stack.len(), 1);
+
+    PersistedGameState::capture(runner.state().clone())
+        .into_game_state()
+        .expect("a save with the recorded TurnFaceUp target must still load");
+
+    let mut legacy = runner.state().clone();
+    let entry = legacy.stack.back_mut().expect("Break Open on the stack");
+    let StackEntryKind::Spell {
+        ability: Some(ability),
+        ..
+    } = &mut entry.kind
+    else {
+        panic!("expected a spell stack entry, got {:?}", entry.kind);
+    };
+    assert!(
+        !ability.targets.is_empty(),
+        "reach-guard: current save recorded the chosen target"
+    );
+    ability.targets.clear();
+    let error = PersistedGameState::capture(legacy)
+        .into_game_state()
+        .expect_err("legacy save with no recorded TurnFaceUp target must be refused");
+    assert_eq!(
+        error,
+        PersistedRestoreError::UnsupportedStackObject(
+            "targeted TurnFaceUp stack object is missing its recorded target"
+        )
+    );
+}
+
+/// CR 701.40g + CR 608.2d + CR 708.7: Zimone's landfall manifests Murder as a
+/// face-down permanent; the otherwise turn-up reveals it and leaves it face
+/// down with no TurnedFaceUp event instead of putting an instant face up on the
+/// battlefield.
+#[test]
+fn zimone_reveals_manifested_instant_and_leaves_it_face_down() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_creature_from_oracle(P0, "Zimone, Mystery Unraveler", 3, 3, ORACLE_ZIMONE)
+        .id();
+    scenario
+        .add_enchantment_from_oracle(P0, "Exploration", ORACLE_EXPLORATION)
+        .id();
+    let murder = scenario
+        .add_spell_to_library_top(P0, "Murder", true)
+        .from_oracle_text(ORACLE_MURDER)
+        .id();
+    let land_one = scenario
+        .add_land_to_hand(P0, "Forest")
+        .as_basic()
+        .with_subtypes(vec!["Forest"])
+        .id();
+    let land_two = scenario
+        .add_land_to_hand(P0, "Island")
+        .as_basic()
+        .with_subtypes(vec!["Island"])
+        .id();
+    let mut runner = scenario.build();
+
+    let first_card_id = runner.state().objects[&land_one].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: land_one,
+            card_id: first_card_id,
+        })
+        .expect("first land play is accepted");
+    drive_to_priority(&mut runner);
+    assert_eq!(runner.state().objects[&murder].zone, Zone::Battlefield);
+    assert!(
+        runner.state().objects[&murder].face_down,
+        "reach-guard: first landfall manifested Murder face down"
+    );
+
+    let second_card_id = runner.state().objects[&land_two].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: land_two,
+            card_id: second_card_id,
+        })
+        .expect("Exploration makes the second land play legal");
+    resolve_stack_until_prompt(&mut runner);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+        ),
+        "second landfall reaches the optional turn-up, got {:?}",
+        runner.state().waiting_for
+    );
+    // Murder is the sole eligible face-down permanent, so accepting the
+    // optional turn-up auto-binds it (CR 608.2d) and resolves immediately.
+    let accepted = runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept Zimone's turn-up");
+    let mut events = accepted.events;
+    events.extend(drive_to_priority(&mut runner));
+
+    assert!(
+        runner.state().objects[&murder].face_down,
+        "CR 701.40g: a manifested instant must remain face down after being revealed"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::CardsRevealed { card_ids, card_names, .. }
+                if card_ids.contains(&murder) && card_names.iter().any(|n| n == "Murder")
+        )),
+        "its controller reveals the manifested instant; events={events:?}"
+    );
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            GameEvent::TurnedFaceUp { object_id, .. } if *object_id == murder
+        )),
+        "no TurnedFaceUp event may fire for a manifested instant"
     );
     assert_clean_priority(&runner);
 }

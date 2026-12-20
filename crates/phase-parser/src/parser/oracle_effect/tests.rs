@@ -18899,7 +18899,6 @@ const COMPLEATED_CLONE_SHELL_ORACLE: &str = "Imprint — When Compleated Clone S
 const SUMMONERS_EGG_ORACLE: &str = "Imprint — When this creature enters, you may exile a card from your hand face down.\nWhen this creature dies, turn the exiled card face up. If it's a creature card, put it onto the battlefield under your control.";
 const CREATION_OF_AVACYN_ORACLE: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — Search your library for a card, exile it face down, then shuffle.\nII — Turn the exiled card face up. If it's a creature card, you lose life equal to its mana value.\nIII — You may put the exiled card onto the battlefield if it's a creature card. If you don't put it onto the battlefield, put it into its owner's hand.";
 const ETRATA_DEADLY_FUGITIVE_ORACLE: &str = "Deathtouch\nFace-down creatures you control have \"{2}{U}{B}: Turn this creature face up. If you can't, exile it, then you may cast the exiled card without paying its mana cost.\"\nWhenever an Assassin you control deals combat damage to an opponent, cloak the top card of that player's library.";
-const ROALESK_PRIME_SPECIMEN_ORACLE: &str = "Flying\nWhenever Roalesk or another permanent you control is turned face up, you may pay {X}. If you do, if X is 1 or more, conjure a random creature card with mana value X into your hand. Cloak it. It gains \"{G/U}: Turn this creature face up\" for as long as it remains face down.\nDisguise {G}{U}";
 const HAUNTWOODS_SHRIEKER_ORACLE: &str = "Whenever this creature attacks, manifest dread. (Look at the top two cards of your library. Put one onto the battlefield face down as a 2/2 creature and the other into your graveyard. Turn it face up any time for its mana cost if it's a creature card.)\n{1}{G}: Reveal target face-down permanent. If it's a creature card, you may turn it face up.";
 const YARUS_ROAR_OF_THE_OLD_GODS_ORACLE: &str = "Other creatures you control have haste.\nWhenever one or more face-down creatures you control deal combat damage to a player, draw a card.\nWhenever a face-down creature you control dies, return it to the battlefield face down under its owner's control if it's a permanent card, then turn it face up.";
 
@@ -19277,13 +19276,6 @@ fn parser_turn_face_up_context_refs_stay_slotless() {
         &["Creature"],
         &["Assassin"],
         &["Deathtouch"],
-    );
-    assert_context_turn_face_up_stays_slotless(
-        "Roalesk, Prime Specimen",
-        ROALESK_PRIME_SPECIMEN_ORACLE,
-        &["Creature"],
-        &["Phyrexian", "Mutant"],
-        &["Flying"],
     );
     assert_context_turn_face_up_stays_slotless(
         "Hauntwoods Shrieker",

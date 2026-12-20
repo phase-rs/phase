@@ -85806,73 +85806,64 @@ mod untargeted_target_only_choice_tests {
 
     /// CR 608.2d + CR 116.2b + CR 708.7: the described turn-up candidate scan
     /// keeps only face-down objects controlled by "you" that an active
-    /// CantBeTurnedFaceUp static does not block. Nearest printed card: Karlov
-    /// Watchdog ("Permanents your opponents control can't be turned face up
-    /// during your turn."); the specific-object static is a synthetic fixture
-    /// because no printed card isolates one own permanent.
+    /// CantBeTurnedFaceUp static does not block. Uses real Karlov Watchdog
+    /// ("Permanents your opponents control can't be turned face up during your
+    /// turn."). The printed single-permanent counterpart is Unable to Scream
+    /// ("As long as enchanted creature is face down, it can't be turned face
+    /// up."), whose static line currently parses with no effect — a parser gap
+    /// this PR does not change.
     #[test]
     fn turn_face_up_resolution_candidates_exclude_cant_be_turned_face_up() {
-        use crate::types::ability::StaticDefinition;
-        use crate::types::phase::Phase;
-        use crate::types::statics::StaticMode;
+        const ORACLE_KARLOV_WATCHDOG: &str = "Vigilance\nPermanents your opponents control can't be turned face up during your turn.\nWhenever you attack with three or more creatures, creatures you control get +1/+1 until end of turn.";
 
         let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        // P0 is the active player and controls Karlov Watchdog, so P1's
+        // face-down permanents cannot be turned face up this turn.
         let blocked = scenario
-            .add_creature_to_hand(P0, "Glacial Stalker", 4, 5)
+            .add_creature_to_hand(P1, "Glacial Stalker", 4, 5)
             .id();
-        let eligible_a = scenario.add_creature_to_hand(P0, "Sagu Archer", 2, 5).id();
-        let eligible_b = scenario
-            .add_creature_to_hand(P0, "Witness of the Ages", 4, 4)
-            .id();
-        let face_up = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
-        let opposing = scenario.add_creature_to_hand(P1, "Sagu Archer", 2, 5).id();
+        let eligible = scenario.add_creature_to_hand(P0, "Sagu Archer", 2, 5).id();
         let source = scenario
-            .add_creature(P0, "Karlov Watchdog", 3, 2)
-            .with_static_definition(
-                StaticDefinition::new(StaticMode::CantBeTurnedFaceUp)
-                    .affected(TargetFilter::SpecificObject { id: blocked }),
-            )
+            .add_creature_from_oracle(P0, "Karlov Watchdog", 3, 2, ORACLE_KARLOV_WATCHDOG)
             .id();
         let mut runner = scenario.build();
 
         let mut events = Vec::new();
-        for (controller, card) in [
-            (P0, blocked),
-            (P0, eligible_a),
-            (P0, eligible_b),
-            (P1, opposing),
-        ] {
+        for (controller, card) in [(P1, blocked), (P0, eligible)] {
             crate::game::morph::play_face_down(runner.state_mut(), controller, card, &mut events)
                 .expect("stage the face-down candidate through the production entry");
         }
+        assert!(
+            !turn_face_up::object_can_be_turned_face_up(runner.state(), blocked),
+            "printed Karlov Watchdog blocks P1's face-down permanent during P0's turn"
+        );
+        assert!(
+            turn_face_up::object_can_be_turned_face_up(runner.state(), eligible),
+            "positive reach-guard: a face-down permanent P0 controls is eligible"
+        );
 
+        // P1's described turn-up filter ("a permanent you control") matches P1's
+        // blocked Glacial Stalker; the candidate scan must exclude it.
         let mut ability = ResolvedAbility::new(
             Effect::TurnFaceUp {
                 target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
             },
             vec![],
             source,
-            P0,
+            P1,
         );
         ability.target_choice_timing = TargetChoiceTiming::Resolution;
         let target = match &ability.effect {
             Effect::TurnFaceUp { target } => target,
             _ => unreachable!(),
         };
-        let mut candidates =
+        let candidates =
             turn_face_up::resolution_choice_candidates(runner.state(), &ability, target);
-        candidates.sort_by_key(|id| id.0);
-        let mut expected = vec![eligible_a, eligible_b];
-        expected.sort_by_key(|id| id.0);
-        assert_eq!(
-            candidates, expected,
-            "only face-down, unblocked, controlled candidates are offered; \
-             face-up, opponent-controlled and blocked objects are excluded"
+        assert!(
+            candidates.is_empty(),
+            "Karlov Watchdog removes P1's blocked candidate from the scan, got {candidates:?}"
         );
-        assert!(!candidates.contains(&face_up));
-        assert!(!candidates.contains(&opposing));
-        assert!(!candidates.contains(&blocked));
     }
 
     /// CR 608.2d: an open ChooseFromZoneChoice prompt parked by a described

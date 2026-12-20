@@ -1,8 +1,10 @@
 use crate::game::printed_cards::apply_back_face_to_object;
 use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter};
+use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
 use crate::types::identifiers::ObjectId;
+use crate::types::zones::Zone;
 
 /// CR 116.2b + CR 708.7: the single eligibility authority for turning a
 /// face-down object face up — the object exists, is face down, and no active
@@ -66,8 +68,27 @@ pub fn resolve(
 
     let mut restored_any = false;
     let mut turned_ids = Vec::new();
+    let mut revealed_nonpermanents = Vec::new();
     for id in object_ids {
         if !object_can_be_turned_face_up(state, id) {
+            continue;
+        }
+        // CR 701.40g + CR 701.58g + CR 730.2g: a battlefield face-down
+        // permanent represented by an instant or sorcery card is revealed and
+        // left face down instead of being turned face up (no TurnedFaceUp
+        // event, so turn-face-up triggers do not fire). The exile path below
+        // for Imprint flip cards (Clone Shell class) is unchanged.
+        let represented_by_instant_or_sorcery = state.objects.get(&id).is_some_and(|obj| {
+            obj.zone == Zone::Battlefield
+                && obj.back_face.as_ref().is_some_and(|back| {
+                    back.card_types
+                        .core_types
+                        .iter()
+                        .any(|kind| matches!(kind, CoreType::Instant | CoreType::Sorcery))
+                })
+        });
+        if represented_by_instant_or_sorcery {
+            revealed_nonpermanents.push(id);
             continue;
         }
         if let Some(obj) = state.objects.get_mut(&id) {
@@ -85,6 +106,31 @@ pub fn resolve(
                 zone,
             });
         }
+    }
+
+    if !revealed_nonpermanents.is_empty() {
+        let player = state
+            .objects
+            .get(&revealed_nonpermanents[0])
+            .map_or(ability.controller, |obj| obj.controller);
+        let card_names = revealed_nonpermanents
+            .iter()
+            .filter_map(|id| {
+                state
+                    .objects
+                    .get(id)
+                    .and_then(|obj| obj.back_face.as_ref())
+                    .map(|back| back.name.clone())
+            })
+            .collect();
+        let occurrences = state.disclosed_occurrences(&revealed_nonpermanents);
+        events.push(GameEvent::CardsRevealed {
+            player,
+            card_ids: revealed_nonpermanents.clone(),
+            card_names,
+            occurrences,
+        });
+        super::record_revealed_result(state, revealed_nonpermanents);
     }
 
     if !turned_ids.is_empty() {

@@ -26731,6 +26731,26 @@ impl GameState {
             .chain(&self.resolving_stack_entry)
             .chain(self.persisted_staged_copy_entries())
         {
+            // CR 608.2b: v0.147.1 saved targeted TurnFaceUp spells/abilities
+            // with no recorded target because that release exposed no target
+            // slot. At this head they require a stack target, so loading them
+            // would silently fizzle the spell at resolution. Refuse only those
+            // legacy entries; saves written by this head carry the required
+            // target (or are Resolution-timed described choices).
+            let legacy_missing_turn_face_up_target = entry.ability().is_some_and(|ability| {
+                let targeted_turn_face_up =
+                    std::iter::successors(Some(ability), |node| node.sub_ability.as_deref()).any(
+                        |node| {
+                            matches!(
+                                &node.effect,
+                                crate::types::ability::Effect::TurnFaceUp { target }
+                                    if !target.is_context_ref()
+                            )
+                        },
+                    );
+                targeted_turn_face_up
+                    && crate::game::stack::has_missing_required_stack_targets(self, ability)
+            });
             let reason = match &entry.kind {
                 StackEntryKind::CombatDamage { .. } => {
                     "combat damage on the stack is not resolvable in this build"
@@ -26745,6 +26765,9 @@ impl GameState {
                     || target_creature.incarnation == LEGACY_INCARNATION =>
                 {
                     "pending Equip is missing the Equipment or target creature incarnation"
+                }
+                _ if legacy_missing_turn_face_up_target => {
+                    "targeted TurnFaceUp stack object is missing its recorded target"
                 }
                 _ => continue,
             };
