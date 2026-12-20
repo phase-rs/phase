@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   DraftCardInstance,
   DraftPoolGroups,
+  PackDistribution,
   PoolListingProjection,
   PoolListingRequest,
   PoolOrderKey,
@@ -52,6 +53,7 @@ export const SOURCE_ZONE: Readonly<Record<OrderingSource, DraftZone>> = {
 type PendingArrangement = { source: OrderingSource };
 
 interface OrderingInput extends WorkspaceOrderingSnapshot {
+  distribution?: PackDistribution;
   stacksLayout: boolean;
   waitingForSpells: boolean;
   virtualSpells?: readonly DraftCardInstance[];
@@ -79,12 +81,12 @@ function orderKey(order: DraftBoardOrder): PoolOrderKey | null {
 }
 
 /** The unfiltered request that arranges a board by `ordering`. */
-function arrangementRequest(ordering: DraftBoardOrdering): PoolListingRequest {
-  return { grouping: projectionGrouping(ordering.sort), order: orderKey(ordering.order), filter: EMPTY_POOL_FILTER };
+function arrangementRequest(ordering: DraftBoardOrdering, distribution: PackDistribution | undefined): PoolListingRequest {
+  return { distribution, grouping: projectionGrouping(ordering.sort), order: orderKey(ordering.order), filter: EMPTY_POOL_FILTER };
 }
 
 function requestKey(request: PoolListingRequest): string {
-  return `${request.grouping}:${request.order ?? "none"}`;
+  return JSON.stringify([request.distribution, request.grouping, request.order]);
 }
 
 /** Asks the engine to arrange `listing`; undefined unless the projection holds every copy exactly once. */
@@ -154,6 +156,7 @@ export function usePoolOrdering(input: OrderingInput) {
     if (live.current.stacksLayout !== next.stacksLayout) stacksGeneration.current += 1;
     for (const zone of ["deck", "sideboard"] as const) {
       if (live.current.pool !== next.pool || live.current.groups !== next.groups
+        || live.current.distribution !== next.distribution
         || live.current.view !== next.view || live.current.locked !== next.locked
         || live.current.dragZones.has(zone) !== next.dragZones.has(zone)
         || zoneChanged(live.current, next, zone)) {
@@ -185,7 +188,7 @@ export function usePoolOrdering(input: OrderingInput) {
   // The grouping and order a zone's controls show: a key the pool does not
   // offer (Rarity in a Cube) falls back exactly as the controls do.
   const hasRarity = input.groups.workspace_capabilities.rarity_group_order !== null;
-  const shownRequest = (zone: DraftZone) => arrangementRequest(resolveBoardOrdering(input.preferences[zone], hasRarity));
+  const shownRequest = (zone: DraftZone) => arrangementRequest(resolveBoardOrdering(input.preferences[zone], hasRarity), input.distribution);
   const deckKey = requestKey(shownRequest("deck"));
   const sideboardKey = requestKey(shownRequest("sideboard"));
   const compactView = input.view === "compact";
@@ -193,7 +196,7 @@ export function usePoolOrdering(input: OrderingInput) {
   useEffect(() => {
     if (!compactView) return;
     for (const zone of ["deck", "sideboard"] as const) {
-      const request = arrangementRequest(resolveBoardOrdering(live.current.preferences[zone], hasRarity));
+      const request = arrangementRequest(resolveBoardOrdering(live.current.preferences[zone], hasRarity), live.current.distribution);
       const key = requestKey(request);
       if (requestedProjections.current.get(key) === pool) continue;
       requestedProjections.current.set(key, pool);
@@ -249,7 +252,7 @@ export function usePoolOrdering(input: OrderingInput) {
       ...merged,
       ...resolveBoardOrdering(merged, before.groups.workspace_capabilities.rarity_group_order !== null),
     };
-    const request = arrangementRequest(zonePreferences);
+    const request = arrangementRequest(zonePreferences, before.distribution);
     // A compact list renders every copy by group, so it projects the whole pool.
     const wholePool = before.view === "compact";
     const arrangementPool = zone === "deck" && before.virtualSpells?.length

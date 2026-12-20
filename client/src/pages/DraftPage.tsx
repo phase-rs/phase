@@ -873,6 +873,7 @@ export function DraftPage() {
                 <DraftWorkspace
                   pool={draftView.pool}
                   poolGroups={draftView.pool_groups}
+                  distribution={draftView.distribution}
                   workspace={workspaceState}
                   preferences={workspacePreferences}
                   interactionLocked={pickInteractionLocked}

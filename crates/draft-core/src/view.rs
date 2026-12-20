@@ -444,17 +444,17 @@ impl DraftPoolGroups {
     /// Builds the engine-owned ordering, grouping, and duplicate counts for a
     /// limited pool display.
     pub fn from_pool(pool: &[DraftCardInstance], source: &DraftSource) -> Self {
-        Self::from_pool_with_type_grouping(pool, source, same_card_name)
+        Self::from_pool_with_distribution(pool, source, None)
     }
 
-    fn from_pool_with_type_grouping(
+    fn from_pool_with_distribution(
         pool: &[DraftCardInstance],
         source: &DraftSource,
-        same_type_entry: fn(&DraftCardInstance, &DraftCardInstance) -> bool,
+        distribution: Option<PackDistribution>,
     ) -> Self {
         let (rarity_groups, rarity_group_order) = match source {
             DraftSource::Set { .. } => (
-                PoolGroupingKey::Rarity.groups(pool, same_type_entry),
+                PoolGroupingKey::Rarity.groups(pool, distribution),
                 Some(RARITY_CAPABILITY_ORDER.to_vec()),
             ),
             DraftSource::Cube { .. } => (Vec::new(), None),
@@ -470,9 +470,9 @@ impl DraftPoolGroups {
         }
 
         Self {
-            color_groups: PoolGroupingKey::Color.groups(pool, same_type_entry),
-            type_groups: PoolGroupingKey::Type.groups(pool, same_type_entry),
-            cmc_groups: PoolGroupingKey::ManaValue.groups(pool, same_type_entry),
+            color_groups: PoolGroupingKey::Color.groups(pool, distribution),
+            type_groups: PoolGroupingKey::Type.groups(pool, distribution),
+            cmc_groups: PoolGroupingKey::ManaValue.groups(pool, distribution),
             rarity_groups,
             type_filter_options: type_filter_options(pool),
             color_filter_options: color_filter_options(pool),
@@ -608,11 +608,22 @@ impl PoolGroupingKey {
     fn groups(
         self,
         pool: &[DraftCardInstance],
-        same_type_entry: fn(&DraftCardInstance, &DraftCardInstance) -> bool,
+        distribution: Option<PackDistribution>,
     ) -> Vec<DraftPoolGroup> {
         let (order, classify) = self.axis();
         match self {
-            Self::Type => groups_for(pool, order, classify, true, same_type_entry),
+            Self::Type => {
+                let same_entry: fn(&DraftCardInstance, &DraftCardInstance) -> bool =
+                    match distribution {
+                        Some(PackDistribution::AllAtOnce) => same_card_printing,
+                        Some(
+                            PackDistribution::PickAndPass
+                            | PackDistribution::SharedStackPiles { .. },
+                        )
+                        | None => same_card_name,
+                    };
+                groups_for(pool, order, classify, true, same_entry)
+            }
             Self::Color => groups_for(pool, order, classify, true, same_card_name),
             Self::ManaValue => groups_for(pool, order, classify, false, same_card_name),
             Self::Rarity => source_order_groups_for(pool, order, classify),
@@ -639,6 +650,9 @@ impl PoolGroupingKey {
 /// filter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PoolListingRequest {
+    /// Use the player view's distribution. Standalone pools group by name.
+    #[serde(default)]
+    pub distribution: Option<PackDistribution>,
     pub grouping: PoolGroupingKey,
     #[serde(default)]
     pub order: Option<PoolOrderKey>,
@@ -694,7 +708,7 @@ pub fn project_pool_listing(
         let kept: Vec<_> = matching.cloned().collect();
         let groups = request
             .grouping
-            .groups(&kept, same_card_printing)
+            .groups(&kept, request.distribution)
             .into_iter()
             .map(|group| PoolListingGroup {
                 kind: group.kind,
@@ -1706,20 +1720,15 @@ pub fn filter_for_player(session: &DraftSession, seat_index: u8) -> DraftPlayerV
     // pick-and-pass kind's pool is not chunked into packs. The split follows the
     // per-pack sizes the session recorded rather than a single uniform chunk
     // width, because a multi-set event's boosters differ in size.
-    let (sealed_packs, pool_groups) = match distribution {
-        PackDistribution::AllAtOnce => (
-            Some(split_by_pack_size(&pool, session)),
-            DraftPoolGroups::from_pool_with_type_grouping(
-                &pool,
-                &session.config.source,
-                same_card_printing,
-            ),
-        ),
-        PackDistribution::PickAndPass | PackDistribution::SharedStackPiles { .. } => (
-            None,
-            DraftPoolGroups::from_pool(&pool, &session.config.source),
-        ),
+    let sealed_packs = match distribution {
+        PackDistribution::AllAtOnce => Some(split_by_pack_size(&pool, session)),
+        PackDistribution::PickAndPass | PackDistribution::SharedStackPiles { .. } => None,
     };
+    let pool_groups = DraftPoolGroups::from_pool_with_distribution(
+        &pool,
+        &session.config.source,
+        Some(distribution),
+    );
 
     let is_drafting = session.status == DraftStatus::Drafting;
 
@@ -2853,6 +2862,7 @@ mod tests {
         let by_rarity = project_pool_listing(
             &pool,
             &PoolListingRequest {
+                distribution: None,
                 grouping: PoolGroupingKey::Color,
                 order: Some(PoolOrderKey::Rarity),
                 filter: PoolFilter::default(),
@@ -2875,6 +2885,7 @@ mod tests {
             let projection = project_pool_listing(
                 &pool,
                 &PoolListingRequest {
+                    distribution: None,
                     grouping: PoolGroupingKey::Rarity,
                     order: Some(order),
                     filter: PoolFilter::default(),
@@ -2960,6 +2971,7 @@ mod tests {
         let projection = project_pool_listing(
             &pool,
             &PoolListingRequest {
+                distribution: None,
                 grouping: PoolGroupingKey::Type,
                 order: Some(PoolOrderKey::Name),
                 filter: PoolFilter::default(),
@@ -3005,15 +3017,14 @@ mod tests {
         pool[1].rarity = "rare".to_string();
         pool[4].rarity = "mythic".to_string();
         let groups = DraftPoolGroups::from_pool(&pool, &DraftSource::single_set("TST"));
-        assert_default_listing_order(&pool, &groups);
+        assert_default_listing_order(&pool, &groups, None);
     }
 
-    #[test]
-    fn sealed_listing_matches_published_groups_for_interleaved_printings() {
+    fn interleaved_printings_view(kind: DraftKind) -> DraftPlayerView {
         use engine::types::card_printing::CardPrinting;
 
         let (mut session, _) = test_session(2);
-        session.kind = DraftKind::Sealed;
+        session.kind = kind;
         session.config.kind = session.kind;
         session.status = DraftStatus::Deckbuilding;
         session.pools[0] = [("ELD", "59"), ("DOM", "60"), ("ELD", "59")]
@@ -3028,15 +3039,34 @@ mod tests {
                 card
             })
             .collect();
-        let view = filter_for_player(&session, 0);
+        filter_for_player(&session, 0)
+    }
+
+    #[test]
+    fn pick_and_pass_listing_matches_published_groups_for_interleaved_printings() {
+        let view = interleaved_printings_view(DraftKind::Premier);
+        assert_eq!(
+            view.pool_groups.type_groups[0].cards[0].instance_ids,
+            ["ELD-0", "DOM-1", "ELD-2"]
+        );
+        assert_default_listing_order(&view.pool, &view.pool_groups, Some(view.distribution));
+    }
+
+    #[test]
+    fn sealed_listing_matches_published_groups_for_interleaved_printings() {
+        let view = interleaved_printings_view(DraftKind::Sealed);
         assert_eq!(
             view.pool_groups.type_groups[0].cards[0].instance_ids,
             ["ELD-0", "ELD-2"]
         );
-        assert_default_listing_order(&view.pool, &view.pool_groups);
+        assert_default_listing_order(&view.pool, &view.pool_groups, Some(view.distribution));
     }
 
-    fn assert_default_listing_order(pool: &[DraftCardInstance], groups: &DraftPoolGroups) {
+    fn assert_default_listing_order(
+        pool: &[DraftCardInstance],
+        groups: &DraftPoolGroups,
+        distribution: Option<PackDistribution>,
+    ) {
         for (grouping, published) in [
             (PoolGroupingKey::Color, &groups.color_groups),
             (PoolGroupingKey::Type, &groups.type_groups),
@@ -3046,6 +3076,7 @@ mod tests {
             let projection = project_pool_listing(
                 pool,
                 &PoolListingRequest {
+                    distribution,
                     grouping,
                     order: None,
                     filter: PoolFilter::default(),

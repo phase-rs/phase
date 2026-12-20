@@ -1485,6 +1485,7 @@ function DraftingPhaseContent({
             <DraftWorkspace
               pool={view.pool}
               poolGroups={view.pool_groups}
+              distribution={view.distribution}
               workspace={workspaceState}
               preferences={workspacePreferences}
               interactionLocked={interactionLocked}

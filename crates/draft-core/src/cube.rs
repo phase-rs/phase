@@ -576,6 +576,7 @@ mod tests {
             let listing = project_pool_listing(
                 &cards,
                 &PoolListingRequest {
+                    distribution: None,
                     grouping: PoolGroupingKey::Color,
                     order: None,
                     filter: crate::view::PoolFilter {
@@ -618,6 +619,7 @@ mod tests {
             project_pool_listing(
                 &cards,
                 &PoolListingRequest {
+                    distribution: None,
                     grouping: PoolGroupingKey::Color,
                     order: None,
                     filter: crate::view::PoolFilter {

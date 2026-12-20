@@ -153,6 +153,7 @@ export interface PoolFilter {
 
 /** One display request for a listing (`draft_core::view::PoolListingRequest`). */
 export interface PoolListingRequest {
+  distribution?: PackDistribution;
   grouping: PoolGroupingKey;
   order: PoolOrderKey | null;
   filter: PoolFilter;

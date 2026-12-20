@@ -16,6 +16,7 @@ import type {
   DraftCardInstance,
   DraftWorkspaceDeckAnalysis,
   DraftPoolGroups,
+  PackDistribution,
   PoolFilter,
   PoolFilterOptions,
   PoolGroupingKey,
@@ -109,22 +110,23 @@ function useListingProjection(
   listing: readonly DraftCardInstance[],
   filter: PoolFilter,
   enabled: boolean,
+  distribution: PackDistribution | undefined,
   grouping: PoolGroupingKey = "color",
 ): PoolListingProjection | undefined | null {
-  const key = JSON.stringify([grouping, listing.map((card) => [card.instance_id, card.name])]);
+  const key = JSON.stringify([distribution, grouping, listing.map((card) => [card.instance_id, card.name])]);
   const listingRef = useRef(listing);
   const [answer, setAnswer] = useState<{ key: string; filter: PoolFilter; projection: PoolListingProjection | null }>();
   useLayoutEffect(() => { listingRef.current = listing; });
   useLayoutEffect(() => {
     if (!enabled) return;
     let current = true;
-    projectPoolListing(listingRef.current, { grouping, order: null, filter }).then((projection) => {
+    projectPoolListing(listingRef.current, { distribution, grouping, order: null, filter }).then((projection) => {
       if (current) setAnswer({ key, filter, projection });
     }).catch(() => {
       if (current) setAnswer({ key, filter, projection: null });
     });
     return () => { current = false; };
-  }, [enabled, filter, grouping, key]);
+  }, [distribution, enabled, filter, grouping, key]);
   return answer?.key === key && answer.filter === filter ? answer.projection : undefined;
 }
 
@@ -205,6 +207,7 @@ function dropPlaceholderFor(
 export interface DraftWorkspaceProps {
   pool: readonly DraftCardInstance[];
   poolGroups: DraftPoolGroups;
+  distribution?: PackDistribution;
   workspace: DraftWorkspaceState;
   preferences: DraftWorkspacePreferences;
   interactionLocked?: boolean;
@@ -284,6 +287,7 @@ export interface DraftWorkspaceProps {
 export function DraftWorkspace({
   pool,
   poolGroups,
+  distribution,
   workspace,
   preferences,
   interactionLocked = false,
@@ -722,9 +726,9 @@ export function DraftWorkspace({
   const filterCountsShown = (filterOpen && inlineFiltersShown) || inspectorLayout;
   // The whole pool's matching copies decide what shows: a move between zones
   // never changes which copies match.
-  const filteredPool = useListingProjection(pool, poolFilter, filterActive || (filterCountsShown && !editableBuilder));
+  const filteredPool = useListingProjection(pool, poolFilter, filterActive || (filterCountsShown && !editableBuilder), distribution);
   const poolZoneCopies = pool.filter((card) => normalized.placements[card.instance_id]?.zone === "sideboard");
-  const filteredPoolZone = useListingProjection(poolZoneCopies, poolFilter, filterCountsShown && editableBuilder);
+  const filteredPoolZone = useListingProjection(poolZoneCopies, poolFilter, filterCountsShown && editableBuilder, distribution);
   // A result belongs to the exact pool and filter that produced it: while a newer
   // request is pending or after it failed, the unfiltered pool shows.
   const visiblePoolIds = useMemo(
@@ -745,6 +749,7 @@ export function DraftWorkspace({
     virtualSpells,
     EMPTY_POOL_FILTER,
     virtualSpells.length > 0 && preferences.deck.sort !== "cmc",
+    distribution,
     projectionGrouping(preferences.deck.sort),
   );
   // Only Deck arrangement sees additions. The Pool, filtering, printing and
@@ -772,6 +777,7 @@ export function DraftWorkspace({
     sources: orderingSources,
     pool,
     groups: poolGroups,
+    distribution,
     workspace: normalized,
     preferences,
     view: renderedView,

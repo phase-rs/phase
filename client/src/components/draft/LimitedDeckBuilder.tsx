@@ -1731,6 +1731,7 @@ function WorkspaceDeckBuilder({
     <DraftWorkspace
       pool={pool}
       poolGroups={view.pool_groups}
+      distribution={view.distribution}
       workspace={workspace}
       preferences={preferences}
       interactionLocked={interactionLocked}
