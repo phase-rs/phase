@@ -12209,11 +12209,13 @@ fn evaluate_replacement_condition_on(
             });
             !controls_any
         }
-        // CR 614.1d + CR 810.9a: Bond lands — "unless a player has N or less
+        // CR 614.1d + CR 810.9a + CR 104.3a: "unless a player has N or less
         // life". Each player's life reads the team total in a team format, so
-        // the OR over players is "any team total <= N".
+        // the OR over players is "any team total <= N". Skip players who have
+        // left the game: off-2HG `shared_life_members` returns empty for them,
+        // so their life would otherwise read as 0.
         ReplacementCondition::UnlessPlayerLifeAtMost { amount } => {
-            let any_player_low = state.players.iter().any(|p| {
+            let any_player_low = state.players.iter().filter(|p| !p.is_eliminated).any(|p| {
                 crate::game::players::team_life_total_with_override(state, p.id, pre_choice_life)
                     <= u32_to_i32_saturating(*amount)
             });
@@ -16166,18 +16168,9 @@ fn extract_etb_counters_from_effect(
                 ProposedEvent::OutsideGameCardEntry { entry_ref, .. } => Some(*entry_ref),
                 _ => None,
             };
-            let pre_choice_life = match event {
-                ProposedEvent::ZoneChange {
-                    object_id,
-                    to: Zone::Battlefield,
-                    ..
-                } => state.pre_choice_player_life_for_entry(*object_id),
-                _ => None,
-            };
             let ctx = crate::game::quantity::QuantityContext {
                 entering,
                 scoped_player,
-                pre_choice_life,
                 ..crate::game::quantity::QuantityContext::new(source_id)
             };
             let n = match count {
@@ -16206,18 +16199,9 @@ fn extract_etb_counters_from_effect(
                 // replacement, as it would exist on the battlefield; for a floating
                 // rider, the installing ability's controller latched as
                 // `source_controller`).
-                let pre_choice_life = match event {
-                    ProposedEvent::ZoneChange {
-                        object_id,
-                        to: Zone::Battlefield,
-                        ..
-                    } => state.pre_choice_player_life_for_entry(*object_id),
-                    _ => None,
-                };
                 let ctx = crate::game::quantity::QuantityContext {
                     entering: event.affected_object_id(),
                     scoped_player,
-                    pre_choice_life,
                     ..crate::game::quantity::QuantityContext::new(source_id)
                 };
                 let n =

@@ -1781,3 +1781,748 @@ fn simultaneous_shock_land_payment_still_updates_affordability_on_co_entrants() 
         assert_eq!(runner.state().objects[&proc].zone, Zone::Battlefield);
     }
 }
+
+// ---------------------------------------------------------------------------
+// R3-F1: a v0.147.1 save whose battlefield lost a permanent during the batch
+// (Land Equilibrium sacrificing P1's pre-existing Forest after new Forest
+// entered, saved at Breeding Pool's choice) cannot reconstruct the pre-entry
+// board from `live_battlefield \ already_entered` and must be refused at load.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn v0_147_1_save_refused_when_battlefield_lost_permanent_mid_batch() {
+    let db = crate::support::shared_card_db().unwrap();
+    for clear_deferred_events in [false, true] {
+        let label = format!("clear_deferred_events={clear_deferred_events}");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        // Exact R3-F1 board: P0 controls Land Equilibrium + 4 Islands; P1
+        // controls 1 old Forest + 6 Plains + Chromatic Lantern (7 lands >= 4).
+        // Stage lands before Land Equilibrium so fixture setup does not trigger it.
+        for _ in 0..4 {
+            scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+        }
+        let old_forest = scenario.add_real_card(P1, "Forest", Zone::Battlefield, db);
+        for _ in 0..6 {
+            scenario.add_real_card(P1, "Plains", Zone::Battlefield, db);
+        }
+        scenario.add_real_card(P1, "Chromatic Lantern", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Land Equilibrium", Zone::Battlefield, db);
+        add_ultimatum_moxen(&mut scenario, P1);
+
+        let new_forest = scenario.add_real_card(P1, "Forest", Zone::Library, db);
+        let pool = scenario.add_real_card(P1, "Breeding Pool", Zone::Library, db);
+        let harbor = scenario.add_real_card(P1, "Hinterland Harbor", Zone::Library, db);
+        let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Library, db);
+        let unkept_plains = scenario.add_real_card(P1, "Plains", Zone::Library, db);
+        let spell = scenario.add_real_card(P1, "Genesis Ultimatum", Zone::Hand, db);
+        let mut runner = scenario.build();
+        set_active_player(&mut runner, P1);
+
+        let kept = vec![new_forest, pool, harbor];
+        let unkept = vec![bolt, unkept_plains];
+        let mut top = kept.clone();
+        top.extend_from_slice(&unkept);
+        place_on_library_top(&mut runner, P1, &top);
+        let card_id = runner.state().objects[&spell].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("P1 casts Genesis Ultimatum");
+
+        let mut reached_pool_pay_prompt = false;
+        for _ in 0..32 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::DigChoice { player, .. } => {
+                    assert_eq!(player, P1, "{label}");
+                    runner
+                        .act(GameAction::SelectCards {
+                            cards: kept.clone(),
+                        })
+                        .expect("P1 keeps new Forest, Breeding Pool, Hinterland Harbor");
+                }
+                WaitingFor::ReplacementChoice {
+                    player, candidates, ..
+                } => {
+                    assert_eq!(player, P1, "{label}");
+                    let pending = runner
+                        .state()
+                        .pending_replacement
+                        .as_ref()
+                        .expect("pending replacement");
+                    assert_eq!(
+                        pending.proposed.affected_object_id(),
+                        Some(pool),
+                        "{label}: only Breeding Pool pauses for ordering/payment"
+                    );
+                    if pending.is_optional {
+                        reached_pool_pay_prompt = true;
+                        break;
+                    }
+                    let idx = candidates
+                        .iter()
+                        .position(|c| c.source_id == pool)
+                        .expect("Breeding Pool shock candidate present");
+                    runner
+                        .act(GameAction::ChooseReplacement { index: idx })
+                        .expect("order Breeding Pool shock replacement first");
+                }
+                WaitingFor::Priority { .. } => {
+                    runner.act(GameAction::PassPriority).expect("pass priority");
+                }
+                other => panic!("{label}: unexpected prompt before Breeding Pool pause: {other:?}"),
+            }
+        }
+        assert!(
+            reached_pool_pay_prompt,
+            "{label}: reach — must reach Breeding Pool's pay-2-life prompt"
+        );
+
+        // Convert to the authentic v0.147.1 unstaged save: new Forest entered
+        // AND Land Equilibrium caused P1 to sacrifice old Forest before
+        // Breeding Pool paused.
+        let state = runner.state_mut();
+        let mut batch_events = Vec::new();
+        engine::game::zones::move_to_zone(state, new_forest, Zone::Battlefield, &mut batch_events);
+        let new_forest_entry = batch_events
+            .iter()
+            .find(|e| {
+                matches!(
+                    e,
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        to: Zone::Battlefield,
+                        ..
+                    } if *object_id == new_forest
+                )
+            })
+            .cloned()
+            .expect("new Forest entry event");
+        engine::game::zones::move_to_zone(state, old_forest, Zone::Graveyard, &mut batch_events);
+
+        let staged_batch = state
+            .resolution_stack
+            .take_active_batch_delivery()
+            .expect("staged batch owns the active frame")
+            .expect("staged batch exists");
+        let mut group = staged_batch.logical_zone_change_group.clone();
+        group
+            .append_delivery_events(&[new_forest_entry])
+            .expect("record new Forest occurrence");
+        group
+            .record_delivery_completion(
+                new_forest,
+                engine::types::game_state::ZoneMoveCompletion::Moved,
+            )
+            .expect("record new Forest terminal");
+
+        let pool_identity = ObjectIncarnationRef::from_object(&state.objects[&pool]);
+        let pool_event =
+            ProposedEvent::zone_change(pool, Zone::Library, Zone::Battlefield, Some(spell));
+        let paused_current = PendingZoneChangeDelivery::new(pool_identity, pool_event);
+        let staged_members = staged_batch
+            .staged
+            .as_ref()
+            .expect("staged batch")
+            .members
+            .clone();
+        let harbor_req = staged_members
+            .iter()
+            .find(|m| m.identity.object_id == harbor)
+            .expect("Harbor staged member")
+            .request
+            .clone();
+
+        let legacy_batch = PendingBatchDeliveries {
+            component_delivery_parent: None,
+            staged: None,
+            library_reorder: None,
+            logical_zone_change_group: group,
+            paused_current: Some(paused_current),
+            remaining: vec![harbor],
+            destination: Zone::Battlefield,
+            source_id: Some(spell),
+            enter_tapped: EtbTapState::Unspecified,
+            exile_tracking: ZoneDeliveryExileTracking::None,
+            library_placement: None,
+            completion: staged_batch.completion,
+            replacement_applied: HashSet::new(),
+            requests: vec![harbor_req],
+            attempted: kept,
+            zone_change_record_start: staged_batch.zone_change_record_start,
+            deferred_events: if clear_deferred_events {
+                Vec::new()
+            } else {
+                batch_events
+            },
+            pre_entry_battlefield: None,
+        };
+        state.push_batch_delivery(legacy_batch);
+
+        assert_eq!(
+            state.objects[&new_forest].zone,
+            Zone::Battlefield,
+            "{label}"
+        );
+        assert_eq!(state.objects[&old_forest].zone, Zone::Graveyard, "{label}");
+
+        let wire = serde_json::to_string(&PersistedGameState::capture(state.clone()))
+            .expect("v0.147.1 departure save serializes");
+        let raw: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        let batch_frame = raw["state"]["resolution_frames"]["frames"]
+            .as_array()
+            .expect("resolution frames array")
+            .iter()
+            .find(|f| f["type"] == "BatchDelivery")
+            .expect("BatchDelivery frame present");
+        assert!(batch_frame["data"].get("staged").is_none(), "{label}");
+        assert!(
+            batch_frame["data"].get("pre_entry_battlefield").is_none(),
+            "{label}"
+        );
+        assert!(
+            batch_frame["data"]["completion"]
+                .get("RevealRestPile")
+                .is_some(),
+            "{label}: v0.147.1 Dig pause writes RevealRestPile"
+        );
+
+        let err = serde_json::from_str::<PersistedGameState>(&wire)
+            .expect_err("CR 614.12 + CR 110.1: v0.147.1 save with mid-batch battlefield departure must be refused on load")
+            .to_string();
+        assert!(
+            err.contains("RESTORE_INCOMPATIBLE_BATTLEFIELD_BATCH"),
+            "{label}: expected RESTORE_INCOMPATIBLE_BATTLEFIELD_BATCH error, got: {err}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// R3-F2: a player conceding mid-batch (or before entry) leaves the game
+// immediately (CR 104.3a) and must not be counted as having 0 <= 13 life by
+// `UnlessPlayerLifeAtMost` (Lakeside Shack).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn three_player_concession_mid_batch_does_not_untap_lakeside_shack() {
+    const P2: PlayerId = PlayerId(2);
+    let db = crate::support::shared_card_db().unwrap();
+
+    for keep_shack_first in [true, false] {
+        for pay_life in [false, true] {
+            let label = format!("keep_shack_first={keep_shack_first} pay_life={pay_life}");
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_life(P0, 14);
+            scenario.with_life(P1, 20);
+            scenario.with_life(P2, 20);
+            add_ultimatum_moxen(&mut scenario, P0);
+            let plains_a = scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+            let plains_b = scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+            scenario.add_real_card(P1, "Land Equilibrium", Zone::Battlefield, db);
+            scenario.add_real_card(P1, "Plains", Zone::Battlefield, db);
+
+            let shack = scenario
+                .add_land_to_library_top(P0, "Lakeside Shack")
+                .from_oracle_text(LAKESIDE_SHACK_ORACLE)
+                .id();
+            let pool = scenario.add_real_card(P0, "Breeding Pool", Zone::Library, db);
+            let spell = scenario.add_real_card(P0, "Genesis Ultimatum", Zone::Hand, db);
+            let mut runner = scenario.build();
+
+            let kept = if keep_shack_first {
+                vec![shack, pool]
+            } else {
+                vec![pool, shack]
+            };
+            place_on_library_top(&mut runner, P0, &kept);
+            let card_id = runner.state().objects[&spell].card_id;
+            runner
+                .act(GameAction::CastSpell {
+                    object_id: spell,
+                    card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .expect("P0 casts Genesis Ultimatum");
+
+            let mut saw_decision_order = false;
+            let mut p2_conceded_at_pool_prompt = false;
+            let mut saw_shack_ordering = false;
+            let plains_to_sac = [plains_a, plains_b];
+            let mut sac_cursor = 0usize;
+
+            for _ in 0..64 {
+                match runner.state().waiting_for.clone() {
+                    WaitingFor::DigChoice { player, .. } => {
+                        assert_eq!(player, P0, "{label}");
+                        runner
+                            .act(GameAction::SelectCards {
+                                cards: kept.clone(),
+                            })
+                            .expect("P0 keeps Lakeside Shack and Breeding Pool");
+                    }
+                    WaitingFor::ReplacementDecisionOrder { player, objects } => {
+                        assert_eq!(player, P0, "{label}");
+                        assert!(
+                            objects.contains(&shack) && objects.contains(&pool),
+                            "{label}: expected both Lakeside Shack and Breeding Pool in ReplacementDecisionOrder, got {objects:?}"
+                        );
+                        saw_decision_order = true;
+                        runner
+                            .act(GameAction::SelectCards { cards: vec![pool] })
+                            .expect("P0 answers Breeding Pool first");
+                    }
+                    WaitingFor::ReplacementChoice {
+                        player, candidates, ..
+                    } => {
+                        assert_eq!(player, P0, "{label}");
+                        let pending = runner
+                            .state()
+                            .pending_replacement
+                            .as_ref()
+                            .expect("pending_replacement present");
+                        let is_optional = pending.is_optional;
+                        let affected = pending.proposed.affected_object_id();
+                        if affected == Some(pool) {
+                            if is_optional {
+                                if !p2_conceded_at_pool_prompt {
+                                    // CR 104.3a: P2 (the player without Land
+                                    // Equilibrium) concedes while Breeding
+                                    // Pool's pay-2-life choice is open.
+                                    runner
+                                        .act(GameAction::Concede { player_id: P2 })
+                                        .expect("P2 concedes mid-batch");
+                                    assert!(
+                                        !engine::game::players::is_alive(runner.state(), P2),
+                                        "{label}: P2 must be eliminated immediately"
+                                    );
+                                    assert!(
+                                        matches!(
+                                            runner.state().waiting_for,
+                                            WaitingFor::ReplacementChoice { player, .. } if player == P0
+                                        ),
+                                        "{label}: Breeding Pool choice must remain open after P2 concedes"
+                                    );
+                                    p2_conceded_at_pool_prompt = true;
+                                }
+                                runner
+                                    .act(GameAction::ChooseReplacement {
+                                        index: if pay_life { 0 } else { 1 },
+                                    })
+                                    .expect("P0 answers Breeding Pool shock choice");
+                            } else {
+                                let idx = candidates
+                                    .iter()
+                                    .position(|c| c.source_id == pool)
+                                    .expect("Breeding Pool shock candidate present");
+                                runner
+                                    .act(GameAction::ChooseReplacement { index: idx })
+                                    .expect("order Breeding Pool shock replacement first");
+                            }
+                        } else if affected == Some(shack) {
+                            assert!(
+                                candidates.len() >= 2,
+                                "{label}: CR 104.3a — Lakeside Shack must retain BOTH Land Equilibrium and enters-tapped after P2 conceded, got {candidates:?}"
+                            );
+                            saw_shack_ordering = true;
+                            let idx = candidates
+                                .iter()
+                                .position(|c| c.source_id == shack)
+                                .expect("Lakeside Shack enters-tapped candidate present");
+                            runner
+                                .act(GameAction::ChooseReplacement { index: idx })
+                                .expect("order Lakeside Shack replacement");
+                        } else {
+                            panic!("{label}: unexpected ReplacementChoice for {affected:?}");
+                        }
+                    }
+                    WaitingFor::EffectZoneChoice { player, cards, .. } => {
+                        assert_eq!(player, P0, "{label}");
+                        let sac = plains_to_sac[sac_cursor];
+                        assert!(
+                            cards.contains(&sac),
+                            "{label}: expected {sac:?} in {cards:?}"
+                        );
+                        sac_cursor += 1;
+                        runner
+                            .act(GameAction::SelectCards { cards: vec![sac] })
+                            .expect("sacrifice Plains for Land Equilibrium");
+                    }
+                    WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+                    WaitingFor::Priority { .. } => {
+                        runner.act(GameAction::PassPriority).expect("pass priority");
+                    }
+                    other => panic!("{label}: unexpected prompt: {other:?}"),
+                }
+            }
+
+            assert!(
+                saw_decision_order,
+                "{label}: reach — ReplacementDecisionOrder"
+            );
+            assert!(
+                p2_conceded_at_pool_prompt,
+                "{label}: reach — P2 conceded while Breeding Pool choice was open"
+            );
+            assert!(
+                saw_shack_ordering,
+                "{label}: reach — Lakeside Shack retained its enters-tapped replacement after P2's concession"
+            );
+            assert_eq!(
+                runner.state().objects[&shack].zone,
+                Zone::Battlefield,
+                "{label}"
+            );
+            assert_eq!(
+                runner.state().objects[&pool].zone,
+                Zone::Battlefield,
+                "{label}"
+            );
+            assert!(
+                runner.state().objects[&shack].tapped,
+                "{label}: CR 104.3a — Lakeside Shack must enter TAPPED when P2 concedes mid-batch (no player in the game has 13 or less life)"
+            );
+            assert_eq!(
+                runner.state().objects[&pool].tapped,
+                !pay_life,
+                "{label}: Breeding Pool tap state"
+            );
+            assert_eq!(
+                runner.life(P0),
+                if pay_life { 12 } else { 14 },
+                "{label}: P0 life total"
+            );
+            assert_eq!(runner.state().objects[&spell].zone, Zone::Exile, "{label}");
+            assert!(runner.state().stack.is_empty(), "{label}");
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+        }
+    }
+}
+
+#[test]
+fn lakeside_shack_ignores_already_eliminated_player() {
+    const P2: PlayerId = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 99);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P0, 14);
+    scenario.with_life(P1, 20);
+    scenario.with_life(P2, 20);
+    let shack = scenario
+        .add_land_to_hand(P0, "Lakeside Shack")
+        .from_oracle_text(LAKESIDE_SHACK_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes before Lakeside Shack is played");
+    assert!(!engine::game::players::is_alive(runner.state(), P2));
+
+    let card_id = runner.state().objects[&shack].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: shack,
+            card_id,
+        })
+        .expect("P0 plays Lakeside Shack");
+
+    assert_eq!(runner.state().objects[&shack].zone, Zone::Battlefield);
+    assert!(
+        runner.state().objects[&shack].tapped,
+        "CR 104.3a — Lakeside Shack must enter TAPPED because eliminated P2 is no longer a player in the game"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// R3-F3: Land Equilibrium must sacrifice an arriving land even while an active
+// pre-entry battlefield snapshot excludes that arriving land (the only land
+// the player controls). Reverting `is_devour_sacrifice_for_ability` in
+// `sacrifice_candidates` causes Breeding Pool and Hinterland Harbor to survive.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn land_equilibrium_sacrifices_arriving_land_while_pre_entry_snapshot_is_active() {
+    let db = crate::support::shared_card_db().unwrap();
+    for pay_life in [false, true] {
+        let label = format!("pay_life={pay_life}");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        // Both players start with ZERO lands; P0 controls Land Equilibrium.
+        scenario.add_real_card(P0, "Land Equilibrium", Zone::Battlefield, db);
+        add_ultimatum_moxen(&mut scenario, P1);
+
+        let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
+        let pool = scenario.add_real_card(P1, "Breeding Pool", Zone::Library, db);
+        let harbor = scenario.add_real_card(P1, "Hinterland Harbor", Zone::Library, db);
+        let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Library, db);
+        let unkept_plains = scenario.add_real_card(P1, "Plains", Zone::Library, db);
+        let spell = scenario.add_real_card(P1, "Genesis Ultimatum", Zone::Hand, db);
+        let mut runner = scenario.build();
+        set_active_player(&mut runner, P1);
+
+        let kept = vec![bears, pool, harbor];
+        let unkept = vec![bolt, unkept_plains];
+        let mut top = kept.clone();
+        top.extend_from_slice(&unkept);
+        place_on_library_top(&mut runner, P1, &top);
+        let card_id = runner.state().objects[&spell].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("P1 casts Genesis Ultimatum");
+
+        let mut reached_pool_pay_prompt = false;
+        for _ in 0..32 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::DigChoice { player, .. } => {
+                    assert_eq!(player, P1, "{label}");
+                    runner
+                        .act(GameAction::SelectCards {
+                            cards: kept.clone(),
+                        })
+                        .expect("P1 keeps Grizzly Bears, Breeding Pool, Hinterland Harbor");
+                }
+                WaitingFor::ReplacementDecisionOrder { player, objects } => {
+                    assert_eq!(player, P1, "{label}");
+                    assert!(
+                        objects.contains(&pool),
+                        "{label}: expected pool in {objects:?}"
+                    );
+                    runner
+                        .act(GameAction::SelectCards { cards: vec![pool] })
+                        .expect("P1 answers Breeding Pool first");
+                }
+                WaitingFor::ReplacementChoice {
+                    player, candidates, ..
+                } => {
+                    assert_eq!(player, P1, "{label}");
+                    let pending = runner
+                        .state()
+                        .pending_replacement
+                        .as_ref()
+                        .expect("pending replacement");
+                    assert_eq!(pending.proposed.affected_object_id(), Some(pool), "{label}");
+                    if pending.is_optional {
+                        reached_pool_pay_prompt = true;
+                        break;
+                    }
+                    let idx = candidates
+                        .iter()
+                        .position(|c| c.source_id == pool)
+                        .expect("Breeding Pool shock candidate present");
+                    runner
+                        .act(GameAction::ChooseReplacement { index: idx })
+                        .expect("order Breeding Pool shock replacement first");
+                }
+                WaitingFor::Priority { .. } => {
+                    runner.act(GameAction::PassPriority).expect("pass priority");
+                }
+                other => panic!("{label}: unexpected prompt before Breeding Pool pause: {other:?}"),
+            }
+        }
+        assert!(
+            reached_pool_pay_prompt,
+            "{label}: reach — Breeding Pool prompt"
+        );
+
+        // Build an authentic v0.147.1 save where Grizzly Bears already entered
+        // (nothing left the battlefield during the batch, so load succeeds and
+        // installs `pre_entry_battlefield` with zero lands, excluding Bears,
+        // Breeding Pool, and Hinterland Harbor).
+        let state = runner.state_mut();
+        let mut bears_events = Vec::new();
+        engine::game::zones::move_to_zone(state, bears, Zone::Battlefield, &mut bears_events);
+        let bears_entry = bears_events
+            .iter()
+            .find(|e| {
+                matches!(
+                    e,
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        to: Zone::Battlefield,
+                        ..
+                    } if *object_id == bears
+                )
+            })
+            .cloned()
+            .expect("Grizzly Bears entry event");
+
+        let staged_batch = state
+            .resolution_stack
+            .take_active_batch_delivery()
+            .expect("staged batch owns the active frame")
+            .expect("staged batch exists");
+        let mut group = staged_batch.logical_zone_change_group.clone();
+        group
+            .append_delivery_events(&[bears_entry])
+            .expect("record Grizzly Bears occurrence");
+        group
+            .record_delivery_completion(bears, engine::types::game_state::ZoneMoveCompletion::Moved)
+            .expect("record Grizzly Bears terminal");
+
+        let pool_identity = ObjectIncarnationRef::from_object(&state.objects[&pool]);
+        let pool_event =
+            ProposedEvent::zone_change(pool, Zone::Library, Zone::Battlefield, Some(spell));
+        let paused_current = PendingZoneChangeDelivery::new(pool_identity, pool_event);
+        let staged_members = staged_batch
+            .staged
+            .as_ref()
+            .expect("staged batch")
+            .members
+            .clone();
+        let harbor_req = staged_members
+            .iter()
+            .find(|m| m.identity.object_id == harbor)
+            .expect("Harbor staged member")
+            .request
+            .clone();
+
+        let legacy_batch = PendingBatchDeliveries {
+            component_delivery_parent: None,
+            staged: None,
+            library_reorder: None,
+            logical_zone_change_group: group,
+            paused_current: Some(paused_current),
+            remaining: vec![harbor],
+            destination: Zone::Battlefield,
+            source_id: Some(spell),
+            enter_tapped: EtbTapState::Unspecified,
+            exile_tracking: ZoneDeliveryExileTracking::None,
+            library_placement: None,
+            completion: staged_batch.completion,
+            replacement_applied: HashSet::new(),
+            requests: vec![harbor_req],
+            attempted: kept,
+            zone_change_record_start: staged_batch.zone_change_record_start,
+            deferred_events: bears_events,
+            pre_entry_battlefield: None,
+        };
+        state.push_batch_delivery(legacy_batch);
+
+        let wire = serde_json::to_string(&PersistedGameState::capture(state.clone()))
+            .expect("clean v0.147.1 Land Equilibrium save serializes");
+        let restored = serde_json::from_str::<PersistedGameState>(&wire)
+            .expect("clean v0.147.1 save deserializes")
+            .into_game_state()
+            .expect("clean v0.147.1 save restores");
+
+        // Reach-guard: the reconstructed pre-entry snapshot MUST be active on
+        // the restored state and MUST leave out the arriving lands (and Bears).
+        let active_snapshot = restored
+            .active_pre_entry_battlefield_snapshot()
+            .expect("reconstructed pre-entry snapshot must be active after load");
+        assert!(
+            !active_snapshot.contains(&bears)
+                && !active_snapshot.contains(&pool)
+                && !active_snapshot.contains(&harbor),
+            "{label}: active snapshot must leave out Bears and both arriving lands"
+        );
+        assert!(
+            active_snapshot.iter().all(|id| {
+                !restored.objects[id]
+                    .card_types
+                    .core_types
+                    .contains(&engine::types::card_type::CoreType::Land)
+            }),
+            "{label}: pre-entry snapshot has zero lands"
+        );
+
+        let mut runner = GameRunner::from_state(restored);
+        let mut all_events = Vec::new();
+        let res = runner
+            .act(GameAction::ChooseReplacement {
+                index: if pay_life { 0 } else { 1 },
+            })
+            .expect("answer Breeding Pool shock choice");
+        all_events.extend(res.events);
+
+        for _ in 0..32 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::ReplacementChoice {
+                    player, candidates, ..
+                } => {
+                    assert_eq!(player, P1, "{label}");
+                    // If Hinterland Harbor asks to order its enters-tapped vs
+                    // Land Equilibrium, order Harbor's own replacement first.
+                    let idx = candidates
+                        .iter()
+                        .position(|c| c.source_id == harbor)
+                        .unwrap_or(0);
+                    let r = runner
+                        .act(GameAction::ChooseReplacement { index: idx })
+                        .expect("answer replacement ordering");
+                    all_events.extend(r.events);
+                }
+                WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+                WaitingFor::Priority { .. } => {
+                    let r = runner.act(GameAction::PassPriority).expect("pass priority");
+                    all_events.extend(r.events);
+                }
+                other => panic!("{label}: unexpected prompt while finishing batch: {other:?}"),
+            }
+        }
+
+        // CR 701.21a: Both arriving lands were the only land P1 controlled when
+        // each entered against Land Equilibrium, so BOTH must be sacrificed
+        // even though the active pre-entry snapshot excluded them.
+        assert_eq!(
+            runner.state().objects[&pool].zone,
+            Zone::Graveyard,
+            "{label}: Breeding Pool must be sacrificed to Land Equilibrium despite active pre-entry snapshot"
+        );
+        assert!(
+            all_events.iter().any(|e| matches!(
+                e,
+                GameEvent::PermanentSacrificed {
+                    object_id,
+                    player_id,
+                } if *object_id == pool && *player_id == P1
+            )),
+            "{label}: Breeding Pool sacrifice event must fire"
+        );
+        assert_eq!(
+            runner.state().objects[&harbor].zone,
+            Zone::Graveyard,
+            "{label}: Hinterland Harbor must be sacrificed to Land Equilibrium despite active pre-entry snapshot"
+        );
+        assert!(
+            all_events.iter().any(|e| matches!(
+                e,
+                GameEvent::PermanentSacrificed {
+                    object_id,
+                    player_id,
+                } if *object_id == harbor && *player_id == P1
+            )),
+            "{label}: Hinterland Harbor sacrifice event must fire"
+        );
+        assert_eq!(
+            runner.state().objects[&bears].zone,
+            Zone::Battlefield,
+            "{label}"
+        );
+        assert_eq!(runner.state().objects[&bolt].zone, Zone::Hand, "{label}");
+        assert_eq!(
+            runner.state().objects[&unkept_plains].zone,
+            Zone::Hand,
+            "{label}"
+        );
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Exile, "{label}");
+        assert!(runner.state().stack.is_empty(), "{label}");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
+}

@@ -6081,25 +6081,20 @@ fn resolve_ref_exact(
         //
         // CR 500: `window` picks the live this-turn counter or the snapshot
         // latched at the turn boundary (`life_lost_last_turn`).
-        QuantityRef::LifeLost { player, window } => {
-            let pre_choice_life = ctx.pre_choice_life;
-            resolve_per_player_history_scalar(
-                state,
-                player,
-                controller,
-                ctx,
-                targets,
-                ability,
-                |p| {
-                    u32_to_i32_saturating(match window {
-                        TurnWindow::ThisTurn => pre_choice_life
-                            .and_then(|entries| entries.iter().find(|e| e.player == p.id))
-                            .map_or(p.life_lost_this_turn, |e| e.life_lost_this_turn),
-                        TurnWindow::LastTurn => p.life_lost_last_turn,
-                    })
-                },
-            )
-        }
+        QuantityRef::LifeLost { player, window } => resolve_per_player_history_scalar(
+            state,
+            player,
+            controller,
+            ctx,
+            targets,
+            ability,
+            |p| {
+                u32_to_i32_saturating(match window {
+                    TurnWindow::ThisTurn => p.life_lost_this_turn,
+                    TurnWindow::LastTurn => p.life_lost_last_turn,
+                })
+            },
+        ),
         // CR 700.8: Number of creatures in `player`'s party. The maximum
         // assignment of creatures to the four party slots (Cleric/Rogue/
         // Warrior/Wizard) is computed per CR 700.8b for creatures with
@@ -7571,24 +7566,15 @@ fn resolve_ref_exact(
         // scoped via PlayerScope (Π-4).
         QuantityRef::LifeGained {
             basis: LifeGainBasis::ThisTurn(player),
-        } => {
-            let pre_choice_life = ctx.pre_choice_life;
-            resolve_per_player_history_scalar(
-                state,
-                player,
-                controller,
-                ctx,
-                targets,
-                ability,
-                |p| {
-                    u32_to_i32_saturating(
-                        pre_choice_life
-                            .and_then(|entries| entries.iter().find(|e| e.player == p.id))
-                            .map_or(p.life_gained_this_turn, |e| e.life_gained_this_turn),
-                    )
-                },
-            )
-        }
+        } => resolve_per_player_history_scalar(
+            state,
+            player,
+            controller,
+            ctx,
+            targets,
+            ability,
+            |p| u32_to_i32_saturating(p.life_gained_this_turn),
+        ),
         // CR 121.1 + CR 800.4i + CR 102.3: draw history keeps departed opponents,
         // but a teammate's draws are not an opponent's.
         QuantityRef::CardsDrawnThisTurn { player } => resolve_per_player_history_scalar(

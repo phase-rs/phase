@@ -3163,8 +3163,6 @@ fn new_staged_batch(
                 .map(|p| crate::types::game_state::PreChoicePlayerLife {
                     player: p.id,
                     life: p.life,
-                    life_lost_this_turn: p.life_lost_this_turn,
-                    life_gained_this_turn: p.life_gained_this_turn,
                 })
                 .collect()
         } else {
@@ -8667,41 +8665,6 @@ pub(crate) fn drain_pending_batch_deliveries(state: &mut GameState, events: &mut
         logical_zone_change_group
             .record_delivery_completion(paused_current.member.object_id, terminal_completion)
             .expect("resumed batch member records its exact terminal outcome");
-    }
-    // CR 614.12 + CR 110.1: a legacy unstaged save (e.g. v0.147.1) paused
-    // mid-battlefield-batch may lack `pre_entry_battlefield`. Reconstruct it
-    // from the live battlefield minus every co-entrant already recorded as
-    // entering the battlefield in this batch so remaining members do not see
-    // earlier co-entrants when their entry conditions are evaluated.
-    if state
-        .active_batch_delivery()
-        .is_some_and(|batch| batch.pre_entry_battlefield.is_none())
-        && reqs.iter().any(|req| req.to == Zone::Battlefield)
-    {
-        let already_entered: HashSet<ObjectId> = logical_zone_change_group
-            .all_origin_occurrences
-            .iter()
-            .filter_map(|occurrence| match occurrence.event {
-                GameEvent::ZoneChanged {
-                    object_id,
-                    from,
-                    to: Zone::Battlefield,
-                    ..
-                } if from != Some(Zone::Battlefield) => Some(object_id),
-                _ => None,
-            })
-            .collect();
-        if !already_entered.is_empty() {
-            let reconstructed: HashSet<ObjectId> = state
-                .battlefield
-                .iter()
-                .copied()
-                .filter(|id| !already_entered.contains(id))
-                .collect();
-            if let Some(batch) = state.active_batch_delivery_mut() {
-                batch.pre_entry_battlefield = Some(reconstructed);
-            }
-        }
     }
     let has_pre_entry_snapshot = state
         .active_batch_delivery()

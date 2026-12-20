@@ -8607,6 +8607,9 @@ impl ResolutionStateWire {
                 if version <= LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION && !terminal {
                     migrate_legacy_coordinated_reveal(&mut wire.state)?;
                 }
+                if !terminal {
+                    reconcile_legacy_battlefield_batch_snapshots(&mut wire.state)?;
+                }
                 crate::game::turns::validate_cleanup_prompt(&wire.state)?;
                 if version > LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
                     || wire.state.pending_cleanup_discards.is_some()
@@ -8630,6 +8633,145 @@ impl ResolutionStateWire {
 }
 
 const LEGACY_COORDINATED_REVEAL_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_COORDINATED_REVEAL: This saved game paused during a two-player reveal and does not identify both revealed cards. The remaining life loss cannot be determined.";
+
+const LEGACY_BATTLEFIELD_BATCH_DEPARTURE_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_BATTLEFIELD_BATCH: This saved game paused mid-way through a simultaneous battlefield entry without a pre-entry battlefield snapshot, and the battlefield changed during the batch so the pre-entry board cannot be reconstructed.";
+
+/// CR 614.12 + CR 110.1: Reconcile legacy unstaged multi-member battlefield
+/// batch frames (e.g. v0.147.1) that lack `pre_entry_battlefield`.
+///
+/// Rebuilding the pre-entry battlefield as `live_battlefield \ already_entered`
+/// is exact only when the turn ledger and batch event stream prove that no
+/// permanent left the battlefield and no non-batch permanent entered during the
+/// batch. If anything left (e.g. Land Equilibrium forcing a pre-existing land
+/// to be sacrificed before the save) or the ledger cannot prove the batch's
+/// history, refuse the save at load time rather than resuming with a wrong
+/// pre-entry board.
+fn reconcile_legacy_battlefield_batch_snapshots(state: &mut GameState) -> Result<(), String> {
+    let battlefield = state.battlefield.clone();
+    let zone_changes = &state.zone_changes_this_turn;
+
+    for frame in state.resolution_stack.frames.iter_mut() {
+        let ResolutionFrame::BatchDelivery(batch) = frame else {
+            continue;
+        };
+        if batch.staged.is_some() || batch.pre_entry_battlefield.is_some() {
+            continue;
+        }
+        let paused_is_battlefield = batch.paused_current.as_ref().is_some_and(|paused| {
+            matches!(
+                paused.expected_event,
+                ProposedEvent::ZoneChange {
+                    to: Zone::Battlefield,
+                    ..
+                }
+            ) && paused.terminal_completion.is_none()
+        });
+        let suffix_has_battlefield = batch
+            .requests
+            .iter()
+            .any(|req| req.destination == Zone::Battlefield)
+            || (batch.requests.is_empty()
+                && !batch.remaining.is_empty()
+                && batch.destination == Zone::Battlefield);
+        if !paused_is_battlefield && !suffix_has_battlefield {
+            continue;
+        }
+
+        let mut already_entered: HashSet<ObjectId> = batch
+            .logical_zone_change_group
+            .all_origin_occurrences
+            .iter()
+            .filter_map(|occurrence| match occurrence.event {
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from,
+                    to: Zone::Battlefield,
+                    ..
+                } if from != Some(Zone::Battlefield) => Some(object_id),
+                _ => None,
+            })
+            .collect();
+        if let Some(paused) = batch.paused_current.as_ref() {
+            for event in &paused.delivery_events {
+                if let GameEvent::ZoneChanged {
+                    object_id,
+                    from,
+                    to: Zone::Battlefield,
+                    ..
+                } = *event
+                {
+                    if from != Some(Zone::Battlefield) {
+                        already_entered.insert(object_id);
+                    }
+                }
+            }
+        }
+
+        let needs_snapshot =
+            !already_entered.is_empty() || (paused_is_battlefield && suffix_has_battlefield);
+        if !needs_snapshot {
+            continue;
+        }
+
+        if batch.zone_change_record_start > zone_changes.len() {
+            return Err(LEGACY_BATTLEFIELD_BATCH_DEPARTURE_RESTORE_ERROR.to_string());
+        }
+        let all_entries_in_ledger = already_entered.iter().all(|id| {
+            zone_changes
+                .iter()
+                .skip(batch.zone_change_record_start)
+                .any(|record| {
+                    record.object_id == *id
+                        && record.to_zone == Zone::Battlefield
+                        && record.from_zone != Some(Zone::Battlefield)
+                })
+        });
+        let ledger_has_unsafe_change = zone_changes
+            .iter()
+            .skip(batch.zone_change_record_start)
+            .any(|record| {
+                record.from_zone == Some(Zone::Battlefield)
+                    || (record.to_zone == Zone::Battlefield
+                        && !already_entered.contains(&record.object_id))
+            });
+        let events_have_unsafe_change = batch
+            .deferred_events
+            .iter()
+            .chain(
+                batch
+                    .paused_current
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|paused| paused.delivery_events.iter()),
+            )
+            .any(|event| match event {
+                GameEvent::ZoneChanged {
+                    from: Some(Zone::Battlefield),
+                    ..
+                }
+                | GameEvent::PlayerEliminated { .. } => true,
+                GameEvent::ZoneChanged {
+                    object_id,
+                    to: Zone::Battlefield,
+                    ..
+                } => !already_entered.contains(object_id),
+                _ => false,
+            });
+
+        if !all_entries_in_ledger || ledger_has_unsafe_change || events_have_unsafe_change {
+            return Err(LEGACY_BATTLEFIELD_BATCH_DEPARTURE_RESTORE_ERROR.to_string());
+        }
+
+        let reconstructed: HashSet<ObjectId> = battlefield
+            .iter()
+            .copied()
+            .filter(|id| !already_entered.contains(id))
+            .collect();
+        batch.pre_entry_battlefield = Some(reconstructed);
+    }
+
+    Ok(())
+}
 
 fn legacy_reveal_readers(
     stack: &mut ResolutionStack,

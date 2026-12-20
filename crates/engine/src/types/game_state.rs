@@ -11914,16 +11914,12 @@ pub struct StagedLibraryShuffle {
     pub count: std::num::NonZeroUsize,
 }
 
-/// CR 614.12 + CR 616.1: one player's life state captured before the first
+/// CR 614.12 + CR 616.1: one player's life total captured before the first
 /// replacement choice of a multi-member simultaneous battlefield entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreChoicePlayerLife {
     pub player: PlayerId,
     pub life: i32,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub life_lost_this_turn: u32,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub life_gained_this_turn: u32,
 }
 
 /// Renders what `PartialEq` compares; the lookup cache is neither.
