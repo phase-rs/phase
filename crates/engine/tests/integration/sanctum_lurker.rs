@@ -12,6 +12,7 @@ use engine::game::effects::sacrifice::resolve as resolve_sacrifice;
 use engine::game::engine::EngineError;
 use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
+use engine::game::players::team_life_total;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
@@ -19,10 +20,12 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const SANCTUM_LURKER_ORACLE: &str = "When this creature enters, empower Jace 1.\n\
@@ -43,6 +46,11 @@ const BLASPHEMOUS_ACT_ORACLE: &str =
     "This spell costs {1} less to cast for each creature on the battlefield.\n\
 Blasphemous Act deals 13 damage to each creature.";
 const MURDER_ORACLE: &str = "Destroy target creature.";
+
+// Four-seat Two-Headed Giant seating: Team A = P0+P1, Team B = P2+P3
+// (CR 102.3 + CR 810.1; 2HG seats share a team life total per CR 810.4).
+const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
 // Note: the Jace token created by Sanctum Lurker's "empower Jace 1" does not
 // use printed Jace Beleren Oracle text. Its loyalty abilities come from the
@@ -532,6 +540,155 @@ fn sanctum_lurker_enters_empowers_jace_and_grants_token_plus_two() {
     );
     assert_eq!(outcome.state().players[0].life, 21);
     assert_eq!(outcome.state().players[1].life, 19);
+    assert_eq!(
+        outcome.final_waiting_for(),
+        &WaitingFor::Priority { player: P0 }
+    );
+    assert!(outcome.state().stack.is_empty());
+}
+
+/// CR 102.3 + CR 810.4 + CR 810.9/810.9a (F2): in four-seat Two-Headed Giant
+/// (Team A = P0+P1, Team B = P2+P3), casting the real printed Sanctum Lurker
+/// and activating the granted "[+2]: This planeswalker deals 1 damage to each
+/// opponent and you gain 1 life." damages only the two opposing players P2
+/// and P3, leaves teammate P1 untouched, and gains P0 1 life. The Jace token
+/// enters at 1 loyalty; its loyalty abilities come from the engine registry
+/// `jace_token_abilities` plus Lurker's static grant (no printed Jace Beleren
+/// Oracle), and `granted_plus_two_ability_index` is the positive reach guard
+/// that panics if the granted [+2] is absent.
+///
+/// Without the F2 fix, `collect_each_player_damage` treats `Opponent` as
+/// everyone except the controller, so teammate P1 also takes 1 damage: a
+/// third `DamageDealt` event appears, P1 falls to 14 life, and Team A's total
+/// stays 30 instead of 31.
+#[test]
+fn sanctum_lurker_granted_plus_two_in_two_headed_giant_hits_only_opponents() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2, P3] {
+        scenario.with_library_top(player, &["Swamp"; 6]);
+    }
+    scenario.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, Vec::new()))
+            .collect(),
+    );
+    let lurker = scenario
+        .add_creature_to_hand_from_oracle(P0, "Sanctum Lurker", 3, 2, SANCTUM_LURKER_ORACLE)
+        .with_subtypes(vec!["Horror"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{B}"))
+        .id();
+    let mut runner = scenario.build();
+
+    // CR 810.4: Two-Headed Giant starts each team at 30 life (15 per seat).
+    for player in [P0, P1, P2, P3] {
+        assert_eq!(team_life_total(runner.state(), player), 30);
+        assert_eq!(runner.state().players[player.0 as usize].life, 15);
+    }
+
+    // Casting real Sanctum Lurker through the production CastSpell action
+    // resolves "empower Jace 1": a registry-backed Jace token at 1 loyalty
+    // with Lurker's granted [+2] appended by its static ability.
+    let outcome = runner.cast(lurker).resolve();
+    assert_eq!(outcome.state().objects[&lurker].zone, Zone::Battlefield);
+    let jace_token = find_jace_token(runner.state());
+    assert_eq!(
+        outcome.state().objects[&jace_token].loyalty(Reader::Outside),
+        Some(1),
+        "empower Jace 1 puts one loyalty counter on the new Jace token"
+    );
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+
+    // Activate the granted [+2] through the production ActivateAbility action.
+    let plus_two_index = granted_plus_two_ability_index(runner.state(), jace_token);
+    let outcome = runner.activate(jace_token, plus_two_index).resolve();
+
+    // Positive reach guard: the granted [+2] resolved and added two loyalty.
+    assert_eq!(
+        outcome.state().objects[&jace_token].loyalty(Reader::Outside),
+        Some(3),
+        "the granted [+2] raises loyalty from 1 to 3"
+    );
+
+    // CR 102.3 + CR 810.9/810.9a: each opponent (P2 and P3 only) takes 1
+    // damage, which applies to Team B's shared total; P0 gains 1 life, which
+    // applies to Team A's shared total, while teammate P1 is untouched.
+    for player in [P0, P1] {
+        assert_eq!(team_life_total(outcome.state(), player), 31);
+    }
+    for player in [P2, P3] {
+        assert_eq!(team_life_total(outcome.state(), player), 28);
+    }
+    assert_eq!(outcome.state().players[P0.0 as usize].life, 16);
+    assert_eq!(outcome.state().players[P1.0 as usize].life, 15);
+    assert_eq!(outcome.state().players[P2.0 as usize].life, 14);
+    assert_eq!(outcome.state().players[P3.0 as usize].life, 14);
+
+    let damage_events: Vec<_> = outcome
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                is_combat,
+                ..
+            } => Some((*source_id, target.clone(), *amount, *is_combat)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        damage_events.len(),
+        2,
+        "the granted [+2] must deal damage exactly once to each of the two opponents"
+    );
+    let mut targets: Vec<PlayerId> = Vec::new();
+    for (source_id, target, amount, is_combat) in &damage_events {
+        assert_eq!(
+            *source_id, jace_token,
+            "damage must come from the Jace token"
+        );
+        assert_eq!(*amount, 1);
+        assert!(!*is_combat, "the loyalty ability deals noncombat damage");
+        match target {
+            TargetRef::Player(player) => targets.push(*player),
+            other => panic!("expected a player damage target, got {other:?}"),
+        }
+    }
+    assert_eq!(targets.len(), 2, "exactly two opposing players are damaged");
+    assert!(targets.contains(&P2) && targets.contains(&P3));
+    assert!(
+        !targets.contains(&P0) && !targets.contains(&P1),
+        "the controller and teammate must not be damaged"
+    );
+
+    assert!(
+        outcome.events().iter().any(|event| matches!(
+            event,
+            GameEvent::LifeChanged {
+                player_id,
+                amount: 1,
+                ..
+            } if *player_id == P0
+        )),
+        "the granted [+2] must make P0 gain 1 life"
+    );
+    assert!(
+        !outcome.events().iter().any(|event| matches!(
+            event,
+            GameEvent::LifeChanged { player_id, .. } if *player_id == P1
+        )),
+        "teammate P1 must not gain or lose life"
+    );
+
+    // Completion boundary: the activation has fully resolved at Priority for
+    // the active team with an empty stack (CR 805.5b + CR 117.4).
     assert_eq!(
         outcome.final_waiting_for(),
         &WaitingFor::Priority { player: P0 }

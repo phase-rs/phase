@@ -9216,7 +9216,12 @@ fn collect_matching_players(
                         source_controller,
                         source_id,
                     ),
-                    PlayerFilter::Opponent => p.id != source_controller,
+                    // CR 102.2 + CR 102.3: opponents are all players not on the
+                    // controller's team (teammates excluded); single authority
+                    // `players::is_opponent`.
+                    PlayerFilter::Opponent => {
+                        crate::game::players::is_opponent(state, source_controller, p.id)
+                    }
                     PlayerFilter::DefendingPlayer => {
                         crate::game::targeting::resolve_event_context_target_for_event_or_state(
                             state,
@@ -9230,11 +9235,17 @@ fn collect_matching_players(
                             |target| matches!(target, TargetRef::Player(pid) if pid == p.id),
                         )
                     }
+                    // CR 102.3: opponent who lost life this turn; team-aware
+                    // opponent gate via `players::is_opponent`.
                     PlayerFilter::OpponentLostLife => {
-                        p.id != source_controller && p.life_lost_this_turn > 0
+                        crate::game::players::is_opponent(state, source_controller, p.id)
+                            && p.life_lost_this_turn > 0
                     }
+                    // CR 102.3: opponent who gained life this turn; team-aware
+                    // opponent gate via `players::is_opponent`.
                     PlayerFilter::OpponentGainedLife => {
-                        p.id != source_controller && p.life_gained_this_turn > 0
+                        crate::game::players::is_opponent(state, source_controller, p.id)
+                            && p.life_gained_this_turn > 0
                     }
                     // CR 104.5 / CR 800.4: Players who lost have left the game;
                     // this filter is quantity-only and has no live damage recipient.
@@ -9255,9 +9266,10 @@ fn collect_matching_players(
                             source_id,
                         )
                     }
-                    // CR 508.6: opponent the subject attacked within scope.
+                    // CR 508.6 + CR 102.3: opponent the subject attacked within
+                    // scope; team-aware gate via `players::is_opponent`.
                     PlayerFilter::OpponentAttacked { subject, scope } => {
-                        p.id != source_controller
+                        crate::game::players::is_opponent(state, source_controller, p.id)
                             && state.opponent_attacked(
                                 subject,
                                 scope,
@@ -9661,7 +9673,12 @@ fn collect_each_player_damage<'a>(
                         ability.controller,
                         ability.source_id,
                     ),
-                    PlayerFilter::Opponent => p.id != ability.controller,
+                    // CR 102.2 + CR 102.3: opponents are all players not on the
+                    // controller's team (teammates excluded); single authority
+                    // `players::is_opponent`.
+                    PlayerFilter::Opponent => {
+                        crate::game::players::is_opponent(state, ability.controller, p.id)
+                    }
                     PlayerFilter::DefendingPlayer => {
                         crate::game::targeting::resolve_event_context_target_for_event_or_state(
                             state,
@@ -9675,11 +9692,17 @@ fn collect_each_player_damage<'a>(
                             |target| matches!(target, TargetRef::Player(pid) if pid == p.id),
                         )
                     }
+                    // CR 102.3: opponent who lost life this turn; team-aware
+                    // opponent gate via `players::is_opponent`.
                     PlayerFilter::OpponentLostLife => {
-                        p.id != ability.controller && p.life_lost_this_turn > 0
+                        crate::game::players::is_opponent(state, ability.controller, p.id)
+                            && p.life_lost_this_turn > 0
                     }
+                    // CR 102.3: opponent who gained life this turn; team-aware
+                    // opponent gate via `players::is_opponent`.
                     PlayerFilter::OpponentGainedLife => {
-                        p.id != ability.controller && p.life_gained_this_turn > 0
+                        crate::game::players::is_opponent(state, ability.controller, p.id)
+                            && p.life_gained_this_turn > 0
                     }
                     // CR 104.5 / CR 800.4: Players who lost have left the game;
                     // this filter is quantity-only and has no live damage recipient.
@@ -9712,9 +9735,10 @@ fn collect_each_player_damage<'a>(
                             ability.source_id,
                         )
                     }
-                    // CR 508.6: opponent the subject attacked within scope.
+                    // CR 508.6 + CR 102.3: opponent the subject attacked within
+                    // scope; team-aware gate via `players::is_opponent`.
                     PlayerFilter::OpponentAttacked { subject, scope } => {
-                        p.id != ability.controller
+                        crate::game::players::is_opponent(state, ability.controller, p.id)
                             && state.opponent_attacked(
                                 *subject,
                                 *scope,
@@ -17931,6 +17955,112 @@ mod tests {
 
         state.current_trigger_event = None;
         assert!(collect(&state).is_empty(), "no trigger event names nobody");
+    }
+
+    /// CR 102.2 + CR 102.3: both damage collectors delegate the four
+    /// opponent-relative player filters (`Opponent`, `OpponentLostLife`,
+    /// `OpponentGainedLife`, `OpponentAttacked`) to the single team-aware
+    /// `players::is_opponent` authority. In four-seat Two-Headed Giant
+    /// (P0+P1 vs P2+P3) controller P0's opponents are P2 and P3 only; teammate
+    /// P1 is excluded even when it satisfies each arm's predicate or attacked
+    /// ledger. 1v1 and FFA controls preserve individual-seat populations, the
+    /// positive `All` leg proves the traversal is live, and the P2-controller
+    /// binding proves the controller is threaded rather than hard-coded.
+    #[test]
+    fn collectors_use_team_aware_opponent_relation_for_opponent_filters() {
+        use crate::types::ability::{AttackSubject, CombatHistoryScope};
+        use std::collections::HashSet;
+
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
+        let p2 = PlayerId(2);
+        let p3 = PlayerId(3);
+
+        let both = |state: &GameState, filter: PlayerFilter, controller: PlayerId| {
+            let matching =
+                collect_matching_players(state, filter.clone(), controller, ObjectId(900), None);
+            let ability = ResolvedAbility::new(
+                Effect::DamageEachPlayer {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                    player_filter: filter,
+                    damage_source: None,
+                },
+                vec![],
+                ObjectId(900),
+                controller,
+            );
+            let each = collect_each_player_damage(state, &ability)
+                .expect("DamageEachPlayer collection succeeds")
+                .expect("None damage_source yields a damage context")
+                .players;
+            (matching, each)
+        };
+        let assert_both = |state: &GameState,
+                           filter: PlayerFilter,
+                           controller: PlayerId,
+                           expected: &[PlayerId]| {
+            let (matching, each) = both(state, filter.clone(), controller);
+            assert_eq!(
+                matching, expected,
+                "collect_matching_players: {filter:?} controller {controller:?}"
+            );
+            assert_eq!(
+                each, expected,
+                "collect_each_player_damage: {filter:?} controller {controller:?}"
+            );
+        };
+
+        // 4-seat Two-Headed Giant: P0+P1 vs P2+P3, active player P0.
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        // Teammate P1 satisfies every life predicate; controller P0 also
+        // satisfies the lost-life/gained-life predicates; opponent P3 loses
+        // no life and opponent P2 gains no life, so each arm distinguishes
+        // the team-aware relation gate from its predicate.
+        state.players[p0.0 as usize].life_lost_this_turn = 1;
+        state.players[p1.0 as usize].life_lost_this_turn = 2;
+        state.players[p2.0 as usize].life_lost_this_turn = 1;
+        state.players[p3.0 as usize].life_lost_this_turn = 0;
+        state.players[p0.0 as usize].life_gained_this_turn = 1;
+        state.players[p1.0 as usize].life_gained_this_turn = 1;
+        state.players[p2.0 as usize].life_gained_this_turn = 0;
+        state.players[p3.0 as usize].life_gained_this_turn = 1;
+        state
+            .attacked_defenders_this_turn
+            .insert(p0, HashSet::from([p1, p2]));
+
+        assert_both(&state, PlayerFilter::Opponent, p0, &[p2, p3]);
+        assert_both(&state, PlayerFilter::OpponentLostLife, p0, &[p2]);
+        assert_both(&state, PlayerFilter::OpponentGainedLife, p0, &[p3]);
+        assert_both(
+            &state,
+            PlayerFilter::OpponentAttacked {
+                subject: AttackSubject::You,
+                scope: CombatHistoryScope::ThisTurn,
+            },
+            p0,
+            &[p2],
+        );
+        assert_both(&state, PlayerFilter::All, p0, &[p0, p1, p2, p3]);
+        // Controller binding: an opposite-team controller (P2) excludes its
+        // teammate P3 and names P0 and P1; APNAP order starts at active P0.
+        assert_both(&state, PlayerFilter::Opponent, p2, &[p0, p1]);
+
+        // 1v1 control: the only opponent is the other player.
+        let two = GameState::new_two_player(42);
+        assert_both(&two, PlayerFilter::Opponent, p0, &[p1]);
+        assert_both(&two, PlayerFilter::All, p0, &[p0, p1]);
+        assert_both(&two, PlayerFilter::Opponent, p1, &[p0]);
+
+        // FFA control: individual seats mean every living other player is an
+        // opponent. Eliminated P3 is a preservation control: the living-seat
+        // APNAP iteration already excludes it before the collector predicate,
+        // so it is absent from both Opponent and All.
+        let mut ffa = GameState::new(FormatConfig::standard(), 4, 0);
+        assert_both(&ffa, PlayerFilter::Opponent, p0, &[p1, p2, p3]);
+        assert_both(&ffa, PlayerFilter::All, p0, &[p0, p1, p2, p3]);
+        ffa.players[p3.0 as usize].is_eliminated = true;
+        assert_both(&ffa, PlayerFilter::Opponent, p0, &[p1, p2]);
+        assert_both(&ffa, PlayerFilter::All, p0, &[p0, p1, p2]);
     }
 }
 
