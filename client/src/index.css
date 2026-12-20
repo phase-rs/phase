@@ -2983,6 +2983,10 @@ select.select-dark option {
   html:root .two-mains-group-members .two-mains-step svg { width: 20px; height: 20px; }
   /* All eleven steps behind one tile (the strip too narrow for five): they wrap into rows in the one menu. */
   html:root .two-mains-group-members[data-gathered] { flex-wrap: wrap; justify-content: center; }
+/* Gathered, the row can still be a few pixels too wide (iPad portrait, 1.3 scale): its side padding gives way, so the mana stays on the strip. */
+@media (min-width: 64rem) {
+  html:root [data-player-bar-layout]:has([data-gathered]) { padding-inline: 4px; }
+}
 }
 @media (min-width: 64rem) and (pointer: coarse) {
   html:root { --k: clamp(1, calc(100dvh / 1000px), 1.3); }
