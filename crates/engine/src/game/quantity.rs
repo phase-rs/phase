@@ -5812,15 +5812,17 @@ fn resolve_ref_exact(
     // simultaneous event has no static effect yet (a co-entering March of the
     // Machines has not made an existing artifact a creature). The view has no
     // co-entrant on its battlefield, so the recursion ends there.
-    if ctx.entering.is_some() {
+    if ctx.entering.is_some()
+        && crate::game::engine_replacement::quantity_ref_reads_battlefield(qty)
+    {
         if let Some(view) = state
             .active_pre_entry_battlefield_snapshot()
             .and_then(|snapshot| {
-                crate::game::engine_replacement::pre_entry_rules_view(state, snapshot)
+                crate::game::pre_entry_view::PreEntrySnapshotView::of_snapshot(state, snapshot)
             })
         {
             return resolve_ref_exact(
-                &view,
+                view.board(),
                 qty,
                 controller,
                 ctx,

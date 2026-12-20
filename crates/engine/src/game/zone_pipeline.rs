@@ -2367,6 +2367,18 @@ fn deliver_simultaneous_batch(
                 member.merged_departure = Some(departure);
             }
         }
+        // CR 614.12 + CR 614.13a: capture the pre-entry battlefield once for
+        // delivery-time consumers (Devour, dynamic as-enters counters, Clone)
+        // before any member enters. Entry conditions are decided during staged
+        // approval before delivery begins.
+        if reqs.iter().all(|req| req.to == Zone::Battlefield) {
+            staged.population_devour_snapshot =
+                crate::game::engine_replacement::pre_entry_snapshot_for_entry(
+                    state,
+                    reqs.iter().map(|req| req.object_id),
+                    Zone::Battlefield,
+                );
+        }
         Some(staged)
     } else {
         if let Some(departure) = merged_departure {
@@ -2407,17 +2419,21 @@ fn deliver_simultaneous_batch(
         None
     };
     let destination = reqs.first().map(|r| r.to);
-    // CR 614.12 + CR 614.1c: a simultaneous battlefield batch (Dig kept cards)
-    // snapshots the pre-entry battlefield before its first member enters. The
-    // batch frame owns the snapshot from the start, so a replacement pause
-    // re-parks it (see `stash_batch_tail`) and the resume never re-captures it.
-    let pre_entry_battlefield = crate::game::engine_replacement::pre_entry_snapshot_for_entry(
-        state,
-        reqs.iter()
-            .filter(|request| request.to == Zone::Battlefield)
-            .map(|request| request.object_id),
-        Zone::Battlefield,
-    );
+    // CR 614.12 + CR 614.1c: an unstaged simultaneous battlefield batch
+    // snapshots the pre-entry battlefield before its first member enters. A
+    // staged batch carries its delivery-time snapshot on `staged` instead so
+    // `deliver_staged_batch_entry` keeps `BatchDeliveryParking::NewChild`.
+    let pre_entry_battlefield = if staged_entry.is_none() {
+        crate::game::engine_replacement::pre_entry_snapshot_for_entry(
+            state,
+            reqs.iter()
+                .filter(|request| request.to == Zone::Battlefield)
+                .map(|request| request.object_id),
+            Zone::Battlefield,
+        )
+    } else {
+        None
+    };
     let parking = if pre_entry_battlefield.is_some() {
         state
             .resolution_stack
@@ -2452,17 +2468,34 @@ fn deliver_simultaneous_batch(
         BatchDeliveryParking::NewChild
     };
     let owns_pre_entry_snapshot = matches!(parking, BatchDeliveryParking::ReparkOwner(_));
-    match deliver_batch(
-        state,
-        reqs,
-        logical_zone_change_group,
-        parking,
-        staged_entry,
-        staged_parent,
-        completion,
-        component_delivery_parent.as_ref(),
-        events,
-    ) {
+    let delivery_result = if owns_pre_entry_snapshot {
+        crate::game::pre_entry_view::with_pre_entry_snapshot_board_cache(state, |state| {
+            deliver_batch(
+                state,
+                reqs,
+                logical_zone_change_group,
+                parking,
+                staged_entry,
+                staged_parent,
+                completion,
+                component_delivery_parent.as_ref(),
+                events,
+            )
+        })
+    } else {
+        deliver_batch(
+            state,
+            reqs,
+            logical_zone_change_group,
+            parking,
+            staged_entry,
+            staged_parent,
+            completion,
+            component_delivery_parent.as_ref(),
+            events,
+        )
+    };
+    match delivery_result {
         BatchDeliveryResult::Done(mut logical_zone_change_group) => {
             if owns_pre_entry_snapshot {
                 // The simultaneous entry is over; the snapshot ends with it.
@@ -2996,9 +3029,9 @@ fn staged_batch_admission(state: &GameState, reqs: &[ZoneMoveRequest]) -> bool {
         && reqs
             .iter()
             .all(|req| state.objects.contains_key(&req.object_id))
-        && reqs.iter().all(|req| {
+        && (reqs.iter().all(|req| {
             req.to == Zone::Graveyard || (req.to == Zone::Library && req.placement.is_some())
-        })
+        }) || (reqs.len() >= 2 && reqs.iter().all(|req| req.to == Zone::Battlefield)))
         && !reqs.iter().any(|req| req.cause.is_exempt())
         // CR 701.20b + CR 701.20d: a batch that reorders a card already in the library keeps
         // main's per-member delivery, which reorders it in announcement order through the
@@ -6108,6 +6141,23 @@ fn deliver_staged_members(
     owner: &mut PendingBatchDeliveries,
     events: &mut Vec<GameEvent>,
 ) -> StagedStop {
+    if owner
+        .staged
+        .as_ref()
+        .is_some_and(|staged| staged.population_devour_snapshot.is_some())
+    {
+        return crate::game::pre_entry_view::with_pre_entry_snapshot_board_cache(state, |state| {
+            deliver_staged_members_inner(state, owner, events)
+        });
+    }
+    deliver_staged_members_inner(state, owner, events)
+}
+
+fn deliver_staged_members_inner(
+    state: &mut GameState,
+    owner: &mut PendingBatchDeliveries,
+    events: &mut Vec<GameEvent>,
+) -> StagedStop {
     let segment_start = events.len();
     if owner.paused_current.is_none()
         && owner.staged.as_ref().is_some_and(|staged| {
@@ -6533,7 +6583,16 @@ fn deliver_staged_batch_entry(
     let member_stack_start = state.resolution_stack.capture_child_boundary();
     match run_staged_batch(state, &mut owner, events, run_start) {
         StagedStop::Paused | StagedStop::Arranging => {
-            let parked = state.park_batch_delivery_for_paused_member(owner, member_stack_start);
+            let parked = if owner.destination == Zone::Battlefield
+                && owner
+                    .staged
+                    .as_ref()
+                    .is_some_and(|staged| staged.stage == BatchDeliveryStage::Delivering)
+            {
+                state.park_staged_batch_owner_below_children(owner, member_stack_start)
+            } else {
+                state.park_batch_delivery_for_paused_member(owner, member_stack_start)
+            };
             BatchDeliveryResult::NeedsChoice(parked)
         }
         StagedStop::Delivered => {
@@ -8552,23 +8611,78 @@ pub(crate) fn drain_pending_batch_deliveries(state: &mut GameState, events: &mut
             .record_delivery_completion(paused_current.member.object_id, terminal_completion)
             .expect("resumed batch member records its exact terminal outcome");
     }
+    // CR 614.12 + CR 110.1: a legacy unstaged save (e.g. v0.147.1) paused
+    // mid-battlefield-batch may lack `pre_entry_battlefield`. Reconstruct it
+    // from the live battlefield minus every co-entrant already recorded as
+    // entering the battlefield in this batch so remaining members do not see
+    // earlier co-entrants when their entry conditions are evaluated.
+    if state
+        .active_batch_delivery()
+        .is_some_and(|batch| batch.pre_entry_battlefield.is_none())
+        && reqs.iter().any(|req| req.to == Zone::Battlefield)
+    {
+        let already_entered: HashSet<ObjectId> = logical_zone_change_group
+            .all_origin_occurrences
+            .iter()
+            .filter_map(|occurrence| match occurrence.event {
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from,
+                    to: Zone::Battlefield,
+                    ..
+                } if from != Some(Zone::Battlefield) => Some(object_id),
+                _ => None,
+            })
+            .collect();
+        if !already_entered.is_empty() {
+            let reconstructed: HashSet<ObjectId> = state
+                .battlefield
+                .iter()
+                .copied()
+                .filter(|id| !already_entered.contains(id))
+                .collect();
+            if let Some(batch) = state.active_batch_delivery_mut() {
+                batch.pre_entry_battlefield = Some(reconstructed);
+            }
+        }
+    }
+    let has_pre_entry_snapshot = state
+        .active_batch_delivery()
+        .is_some_and(|batch| batch.pre_entry_battlefield.is_some());
     let group_id = logical_zone_change_group.logical_group_id;
     let owner = state
         .resolution_stack
         .capture_retained_batch_owner(group_id)
         .expect("resumed batch captures its active owner before delivery");
     let mut completion = completion;
-    match deliver_batch(
-        state,
-        reqs,
-        logical_zone_change_group,
-        BatchDeliveryParking::ReparkOwner(owner),
-        None,
-        None,
-        &mut completion,
-        component_delivery_parent.as_ref(),
-        events,
-    ) {
+    let delivery_result = if has_pre_entry_snapshot {
+        crate::game::pre_entry_view::with_pre_entry_snapshot_board_cache(state, |state| {
+            deliver_batch(
+                state,
+                reqs,
+                logical_zone_change_group,
+                BatchDeliveryParking::ReparkOwner(owner),
+                None,
+                None,
+                &mut completion,
+                component_delivery_parent.as_ref(),
+                events,
+            )
+        })
+    } else {
+        deliver_batch(
+            state,
+            reqs,
+            logical_zone_change_group,
+            BatchDeliveryParking::ReparkOwner(owner),
+            None,
+            None,
+            &mut completion,
+            component_delivery_parent.as_ref(),
+            events,
+        )
+    };
+    match delivery_result {
         BatchDeliveryResult::Done(logical_zone_change_group) => {
             state
                 .resolution_stack

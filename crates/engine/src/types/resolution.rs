@@ -3138,10 +3138,9 @@ impl ResolutionStack {
         &mut self,
         pending: PendingBatchDeliveries,
         boundary: ChildStackDepth,
-    ) -> Result<(), ResolutionStackError> {
+    ) -> Result<RetainedBatchOwner, ResolutionStackError> {
         let depth = self.capture_child_boundary();
         self.park_checked_batch_owner(pending, None, (depth > boundary).then_some(boundary))
-            .map(|_| ())
     }
 
     /// Park a batch under the whole typed child stack a member raised, or at

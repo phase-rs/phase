@@ -259,14 +259,17 @@ pub(crate) fn sacrifice_candidates<'a>(
 ) -> impl Iterator<Item = ObjectId> + 'a {
     // CR 107.3a + CR 601.2b: ability-context filter evaluation.
     let ctx = FilterContext::from_ability(ability);
+    // CR 614.13a/b: restrict to objects present before the devourer co-entry
+    // began ONLY for an as-enters Devour-shape sacrifice on `ability.source_id`.
+    // General replacement sacrifices such as Land Equilibrium ("puts that land
+    // onto the battlefield then sacrifices a land", CR 701.21a) must still see
+    // the entering land itself even if another co-entrant captured a snapshot.
+    let devour_snapshot =
+        crate::game::engine_replacement::is_devour_sacrifice_for_ability(state, ability)
+            .then(|| state.active_devour_eligible_snapshot())
+            .flatten();
     state.battlefield.iter().copied().filter(move |id| {
-        // CR 614.13a/b: restrict to objects present before the devourer co-entry
-        // began; vacuous when None. (Pool is built from LIVE battlefield, so an
-        // object an earlier co-entering devourer already sacrificed is excluded by
-        // the live basis, and the devourers themselves by the snapshot.)
-        state
-            .active_devour_eligible_snapshot()
-            .is_none_or(|snapshot| snapshot.contains(id))
+        devour_snapshot.is_none_or(|snapshot| snapshot.contains(id))
             && state.objects.get(id).is_some_and(|obj| {
                 obj.controller == chooser
                     && !obj.is_emblem

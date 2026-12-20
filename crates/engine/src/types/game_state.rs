@@ -10664,8 +10664,16 @@ impl PendingBatchDeliveries {
         let Some(staged) = &self.staged else {
             return Ok(());
         };
-        if staged.population_devour_snapshot.is_some() && !self.is_change_zone_population() {
-            return Err("only a ChangeZone population owns a Devour snapshot".to_string());
+        if staged.population_devour_snapshot.is_some()
+            && !self.is_change_zone_population()
+            && !staged
+                .members
+                .iter()
+                .any(|member| member.request.destination == Zone::Battlefield)
+        {
+            return Err(
+                "only a battlefield-entering staged batch owns a pre-entry snapshot".to_string(),
+            );
         }
         let members = &staged.members;
         if members.is_empty() {
@@ -45686,7 +45694,14 @@ impl GameState {
             .or_else(|| {
                 self.resolution_stack
                     .active_batch_delivery_or_post_replacement_child()
-                    .and_then(|batch| batch.pre_entry_battlefield.as_ref())
+                    .and_then(|batch| {
+                        batch.pre_entry_battlefield.as_ref().or_else(|| {
+                            batch
+                                .staged
+                                .as_ref()
+                                .and_then(|staged| staged.population_devour_snapshot.as_ref())
+                        })
+                    })
             })
     }
 
@@ -45812,6 +45827,18 @@ impl GameState {
         self.resolution_stack
             .park_batch_owner_below_children(owner, boundary)
             .expect("staged batch re-parks its exact owner below its delivery children");
+    }
+
+    pub(crate) fn park_staged_batch_owner_below_children(
+        &mut self,
+        owner: PendingBatchDeliveries,
+        boundary: ChildStackDepth,
+    ) -> ParkedBatchOwner {
+        ParkedBatchOwner(
+            self.resolution_stack
+                .park_batch_owner_below_children(owner, boundary)
+                .expect("staged batch parks its exact owner below its delivery children"),
+        )
     }
 
     /// CR 608.2c: retire the ChangeZone marker frame that awaits

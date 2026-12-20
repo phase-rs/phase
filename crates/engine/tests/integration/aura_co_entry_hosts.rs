@@ -1368,11 +1368,10 @@ fn genesis_wave_members_resumed_after_ordering_keep_hosts_and_order() {
                 log.prompt_sequence,
                 vec![
                     Prompt::Replacement(pacifism),
-                    Prompt::Host(pacifism),
                     Prompt::Replacement(fang),
+                    Prompt::Host(pacifism),
                 ],
-                "observed order: the Aura first; the creature after it gets its \
-                 ordering prompt after the host answer"
+                "CR 616.1 + CR 614.12: staged Genesis Wave decides every entry replacement                  before delivering either permanent or opening the Aura's host prompt"
             );
         } else {
             assert_eq!(

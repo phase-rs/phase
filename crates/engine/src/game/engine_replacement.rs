@@ -6,7 +6,8 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AbilityDefinition, AttachCardinality, AttachSelection, ChosenAttribute, CopyTargetPurpose,
     DamagePauseObservers, Effect, EffectKind, PostReplacementContinuation, PtValue, QuantityExpr,
-    ReplacementCondition, ResolvedAbility, TargetFilter, TargetRef, TokenAttackDestination,
+    QuantityRef, ReplacementCondition, ResolvedAbility, TargetFilter, TargetRef,
+    TokenAttackDestination,
 };
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
@@ -182,6 +183,26 @@ pub(crate) fn object_has_devour_replacement(state: &GameState, id: ObjectId) -> 
     })
 }
 
+/// CR 614.13a + CR 702.82a/c: true iff `ability` is the Devour-shape as-enters
+/// sacrifice of `ability.source_id` itself. Unrelated sacrifices that resolve
+/// during a simultaneous entry (e.g. Land Equilibrium's "puts that land onto
+/// the battlefield then sacrifices a land", CR 701.21a) return false so they
+/// are never narrowed by a pre-entry Devour snapshot.
+pub(crate) fn is_devour_sacrifice_for_ability(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> bool {
+    state.objects.get(&ability.source_id).is_some_and(|obj| {
+        obj.replacement_definitions.iter_all().any(|def| {
+            def.valid_card == Some(TargetFilter::SelfRef)
+                && def.execute.as_ref().is_some_and(|e| {
+                    is_as_enters_sacrifice_scope_replacement(Some(&def.event), &e.effect)
+                        && *e.effect == ability.effect
+                })
+        })
+    })
+}
+
 /// CR 614.12 + CR 614.1c: whether `id`'s own as-enters replacement reads the
 /// battlefield population as it was before the entry — a self-scoped
 /// "enters with N counters" whose count is a dynamic quantity ("for each
@@ -208,15 +229,148 @@ pub(crate) fn object_has_pre_entry_population_replacement(state: &GameState, id:
     })
 }
 
+/// CR 614.12 + CR 110.1: whether evaluating `qty` reads permanents on the
+/// battlefield (counts, counters, characteristics, devotion, party). Non-board
+/// refs (turns taken on Starting Town, mana spent on Steel Exemplar, life
+/// totals, turn histories) return false so they never build a pre-entry view.
+/// Exhaustive, no `_` arm.
+pub(crate) fn quantity_ref_reads_battlefield(qty: &QuantityRef) -> bool {
+    match qty {
+        QuantityRef::ObjectCount { .. }
+        | QuantityRef::ObjectCountDistinct { .. }
+        | QuantityRef::ObjectCountBySharedQuality { .. }
+        | QuantityRef::CountersOn { .. }
+        | QuantityRef::CountersOnObjects { .. }
+        | QuantityRef::Power { .. }
+        | QuantityRef::BasePower { .. }
+        | QuantityRef::Intensity { .. }
+        | QuantityRef::Toughness { .. }
+        | QuantityRef::ObjectManaValue { .. }
+        | QuantityRef::TargetObjectManaValue { .. }
+        | QuantityRef::ObjectColorCount { .. }
+        | QuantityRef::ObjectNameWordCount { .. }
+        | QuantityRef::NameStickerLetterCount { .. }
+        | QuantityRef::ObjectTypelineComponentCount { .. }
+        | QuantityRef::ManaSymbolsInManaCost { .. }
+        | QuantityRef::SelfManaValue
+        | QuantityRef::PropertyAggregate { .. }
+        | QuantityRef::ControlledByEachPlayer { .. }
+        | QuantityRef::TargetZoneCardCount { .. }
+        | QuantityRef::Devotion { .. }
+        | QuantityRef::DistinctCardTypes { .. }
+        | QuantityRef::SharedCardTypes { .. }
+        | QuantityRef::DistinctSubtypes { .. }
+        | QuantityRef::DeployedBossCount
+        | QuantityRef::ZoneCardCount { .. }
+        | QuantityRef::BasicLandTypeCount { .. }
+        | QuantityRef::PartySize { .. }
+        | QuantityRef::AttachmentsOnLeavingObject { .. }
+        | QuantityRef::CommanderManaValue { .. }
+        | QuantityRef::DistinctColorsAmong { .. }
+        | QuantityRef::DistinctCounterKindsAmong { .. } => true,
+        QuantityRef::InstructionResultAmount { .. }
+        | QuantityRef::HandSize { .. }
+        | QuantityRef::LifeTotal { .. }
+        | QuantityRef::GraveyardSize { .. }
+        | QuantityRef::LifeAboveStarting
+        | QuantityRef::StartingLifeTotal { .. }
+        | QuantityRef::StartingDeckSize { .. }
+        | QuantityRef::TriggeringDiscoverValue
+        | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::TriggeringScryBottomCount
+        | QuantityRef::PlayerCount { .. }
+        | QuantityRef::PlayerCounter { .. }
+        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::Variable { .. }
+        | QuantityRef::CardsExiledBySource { .. }
+        | QuantityRef::ExiledCardPower { .. }
+        | QuantityRef::TrackedSetSize
+        | QuantityRef::FilteredTrackedSetSize { .. }
+        | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::PreviousEffectAmount { .. }
+        | QuantityRef::PreviousEffectCount
+        | QuantityRef::LifeLost { .. }
+        | QuantityRef::UnspentMana { .. }
+        | QuantityRef::Speed { .. }
+        | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { .. }
+        | QuantityRef::EventContextPlayerCount { .. }
+        | QuantityRef::EventContextSourceCostX
+        | QuantityRef::EventContextSourceModesChosen
+        | QuantityRef::SpellsCast { .. }
+        | QuantityRef::SpellsCastBeforeTriggeringSpell { .. }
+        | QuantityRef::EnteredThisTurn { .. }
+        | QuantityRef::SacrificedThisTurn { .. }
+        | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
+        | QuantityRef::EnergyPaidOrLostThisTurn
+        | QuantityRef::BendTypesThisTurn
+        | QuantityRef::LifeGained { .. }
+        | QuantityRef::CardsDrawnThisTurn { .. }
+        | QuantityRef::CardsDrawnLastTurn { .. }
+        | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
+        | QuantityRef::BattlefieldEntriesThisTurn { .. }
+        | QuantityRef::LandsPlayedThisTurn { .. }
+        | QuantityRef::TurnsTaken
+        | QuantityRef::ZoneChangeCountThisTurn { .. }
+        | QuantityRef::ZoneChangeAggregateThisTurn { .. }
+        | QuantityRef::DamageDealtThisTurn { .. }
+        | QuantityRef::NotedNumber
+        | QuantityRef::ChosenNumber
+        | QuantityRef::PlayerChosenNumber { .. }
+        | QuantityRef::AttackedThisTurn { .. }
+        | QuantityRef::DescendedThisTurn
+        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
+        | QuantityRef::SpellsCastThisGame { .. }
+        | QuantityRef::CardsCycled { .. }
+        | QuantityRef::CounterAddedThisTurn { .. }
+        | QuantityRef::CardsDiscardedThisTurn { .. }
+        | QuantityRef::TokensCreatedThisTurn { .. }
+        | QuantityRef::PlayerActionsThisTurn { .. }
+        | QuantityRef::DungeonsCompleted
+        | QuantityRef::CostXPaid
+        | QuantityRef::KickerCount
+        | QuantityRef::AdditionalCostPaymentCount
+        | QuantityRef::AdditionalCostPaymentCountFor { .. }
+        | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::TimesCostPaidThisResolution
+        | QuantityRef::ManaSpentToCast { .. }
+        | QuantityRef::ColorsInCommandersColorIdentity
+        | QuantityRef::CommanderCastFromCommandZoneCount
+        | QuantityRef::VoteCount { .. } => false,
+    }
+}
+
+/// CR 614.12 + CR 110.1: recursive check over [`QuantityExpr`] delegating to
+/// [`quantity_ref_reads_battlefield`]. Exhaustive, no `_` arm.
+pub(crate) fn quantity_expr_reads_battlefield(expr: &QuantityExpr) -> bool {
+    match expr {
+        QuantityExpr::Ref { qty } => quantity_ref_reads_battlefield(qty),
+        QuantityExpr::Fixed { .. } => false,
+        QuantityExpr::DivideRounded { inner, .. }
+        | QuantityExpr::Offset { inner, .. }
+        | QuantityExpr::ClampMin { inner, .. }
+        | QuantityExpr::Multiply { inner, .. } => quantity_expr_reads_battlefield(inner),
+        QuantityExpr::UpTo { max } => quantity_expr_reads_battlefield(max),
+        QuantityExpr::Sum { exprs } | QuantityExpr::Max { exprs } => {
+            exprs.iter().any(quantity_expr_reads_battlefield)
+        }
+        QuantityExpr::Power { exponent, .. } => quantity_expr_reads_battlefield(exponent),
+        QuantityExpr::Difference { left, right } => {
+            quantity_expr_reads_battlefield(left) || quantity_expr_reads_battlefield(right)
+        }
+    }
+}
+
 /// CR 614.12 + CR 110.1: whether evaluating `condition` reads the battlefield —
-/// who controls which permanents, or a quantity / static condition that may
-/// count them. When it gates an entering permanent's replacement, a card
-/// entering in the same simultaneous event is not yet a permanent (CR 110.1), so
-/// such a condition must be read against the pre-entry battlefield ("enters
-/// tapped unless you control a Forest or an Island", "if you control five or
-/// more untapped lands, this creature enters with …"). Compared quantities and
-/// static conditions are classified conservatively: either may count a
-/// population. Exhaustive, no `_` arm.
+/// who controls which permanents, or a quantity / static condition that reads
+/// them. When it gates an entering permanent's replacement, a card entering in
+/// the same simultaneous event is not yet a permanent (CR 110.1), so such a
+/// condition must be read against the pre-entry battlefield ("enters tapped
+/// unless you control a Forest or an Island", "if you control five or more
+/// untapped lands, this creature enters with …"). Quantity comparisons inspect
+/// their operands so non-board conditions (Starting Town's turns taken, Steel
+/// Exemplar's mana spent) skip the pre-entry view. Exhaustive, no `_` arm.
 pub(crate) fn replacement_condition_reads_battlefield(condition: &ReplacementCondition) -> bool {
     match condition {
         ReplacementCondition::And { conditions } => conditions
@@ -230,9 +384,11 @@ pub(crate) fn replacement_condition_reads_battlefield(condition: &ReplacementCon
         | ReplacementCondition::UnlessControlsMatching { .. }
         | ReplacementCondition::UnlessControlsCountMatching { .. }
         | ReplacementCondition::IfControlsMatching { .. }
-        | ReplacementCondition::UnlessQuantity { .. }
-        | ReplacementCondition::OnlyIfQuantity { .. }
         | ReplacementCondition::OnlyIfStatic { .. } => true,
+        ReplacementCondition::UnlessQuantity { lhs, rhs, .. }
+        | ReplacementCondition::OnlyIfQuantity { lhs, rhs, .. } => {
+            quantity_expr_reads_battlefield(lhs) || quantity_expr_reads_battlefield(rhs)
+        }
         // These variants do not opt into the entry-population view. Some read
         // a battlefield source or a continuous permission.
         ReplacementCondition::UnlessPlayerLifeAtMost { .. }
@@ -266,24 +422,6 @@ pub(crate) fn replacement_condition_reads_battlefield(condition: &ReplacementCon
     }
 }
 
-/// CR 614.12 + CR 614.1c-d + CR 110.1: whether `id`'s own battlefield-entry
-/// replacement is gated on a condition that reads the battlefield (check lands,
-/// fast lands, Dust Animus). Such an entrant must not see permanents entering in
-/// the same simultaneous event, so the mass-entry loops snapshot the pre-entry
-/// battlefield for it, exactly as for Devour.
-pub(crate) fn object_has_pre_entry_population_condition(state: &GameState, id: ObjectId) -> bool {
-    state.objects.get(&id).is_some_and(|obj| {
-        obj.replacement_definitions.iter_all().any(|def| {
-            def.valid_card == Some(TargetFilter::SelfRef)
-                && def.destination_zone == Some(Zone::Battlefield)
-                && def
-                    .condition
-                    .as_ref()
-                    .is_some_and(replacement_condition_reads_battlefield)
-        })
-    })
-}
-
 /// CR 707.5 + CR 614.12: whether `id` has its own as-enters copy replacement
 /// ("you may have this enter as a copy of any creature", Clone). The copiable
 /// values it takes on at entry can carry a replacement of the copied object's
@@ -302,16 +440,15 @@ pub(crate) fn object_has_as_enters_copy_replacement(state: &GameState, id: Objec
 }
 
 /// CR 614.12a + CR 614.13a + CR 614.1c + CR 707.5: whether a co-entering member
-/// needs the pre-entry battlefield snapshot — a Devour sacrifice pool, a
-/// population-counting as-enters replacement, an entry replacement gated on a
-/// battlefield-reading condition, or an as-enters copy that may acquire any of
-/// these from the object it copies. Capturing for every copy-capable
-/// member (rather than every multi-member batch) keeps the snapshot, and the
-/// batch frame that carries it, off every entry that cannot need it.
+/// needs the pre-entry battlefield snapshot during post-approval delivery — a
+/// Devour sacrifice pool, a population-counting as-enters replacement, or an
+/// as-enters copy that may acquire either from the object it copies. Entry
+/// replacement conditions (check lands, fast lands, Dust Animus) are decided
+/// during staged approval before any member enters, so they do not require a
+/// delivery-time snapshot.
 pub(crate) fn object_needs_pre_entry_battlefield(state: &GameState, id: ObjectId) -> bool {
     object_has_devour_replacement(state, id)
         || object_has_pre_entry_population_replacement(state, id)
-        || object_has_pre_entry_population_condition(state, id)
         || object_has_as_enters_copy_replacement(state, id)
 }
 

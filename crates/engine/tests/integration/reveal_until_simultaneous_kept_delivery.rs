@@ -247,6 +247,23 @@ fn kindred_summons_riot_pause_on_first_hit_still_delivers_second_hit() {
 
     runner.cast(spell).choose_option("Elf").resolve();
 
+    // CR 616.1 + CR 614.12: both matched Elves enter simultaneously with riot,
+    // so staged approval asks P0 which Elf's replacement decision to make first
+    // before either Elf enters the battlefield.
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementDecisionOrder {
+            player: P0,
+            objects: vec![hit_one, hit_two],
+        },
+        "both matched Elves hold a simultaneous riot decision"
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![hit_one],
+        })
+        .expect("choose the first matched Elf's riot decision first");
+
     // Reach guard: the first matched Elf's entry pauses on its riot choice.
     assert!(
         matches!(
@@ -259,10 +276,15 @@ fn kindred_summons_riot_pause_on_first_hit_still_delivers_second_hit() {
     runner
         .act(GameAction::ChooseReplacement { index: 0 })
         .expect("choose riot's +1/+1 counter for the first Elf");
-    assert_zone(&runner, hit_one, Zone::Battlefield, "the first matched Elf");
+    assert_zone(
+        &runner,
+        hit_one,
+        Zone::Library,
+        "staged approval holds the first Elf in library until every replacement is decided",
+    );
 
-    // Discriminating assertion: the second matched Elf was parked on the same
-    // batch, so its own riot choice surfaces now.
+    // Discriminating assertion: the second matched Elf rides the same staged
+    // batch, so its own riot choice surfaces now before delivery begins.
     assert!(
         matches!(
             runner.state().waiting_for,
@@ -281,6 +303,7 @@ fn kindred_summons_riot_pause_on_first_hit_still_delivers_second_hit() {
     runner.advance_until_stack_empty();
     assert_stack_empty_priority(&runner);
 
+    assert_zone(&runner, hit_one, Zone::Battlefield, "the first matched Elf");
     assert_zone(
         &runner,
         hit_two,

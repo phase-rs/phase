@@ -7118,7 +7118,11 @@ fn run_co_entry(case: CoEntry) {
                 "{what}"
             );
             assert_eq!(paused_owner_member(state), Some(jammer), "{what}");
-            assert_eq!(zone(state, newcomer), Zone::Battlefield, "{what}");
+            assert_eq!(
+                zone(state, newcomer),
+                Zone::Library,
+                "{what}: CR 616.1 + CR 614.12 — staged approvals precede delivery"
+            );
             assert!(die_results(&events).is_empty(), "{what}: the roll follows");
             order_entry(&mut runner, "Hammer Jammer", &mut events);
             settle(&mut runner, &mut events, DEFAULT_ANSWERS);
@@ -9661,7 +9665,7 @@ fn a_resumed_vanilla_batch_parks_again_at_its_next_members_counter_prompt() {
     assert_eq!(prompts.counters.len(), 2, "reach: one prompt per entry");
     assert_eq!(
         prompts.counters[0],
-        vec![FrameKind::CounterAdditions, FrameKind::BatchDelivery]
+        vec![FrameKind::BatchDelivery, FrameKind::CounterAdditions]
     );
     assert_eq!(plus_counters(state, a), FirstPick::Scales.counters(1));
     assert_eq!(plus_counters(state, b), FirstPick::Scales.counters(1));

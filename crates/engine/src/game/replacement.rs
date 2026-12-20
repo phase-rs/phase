@@ -12102,12 +12102,14 @@ fn evaluate_replacement_condition(
     .then(|| state.active_pre_entry_battlefield_snapshot())
     .flatten()
     .filter(|_| crate::game::engine_replacement::replacement_condition_reads_battlefield(condition))
-    .and_then(|snapshot| crate::game::engine_replacement::pre_entry_rules_view(state, snapshot));
+    .and_then(|snapshot| {
+        crate::game::pre_entry_view::PreEntrySnapshotView::of_snapshot(state, snapshot)
+    });
     evaluate_replacement_condition_on(
         condition,
         controller,
         source_id,
-        pre_entry_view.as_ref().unwrap_or(state),
+        pre_entry_view.as_ref().map_or(state, |view| view.board()),
         affected_object_id,
         event,
     )
