@@ -368,7 +368,7 @@ import { DraftAdapter, drainDraftEngineOperations, withDraftEngineOperation, typ
 import { DraftPodHostAdapter } from "../../adapter/draftPodHostAdapter";
 import { P2PDraftHost } from "../../adapter/p2p-draft-host";
 import { Draft27IncompatibilityError, classifyDraft27Compatibility } from "../../adapter/draft-compatibility";
-import { inspectActiveDraftPod, saveActiveDraftPod, saveOwnedDraftHostSession } from "../../services/draftPersistence";
+import { inspectActiveDraftPod, loadActiveDraftPod, saveActiveDraftPod, saveOwnedDraftHostSession } from "../../services/draftPersistence";
 import type { PersistedDraftHostSession } from "../../services/draftPersistence";
 import { ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
 
@@ -2746,6 +2746,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       broadcastViews: () => Promise<void>;
       persistSessionStrict: () => Promise<void>;
       mutationQueue: Promise<void>;
+      owed: Map<string, unknown>;
     };
 
     async function shutGate(host: P2PDraftHost) {
@@ -2779,6 +2780,28 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       await broadcast;
       await vi.waitFor(() => expect(useMultiplayerDraftStore.getState().currentRound).toBe(2));
       expect(useMultiplayerDraftStore.getState().pairings).toEqual([pairing]);
+    });
+
+    it("installs the current view when a dropped start announcement drains after a host pick", async () => {
+      const host = await attachedHost();
+      const gated = host as unknown as GatedHost;
+      const card = (id: string) => ({
+        instance_id: id, name: id, set_code: "TST", collector_number: "1", rarity: "common",
+        colors: [], cmc: 1, type_line: "Creature",
+      });
+      const opening = JSON.stringify({ status: "Drafting", pool: [], current_pack: [card("a"), card("b")] });
+      wasmState.sessionJson = opening;
+      const reopen = await shutGate(host);
+      gated.emit({ type: "draftStarted", view: viewFromSessionJson(opening) });
+      const picking = useMultiplayerDraftStore.getState().submitPick("a", "deck");
+      await Promise.resolve();
+      expect(useMultiplayerDraftStore.getState().view?.pool ?? []).toHaveLength(0);
+      expect(gated.owed.has("event:draftStarted")).toBe(true);
+      await reopen();
+      await picking;
+      await vi.waitFor(() => expect(gated.owed.size).toBe(0));
+      expect(useMultiplayerDraftStore.getState().view?.pool).toHaveLength(1);
+      expect(loadActiveDraftPod()?.pickCount).toBe(1);
     });
 
     it("leaves the store's state alone for every informational host event", async () => {

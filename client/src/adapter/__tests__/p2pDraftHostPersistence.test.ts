@@ -5292,14 +5292,15 @@ describe("P2PDraftHost persistence disposal", () => {
       const priv = host as unknown as OwedHost;
       const events: DraftHostEvent[] = [];
       host.onEvent((event) => { events.push(event); });
+      const control: { saved: boolean; hold: Promise<void> | null; pick: number } = { saved: false, hold: null, pick: 1 };
       const view = () => simpleDraftingView({
+        pick_number: control.pick,
         seats: [
           { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
           { seat_index: 1, display_name: "Bot 1", is_bot: true, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
           { seat_index: 2, display_name: "Bot 2", is_bot: true, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
         ],
       });
-      const control: { saved: boolean; hold: Promise<void> | null } = { saved: false, hold: null };
       priv.adapter = {
         draftProcedure: vi.fn(async () => draftProcedureFixture({ pod_size: 3, human_seats: 1 })),
         loadCardDatabase: vi.fn(async () => 0),
@@ -5308,7 +5309,7 @@ describe("P2PDraftHost persistence disposal", () => {
           if (control.saved && control.hold) await control.hold;
           return view();
         }),
-        submitPickForSeat: vi.fn(async () => view()),
+        submitPickForSeat: vi.fn(async (seat: number) => { if (seat === 0) control.pick += 1; return view(); }),
         allPicksSubmitted: vi.fn(async () => false),
         exportSession: vi.fn(async () => "{}"),
       };
@@ -5337,6 +5338,131 @@ describe("P2PDraftHost persistence disposal", () => {
       expect(eventCount(pod.events, "draftStarted")).toBe(1);
       const started = pod.events.find((event) => event.type === "draftStarted");
       expect(started?.type === "draftStarted" ? started.view.status : null).toBe("Drafting");
+      await pod.host.dispose();
+    });
+
+    it("delivers the current view when a dropped start announcement drains after a host pick", async () => {
+      const pod = await botStartPod();
+      let release!: () => void;
+      pod.control.hold = new Promise<void>((resolve) => { release = resolve; });
+      saveDraftHostSession.mockImplementationOnce(async () => { pod.control.saved = true; });
+      const starting = pod.host.startDraft(true);
+      await vi.waitFor(() => expect(pod.control.saved).toBe(true));
+      const releaseSave = holdNextSave();
+      const overlap = pod.priv.persistSessionStrict();
+      release();
+      await vi.waitFor(() => expect(pod.priv.owed.has("event:draftStarted")).toBe(true));
+      expect(eventCount(pod.events, "draftStarted")).toBe(0);
+      const picking = pod.host.submitHostPick(["c1"]);
+
+      releaseSave();
+      await overlap;
+      await starting;
+      await picking;
+      await settle(pod.priv);
+      // Reach guard: the pick reached the engine, so the opening view is no longer current.
+      expect(pod.control.pick).toBe(2);
+      const shown = pod.events.flatMap((event) => (
+        event.type === "draftStarted" || event.type === "viewUpdated" ? [event] : []
+      ));
+      expect(shown.some((event) => event.type === "viewUpdated")).toBe(true);
+      expect(shown.filter((event) => event.type === "draftStarted")).toHaveLength(1);
+      // Every view the host was shown, whichever event carried it, is the current one.
+      expect(shown.map((event) => event.view.pick_number)).toEqual(shown.map(() => 2));
+      await pod.host.dispose();
+    });
+
+    it("keeps a start announcement whose view read was overtaken by a shut gate, and delivers it once", async () => {
+      const pod = await botStartPod();
+      let release!: () => void;
+      pod.control.hold = new Promise<void>((resolve) => { release = resolve; });
+      saveDraftHostSession.mockImplementationOnce(async () => { pod.control.saved = true; });
+      const starting = pod.host.startDraft(true);
+      await vi.waitFor(() => expect(pod.control.saved).toBe(true));
+      const releaseFirst = holdNextSave();
+      const firstOverlap = pod.priv.persistSessionStrict();
+      release();
+      await vi.waitFor(() => expect(pod.priv.owed.has("event:draftStarted")).toBe(true));
+      // The drain's own read of the host view stays open.
+      let releaseRead!: () => void;
+      pod.control.hold = new Promise<void>((resolve) => { releaseRead = resolve; });
+      const reads = pod.priv.adapter.getViewForSeat.mock.calls.length;
+      releaseFirst();
+      await firstOverlap;
+      await starting;
+      await vi.waitFor(() => expect(pod.priv.adapter.getViewForSeat.mock.calls.length).toBe(reads + 1));
+      // Reach guard: the drain reached its read, and nothing was announced yet.
+      expect(eventCount(pod.events, "draftStarted")).toBe(0);
+      const releaseSecond = holdNextSave();
+      const secondOverlap = pod.priv.persistSessionStrict();
+      releaseRead();
+      await settle(pod.priv);
+      expect(eventCount(pod.events, "draftStarted")).toBe(0);
+      expect(pod.priv.owed.has("event:draftStarted")).toBe(true);
+
+      releaseSecond();
+      await secondOverlap;
+      await settle(pod.priv);
+      expect(eventCount(pod.events, "draftStarted")).toBe(1);
+      expect(pod.priv.owed.has("event:draftStarted")).toBe(false);
+      await pod.host.dispose();
+    });
+
+    it.each(["retireInstallation", "blockInstallation"] as const)(
+      "reports nothing and announces nothing when %s overtakes the drain's view read",
+      async (overtake) => {
+        const pod = await botStartPod();
+        let release!: () => void;
+        pod.control.hold = new Promise<void>((resolve) => { release = resolve; });
+        saveDraftHostSession.mockImplementationOnce(async () => { pod.control.saved = true; });
+        const starting = pod.host.startDraft(true);
+        await vi.waitFor(() => expect(pod.control.saved).toBe(true));
+        const releaseSave = holdNextSave();
+        const overlap = pod.priv.persistSessionStrict();
+        release();
+        await vi.waitFor(() => expect(pod.priv.owed.has("event:draftStarted")).toBe(true));
+        let releaseRead!: () => void;
+        pod.control.hold = new Promise<void>((resolve) => { releaseRead = resolve; });
+        const reads = pod.priv.adapter.getViewForSeat.mock.calls.length;
+        releaseSave();
+        await overlap;
+        await starting;
+        await vi.waitFor(() => expect(pod.priv.adapter.getViewForSeat.mock.calls.length).toBe(reads + 1));
+        // Reach guard: the drain is inside its read, with nothing reported or announced yet.
+        expect(eventCount(pod.events, "error")).toBe(0);
+        expect(eventCount(pod.events, "draftStarted")).toBe(0);
+        (pod.host as unknown as Record<typeof overtake, () => void>)[overtake]();
+        releaseRead();
+        await settle(pod.priv);
+        expect(eventCount(pod.events, "error")).toBe(0);
+        expect(eventCount(pod.events, "draftStarted")).toBe(0);
+        expect(pod.priv.owed.size).toBe(0);
+        await pod.host.dispose();
+      },
+    );
+
+    it("reports a failed view read once and keeps the start announcement owed while the gate is open", async () => {
+      const pod = await botStartPod();
+      let release!: () => void;
+      pod.control.hold = new Promise<void>((resolve) => { release = resolve; });
+      saveDraftHostSession.mockImplementationOnce(async () => { pod.control.saved = true; });
+      const starting = pod.host.startDraft(true);
+      await vi.waitFor(() => expect(pod.control.saved).toBe(true));
+      const releaseSave = holdNextSave();
+      const overlap = pod.priv.persistSessionStrict();
+      release();
+      await vi.waitFor(() => expect(pod.priv.owed.has("event:draftStarted")).toBe(true));
+      const reads = pod.priv.adapter.getViewForSeat.mock.calls.length;
+      pod.priv.adapter.getViewForSeat.mockImplementationOnce(async () => { throw new Error("read failed"); });
+      releaseSave();
+      await overlap;
+      await starting;
+      await settle(pod.priv);
+      // Reach guard: the drain made its read, and the gate was open when it failed.
+      expect(pod.priv.adapter.getViewForSeat.mock.calls.length).toBe(reads + 1);
+      expect(eventCount(pod.events, "error")).toBe(1);
+      expect(eventCount(pod.events, "draftStarted")).toBe(0);
+      expect(pod.priv.owed.has("event:draftStarted")).toBe(true);
       await pod.host.dispose();
     });
 

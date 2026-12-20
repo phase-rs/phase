@@ -430,6 +430,7 @@ type SeatMessage = Extract<
   }
 >;
 
+type OwedEventEntry = Extract<OwedPublication, { kind: "event" }>;
 type SeatMessageEntry = Extract<OwedPublication, { kind: "seatMessage" }>;
 type MatchTailEntry = Extract<OwedPublication, { kind: "matchTail" }>;
 
@@ -3530,9 +3531,7 @@ export class P2PDraftHost {
       case "disconnect":
         return this.deliverDisconnect(entry);
       case "event":
-        if (!this.canPublish()) return "kept";
-        this.emit(entry.event);
-        return "delivered";
+        return this.deliverOwedEvent(entry);
       case "seatMessage":
         return this.deliverSeatMessage(entry);
       case "matchTail":
@@ -3605,6 +3604,39 @@ export class P2PDraftHost {
         progressed = true;
       }
     }
+  }
+
+  /** The event as it is true now: a start announcement carries the host's current view. */
+  private async liveOwedEvent(event: OwedEventPayload): Promise<OwedEventPayload> {
+    switch (event.type) {
+      case "draftStarted":
+        return {
+          type: "draftStarted",
+          view: await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0)),
+        };
+      case "roundComplete":
+      case "roundAdvanced":
+        return event;
+      default:
+        return assertNever(event);
+    }
+  }
+
+  private async deliverOwedEvent(entry: OwedEventEntry): Promise<OwedOutcome> {
+    if (!this.canPublish()) return "kept";
+    let live: OwedEventPayload;
+    try {
+      live = await this.liveOwedEvent(entry.event);
+    } catch (error) {
+      // A read that a retire or block overtook leaves the entry as it was and
+      // reports nothing through a host that can no longer publish.
+      if (!this.canPublish()) return "kept";
+      throw error;
+    }
+    // `emit` re-checks the gate once the view is read, and owes the event again,
+    // with that view, when the gate shut meanwhile.
+    this.emit(live);
+    return "delivered";
   }
 
   private async deliverDisconnect(entry: DisconnectEntry): Promise<OwedOutcome> {
