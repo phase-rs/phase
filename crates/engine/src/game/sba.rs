@@ -6271,9 +6271,9 @@ mod tests {
     }
 
     /// Helper: add a permanent carrying a unified `RuleModExemption` static
-    /// with the given action and `affected` scope (`None` = global Mirror
-    /// Gallery / Sanctum Lurker; a controller-scoped filter = Sakashima/Cadric
-    /// or Lurker's controller-scoped planeswalker filter).
+    /// with the given action and `affected` scope (`None` = global, as on Mirror
+    /// Gallery; a controller-scoped filter = Sakashima/Cadric, or Sanctum
+    /// Lurker's "Planeswalkers you control").
     fn add_rule_mod_exemption(
         state: &mut GameState,
         owner: PlayerId,

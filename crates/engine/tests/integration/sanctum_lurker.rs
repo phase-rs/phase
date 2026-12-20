@@ -552,7 +552,8 @@ fn sanctum_lurker_enters_empowers_jace_and_grants_token_plus_two() {
 /// and activating the granted "[+2]: This planeswalker deals 1 damage to each
 /// opponent and you gain 1 life." damages only the two opposing players P2
 /// and P3, leaves teammate P1 untouched, and gains P0 1 life. The Jace token
-/// enters at 1 loyalty; its loyalty abilities come from the engine registry
+/// enters with 0 loyalty and then gets 1 loyalty counter (CR 701.71a); its
+/// loyalty abilities come from the engine registry
 /// `jace_token_abilities` plus Lurker's static grant (no printed Jace Beleren
 /// Oracle), and `granted_plus_two_ability_index` is the positive reach guard
 /// that panics if the granted [+2] is absent.
@@ -581,15 +582,16 @@ fn sanctum_lurker_granted_plus_two_in_two_headed_giant_hits_only_opponents() {
         .id();
     let mut runner = scenario.build();
 
-    // CR 810.4: Two-Headed Giant starts each team at 30 life (15 per seat).
+    // CR 810.4: each team's shared life total starts at 30. The engine stores it
+    // as 15 on each seat.
     for player in [P0, P1, P2, P3] {
         assert_eq!(team_life_total(runner.state(), player), 30);
         assert_eq!(runner.state().players[player.0 as usize].life, 15);
     }
 
     // Casting real Sanctum Lurker through the production CastSpell action
-    // resolves "empower Jace 1": a registry-backed Jace token at 1 loyalty
-    // with Lurker's granted [+2] appended by its static ability.
+    // resolves "empower Jace 1": a registry-backed Jace token with 1 loyalty
+    // counter and Lurker's granted [+2] appended by its static ability.
     let outcome = runner.cast(lurker).resolve();
     assert_eq!(outcome.state().objects[&lurker].zone, Zone::Battlefield);
     let jace_token = find_jace_token(runner.state());

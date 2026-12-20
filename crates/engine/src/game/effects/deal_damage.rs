@@ -10528,8 +10528,8 @@ mod tests {
     /// damage (CR 120.3c + CR 120.4c), but a forecast must not report it as
     /// killed while a live CR 704.5i zero-loyalty exemption keeps it on the
     /// battlefield. Sanctum Lurker's static is controller-scoped (CR 109.5),
-    /// so only the P1-owned Lurker protects P1's Jace; the absent-Lurker and
-    /// P0-owned-Lurker legs are controls where Jace is not exempt. Printed
+    /// so only a Lurker P1 controls protects P1's Jace; the absent-Lurker and
+    /// P0-controlled-Lurker legs are controls where Jace is not exempt. Printed
     /// Jace Beleren parsed from verbatim Oracle text models the reach's
     /// 1-loyalty Jace planeswalker; the Jace token created by Lurker's
     /// "empower Jace 1" draws its abilities from the engine registry
@@ -10572,7 +10572,7 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
             assert_eq!(
                 forecast.kills_planeswalker,
                 lurker_owner != Some(P1),
-                "CR 704.5i/109.5: only a P1-owned Lurker exempts P1's Jace from the \
+                "CR 704.5i/109.5: only a P1-controlled Lurker exempts P1's Jace from the \
                  zero-loyalty state-based action (lurker_owner={lurker_owner:?})"
             );
         }
