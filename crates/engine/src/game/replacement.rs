@@ -12072,7 +12072,48 @@ pub(crate) fn has_ambiguous_legacy_escape_entry(state: &GameState) -> bool {
         })
 }
 
+/// CR 614.1c-d + CR 614.12 + CR 110.1: evaluate `condition` as the replaced
+/// `event` would happen. A battlefield entry that is part of a simultaneous
+/// multi-permanent entry is checked against the battlefield as it was before
+/// that entry: a card entering in the same event is not yet a permanent
+/// (CR 110.1), so "enters tapped unless you control a Forest or an Island" or
+/// "if you control five or more untapped lands, this creature enters with …"
+/// never counts a co-arriving card, whatever order the batch delivers its
+/// members in. The active pre-entry snapshot (captured before the first member
+/// enters, see `engine_replacement::pre_entry_snapshot_for_entry`) is the one
+/// authority for what entered together; its rules view also drops the
+/// co-entrants' static effects. Conditions that do not read the battlefield, and
+/// every non-entry event, read the live state.
 fn evaluate_replacement_condition(
+    condition: &ReplacementCondition,
+    controller: PlayerId,
+    source_id: ObjectId,
+    state: &GameState,
+    affected_object_id: Option<ObjectId>,
+    event: &ProposedEvent,
+) -> bool {
+    let pre_entry_view = matches!(
+        event,
+        ProposedEvent::ZoneChange {
+            to: Zone::Battlefield,
+            ..
+        }
+    )
+    .then(|| state.active_pre_entry_battlefield_snapshot())
+    .flatten()
+    .filter(|_| crate::game::engine_replacement::replacement_condition_reads_battlefield(condition))
+    .and_then(|snapshot| crate::game::engine_replacement::pre_entry_rules_view(state, snapshot));
+    evaluate_replacement_condition_on(
+        condition,
+        controller,
+        source_id,
+        pre_entry_view.as_ref().unwrap_or(state),
+        affected_object_id,
+        event,
+    )
+}
+
+fn evaluate_replacement_condition_on(
     condition: &ReplacementCondition,
     controller: PlayerId,
     source_id: ObjectId,
@@ -12085,7 +12126,7 @@ fn evaluate_replacement_condition(
             // Preserve the bare legacy enters-tapped fallback without letting
             // an unsupported predicate authorize a negated replacement.
             condition.first_unrecognized().is_none()
-                && !evaluate_replacement_condition(
+                && !evaluate_replacement_condition_on(
                     condition,
                     controller,
                     source_id,
@@ -12095,7 +12136,7 @@ fn evaluate_replacement_condition(
                 )
         }
         ReplacementCondition::And { conditions } => conditions.iter().all(|condition| {
-            evaluate_replacement_condition(
+            evaluate_replacement_condition_on(
                 condition,
                 controller,
                 source_id,

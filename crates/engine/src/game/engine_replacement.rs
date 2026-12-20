@@ -6,7 +6,7 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AbilityDefinition, AttachCardinality, AttachSelection, ChosenAttribute, CopyTargetPurpose,
     DamagePauseObservers, Effect, EffectKind, PostReplacementContinuation, PtValue, QuantityExpr,
-    ResolvedAbility, TargetFilter, TargetRef, TokenAttackDestination,
+    ReplacementCondition, ResolvedAbility, TargetFilter, TargetRef, TokenAttackDestination,
 };
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
@@ -208,6 +208,82 @@ pub(crate) fn object_has_pre_entry_population_replacement(state: &GameState, id:
     })
 }
 
+/// CR 614.12 + CR 110.1: whether evaluating `condition` reads the battlefield —
+/// who controls which permanents, or a quantity / static condition that may
+/// count them. When it gates an entering permanent's replacement, a card
+/// entering in the same simultaneous event is not yet a permanent (CR 110.1), so
+/// such a condition must be read against the pre-entry battlefield ("enters
+/// tapped unless you control a Forest or an Island", "if you control five or
+/// more untapped lands, this creature enters with …"). Compared quantities and
+/// static conditions are classified conservatively: either may count a
+/// population. Exhaustive, no `_` arm.
+pub(crate) fn replacement_condition_reads_battlefield(condition: &ReplacementCondition) -> bool {
+    match condition {
+        ReplacementCondition::And { conditions } => conditions
+            .iter()
+            .any(replacement_condition_reads_battlefield),
+        ReplacementCondition::Not { condition } => {
+            replacement_condition_reads_battlefield(condition)
+        }
+        ReplacementCondition::UnlessControlsSubtype { .. }
+        | ReplacementCondition::UnlessControlsOtherLeq { .. }
+        | ReplacementCondition::UnlessControlsMatching { .. }
+        | ReplacementCondition::UnlessControlsCountMatching { .. }
+        | ReplacementCondition::IfControlsMatching { .. }
+        | ReplacementCondition::UnlessQuantity { .. }
+        | ReplacementCondition::OnlyIfQuantity { .. }
+        | ReplacementCondition::OnlyIfStatic { .. } => true,
+        // Player state, the event, the source itself, or game history: nothing
+        // here reads which permanents are on the battlefield.
+        ReplacementCondition::UnlessPlayerLifeAtMost { .. }
+        | ReplacementCondition::UnlessMultipleOpponents
+        | ReplacementCondition::UnlessYourTurn
+        | ReplacementCondition::HasMaxSpeed
+        | ReplacementCondition::CastViaEscape
+        | ReplacementCondition::CastVariantPaid { .. }
+        | ReplacementCondition::TurnUpCostSourcePaid { .. }
+        | ReplacementCondition::CastFromZone { .. }
+        | ReplacementCondition::EnteredFromZone { .. }
+        | ReplacementCondition::YouAttackedThisTurn
+        | ReplacementCondition::OpponentDamagedThisTurn
+        | ReplacementCondition::CastViaKicker { .. }
+        | ReplacementCondition::SourceTappedState { .. }
+        | ReplacementCondition::DealtDamageThisTurnBySource { .. }
+        | ReplacementCondition::EventSourceControlledBy { .. }
+        | ReplacementCondition::EffectCausedDiscard
+        | ReplacementCondition::EffectCausedPlacement
+        | ReplacementCondition::PlacementByTaggedAbility { .. }
+        | ReplacementCondition::OnlyExtraTurn
+        | ReplacementCondition::TokenSubtypeMatches { .. }
+        | ReplacementCondition::TokenCoreTypeMatches { .. }
+        | ReplacementCondition::FirstTokenCreationEachTurn { .. }
+        | ReplacementCondition::ExceptFirstDrawInDrawStep
+        | ReplacementCondition::ClassLevelGE { .. }
+        | ReplacementCondition::DuringUntapStep { .. }
+        | ReplacementCondition::DuringDrawStep { .. }
+        | ReplacementCondition::ControllerControlsSource { .. }
+        | ReplacementCondition::Unrecognized { .. } => false,
+    }
+}
+
+/// CR 614.12 + CR 614.1c-d + CR 110.1: whether `id`'s own battlefield-entry
+/// replacement is gated on a condition that reads the battlefield (check lands,
+/// fast lands, Dust Animus). Such an entrant must not see permanents entering in
+/// the same simultaneous event, so the mass-entry loops snapshot the pre-entry
+/// battlefield for it, exactly as for Devour.
+pub(crate) fn object_has_pre_entry_population_condition(state: &GameState, id: ObjectId) -> bool {
+    state.objects.get(&id).is_some_and(|obj| {
+        obj.replacement_definitions.iter_all().any(|def| {
+            def.valid_card == Some(TargetFilter::SelfRef)
+                && def.destination_zone == Some(Zone::Battlefield)
+                && def
+                    .condition
+                    .as_ref()
+                    .is_some_and(replacement_condition_reads_battlefield)
+        })
+    })
+}
+
 /// CR 707.5 + CR 614.12: whether `id` has its own as-enters copy replacement
 /// ("you may have this enter as a copy of any creature", Clone). The copiable
 /// values it takes on at entry can carry a replacement of the copied object's
@@ -227,13 +303,15 @@ pub(crate) fn object_has_as_enters_copy_replacement(state: &GameState, id: Objec
 
 /// CR 614.12a + CR 614.13a + CR 614.1c + CR 707.5: whether a co-entering member
 /// needs the pre-entry battlefield snapshot — a Devour sacrifice pool, a
-/// population-counting as-enters replacement, or an as-enters copy that may
-/// acquire either from the object it copies. Capturing for every copy-capable
+/// population-counting as-enters replacement, an entry replacement gated on a
+/// battlefield-reading condition, or an as-enters copy that may acquire any of
+/// these from the object it copies. Capturing for every copy-capable
 /// member (rather than every multi-member batch) keeps the snapshot, and the
 /// batch frame that carries it, off every entry that cannot need it.
 pub(crate) fn object_needs_pre_entry_battlefield(state: &GameState, id: ObjectId) -> bool {
     object_has_devour_replacement(state, id)
         || object_has_pre_entry_population_replacement(state, id)
+        || object_has_pre_entry_population_condition(state, id)
         || object_has_as_enters_copy_replacement(state, id)
 }
 
