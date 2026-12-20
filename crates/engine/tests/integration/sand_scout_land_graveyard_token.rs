@@ -403,7 +403,7 @@ fn b1_etb_condition_true_searches_desert_tapped_and_shuffles() {
         .count();
     assert_eq!(
         shuffles_for_p0, 1,
-        "CR 701.24a: the search shuffles P0's library once after the Desert moves"
+        "CR 701.24a: the search shuffles P0's library exactly once"
     );
 }
 
