@@ -33088,6 +33088,7 @@ mod dandan_axis_collapse_tests {
                 GameEvent::CreatureDestroyed {
                     object_id: id,
                     source_id: None,
+                    incarnation: None,
                 }
             };
             let own = destroyed(P0, 6);

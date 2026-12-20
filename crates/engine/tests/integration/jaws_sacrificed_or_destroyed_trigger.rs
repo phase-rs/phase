@@ -15,14 +15,18 @@
 //!
 //! Every card is printed: Jaws, Shatter ("Destroy target artifact."), Mind
 //! Stone (a noncreature artifact with a sacrifice cost), Ornithopter (an
-//! artifact creature), Smuggler's Copter (a Vehicle), Grizzly Bears (its crew)
-//! and Liquimetal Coating (makes a land an artifact). The tests use public
-//! actions only (cast, activate and crew).
+//! artifact creature), Smuggler's Copter (a Vehicle), Grizzly Bears (its crew),
+//! Liquimetal Coating (makes a land an artifact), Akroma's Vengeance (a wipe),
+//! Viscera Seer (a sacrifice outlet), and Mycosynth Lattice, Karn, Silver Golem,
+//! Grist, the Hunger Tide and Come Back Wrong (a destroyed creature that returns
+//! as a noncreature artifact). The tests use public actions only (cast,
+//! activate and crew).
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{AbilityKind, Effect};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -36,6 +40,12 @@ const ORNITHOPTER: &str = "Flying";
 const SMUGGLERS_COPTER: &str = "Flying\nWhenever this Vehicle attacks or blocks, you may draw a card. If you do, discard a card.\nCrew 1 (Tap any number of creatures you control with total power 1 or more: This Vehicle becomes an artifact creature until end of turn.)";
 const LIQUIMETAL_COATING: &str =
     "{T}: Target permanent becomes an artifact in addition to its other types until end of turn.";
+const AKROMAS_VENGEANCE: &str = "Destroy all artifacts, creatures, and enchantments.\nCycling {3} ({3}, Discard this card: Draw a card.)";
+const VISCERA_SEER: &str = "Sacrifice a creature: Scry 1.";
+const MYCOSYNTH_LATTICE: &str = "All permanents are artifacts in addition to their other types.\nAll cards that aren't on the battlefield, spells, and nonland permanents are colorless.\nPlayers may spend mana as though it were mana of any color.";
+const KARN_SILVER_GOLEM: &str = "Whenever Karn, Silver Golem blocks or becomes blocked, it gets \u{2212}4/+4 until end of turn.\n{1}: Target noncreature artifact becomes an artifact creature with power and toughness each equal to its mana value until end of turn.";
+const GRIST: &str = "As long as Grist isn't on the battlefield, it's a 1/1 Insect creature in addition to its other types.\n+1: Create a 1/1 black and green Insect creature token, then mill a card. If an Insect card was milled this way, put a loyalty counter on Grist and repeat this process.\n\u{2212}2: You may sacrifice a creature. When you do, destroy target creature or planeswalker.\n\u{2212}5: Each opponent loses life equal to the number of creature cards in your graveyard.";
+const COME_BACK_WRONG: &str = "Destroy target creature. If a creature card is put into a graveyard this way, return it to the battlefield under your control. Sacrifice it at the beginning of your next end step.";
 
 fn mana(units: &[ManaType]) -> Vec<ManaUnit> {
     units
@@ -84,6 +94,17 @@ fn zone(runner: &GameRunner, object: ObjectId) -> Zone {
     runner.state().objects[&object].zone
 }
 
+/// Where the game stopped: back at P0's priority with nothing left on the
+/// stack, and nobody has lost.
+fn assert_settled(runner: &GameRunner) {
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "the game is back at P0's priority: {:?}",
+        runner.state().waiting_for
+    );
+    assert!(runner.state().stack.is_empty(), "the stack is empty");
+}
+
 /// CR 701.8a + CR 603.2: Shatter destroys P0's own Mind Stone, a noncreature
 /// artifact. The destroy leg triggers and Jaws deals 1 damage to each opponent
 /// (P1); P0, its controller, takes none.
@@ -100,7 +121,7 @@ fn destroying_a_noncreature_artifact_deals_one_damage_to_each_opponent() {
         Zone::Graveyard,
         "Mind Stone destroyed"
     );
-    assert!(runner.state().stack.is_empty(), "the trigger resolved");
+    assert_settled(&runner);
     assert_eq!(life(&runner, P1), 19, "Jaws dealt 1 damage to P1");
     assert_eq!(
         life(&runner, P0),
@@ -124,16 +145,19 @@ fn destroying_an_opponents_noncreature_artifact_also_triggers() {
         Zone::Graveyard,
         "Mind Stone destroyed"
     );
+    assert_settled(&runner);
     assert_eq!(life(&runner, P1), 19, "Jaws dealt 1 damage to P1");
 }
 
 /// CR 701.21a + CR 603.2c: sacrificing Mind Stone to its own ability triggers
 /// the sacrifice leg once. A sacrifice is not a destruction, so the destroy leg
-/// does not also fire: P1 loses exactly 1 life.
+/// does not also fire: P1 loses exactly 1 life. P0's library holds one card,
+/// which Mind Stone draws, so the game goes on (CR 704.5b).
 #[test]
 fn sacrificing_a_noncreature_artifact_triggers_exactly_once() {
     let (mut scenario, _jaws, _shatter) = board();
     let stone = mind_stone(&mut scenario, P0);
+    let card = scenario.add_card_to_library_top(P0, "Island");
     let mut runner = scenario.build();
     let draw_ability = runner.state().objects[&stone]
         .abilities
@@ -151,7 +175,8 @@ fn sacrificing_a_noncreature_artifact_triggers_exactly_once() {
         Zone::Graveyard,
         "Mind Stone sacrificed"
     );
-    assert!(runner.state().stack.is_empty(), "the trigger resolved");
+    assert_eq!(zone(&runner, card), Zone::Hand, "Mind Stone drew the card");
+    assert_settled(&runner);
     assert_eq!(life(&runner, P1), 19, "exactly one Jaws trigger");
 }
 
@@ -176,6 +201,7 @@ fn destroying_an_artifact_creature_does_not_trigger() {
         Zone::Graveyard,
         "Ornithopter destroyed"
     );
+    assert_settled(&runner);
     assert_eq!(
         life(&runner, P1),
         20,
@@ -184,21 +210,18 @@ fn destroying_an_artifact_creature_does_not_trigger() {
 }
 
 fn is_creature(runner: &GameRunner, object: ObjectId) -> bool {
+    has_type(runner, object, CoreType::Creature)
+}
+
+fn has_type(runner: &GameRunner, object: ObjectId, core_type: CoreType) -> bool {
     runner.state().objects[&object]
         .card_types
         .core_types
-        .contains(&CoreType::Creature)
+        .contains(&core_type)
 }
 
-/// CR 701.8a + CR 603.6c + CR 603.10a: a destroy trigger looks back in time. A
-/// crewed Smuggler's Copter is an artifact creature on the battlefield
-/// (CR 702.122a), so destroying it is not a noncreature artifact being
-/// destroyed, even though the Vehicle card in the graveyard is a noncreature
-/// artifact. Reach guards: the Copter was a creature when Shatter resolved and
-/// is a noncreature artifact card in the graveyard.
-#[test]
-fn destroying_a_crewed_vehicle_reads_it_as_it_last_existed_on_the_battlefield() {
-    let (mut scenario, _jaws, shatter) = board();
+/// P0's Smuggler's Copter and Grizzly Bears.
+fn copter_and_bears(scenario: &mut GameScenario) -> (ObjectId, ObjectId) {
     let copter = scenario
         .add_creature(P0, "Smuggler's Copter", 3, 3)
         .as_artifact()
@@ -210,14 +233,27 @@ fn destroying_a_crewed_vehicle_reads_it_as_it_last_existed_on_the_battlefield() 
         .add_creature(P0, "Grizzly Bears", 2, 2)
         .with_subtypes(vec!["Bear"])
         .id();
-    let mut runner = scenario.build();
+    (copter, bears)
+}
 
+/// CR 702.122a: crew the Copter with the Bears through the public crew prompt,
+/// and resolve the crew ability.
+fn crew(runner: &mut GameRunner, copter: ObjectId, bears: ObjectId) {
     runner
         .act(GameAction::CrewVehicle {
             vehicle_id: copter,
             creature_ids: vec![],
         })
         .expect("enter crew selection");
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::CrewVehicle { player, vehicle_id, eligible_creatures, .. }
+                if *player == P0 && *vehicle_id == copter && eligible_creatures.contains(&bears)
+        ),
+        "Copter's crew prompt offers the Bears: {:?}",
+        runner.state().waiting_for
+    );
     runner
         .act(GameAction::CrewVehicle {
             vehicle_id: copter,
@@ -225,14 +261,30 @@ fn destroying_a_crewed_vehicle_reads_it_as_it_last_existed_on_the_battlefield() 
         })
         .expect("pay the crew cost");
     runner.advance_until_stack_empty();
+    assert_settled(runner);
     assert!(
-        is_creature(&runner, copter),
+        is_creature(runner, copter),
         "the crewed Copter is a creature"
     );
+}
+
+/// CR 701.8a + CR 603.6c + CR 603.10a: a destroy trigger looks back in time. A
+/// crewed Smuggler's Copter is an artifact creature on the battlefield
+/// (CR 702.122a), so destroying it is not a noncreature artifact being
+/// destroyed, even though the Vehicle card in the graveyard is a noncreature
+/// artifact. Reach guards: the Copter was a creature when Shatter resolved and
+/// is a noncreature artifact card in the graveyard.
+#[test]
+fn destroying_a_crewed_vehicle_reads_it_as_it_last_existed_on_the_battlefield() {
+    let (mut scenario, _jaws, shatter) = board();
+    let (copter, bears) = copter_and_bears(&mut scenario);
+    let mut runner = scenario.build();
+    crew(&mut runner, copter, bears);
 
     runner.cast(shatter).target_object(copter).resolve();
 
     assert_eq!(zone(&runner, copter), Zone::Graveyard, "Copter destroyed");
+    assert_settled(&runner);
     assert!(
         !is_creature(&runner, copter),
         "a noncreature card in the graveyard"
@@ -267,8 +319,320 @@ fn destroying_a_land_made_an_artifact_triggers() {
         .activate(coating, coat)
         .target_object(forest)
         .resolve();
+    assert_settled(&runner);
+    assert!(
+        has_type(&runner, forest, CoreType::Artifact),
+        "the Forest is an artifact"
+    );
     runner.cast(shatter).target_object(forest).resolve();
 
     assert_eq!(zone(&runner, forest), Zone::Graveyard, "Forest destroyed");
+    assert_settled(&runner);
     assert_eq!(life(&runner, P1), 19, "Jaws dealt 1 damage to P1");
+}
+
+/// Which of the two permanents a test puts onto the battlefield first, which is
+/// the order Akroma's Vengeance moves them in.
+#[derive(Clone, Copy, Debug)]
+enum WipeOrder {
+    JawsFirst,
+    StoneFirst,
+}
+
+/// CR 701.8a + CR 603.6c + CR 603.10a: a destroy trigger is a
+/// leaves-the-battlefield ability, so it looks back in time. Akroma's
+/// Vengeance destroys Jaws and P0's Mind Stone together; Jaws sees Mind Stone
+/// destroyed and deals 1 damage to P1, whichever of the two moves first. Reach
+/// guard: the ledger shows the departures in the order the test asked for.
+fn wipe_jaws_and_mind_stone(order: WipeOrder) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::White,
+            ManaType::White,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let add_jaws = |scenario: &mut GameScenario| {
+        scenario
+            .add_creature(P0, "Jaws, Relentless Predator", 5, 5)
+            .as_legendary()
+            .with_subtypes(vec!["Shark"])
+            .from_oracle_text_with_keywords(&["Trample", "Haste"], JAWS)
+            .id()
+    };
+    let (jaws, stone) = match order {
+        WipeOrder::JawsFirst => {
+            let jaws = add_jaws(&mut scenario);
+            (jaws, mind_stone(&mut scenario, P0))
+        }
+        WipeOrder::StoneFirst => {
+            let stone = mind_stone(&mut scenario, P0);
+            (add_jaws(&mut scenario), stone)
+        }
+    };
+    let vengeance = scenario
+        .add_spell_to_hand_from_oracle(P0, "Akroma's Vengeance", false, AKROMAS_VENGEANCE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White, ManaCostShard::White],
+            generic: 4,
+        })
+        .id();
+    let mut runner = scenario.build();
+
+    runner.cast(vengeance).resolve();
+
+    assert_eq!(
+        zone(&runner, jaws),
+        Zone::Graveyard,
+        "{order:?}: Jaws destroyed"
+    );
+    assert_eq!(
+        zone(&runner, stone),
+        Zone::Graveyard,
+        "{order:?}: Mind Stone destroyed"
+    );
+    let departures: Vec<ObjectId> = runner
+        .state()
+        .zone_changes_this_turn
+        .iter()
+        .filter(|row| row.from_zone == Some(Zone::Battlefield))
+        .map(|row| row.object_id)
+        .collect();
+    let expected = match order {
+        WipeOrder::JawsFirst => vec![jaws, stone],
+        WipeOrder::StoneFirst => vec![stone, jaws],
+    };
+    assert_eq!(departures, expected, "{order:?}: departure order");
+    assert_settled(&runner);
+    assert_eq!(
+        life(&runner, P1),
+        19,
+        "{order:?}: Jaws dealt 1 damage to P1"
+    );
+    assert_eq!(life(&runner, P0), 20, "{order:?}: P0 takes none");
+}
+
+#[test]
+fn a_wipe_that_destroys_jaws_first_still_sees_mind_stone_destroyed() {
+    wipe_jaws_and_mind_stone(WipeOrder::JawsFirst);
+}
+
+#[test]
+fn a_wipe_that_destroys_mind_stone_first_still_triggers_the_departed_jaws() {
+    wipe_jaws_and_mind_stone(WipeOrder::StoneFirst);
+}
+
+/// CR 701.21a + CR 603.10a: a sacrifice trigger looks back in time. A crewed
+/// Smuggler's Copter is an artifact creature (CR 702.122a); sacrificing it to
+/// Viscera Seer ("Sacrifice a creature: Scry 1.") is not a noncreature
+/// artifact being sacrificed, even though the Vehicle card in the graveyard is
+/// one. Reach guards: the Copter was a creature when sacrificed and is a
+/// noncreature artifact card in the graveyard; the scry looked at P0's one
+/// library card.
+#[test]
+fn sacrificing_a_crewed_vehicle_reads_it_as_it_last_existed_on_the_battlefield() {
+    let (mut scenario, _jaws, _shatter) = board();
+    let (copter, bears) = copter_and_bears(&mut scenario);
+    let seer = scenario
+        .add_creature(P0, "Viscera Seer", 1, 1)
+        .with_subtypes(vec!["Vampire", "Wizard"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 0,
+        })
+        .from_oracle_text(VISCERA_SEER)
+        .id();
+    let card = scenario.add_card_to_library_top(P0, "Island");
+    let mut runner = scenario.build();
+    crew(&mut runner, copter, bears);
+    let scry = runner.state().objects[&seer]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.kind, AbilityKind::Activated))
+        .expect("Viscera Seer's ability");
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: seer,
+            ability_index: scry,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Viscera Seer");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                ..
+            }
+        ),
+        "Viscera Seer asks for the sacrifice: {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![copter],
+        })
+        .expect("sacrifice the crewed Copter");
+    let mut scried = Vec::new();
+    for _ in 0..12 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ScryChoice { cards, .. } => {
+                scried.extend(cards.iter().copied());
+                runner
+                    .act(GameAction::SelectCards { cards })
+                    .expect("keep the card on top");
+            }
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("resolve the top");
+            }
+            _ => break,
+        }
+    }
+    assert_eq!(scried, vec![card], "scry 1 looked at P0's library card");
+
+    assert_eq!(zone(&runner, copter), Zone::Graveyard, "Copter sacrificed");
+    assert!(
+        !is_creature(&runner, copter),
+        "a noncreature card in the graveyard"
+    );
+    assert_settled(&runner);
+    assert_eq!(
+        life(&runner, P1),
+        20,
+        "a creature was sacrificed: no trigger"
+    );
+}
+
+/// CR 400.7 + CR 603.10a: the destroy trigger reads the object that was
+/// destroyed, not the new object it became. P0 casts Mycosynth Lattice, which
+/// makes Grist an
+/// artifact; Karn, Silver Golem makes it an artifact creature; Come Back Wrong
+/// destroys it and, since Grist is a creature card in the graveyard, returns
+/// it, now a noncreature artifact (a planeswalker). An artifact creature was
+/// destroyed, so Jaws deals no damage. Reach guards: Grist left the
+/// battlefield as a creature and is back as a noncreature artifact.
+#[test]
+fn a_destroyed_creature_that_returns_as_a_noncreature_artifact_does_not_trigger() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::Black,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    scenario
+        .add_creature(P0, "Jaws, Relentless Predator", 5, 5)
+        .as_legendary()
+        .with_subtypes(vec!["Shark"])
+        .from_oracle_text_with_keywords(&["Trample", "Haste"], JAWS);
+    let lattice = scenario
+        .add_artifact_to_hand_from_oracle(P0, "Mycosynth Lattice", MYCOSYNTH_LATTICE)
+        .with_mana_cost(ManaCost::generic(6))
+        .id();
+    let karn = scenario
+        .add_creature(P0, "Karn, Silver Golem", 4, 4)
+        .as_artifact_creature()
+        .as_legendary()
+        .with_subtypes(vec!["Golem"])
+        .with_mana_cost(ManaCost::generic(5))
+        .from_oracle_text(KARN_SILVER_GOLEM)
+        .id();
+    let grist = scenario
+        .add_planeswalker_from_oracle(P0, "Grist, the Hunger Tide", "Grist", 3, GRIST)
+        .as_planeswalker_with_loyalty("Grist", 3)
+        .as_legendary()
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black, ManaCostShard::Green],
+            generic: 1,
+        })
+        .id();
+    let come_back_wrong = scenario
+        .add_spell_to_hand_from_oracle(P0, "Come Back Wrong", false, COME_BACK_WRONG)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 2,
+        })
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(lattice).resolve();
+    assert_settled(&runner);
+    assert!(
+        has_type(&runner, grist, CoreType::Artifact),
+        "Lattice: Grist is an artifact"
+    );
+    assert!(
+        !is_creature(&runner, grist),
+        "Grist on the battlefield is no creature"
+    );
+    let animate = runner.state().objects[&karn]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.kind, AbilityKind::Activated))
+        .expect("Karn's ability");
+
+    runner
+        .activate(karn, animate)
+        .target_object(grist)
+        .resolve();
+    assert_settled(&runner);
+    // Karn's target is "noncreature artifact": Grist was one under Lattice.
+    assert!(
+        is_creature(&runner, grist) && has_type(&runner, grist, CoreType::Artifact),
+        "Karn made Grist an artifact creature"
+    );
+
+    runner.cast(come_back_wrong).target_object(grist).resolve();
+
+    let destroyed = runner
+        .state()
+        .zone_changes_this_turn
+        .iter()
+        .find(|row| row.object_id == grist && row.from_zone == Some(Zone::Battlefield))
+        .expect("Grist left the battlefield");
+    assert_eq!(destroyed.to_zone, Zone::Graveyard, "Grist was destroyed");
+    assert!(
+        destroyed.core_types.contains(&CoreType::Creature)
+            && destroyed.core_types.contains(&CoreType::Artifact),
+        "Grist was an artifact creature when destroyed: {:?}",
+        destroyed.core_types
+    );
+    assert_eq!(
+        zone(&runner, grist),
+        Zone::Battlefield,
+        "Come Back Wrong returned Grist"
+    );
+    assert_eq!(runner.state().objects[&grist].controller, P0);
+    assert!(
+        has_type(&runner, grist, CoreType::Artifact),
+        "the returned Grist is an artifact"
+    );
+    assert!(
+        !is_creature(&runner, grist),
+        "the returned Grist is no creature"
+    );
+    assert_settled(&runner);
+    assert_eq!(
+        life(&runner, P1),
+        20,
+        "an artifact creature was destroyed: no trigger"
+    );
 }

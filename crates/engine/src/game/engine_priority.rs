@@ -2117,9 +2117,12 @@ mod tests {
                 source,
                 false,
             ));
+            // The SBA destruction stamps the incarnation it moves; an equal
+            // occurrence carries the same one.
             let destroy_event = GameEvent::CreatureDestroyed {
                 object_id: victim,
                 source_id: None,
+                incarnation: Some(state.objects[&victim].incarnation),
             };
             (state, victim, exiled, destroy_event)
         };

@@ -32395,7 +32395,7 @@ mod tests {
                 if eligible {
                     runner.state_mut().waiting_for = result.unwrap();
                     assert_eq!(runner.state().objects[&candidate].zone, Zone::Graveyard);
-                    assert!(events.iter().any(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id }
+                    assert!(events.iter().any(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id, .. }
                         if *object_id == candidate && *player_id == PlayerId(0))));
                     assert_eq!(runner.state().stack.len(), 1);
                     runner.resolve_top();
@@ -32636,7 +32636,7 @@ mod tests {
                     runner.state_mut().waiting_for = result.unwrap();
                     assert_eq!(runner.state().objects[&candidate].zone, Zone::Graveyard);
                     assert!(events.iter().any(|event| matches!(event,
-                        GameEvent::PermanentSacrificed { object_id, player_id }
+                        GameEvent::PermanentSacrificed { object_id, player_id, .. }
                         if *object_id == candidate && *player_id == PlayerId(0))));
                     assert_eq!(runner.state().stack.len(), 1);
                     runner.resolve_top();

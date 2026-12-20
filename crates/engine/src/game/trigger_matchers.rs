@@ -3834,13 +3834,33 @@ pub(super) fn match_sacrificed(
     source_context: &TriggerSourceContext,
     state: &GameState,
 ) -> bool {
-    let GameEvent::PermanentSacrificed { object_id, .. } = event else {
+    let GameEvent::PermanentSacrificed {
+        object_id,
+        incarnation,
+        ..
+    } = event
+    else {
         return false;
     };
-    // CR 603.10a: Sacrifice triggers "look back in time." The sacrificed permanent may
-    // already be in the graveyard with its granted characteristics pruned (CR 400.7), or
-    // — for a token (CR 111.7) — have ceased to exist and been removed from
-    // `state.objects` by a prior SBA pass.
+    // CR 603.10a: Sacrifice triggers "look back in time." The subject is read
+    // from the battlefield departure record of the incarnation this sacrifice
+    // moved, FIRST: a crewed Vehicle was a creature on the battlefield (Jaws,
+    // Relentless Predator's "noncreature artifact" must not match it), although
+    // the card in the graveyard is not one. The record is found by incarnation
+    // (CR 400.7), so it still answers after the object has moved again.
+    if let (Some(filter), Some(record)) = (
+        trigger.valid_card.as_ref(),
+        event_departure_row(state, *object_id, *incarnation),
+    ) {
+        let ctx = super::filter::FilterContext::from_trigger_source(source_context);
+        return super::filter::matches_target_filter_on_zone_change_record(
+            state, record, filter, &ctx,
+        );
+    }
+    // No departure record (a legacy event, or no move): the sacrificed
+    // permanent may already be in the graveyard with its granted
+    // characteristics pruned (CR 400.7), or — for a token (CR 111.7) — have
+    // ceased to exist and been removed from `state.objects` by a prior SBA pass.
     if valid_card_matches_with_lki(trigger, state, *object_id, source_context) {
         return true;
     }
@@ -3874,13 +3894,33 @@ pub(super) fn match_sacrificed(
     super::filter::matches_target_filter_on_zone_change_record(state, record, filter, &ctx)
 }
 
+/// CR 400.7 + CR 603.10a: the battlefield departure row a destroy or sacrifice
+/// event published for exactly the incarnation it moved, or `None` when the
+/// event names no departed incarnation (the permanent did not leave, or a
+/// legacy event).
+fn event_departure_row(
+    state: &GameState,
+    object_id: ObjectId,
+    incarnation: Option<u64>,
+) -> Option<&crate::types::game_state::ZoneChangeRecord> {
+    crate::types::game_state::exact_battlefield_departure_row(
+        state,
+        crate::types::identifiers::ObjectIncarnationRef::of(object_id, incarnation?),
+    )
+}
+
 pub(super) fn match_destroyed(
     event: &GameEvent,
     trigger: &TriggerDefinition,
     source_context: &TriggerSourceContext,
     state: &GameState,
 ) -> bool {
-    let GameEvent::CreatureDestroyed { object_id, .. } = event else {
+    let GameEvent::CreatureDestroyed {
+        object_id,
+        incarnation,
+        ..
+    } = event
+    else {
         return false;
     };
     let Some(filter) = trigger.valid_card.as_ref() else {
@@ -3892,11 +3932,12 @@ pub(super) fn match_destroyed(
     // from its battlefield departure record FIRST, not the live graveyard card:
     // a crewed Vehicle was a creature on the battlefield (Jaws, Relentless
     // Predator's "noncreature artifact" must not match it), and a land made an
-    // artifact by Liquimetal Coating was an artifact there. Only when no
-    // departure row is recorded does the live object answer. The terminal row is
-    // required to be the last row naming the object, so a destroy whose move was
-    // prevented (the object never left) never reads an earlier same-turn departure.
-    match crate::types::game_state::terminal_battlefield_departure_row(state, *object_id) {
+    // artifact by Liquimetal Coating was an artifact there. The record is the one
+    // of the incarnation this destruction moved (CR 400.7), so a permanent that
+    // came back during the same resolution (Come Back Wrong) is still read as it
+    // was destroyed. Only when no departure is recorded (the move was prevented,
+    // so the object never left) does the live object answer.
+    match event_departure_row(state, *object_id, *incarnation) {
         Some(record) => {
             let ctx = super::filter::FilterContext::from_trigger_source(source_context);
             super::filter::matches_target_filter_on_zone_change_record(state, record, filter, &ctx)
@@ -19430,6 +19471,7 @@ mod tests {
         let event_you = GameEvent::PermanentSacrificed {
             object_id: sacrificed_by_you,
             player_id: PlayerId(0),
+            incarnation: None,
         };
         assert!(match_sacrificed(
             &event_you,
@@ -19450,6 +19492,7 @@ mod tests {
         let event_opp = GameEvent::PermanentSacrificed {
             object_id: sacrificed_by_opp,
             player_id: PlayerId(1),
+            incarnation: None,
         };
         assert!(match_sacrificed(
             &event_opp,
@@ -19490,6 +19533,7 @@ mod tests {
         let event_other = GameEvent::PermanentSacrificed {
             object_id: other_perm,
             player_id: PlayerId(0),
+            incarnation: None,
         };
         assert!(match_sacrificed(
             &event_other,
@@ -19502,6 +19546,7 @@ mod tests {
         let event_self = GameEvent::PermanentSacrificed {
             object_id: source_id,
             player_id: PlayerId(0),
+            incarnation: None,
         };
         assert!(!match_sacrificed(
             &event_self,
@@ -19522,6 +19567,7 @@ mod tests {
         let event_opp = GameEvent::PermanentSacrificed {
             object_id: opp_perm,
             player_id: PlayerId(1),
+            incarnation: None,
         };
         assert!(match_sacrificed(
             &event_opp,
@@ -19566,6 +19612,7 @@ mod tests {
         let food_event = GameEvent::PermanentSacrificed {
             object_id: food,
             player_id: PlayerId(0),
+            incarnation: None,
         };
         assert!(match_sacrificed(
             &food_event,
@@ -19590,6 +19637,7 @@ mod tests {
         let clue_event = GameEvent::PermanentSacrificed {
             object_id: clue,
             player_id: PlayerId(0),
+            incarnation: None,
         };
         assert!(match_sacrificed(
             &clue_event,
@@ -19631,6 +19679,7 @@ mod tests {
         let event = GameEvent::PermanentSacrificed {
             object_id: treasure,
             player_id: PlayerId(0),
+            incarnation: None,
         };
         assert!(!match_sacrificed(
             &event,
@@ -19651,6 +19700,7 @@ mod tests {
         let event = GameEvent::PermanentSacrificed {
             object_id: creature,
             player_id: PlayerId(0),
+            incarnation: None,
         };
         assert!(!match_sacrificed(
             &event,
@@ -19694,6 +19744,7 @@ mod tests {
         let event = GameEvent::PermanentSacrificed {
             object_id: opp_food,
             player_id: PlayerId(1),
+            incarnation: None,
         };
         assert!(!match_sacrificed(
             &event,
@@ -20185,6 +20236,7 @@ mod tests {
         let event = GameEvent::PermanentSacrificed {
             object_id: blood_token,
             player_id: PlayerId(0),
+            incarnation: None,
         };
         assert!(match_sacrificed(
             &event,
@@ -20207,6 +20259,7 @@ mod tests {
         let event = GameEvent::PermanentSacrificed {
             object_id: artifact,
             player_id: PlayerId(0),
+            incarnation: None,
         };
         assert!(!match_sacrificed(
             &event,
@@ -21985,6 +22038,7 @@ mod tests {
         let event = GameEvent::PermanentSacrificed {
             object_id: treasure,
             player_id: PlayerId(0),
+            incarnation: None,
         };
         assert!(
             match_sacrificed(&event, &trigger, &test_trigger_source_context(&state, source), &state),
@@ -22014,6 +22068,7 @@ mod tests {
         let opp_event = GameEvent::PermanentSacrificed {
             object_id: opp_treasure,
             player_id: PlayerId(1),
+            incarnation: None,
         };
         assert!(
             !match_sacrificed(&opp_event, &trigger, &test_trigger_source_context(&state, source), &state),
@@ -22037,6 +22092,7 @@ mod tests {
         let bear_event = GameEvent::PermanentSacrificed {
             object_id: bear,
             player_id: PlayerId(0),
+            incarnation: None,
         };
         assert!(
             !match_sacrificed(

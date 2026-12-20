@@ -1327,10 +1327,7 @@ fn perform_creature_deaths(
                 }
                 if destroyed {
                     // CR 704.5g / CR 704.5h: a state-based destruction has no destroying source.
-                    events.push(GameEvent::CreatureDestroyed {
-                        object_id,
-                        source_id: None,
-                    });
+                    events.push(GameEvent::creature_destroyed(state, object_id, None));
                 }
                 performed_ids.push(object_id);
             }
@@ -1474,10 +1471,7 @@ fn perform_creature_deaths(
                         }
                     }
                     // CR 704.5g / CR 704.5h: a state-based destruction has no destroying source.
-                    events.push(GameEvent::CreatureDestroyed {
-                        object_id,
-                        source_id: None,
-                    });
+                    events.push(GameEvent::creature_destroyed(state, object_id, None));
                     performed_ids.push(object_id);
                 }
                 *any_performed = true;
@@ -2665,10 +2659,7 @@ fn check_saga_sacrifice(
         if move_to_graveyard_via_pipeline(state, saga_id, events) {
             return;
         }
-        events.push(GameEvent::PermanentSacrificed {
-            object_id: saga_id,
-            player_id: owner,
-        });
+        events.push(GameEvent::permanent_sacrificed(state, saga_id, owner));
         *any_performed = true;
     }
 }
@@ -8146,7 +8137,7 @@ mod tests {
         // CR 704.5h: a state-based destruction names no destroying source.
         assert!(events.iter().any(|event| matches!(
             event,
-            GameEvent::CreatureDestroyed { object_id, source_id: None } if *object_id == creature
+            GameEvent::CreatureDestroyed { object_id, source_id: None, .. } if *object_id == creature
         )));
     }
 
@@ -8168,7 +8159,7 @@ mod tests {
         assert!(state.players[0].graveyard.contains(&creature));
         assert!(events.iter().any(|event| matches!(
             event,
-            GameEvent::CreatureDestroyed { object_id, source_id: None } if *object_id == creature
+            GameEvent::CreatureDestroyed { object_id, source_id: None, .. } if *object_id == creature
         )));
     }
 
