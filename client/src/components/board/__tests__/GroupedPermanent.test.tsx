@@ -1716,7 +1716,7 @@ describe("GroupedPermanentDisplay creature choice authority", () => {
     seedChoice(equipPrompt, 1, 0);
     useGameStore.setState({ gameMode: "online" });
     useMultiplayerStore.setState({ activePlayerId: 1, isSpectator: false });
-    const { container } = renderGroup({ group: bearsGroup() });
+    const { container } = renderGroup({ group: bearsGroup(), validTargetObjectIds: new Set(BEAR_IDS) });
 
     fireEvent.click(container.querySelector(`[data-object-id="${BEAR_IDS[0]}"]`)!);
     expect(screen.queryByRole("button", { name: "Choose Grizzly Bears token" })).toBeNull();

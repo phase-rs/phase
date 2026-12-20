@@ -30,7 +30,7 @@ import { AnimationOverlay } from "../AnimationOverlay.tsx";
 import { CARD_KNOCKBACK_MS } from "../CardSlamAnimation.tsx";
 import { CastArcAnimation } from "../CastArcAnimation.tsx";
 import { COUNTER_RIPPLE_MS, COUNTER_WASH_MS } from "../cardVfx/cardFlightSpecs.ts";
-import { BOARD_CAST_MS } from "../../../animation/boardMotion.ts";
+import { BOARD_CAST_MS, boardFlightMs } from "../../../animation/boardMotion.ts";
 import type { CardVfxSpec } from "../cardVfx/cardVfxSpecs.ts";
 import type { CardVfxLayerHandle } from "../cardVfx/CardVfxLayer.tsx";
 import type { ParticleCanvasHandle } from "../ParticleCanvas.tsx";
@@ -855,7 +855,7 @@ describe("commit-owned cast and arrival", () => {
     }
   });
 
-  it("keeps a Remand return above the opening drawer, waits at the origin, and lands in its slot", () => {
+  function mountRemandDrawerReturn(initialGridTop: number) {
     vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
     layer.supported = true;
     classic.render = true;
@@ -886,9 +886,8 @@ describe("commit-owned cast and arrival", () => {
       ], 1);
     });
     renderOverlay();
-    expect(castArcs()).toEqual([]);
 
-    let gridTop = window.innerHeight + 50;
+    let gridTop = initialGridTop;
     const drawer = document.createElement("div");
     drawer.setAttribute("data-draw-drawer-hand", "0");
     Object.defineProperty(drawer, "offsetWidth", { value: 400 });
@@ -903,7 +902,20 @@ describe("commit-owned cast and arrival", () => {
     document.body.append(drawer);
     useUiStore.setState({ mobileHandOpen: true });
 
+    return {
+      events,
+      moveDrawerTo: (top: number) => { gridTop = top; },
+      close: () => {
+        drawer.remove();
+        useUiStore.setState({ mobileHandOpen: false });
+      },
+    };
+  }
+
+  it("keeps a Remand return above the opening drawer, waits at the origin, and lands in its slot", () => {
+    const { events, moveDrawerTo, close } = mountRemandDrawerReturn(window.innerHeight + 50);
     try {
+      expect(castArcs()).toEqual([]);
       commitPresentedState(events);
       const arc = castArcs().at(-1);
       expect(arc?.mode).toBe("stack-transfer");
@@ -918,12 +930,12 @@ describe("commit-owned cast and arrival", () => {
       expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
 
       // The grid is now visible, but the slot still hasn't entered the viewport.
-      gridTop = window.innerHeight - 10;
+      moveDrawerTo(window.innerHeight - 10);
       act(() => { vi.advanceTimersByTime(350); });
       expect(flight).toBeInTheDocument();
       expect(flight?.style.transform).toContain("translate(40px, 270px)");
 
-      gridTop = 300;
+      moveDrawerTo(300);
       expect(arc?.board.aim()).toMatchObject({ x: 231.5, y: 444, w: 63, h: 88 });
       act(() => { vi.advanceTimersToNextFrame(); });
       expect(flight).toBeInTheDocument();
@@ -932,8 +944,49 @@ describe("commit-owned cast and arrival", () => {
       expect(flight?.style.transform).toBe("translate(200px, 400px) rotate(0deg) scale(1, 1)");
       expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(false);
     } finally {
-      drawer.remove();
-      useUiStore.setState({ mobileHandOpen: false });
+      close();
+    }
+  });
+
+  it("keeps a Remand return in flight when the drawer is dragged offscreen and back", () => {
+    const { events, moveDrawerTo, close } = mountRemandDrawerReturn(300);
+    try {
+      commitPresentedState(events);
+      const arc = castArcs().at(-1);
+      expect(arc?.board.layer).toBe("drawer");
+      expect(arc?.board.aim()).toMatchObject({ x: 231.5, y: 444 });
+      const flight = document.querySelector<HTMLElement>('[data-board-card-flight="stack-transfer"]')!;
+      const origin = "translate(40px, 270px)";
+      const positions: string[] = [];
+      const recordFrame = () => {
+        act(() => { vi.advanceTimersToNextFrame(); });
+        positions.push(flight.style.transform.split(" rotate(")[0]);
+      };
+      const leaveAt = Math.max(performance.now(), arc?.board.timing?.leaveAtMs ?? 0);
+      while (performance.now() < leaveAt + 48) recordFrame();
+      expect(positions[0]).toBe(origin);
+      const firstMovingFrame = positions.findIndex((position) => position !== origin);
+      expect(firstMovingFrame).toBeGreaterThan(0);
+
+      // Pull down far enough to hide the slot, but not the whole grid.
+      moveDrawerTo(window.innerHeight - 10);
+      expect(arc?.board.aim()).toBeNull();
+      expect(arc?.board.waitForAim?.()).toBe(true);
+      for (let frame = 0; frame < 3; frame++) recordFrame();
+      expect(flight).toBeInTheDocument();
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+
+      moveDrawerTo(320);
+      expect(arc?.board.aim()).toMatchObject({ x: 231.5, y: 464 });
+      const finishBy = leaveAt + boardFlightMs("stack-transfer") * (arc?.timeScale ?? 1) + 16;
+      while (flight.isConnected && performance.now() < finishBy) recordFrame();
+
+      expect(positions.slice(firstMovingFrame)).not.toContain(origin);
+      expect(positions.at(-1)).toBe("translate(200px, 420px)");
+      expect(flight).not.toBeInTheDocument();
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(false);
+    } finally {
+      close();
     }
   });
 

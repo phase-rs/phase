@@ -135,8 +135,8 @@ export interface BoardArcRequest {
   launchPlacement?: () => BoardLaunchPlacement;
   /** Read after commit; live slots may move during a layout or tap transition. */
   aim: () => CardPose | null;
-  /** While this answers true, a null `aim` holds the flight at its origin
-   *  instead of completing it (a drawer destination still sliding in). */
+  /** Before the first destination is painted, a null `aim` holds at the origin
+   *  while this answers true (e.g., a drawer destination still sliding in). */
   waitForAim?: () => boolean;
   /** The face each endpoint is allowed to show. `null` is a card back. */
   endFace: AnimationImageSnapshot | null;
