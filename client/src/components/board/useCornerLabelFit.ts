@@ -72,6 +72,26 @@ const liveButtons = (panel: HTMLElement) =>
   Array.from(panel.querySelectorAll<HTMLElement>("button:not(.corner-action-fading *)"));
 
 /**
+ * Fits the given buttons (fitLabel), then adds every other live button beside them in the same
+ * `.corner-action-secondary` row. The End turn button sizes to its own label, so refitting it changes the width its
+ * row-mate has to fit into; fitting the row in one pass keeps the row-mate from being painted at the old width for a
+ * frame. The End turn button goes first, since the room its row-mates fit into depends on its new width.
+ */
+function fitInOrder(buttons: HTMLElement[], width: number): void {
+  const row = new Set<HTMLElement>(buttons);
+  for (const button of buttons) {
+    const secondary = button.closest<HTMLElement>(".corner-action-secondary");
+    if (!secondary) continue;
+    for (const mate of Array.from(secondary.querySelectorAll<HTMLElement>("button:not(.corner-action-fading *)"))) {
+      if (mate.isConnected) row.add(mate);
+    }
+  }
+  const turn = [...row].filter((button) => button.classList.contains("corner-action-turn"));
+  const rest = [...row].filter((button) => !button.classList.contains("corner-action-turn"));
+  for (const button of [...turn, ...rest]) if (button.isConnected) fitLabel(button, width);
+}
+
+/**
  * Fits each label of the small corner panel beside the slim bar to its button (fitLabel). Each label is measured once
  * per text and panel width; a font that changes after it was measured (a late web font, the player's own font) is
  * caught by its new size and measured again. Elsewhere (phones, the tight rail) the panel keeps main's labels.
@@ -84,14 +104,16 @@ export function useCornerLabelFit(panelRef: RefObject<HTMLElement | null>): void
     const panel = panelRef.current;
     if (!panel || !panel.closest("[data-slim-corner]")) return;
     const width = panel.clientWidth;
+    const unfit: HTMLElement[] = [];
     for (const button of liveButtons(panel)) {
-      if (button.dataset.cornerFit !== fitKey(button, width)) fitLabel(button, width);
+      if (button.dataset.cornerFit !== fitKey(button, width)) unfit.push(button);
       const label = button.querySelector("[data-corner-label]");
       if (label && observer.current && !watched.current.has(label)) {
         observer.current.observe(label);
         watched.current.add(label);
       }
     }
+    fitInOrder(unfit, width);
     evenOffers(panel);
   });
 
@@ -105,7 +127,7 @@ export function useCornerLabelFit(panelRef: RefObject<HTMLElement | null>): void
     const refit = () => {
       frame = 0;
       const width = panel.clientWidth;
-      for (const button of pending) if (button.isConnected) fitLabel(button, width);
+      fitInOrder(Array.from(pending).filter((button) => button.isConnected), width);
       pending.clear();
       evenOffers(panel);
     };

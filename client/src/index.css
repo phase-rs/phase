@@ -288,6 +288,16 @@
   pointer-events: none;
 }
 
+/* A label wrapped at the 10px floor has 10.5px lines (useCornerLabelFit). The End turn arrow is 12px; drawn at the
+   text's bottom it would make its line taller and push the first line out of the 24px button. Here its box is the
+   line's height, so the line keeps its pitch, and it is moved back to where it was drawn. */
+.corner-action-turn[data-corner-fit-wrap] .corner-action-label svg {
+  vertical-align: top;
+  margin-block: -0.75px;
+  position: relative;
+  top: 1px;
+}
+
 /* Pictures of the last buttons, fading out over the new ones (useCornerMotion). */
 .corner-action-fading {
   position: absolute;
