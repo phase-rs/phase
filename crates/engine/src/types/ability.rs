@@ -3291,8 +3291,9 @@ pub enum KeywordAction {
         paid_creature_ids: Vec<ObjectId>,
     },
     /// CR 702.171a: this permanent becomes saddled until end of turn.
-    /// CR 702.171c + CR 707.10: these riders remain pending until the first
-    /// resolution of the original or a copy clears them from the other entries.
+    /// CR 702.171c + CR 707.10: the riders are the creatures tapped to pay
+    /// for the original activation. The engine retains them for reporting
+    /// when the original or a copy first resolves.
     Saddle {
         #[serde(alias = "mount_id", serialize_with = "serialize_keyword_pin")]
         source: ObjectIncarnationRef,

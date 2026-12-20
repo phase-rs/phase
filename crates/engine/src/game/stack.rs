@@ -4755,9 +4755,10 @@ pub(super) fn report_mutate_merge(
 
 /// CR 702.171a + CR 307.5: Saddle requires an empty stack, so matching
 /// Saddle entries still on the stack can only share this activation.
-/// CR 707.10 + CR 702.171c: copies share one payment. The first entry
-/// to resolve handles the riders, leaving each other entry free to grant
-/// the designation. Countering a copy before it resolves consumes nothing.
+/// CR 702.171c + CR 707.10: the original activation is the only Saddle payment.
+/// The engine retains its existing resolution-time reporting. The first entry
+/// to resolve consumes the pending rider report. Each remaining entry can
+/// still grant the designation.
 fn consume_shared_saddle_payment(
     state: &mut GameState,
     source: ObjectIncarnationRef,
