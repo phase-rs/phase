@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import type { GameObject } from "../../adapter/types.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
-import { useAnimationStore } from "../../stores/animationStore.ts";
+import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { getWaitingForObjectChoiceIds, resolvePileSeat } from "../../viewmodel/gameStateView.ts";
@@ -70,7 +70,7 @@ export function GraveyardPile({ playerId, onClick, size }: GraveyardPileProps) {
   // shows what would be visible without it (the count still includes it).
   const shownTopId = useAnimationStore((s) => {
     for (let i = graveyard.length - 1; i >= 0; i--) {
-      if (!s.flightVeiledObjectIds.has(graveyard[i])) return graveyard[i];
+      if (!flightVeilCovers(s, graveyard[i], "Graveyard")) return graveyard[i];
     }
     return null;
   });

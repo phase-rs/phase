@@ -31,7 +31,10 @@ use super::mana::{
 use super::phase::{Phase, PhaseGroup, TurnSegment};
 use super::player::{PlayerCounterKind, PlayerId};
 use super::replacements::ReplacementEvent;
-use super::statics::{ActivationExemption, CastFrequency, CostModifyMode, StaticMode};
+use super::statics::{
+    ActivationExemption, CastFrequency, CostModifyMode, GraveyardPermissionPool,
+    PermissionCastLimit, StaticMode,
+};
 use super::stickers::{AppliedSticker, StickerKind};
 use super::text_word_carriers::{carrier_class, walk_strings, WordClass};
 use super::triggers::TriggerMode;
@@ -26619,6 +26622,15 @@ pub enum Effect {
         /// `EachOpponent` is the Make-an-Example shape; Liliana −6 will
         /// extend this with a `TargetPlayers`-style variant on `VoterScope`.
         partition_subject: VoterScope,
+        /// CR 608.2d / CR 115.1: Explicit separator role for private library piles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        separator: Option<PileSeparator>,
+        /// CR 608.2d: Explicit chooser role for private library piles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pile_chooser: Option<PileChooser>,
+        /// CR 700.3: Face assignment for the two piles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pile_faces: Option<PileFaceAssignment>,
         /// Filter applied to each subject's eligible object set (the
         /// resolver constrains the controller to the subject before applying
         /// this filter). Typically `Typed(Creature)` for Make an Example.
@@ -33030,13 +33042,61 @@ fn default_voter_scope_all() -> VoterScope {
 pub enum PileSource {
     /// Objects come from the battlefield (Make an Example shape).
     Battlefield,
-    /// Objects are revealed from the top of the controller's library
-    /// (Fact or Fiction shape). `count` is the number of cards to reveal.
-    RevealedFromLibraryTop { count: u32 },
+    /// Objects come from the top of the controller's library.
+    /// The disclosure determines who can see the cards before partitioning.
+    RevealedFromLibraryTop {
+        count: u32,
+        #[serde(default, skip_serializing_if = "LibraryTopDisclosure::is_revealed")]
+        disclosure: LibraryTopDisclosure,
+    },
     /// Objects were exiled earlier in the same resolution chain
     /// (Boneyard Parley shape). The eligible set is derived from
     /// `linked_exile_cards_for_source` keyed on the ability's source.
     ExiledThisWay,
+}
+
+/// CR 701.20: Who sees the library cards before they are partitioned.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LibraryTopDisclosure {
+    /// CR 701.20a: All players see the cards.
+    #[default]
+    Revealed,
+    /// CR 701.20e: Only the separator looks at the cards.
+    LookedAtBySeparator,
+}
+
+impl LibraryTopDisclosure {
+    fn is_revealed(&self) -> bool {
+        matches!(self, Self::Revealed)
+    }
+}
+
+/// CR 700.3: Face assignment for piles A and B.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PileFaceAssignment {
+    /// CR 701.20a: Pile B is face-up and shown to all players.
+    FaceDownFirst,
+}
+
+/// CR 700.3: The player who separates private library cards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum PileSeparator {
+    /// CR 608.2d: The controller partitions the cards.
+    Controller,
+    /// CR 608.2d: The controller chooses a separator during resolution.
+    ElectedOpponent,
+    /// CR 115.1: The separator is a player targeted on announcement.
+    TargetOpponent { target: TargetFilter },
+}
+
+/// CR 608.2d: The player who chooses a private library pile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PileChooser {
+    /// CR 608.2d: The controller chooses the pile.
+    Controller,
+    /// CR 608.2d: The controller chooses an opponent to choose the pile.
+    ElectedOpponent,
 }
 
 /// Default pile source is Battlefield (backward-compatible with Make an Example).
@@ -35546,6 +35606,11 @@ impl Effect {
                 ..
             } => Some(&TargetFilter::Player),
             Effect::ChooseFromZone { .. } => None,
+            // CR 115.1: Only an announced separator supplies a target slot.
+            Effect::SeparateIntoPiles {
+                separator: Some(PileSeparator::TargetOpponent { target }),
+                ..
+            } => Some(target),
             // --- Effects with a `target: TargetFilter` field ---
             Effect::DealDamage { target, .. }
             // CR 115.1 + CR 725.1: "target opponent becomes the monarch". The
@@ -36128,8 +36193,6 @@ impl Effect {
             // slot — `chooser` is a player ref resolved like `PayCost.payer`, and
             // `filter` constrains the interactive selection, not a targeting slot.
             | Effect::ChooseObjectsIntoTrackedSet { .. }
-            // CR 700.3b: SeparateIntoPiles has no targeting slot — partitioning
-            // is a resolution-time set computation against `object_filter`.
             | Effect::SeparateIntoPiles { .. }
             | Effect::ExileTopCardContest { .. }
             // CR 701.20a: RevealFromHand implicitly targets the controller's own hand;
@@ -36235,6 +36298,11 @@ impl Effect {
                 ..
             } => None,
             Effect::ChooseFromZone { .. } => None,
+            // CR 115.1: Only an announced separator supplies a target slot.
+            Effect::SeparateIntoPiles {
+                separator: Some(PileSeparator::TargetOpponent { target }),
+                ..
+            } => Some(target),
             Effect::DealDamage { target, .. }
             | Effect::BecomeMonarch { target }
             | Effect::Draw { target, .. }
@@ -40396,6 +40464,8 @@ pub enum AbilityTag {
     Equip,
     /// Unstable Augment hand-activated combine ability.
     Augment,
+    /// CR 702.43a: This ability originated from a Modular keyword definition — stamped only on the dies-transfer triggered ability, never on the "enters with N +1/+1 counters" static half.
+    Modular,
 }
 
 impl AbilityTag {
@@ -40414,6 +40484,7 @@ impl AbilityTag {
             AbilityTag::PowerUp => "power-up",
             AbilityTag::Equip => "equip",
             AbilityTag::Augment => "augment",
+            AbilityTag::Modular => "modular",
         }
     }
 
@@ -40430,6 +40501,7 @@ impl AbilityTag {
             "power-up" => Some(AbilityTag::PowerUp),
             "equip" => Some(AbilityTag::Equip),
             "augment" => Some(AbilityTag::Augment),
+            "modular" => Some(AbilityTag::Modular),
             _ => None,
         }
     }
@@ -45520,6 +45592,8 @@ pub enum ReplacementCondition {
     /// (`ProposedEvent::AddCounter` via its `CounterPlacement`, or the add
     /// stage of `ProposedEvent::MoveCounter`).
     EffectCausedPlacement,
+    /// CR 614.1a + CR 702.43a: Replacement applies only to an object counter placement proposed by a resolving ability whose keyword origin is `tag` (Zabaz, the Glimmerwasp: "If a modular triggered ability would put one or more +1/+1 counters on ..."). RUNTIME-evaluated by `evaluate_replacement_condition` against `CounterPlacement::Object::ability_tag`, which is snapshotted at proposal and survives modification by other replacements (CR 616.1f + CR 616.2). Player, energy, and `MoveCounter` placements carry no origin and never match.
+    PlacementByTaggedAbility { tag: AbilityTag },
     /// CR 500.7 + CR 614.10: Replacement applies only when the triggering
     /// event is an *extra* turn (granted by an effect, not a natural turn).
     /// Used by Stranglehold ("If a player would begin an extra turn...").
@@ -45687,6 +45761,7 @@ impl ReplacementCondition {
             | Self::EventSourceControlledBy { .. }
             | Self::EffectCausedDiscard
             | Self::EffectCausedPlacement
+            | Self::PlacementByTaggedAbility { .. }
             | Self::OnlyExtraTurn
             | Self::TokenSubtypeMatches { .. }
             | Self::TokenCoreTypeMatches { .. }
@@ -47653,6 +47728,54 @@ impl CostModifierCasterScope {
 }
 
 impl StaticDefinition {
+    /// CR 601.3 + CR 113.6f: the zones of a card's OWN unlimited, rider-free cast
+    /// permission ("You may cast this card from your graveyard [or from exile]"),
+    /// with the permission's graveyard pool (CR 109.5: "your graveyard" is the
+    /// caster's), or `None` for any other permission. The pool travels with the
+    /// zones so the restriction keeps "your", not only "graveyard". The mode is
+    /// destructured without `..`
+    /// so a new permission rider must be classified here before it compiles: a
+    /// rider the exclusivity clause does not account for must refuse, not ride
+    /// along unexamined.
+    pub fn own_unlimited_cast_permission_zones(
+        &self,
+    ) -> Option<(Vec<Zone>, GraveyardPermissionPool)> {
+        let def = self;
+        let StaticMode::GraveyardCastPermission {
+            frequency,
+            play_mode,
+            graveyard_destination_replacement,
+            extra_cost,
+            enters_with_counter,
+            enter_tapped,
+            required_cast_keyword,
+            pool,
+            cast_limit,
+            mana_spend_permission,
+            enters_modifications,
+        } = &def.mode
+        else {
+            return None;
+        };
+        let own_unlimited = *frequency == CastFrequency::Unlimited
+            && *play_mode == CardPlayMode::Cast
+            && graveyard_destination_replacement.is_none()
+            && extra_cost.is_none()
+            && enters_with_counter.is_none()
+            && enter_tapped.is_unspecified()
+            && required_cast_keyword.is_none()
+            && *pool == GraveyardPermissionPool::OwnGraveyard
+            && *cast_limit == PermissionCastLimit::Unlimited
+            && mana_spend_permission.is_none()
+            && enters_modifications.is_empty()
+            && def.affected == Some(TargetFilter::SelfRef)
+            && def.condition.is_none()
+            && def.per_player_condition.is_none()
+            && def.modifications.is_empty()
+            && !def.active_zones.is_empty();
+        own_unlimited.then(|| (def.active_zones.clone(), *pool))
+    }
+
     pub fn new(mode: StaticMode) -> Self {
         Self {
             mode,
@@ -55037,6 +55160,28 @@ mod tests {
             ..ReplacementDefinition::new(ReplacementEvent::DamageDone)
         };
         let json = serde_json::to_string(&replacement).unwrap();
+        let deserialized: ReplacementDefinition = serde_json::from_str(&json).unwrap();
+        assert_eq!(replacement, deserialized);
+    }
+
+    /// CR 614.1a + CR 702.43a: a replacement gated on the proposing ability's
+    /// keyword origin round-trips through JSON with its `AbilityTag` intact.
+    #[test]
+    fn placement_by_tagged_ability_replacement_roundtrip() {
+        let replacement = ReplacementDefinition::new(ReplacementEvent::AddCounter)
+            .quantity_modification(QuantityModification::Plus { value: 1 })
+            .counter_match(CounterMatch::OfType(CounterType::Plus1Plus1))
+            .valid_card(TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::You),
+            ))
+            .condition(ReplacementCondition::PlacementByTaggedAbility {
+                tag: AbilityTag::Modular,
+            });
+        let json = serde_json::to_string(&replacement).unwrap();
+        assert!(
+            json.contains(r#""PlacementByTaggedAbility""#) && json.contains(r#""Modular""#),
+            "serialized condition must carry its variant and tag: {json}"
+        );
         let deserialized: ReplacementDefinition = serde_json::from_str(&json).unwrap();
         assert_eq!(replacement, deserialized);
     }

@@ -6,10 +6,13 @@ import {
   resolvingSourceOf,
 } from "../../../animation/damageCause.ts";
 import type { AnimationEvent } from "../../../animation/types.ts";
+import { pairBattlefieldDepartures, quietRemovalFor } from "../../../animation/quietRemoval.ts";
+import { quietRemovalSurfaces } from "../../../animation/presenters/quietRemovalVeil.ts";
 import { type AnimationImageSnapshot, visibleAnimationImageSnapshot } from "../ResolvedAnimationImage.tsx";
 import {
   type CardFlightSpec,
   type CardFlightSpecContext,
+  type RemovalFlightLifetime,
   cardFlightSpecFor,
   counterLeaveMs,
   flightPresents,
@@ -49,6 +52,7 @@ export interface ExileDissolveSpec {
   owningStepMs: number;
   /** As `CardFlightSpec.snapshotSeq`. */
   snapshotSeq: number;
+  removal?: RemovalFlightLifetime & { delayMs: number };
 }
 
 /** A card VFX that happens to a permanent where it lies on the board. */
@@ -164,26 +168,17 @@ export type CardVfxSpec =
   | CoveredSpec;
 
 
-/** Where the step reports `objectId` moving off the battlefield, if it does:
- *  the normalizer keeps a destruction's or sacrifice's move in its step. */
-function battlefieldExit(objectId: ObjectId, stepEvents: readonly AnimationEvent[]) {
-  for (const event of stepEvents) {
-    if (event.type === "ZoneChanged" && event.data.object_id === objectId && event.data.from === "Battlefield") {
-      return event.data.to;
-    }
-  }
-  return null;
-}
-
 // CR 701.8a / CR 701.21a: a destroyed or sacrificed permanent moves to its
 // owner's graveyard, unless a replacement (CR 614.1a) sends it elsewhere. Its
 // move to exile then dissolves, and to a hand or library flies. A token so
-// moved may have ceased to exist since (CR 111.7), so the move is read from
-// the step rather than from where the object ended.
-function coveredSpecFor(event: AnimationEvent, { pace, stepEvents }: CardFlightSpecContext): CoveredSpec | null {
+// moved may have ceased to exist since (CR 111.7), so use the paired report,
+// not where the object ended.
+function coveredSpecFor(event: AnimationEvent, { pace, stepEvents, reportedBattlefieldExit }: CardFlightSpecContext): CoveredSpec | null {
   if (pace <= 0 || (event.type !== "CreatureDestroyed" && event.type !== "PermanentSacrificed")) return null;
   const objectId = event.data.object_id;
-  const to = battlefieldExit(objectId, stepEvents);
+  const to = reportedBattlefieldExit === undefined
+    ? pairBattlefieldDepartures(stepEvents).get(event)?.move.data.to ?? null
+    : reportedBattlefieldExit;
   const presented = to === "Exile" || (to !== null && flightPresents("Battlefield", to));
   return presented ? { kind: "covered", objectId } : null;
 }
@@ -251,13 +246,16 @@ function cardShatterSpecFor(
 // holds it (the engine's linked-exile view) is where its flakes go.
 function exileDissolveSpecFor(
   event: AnimationEvent,
-  { pre, post, pace, owningStepMs, snapshotSeq }: CardFlightSpecContext,
+  { pre, post, pace, owningStepMs, snapshotSeq, stepEvents, quietRemoval, quietRemovalPacing, removalSignal, removalBounds, onQuietRemovalLanded }: CardFlightSpecContext,
 ): ExileDissolveSpec | null {
   if (pace <= 0 || event.type !== "ZoneChanged") return null;
   const { object_id: objectId, from, to } = event.data;
   if (from !== "Battlefield" || to !== "Exile") return null;
+  const quiet = quietRemovalFor(event, stepEvents, quietRemoval);
+  const timeScale = pace * (quiet ? quietRemovalPacing ?? 1 : 1);
+  if (!(timeScale > 0)) return null;
   const object = pre?.objects[objectId];
-  if (!object) return null;
+  if (!object || (quiet && object.zone !== from)) return null;
   const links = Object.entries(post?.derived?.linked_exile_ids ?? {});
   const holder = links.find(([, exiled]) => exiled.includes(objectId))?.[0];
   return {
@@ -266,9 +264,16 @@ function exileDissolveSpecFor(
     objectId,
     face: visibleAnimationImageSnapshot(object),
     holderId: holder === undefined ? null : Number(holder),
-    pace,
+    pace: timeScale,
     owningStepMs,
     snapshotSeq,
+    ...(quiet && { removal: {
+      ...quietRemovalSurfaces(from, object, post?.objects[objectId]),
+      ...(removalBounds && { bounds: removalBounds }),
+      signal: removalSignal,
+      delayMs: quiet.staggerMs * timeScale,
+      onLanded: onQuietRemovalLanded,
+    } }),
   };
 }
 

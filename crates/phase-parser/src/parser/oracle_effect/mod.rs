@@ -61,12 +61,14 @@ use lower::{
     strip_each_scope_who_cant_subject, strip_each_scope_who_didnt_verb_filter_this_way_subject,
     strip_each_scope_who_does_subject, strip_each_scope_who_doesnt_subject,
     strip_for_each_opponent_who_doesnt, strip_for_each_prefix, strip_for_each_repeat_suffix,
-    strip_leading_duration, strip_leading_quantifier, strip_leading_return_destination_ext,
+    strip_for_each_scope_who_didnt_verb_filter_this_way, strip_leading_duration,
+    strip_leading_quantifier, strip_leading_return_destination_ext,
     strip_leading_sequence_connector, strip_optional_effect_prefix, strip_player_scope_subject,
     strip_redundant_flip_win_quantifier, strip_repeat_count_suffix, strip_return_destination_ext,
     strip_return_destination_ext_with_remainder, strip_temporal_prefix, strip_temporal_suffix,
     strip_terminal_where_x, trim_dangling_target_word, try_parse_damage,
     try_parse_damage_with_remainder, try_parse_distribute_counters, try_parse_distribute_damage,
+    FilteredDeclineTail, FilteredDeclineVerb,
 };
 
 pub(crate) use self::token::parse_token_description;
@@ -126,6 +128,9 @@ use super::oracle_util::{
 };
 use crate::parser::oracle_effect::subject::parse_subject_application;
 use crate::parser::oracle_ir::diagnostic::{ClauseGapKind, OracleDiagnostic};
+use crate::parser::oracle_separate_piles::{
+    parse_private_library_piles, parse_private_pile_separator_head,
+};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
@@ -20495,6 +20500,15 @@ fn parse_object_exiler_play_grant(i: &str) -> OracleResult<'_, CardPlayMode> {
 /// distributive head is part of the per-card grant, not a repeat count.
 pub(crate) fn is_object_exiler_play_grant(lower: &str) -> bool {
     parse_object_exiler_play_grant(lower).is_ok()
+}
+
+/// CR 608.2c + CR 608.2e + CR 109.5 + CR 701.9a + CR 701.9c + CR 701.21a:
+/// Parser authority for the past-tense prepositional filtered decline form
+/// ("For each <scope> who didn't/did not <verb> <count> <filter> [this way], <body>").
+/// The swallow detector consults this so only parser-readable clauses suppress
+/// `DynamicQty`; it delegates to the single grammar in `lower`.
+pub(crate) fn is_for_each_filtered_decline_clause(lower: &str) -> bool {
+    lower::strip_for_each_scope_who_didnt_verb_filter_this_way(lower).is_some()
 }
 
 /// CR 603.2 + CR 109.4: "that creature's controller may play|cast that card|it"
@@ -53071,6 +53085,55 @@ pub(crate) fn parse_effect_chain_with_provenance(
     lower_ability_ir_with_provenance(&parse_ability_ir_standalone(text, kind))
 }
 
+/// CR 608.2c + CR 608.2e + CR 608.2f + CR 109.5 + CR 701.9a + CR 701.9c:
+/// Gate for a per-player mandatory-filtered decline tail. The body runs for a
+/// scoped player whose own preceding action did NOT move a qualifying set:
+/// for `required_count == 1` this preserves the existing
+/// `Not { ZoneChangedThisWay { filter } }` shape. For a threshold count (> 1,
+/// accepted only for `discard` by `parse_filtered_decline_relative_tail`) it
+/// is `Not { QuantityCheck(count >= N) }` over the clause's settled discard
+/// receipt, counting only that seat's objects. `FilteredTrackedSetSize {
+/// caused_by: Some(Discarded) }` reads the settled receipt; thresholded
+/// sacrifice is not claimed because the engine has no per-seat sacrifice
+/// receipt (count-1 sacrifice siblings keep `ZoneChangedThisWay`).
+/// `ScopedPlayerMatches` restricts the gate to the decline clause's own scope
+/// (cross-scope parent All + decline Opponent).
+fn filtered_decline_condition(tail: &FilteredDeclineTail) -> AbilityCondition {
+    let gate = match (tail.required_count, tail.verb) {
+        (1, _) => AbilityCondition::ZoneChangedThisWay {
+            filter: tail.filter.clone(),
+            destination: None,
+            arrival_controller: None,
+        },
+        (count, FilteredDeclineVerb::Discard) => AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::FilteredTrackedSetSize {
+                    filter: Box::new(tail.filter.clone()),
+                    caused_by: Some(ThisWayCause::Discarded),
+                    destination: None,
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed {
+                value: i32::try_from(count).unwrap_or(i32::MAX),
+            },
+        },
+        (_, FilteredDeclineVerb::Sacrifice) => unreachable!(
+            "parse_filtered_decline_relative_tail rejects thresholded sacrifice: no per-seat sacrifice receipt"
+        ),
+    };
+    AbilityCondition::And {
+        conditions: vec![
+            AbilityCondition::Not {
+                condition: Box::new(gate),
+            },
+            AbilityCondition::ScopedPlayerMatches {
+                filter: tail.scope.clone(),
+            },
+        ],
+    }
+}
+
 pub fn parse_effect_chain(text: &str, kind: AbilityKind) -> AbilityDefinition {
     lower_ability_ir(&parse_ability_ir_standalone(text, kind))
 }
@@ -55998,6 +56061,20 @@ fn parse_effect_chain_ir_body(
             }
         }
 
+        // CR 700.3: A private library partition consumes its disposition,
+        // leaving any later chunks to the regular sequence parser.
+        if let Some(last_idx) = push_private_pile_chunks(
+            &mut builder,
+            text,
+            &chunks,
+            chunk_idx,
+            kind,
+            starting_with.as_ref(),
+        ) {
+            swallowed_chunk_indices.extend(chunk_idx + 1..=last_idx);
+            continue;
+        }
+
         // CR 700.3 + CR 608.2c: Mid-chain pile-separation recognizer —
         // "An opponent separates those cards into two piles. Put all cards
         // from the pile of your choice onto the battlefield under your
@@ -58604,204 +58681,218 @@ fn parse_effect_chain_ir_body(
             Prepositional,
             SubjectOnly,
         }
-        let (text, condition, decline_dispatch) =
-            if let Some((body, decline_condition)) = strip_for_each_opponent_who_doesnt(&text) {
-                // CR 608.2e + CR 101.3: Do NOT stamp `player_scope` on the body
-                // — it inherits the parent's `player_scope: Opponent` iteration
-                // by being its `sub_ability` inside the scoped clone. The
-                // `Not{...}` wrapper makes it the decline branch:
-                //   - `Not{IfYouDo}` for "doesn't / does not" (Braids-class,
-                //     optional parent — CR 118.12 optional-cost branch).
-                //   - `Not{IfCurrentScopeSucceeded}` for "can't / cannot"
-                //     (Refurbished-Familiar-class, mandatory parent — CR 101.3
-                //     + CR 118.12 mandatory-cost branch).
-                // Recipient rebinds resolve "that player"/"you".
-                if let Some(prev) = builder.last_mut() {
-                    if prev.boundary == Some(ClauseBoundary::Sentence) {
-                        prev.boundary = Some(ClauseBoundary::Then);
-                    }
+        let (text, condition, decline_dispatch) = if let Some((body, decline_condition)) =
+            strip_for_each_opponent_who_doesnt(&text)
+        {
+            // CR 608.2e + CR 101.3: Do NOT stamp `player_scope` on the body
+            // — it inherits the parent's `player_scope: Opponent` iteration
+            // by being its `sub_ability` inside the scoped clone. The
+            // `Not{...}` wrapper makes it the decline branch:
+            //   - `Not{IfYouDo}` for "doesn't / does not" (Braids-class,
+            //     optional parent — CR 118.12 optional-cost branch).
+            //   - `Not{IfCurrentScopeSucceeded}` for "can't / cannot"
+            //     (Refurbished-Familiar-class, mandatory parent — CR 101.3
+            //     + CR 118.12 mandatory-cost branch).
+            // Recipient rebinds resolve "that player"/"you".
+            if let Some(prev) = builder.last_mut() {
+                if prev.boundary == Some(ClauseBoundary::Sentence) {
+                    prev.boundary = Some(ClauseBoundary::Then);
                 }
-                decline_consequence_active = true;
-                (
-                    body,
-                    Some(AbilityCondition::Not {
-                        condition: Box::new(decline_condition),
-                    }),
-                    DeclineDispatch::Prepositional,
-                )
-            } else if let Some((scope, body)) = strip_each_scope_who_cant_subject(&text) {
-                // CR 608.2c + CR 101.3 + CR 118.12: subject-only
-                // mandatory-impossible decline-tail (Plaguecrafter:
-                // "each player sacrifices …. Each player who can't discards a
-                // card."). Retarget the preceding clause's Sentence boundary
-                // to Then so this clause lowers as a within-action
-                // ContinuationStep, then stamp the And-of-two-conjuncts gate.
-                //
-                // Do NOT stamp `player_scope = Some(scope)` here — the body
-                // inherits the parent's per-player iteration by being
-                // attached as `sub_ability` inside the scoped clone. The
-                // parent's first-sentence parse already stamps the matching
-                // `player_scope` (e.g. `All` for "each player sacrifices …")
-                // via `strip_player_scope_subject`, so a second stamp here
-                // would start a nested per-player fan-out that resets
-                // `cost_payment_failed_flag` for each inner iteration —
-                // exactly the failure mode the second stamp is omitted to
-                // avoid. Parallel to `strip_for_each_opponent_who_doesnt`
-                // above.
-                //
-                // CR 101.3 + CR 109.5: The body's gate has TWO conjuncts:
-                //   (a) `Not{IfCurrentScopeSucceeded}` — fires only on
-                //       iterations whose mandatory parent action failed
-                //       (the canonical "who can't" filter from CR 101.3).
-                //   (b) `ScopedPlayerMatches { filter: scope }` — fires only
-                //       on iterations whose scoped player matches the
-                //       decline clause's OWN PlayerFilter, relative to the
-                //       ability controller.
-                //
-                // Conjunct (b) is the cross-scope fix (Liliana, Waker of the
-                // Dead: parent "each player discards a card" iterates `All`,
-                // decline clause "each opponent who can't loses 3 life"
-                // filters to `Opponent`; without (b) the controller would
-                // lose 3 life if they couldn't discard, violating CR 109.5).
-                // For same-scope cards (Plaguecrafter, Entropic Battlecruiser,
-                // Skull Storm, Momentum Breaker, Lurking Spinecrawler — parent
-                // and decline share the scope) the `ScopedPlayerMatches`
-                // conjunct is trivially true for every iteration and acts as
-                // a no-op, so this is uniformly safe for the whole class.
-                if let Some(prev) = builder.last_mut() {
-                    if prev.boundary == Some(ClauseBoundary::Sentence) {
-                        prev.boundary = Some(ClauseBoundary::Then);
-                    }
+            }
+            decline_consequence_active = true;
+            (
+                body,
+                Some(AbilityCondition::Not {
+                    condition: Box::new(decline_condition),
+                }),
+                DeclineDispatch::Prepositional,
+            )
+        } else if let Some(tail) = strip_for_each_scope_who_didnt_verb_filter_this_way(&text) {
+            // CR 608.2c + CR 608.2e + CR 608.2f + CR 109.5 + CR 701.9a + CR 701.9c:
+            // sentence-leading prepositional mandatory-FILTERED decline tail
+            // (Garruk, Veiled Butcher −3: "For each opponent who didn't discard
+            // two nonland cards this way, you draw a card."). Keep the preceding
+            // clause's `Sentence` boundary so the Draw lowers as its own
+            // `SequentialSibling` and runs after the discard instruction
+            // settles. The discard collector gathers every seat's card picks
+            // (APNAP, CR 101.4) before delivery starts. Stamp the decline
+            // clause's printed scope on the Draw itself and let
+            // `DeclineDispatch::Prepositional` rebind "you" to
+            // `OriginalController` below; the gate is
+            // `Not{QuantityCheck(...)}` over each seat's settled discard
+            // receipt with `ScopedPlayerMatches` carrying the printed scope.
+            // No thresholded sacrifice is claimed.
+            decline_consequence_active = true;
+            player_scope = Some(tail.scope.clone());
+            let condition = filtered_decline_condition(&tail);
+            (tail.body, Some(condition), DeclineDispatch::Prepositional)
+        } else if let Some((scope, body)) = strip_each_scope_who_cant_subject(&text) {
+            // CR 608.2c + CR 101.3 + CR 118.12: subject-only
+            // mandatory-impossible decline-tail (Plaguecrafter:
+            // "each player sacrifices …. Each player who can't discards a
+            // card."). Retarget the preceding clause's Sentence boundary
+            // to Then so this clause lowers as a within-action
+            // ContinuationStep, then stamp the And-of-two-conjuncts gate.
+            //
+            // Do NOT stamp `player_scope = Some(scope)` here — the body
+            // inherits the parent's per-player iteration by being
+            // attached as `sub_ability` inside the scoped clone. The
+            // parent's first-sentence parse already stamps the matching
+            // `player_scope` (e.g. `All` for "each player sacrifices …")
+            // via `strip_player_scope_subject`, so a second stamp here
+            // would start a nested per-player fan-out that resets
+            // `cost_payment_failed_flag` for each inner iteration —
+            // exactly the failure mode the second stamp is omitted to
+            // avoid. Parallel to `strip_for_each_opponent_who_doesnt`
+            // above.
+            //
+            // CR 101.3 + CR 109.5: The body's gate has TWO conjuncts:
+            //   (a) `Not{IfCurrentScopeSucceeded}` — fires only on
+            //       iterations whose mandatory parent action failed
+            //       (the canonical "who can't" filter from CR 101.3).
+            //   (b) `ScopedPlayerMatches { filter: scope }` — fires only
+            //       on iterations whose scoped player matches the
+            //       decline clause's OWN PlayerFilter, relative to the
+            //       ability controller.
+            //
+            // Conjunct (b) is the cross-scope fix (Liliana, Waker of the
+            // Dead: parent "each player discards a card" iterates `All`,
+            // decline clause "each opponent who can't loses 3 life"
+            // filters to `Opponent`; without (b) the controller would
+            // lose 3 life if they couldn't discard, violating CR 109.5).
+            // For same-scope cards (Plaguecrafter, Entropic Battlecruiser,
+            // Skull Storm, Momentum Breaker, Lurking Spinecrawler — parent
+            // and decline share the scope) the `ScopedPlayerMatches`
+            // conjunct is trivially true for every iteration and acts as
+            // a no-op, so this is uniformly safe for the whole class.
+            if let Some(prev) = builder.last_mut() {
+                if prev.boundary == Some(ClauseBoundary::Sentence) {
+                    prev.boundary = Some(ClauseBoundary::Then);
                 }
-                let condition = AbilityCondition::And {
-                    conditions: vec![
-                        AbilityCondition::Not {
-                            condition: Box::new(AbilityCondition::current_scope_succeeded()),
-                        },
-                        AbilityCondition::ScopedPlayerMatches { filter: scope },
-                    ],
-                };
-                (body, Some(condition), DeclineDispatch::SubjectOnly)
-            } else if let Some((_scope, body)) = strip_each_scope_who_doesnt_subject(&text) {
-                // CR 118.12 + CR 608.2d + CR 109.5: subject-only OPTIONAL-decline
-                // tail (Wernog, Rider's Chaplain: "each opponent may investigate.
-                // Each opponent who doesn't loses 1 life."). Inverse of the
-                // `who can't` arm above; the parent is OPTIONAL ("may"), so the
-                // gate is Not{effect_performed()} (the CR 118.12 "doesn't" branch
-                // reading OptionalEffectPerformed), NOT Not{current_scope_succeeded()}.
-                //
-                // CR 608.2e: retarget the preceding Sentence boundary → Then so
-                // the body lowers as a within-action ContinuationStep — a
-                // SequentialSibling would resolve even when the opponent ACCEPTS
-                // (the current bug). Do NOT stamp `player_scope`: the body inherits
-                // the parent's Opponent iteration via sub_ability attachment;
-                // stamping it would start a nested fan-out and reset the
-                // per-iteration flag. Parallel to the `who can't` arm above.
-                //
-                // Uses the BARE `Not{effect_performed()}` (no
-                // `And{Not, ScopedPlayerMatches}` wrapper) to match the proven
-                // prepositional `doesn't` arm (`strip_for_each_opponent_who_doesnt`)
-                // exactly and hit the runtime decline fast-path. Dropping the
-                // ScopedPlayerMatches conjunct is rules-correct for the same-scope
-                // Wernog class: parent and decline both iterate `Opponent`, so the
-                // scope conjunct would be a trivial no-op (CR 109.5).
-                if let Some(prev) = builder.last_mut() {
-                    if prev.boundary == Some(ClauseBoundary::Sentence) {
-                        prev.boundary = Some(ClauseBoundary::Then);
-                    }
-                }
-                (
-                    body,
-                    Some(AbilityCondition::Not {
-                        condition: Box::new(AbilityCondition::effect_performed()),
-                    }),
-                    DeclineDispatch::SubjectOnly,
-                )
-            } else if let Some((scope, body)) = strip_each_scope_who_does_subject(&text) {
-                // CR 118.12 + CR 608.2d + CR 109.5: subject-only OPTIONAL-ACCEPT
-                // consequence tail ("each player may draw a card. Each opponent
-                // who does can't attack you or permanents you control during their
-                // next turn." — The Second Doctor; "each player may create two
-                // tapped Treasure tokens. Each player who does can't attack you …"
-                // — City Hall; "Each player may shuffle …. Each player who does
-                // draws seven cards." — Step Between Worlds). POSITIVE TWIN of the
-                // `who doesn't` arm above: the parent is OPTIONAL ("may"), so the
-                // per-iteration gate is the BARE performed signal `effect_performed()`
-                // (OptionalEffectPerformed) — the inverse of the `who doesn't` arm's
-                // `Not{effect_performed()}`.
-                //
-                // The `ScopedPlayerMatches { filter: scope }` conjunct is the
-                // CROSS-SCOPE fix (The Second Doctor: parent iterates `All`,
-                // consequence filters `Opponent`; without it the controller, who
-                // may also have drawn, would self-restrict — CR 109.5). For
-                // same-scope cards (City Hall, Step Between Worlds: scope = `All`)
-                // the conjunct is trivially true for every iteration and acts as a
-                // no-op, so this is uniformly safe for the whole class — exactly
-                // mirroring the `who can't` arm's cross-scope handling.
-                //
-                // Do NOT stamp `player_scope`: the body inherits the parent's
-                // per-player iteration via `sub_ability` attachment. Retarget the
-                // preceding Sentence boundary → Then so the body lowers as a
-                // within-action ContinuationStep that stays inside the scoped
-                // template (no-op when the boundary is already Then, e.g. Turtles
-                // in Time's "…, then each player who does draws seven cards").
-                if let Some(prev) = builder.last_mut() {
-                    if prev.boundary == Some(ClauseBoundary::Sentence) {
-                        prev.boundary = Some(ClauseBoundary::Then);
-                    }
-                }
-                let condition = AbilityCondition::And {
-                    conditions: vec![
-                        AbilityCondition::effect_performed(),
-                        AbilityCondition::ScopedPlayerMatches { filter: scope },
-                    ],
-                };
-                (body, Some(condition), DeclineDispatch::SubjectOnly)
-            } else if let Some((scope, filter, body)) =
-                strip_each_scope_who_didnt_verb_filter_this_way_subject(&text)
-            {
-                // CR 701.9a + CR 701.21a + CR 608.2c + CR 109.5: subject-only
-                // mandatory-FILTERED decline-tail (Kroxa, Titan of Death's Hunger:
-                // "each opponent discards a card, then each opponent who didn't
-                // discard a nonland card this way loses 3 life."; Only Blood Ends
-                // Your Nightmares: "each opponent sacrifices a creature of their
-                // choice. Then each opponent who didn't sacrifice a creature
-                // discards two cards."). Unlike the `who can't` arm (whether
-                // the action happened at all), this gates on WHAT moved:
-                // `Not { ZoneChangedThisWay { filter } }` reads `last_zone_changed_ids`
-                // from the just-completed per-iteration discard/sacrifice/exile, so an
-                // opponent with an empty hand (who discarded nothing) still satisfies
-                // "didn't discard a nonland card" — matching the printed ruling.
-                //
-                // The `ScopedPlayerMatches { filter: scope }` conjunct mirrors the
-                // `who can't` / `who does` arms' cross-scope fix; a no-op for Kroxa
-                // (both clauses scope `Opponent`) but uniformly safe for the class.
-                //
-                // Do NOT stamp `player_scope`: the body inherits the parent's
-                // per-player iteration via `sub_ability` attachment, so
-                // `ZoneChangedThisWay` reads THIS iteration's own zone change, not a
-                // detached whole-chain aggregate.
-                if let Some(prev) = builder.last_mut() {
-                    if prev.boundary == Some(ClauseBoundary::Sentence) {
-                        prev.boundary = Some(ClauseBoundary::Then);
-                    }
-                }
-                let condition = AbilityCondition::And {
-                    conditions: vec![
-                        AbilityCondition::Not {
-                            condition: Box::new(AbilityCondition::ZoneChangedThisWay {
-                                filter,
-                                destination: None,
-                                arrival_controller: None,
-                            }),
-                        },
-                        AbilityCondition::ScopedPlayerMatches { filter: scope },
-                    ],
-                };
-                (body, Some(condition), DeclineDispatch::SubjectOnly)
-            } else {
-                (text, condition, DeclineDispatch::None)
+            }
+            let condition = AbilityCondition::And {
+                conditions: vec![
+                    AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::current_scope_succeeded()),
+                    },
+                    AbilityCondition::ScopedPlayerMatches { filter: scope },
+                ],
             };
+            (body, Some(condition), DeclineDispatch::SubjectOnly)
+        } else if let Some((_scope, body)) = strip_each_scope_who_doesnt_subject(&text) {
+            // CR 118.12 + CR 608.2d + CR 109.5: subject-only OPTIONAL-decline
+            // tail (Wernog, Rider's Chaplain: "each opponent may investigate.
+            // Each opponent who doesn't loses 1 life."). Inverse of the
+            // `who can't` arm above; the parent is OPTIONAL ("may"), so the
+            // gate is Not{effect_performed()} (the CR 118.12 "doesn't" branch
+            // reading OptionalEffectPerformed), NOT Not{current_scope_succeeded()}.
+            //
+            // CR 608.2e: retarget the preceding Sentence boundary → Then so
+            // the body lowers as a within-action ContinuationStep — a
+            // SequentialSibling would resolve even when the opponent ACCEPTS
+            // (the current bug). Do NOT stamp `player_scope`: the body inherits
+            // the parent's Opponent iteration via sub_ability attachment;
+            // stamping it would start a nested fan-out and reset the
+            // per-iteration flag. Parallel to the `who can't` arm above.
+            //
+            // Uses the BARE `Not{effect_performed()}` (no
+            // `And{Not, ScopedPlayerMatches}` wrapper) to match the proven
+            // prepositional `doesn't` arm (`strip_for_each_opponent_who_doesnt`)
+            // exactly and hit the runtime decline fast-path. Dropping the
+            // ScopedPlayerMatches conjunct is rules-correct for the same-scope
+            // Wernog class: parent and decline both iterate `Opponent`, so the
+            // scope conjunct would be a trivial no-op (CR 109.5).
+            if let Some(prev) = builder.last_mut() {
+                if prev.boundary == Some(ClauseBoundary::Sentence) {
+                    prev.boundary = Some(ClauseBoundary::Then);
+                }
+            }
+            (
+                body,
+                Some(AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::effect_performed()),
+                }),
+                DeclineDispatch::SubjectOnly,
+            )
+        } else if let Some((scope, body)) = strip_each_scope_who_does_subject(&text) {
+            // CR 118.12 + CR 608.2d + CR 109.5: subject-only OPTIONAL-ACCEPT
+            // consequence tail ("each player may draw a card. Each opponent
+            // who does can't attack you or permanents you control during their
+            // next turn." — The Second Doctor; "each player may create two
+            // tapped Treasure tokens. Each player who does can't attack you …"
+            // — City Hall; "Each player may shuffle …. Each player who does
+            // draws seven cards." — Step Between Worlds). POSITIVE TWIN of the
+            // `who doesn't` arm above: the parent is OPTIONAL ("may"), so the
+            // per-iteration gate is the BARE performed signal `effect_performed()`
+            // (OptionalEffectPerformed) — the inverse of the `who doesn't` arm's
+            // `Not{effect_performed()}`.
+            //
+            // The `ScopedPlayerMatches { filter: scope }` conjunct is the
+            // CROSS-SCOPE fix (The Second Doctor: parent iterates `All`,
+            // consequence filters `Opponent`; without it the controller, who
+            // may also have drawn, would self-restrict — CR 109.5). For
+            // same-scope cards (City Hall, Step Between Worlds: scope = `All`)
+            // the conjunct is trivially true for every iteration and acts as a
+            // no-op, so this is uniformly safe for the whole class — exactly
+            // mirroring the `who can't` arm's cross-scope handling.
+            //
+            // Do NOT stamp `player_scope`: the body inherits the parent's
+            // per-player iteration via `sub_ability` attachment. Retarget the
+            // preceding Sentence boundary → Then so the body lowers as a
+            // within-action ContinuationStep that stays inside the scoped
+            // template (no-op when the boundary is already Then, e.g. Turtles
+            // in Time's "…, then each player who does draws seven cards").
+            if let Some(prev) = builder.last_mut() {
+                if prev.boundary == Some(ClauseBoundary::Sentence) {
+                    prev.boundary = Some(ClauseBoundary::Then);
+                }
+            }
+            let condition = AbilityCondition::And {
+                conditions: vec![
+                    AbilityCondition::effect_performed(),
+                    AbilityCondition::ScopedPlayerMatches { filter: scope },
+                ],
+            };
+            (body, Some(condition), DeclineDispatch::SubjectOnly)
+        } else if let Some(tail) = strip_each_scope_who_didnt_verb_filter_this_way_subject(&text) {
+            // CR 701.9a + CR 701.21a + CR 608.2c + CR 109.5: subject-only
+            // mandatory-FILTERED decline-tail (Kroxa, Titan of Death's Hunger:
+            // "each opponent discards a card, then each opponent who didn't
+            // discard a nonland card this way loses 3 life."; Strongarm Tactics:
+            // "each player who didn't discard a creature card this way loses 4
+            // life."; Only Blood Ends Your Nightmares: "each opponent sacrifices
+            // a creature of their choice. Then each opponent who didn't
+            // sacrifice a creature discards two cards."). Unlike the `who can't`
+            // arm (whether the action happened at all), this gates on WHAT moved:
+            // for count 1, `Not { ZoneChangedThisWay { filter } }` reads
+            // `last_zone_changed_ids` from the just-completed per-iteration
+            // discard/sacrifice/exile, so an opponent with an empty hand (who
+            // discarded nothing) still satisfies "didn't discard a nonland card"
+            // — matching the printed ruling. A threshold count (> 1, accepted
+            // only for discard) generalizes the gate to `Not { QuantityCheck {
+            // FilteredTrackedSetSize { caused_by: Some(Discarded) } >= count } }`
+            // over the clause's settled discard receipt; count-1 AST shape is
+            // preserved and thresholded sacrifice is not claimed.
+            //
+            // The `ScopedPlayerMatches { filter: scope }` conjunct mirrors the
+            // `who can't` / `who does` arms' cross-scope fix; a no-op for Kroxa
+            // (both clauses scope `Opponent`) but uniformly safe for the class.
+            //
+            // Do NOT stamp `player_scope`: the body inherits the parent's
+            // per-player iteration via `sub_ability` attachment, so the gate
+            // reads THIS iteration's own zone change / receipt, not a detached
+            // whole-chain aggregate. The `And` member order (Not gate, then
+            // ScopedPlayerMatches) and the count-1 shape are preserved.
+            if let Some(prev) = builder.last_mut() {
+                if prev.boundary == Some(ClauseBoundary::Sentence) {
+                    prev.boundary = Some(ClauseBoundary::Then);
+                }
+            }
+            let condition = filtered_decline_condition(&tail);
+            (tail.body, Some(condition), DeclineDispatch::SubjectOnly)
+        } else {
+            (text, condition, DeclineDispatch::None)
+        };
         // Recipient rebinds apply to every chunk of the prepositional
         // decline-consequence sentence; the `Not{IfYouDo}` condition and
         // `player_scope` only to the head chunk that carried the "for each
@@ -64199,6 +64290,59 @@ fn is_counter_spell_clause(lower: &str) -> bool {
         .parse(i)
     })
     .is_some()
+}
+
+/// Match the original sentence punctuation and map the disposition end back
+/// onto the chunk stream. A partial final chunk cannot be consumed here.
+/// Keep the effect and clause builder temporaries out of the recursive
+/// chain parser's debug stack frame.
+#[inline(never)]
+fn push_private_pile_chunks(
+    builder: &mut ClauseIrBuilder,
+    text: &str,
+    chunks: &[ClauseChunk],
+    first_idx: usize,
+    kind: AbilityKind,
+    starting_with: Option<&TurnOrderAnchor>,
+) -> Option<usize> {
+    let first = strip_leading_sequence_connector(&chunks[first_idx].text).trim();
+    parse_private_pile_separator_head(first).ok()?;
+
+    let before = chunks[..first_idx].iter().try_fold(0, |cursor, chunk| {
+        locate_chunk_start(text, cursor, &chunk.text).map(|start| start + chunk.text.len())
+    })?;
+    let start = locate_chunk_start(text, before, first)?;
+    let (tail, effect) = parse_private_library_piles(&text[start..], kind).ok()?;
+    let end = text.len() - tail.len();
+    let mut cursor = start + first.len();
+    if cursor > end {
+        return None;
+    }
+    let mut last_idx = first_idx;
+    for (idx, chunk) in chunks.iter().enumerate().skip(first_idx + 1) {
+        let start = locate_chunk_start(text, cursor, &chunk.text)?;
+        if start >= end {
+            break;
+        }
+        cursor = start + chunk.text.len();
+        if cursor > end {
+            return None;
+        }
+        last_idx = idx;
+    }
+    builder
+        .clause(
+            text[start..end].trim_end(),
+            parsed_clause(effect),
+            chunks[last_idx].boundary_after,
+            ClauseDisposition::Emit {
+                followup: None,
+                intrinsic: None,
+            },
+        )
+        .starting_with(starting_with.cloned())
+        .push();
+    Some(last_idx)
 }
 
 /// Byte offset of `chunk_text` in `text` at or after `from`, via `take_until`.

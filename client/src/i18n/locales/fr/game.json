@@ -5,6 +5,9 @@
     "bottom": "La position 1 se retrouve au-dessus de cette pile. La dernière carte se retrouve au-dessous de la bibliothèque de son propriétaire.",
     "mulliganBottom": "La position 1 se retrouve au-dessus de cette pile. La dernière carte se retrouve au-dessous de votre bibliothèque."
   },
+  "animation": {
+    "hiddenCard": "Carte cachée"
+  },
   "priorZoneChoices": {
     "heading": "Choix précédents",
     "declined": "A décliné",
@@ -732,6 +735,9 @@
     "exileLower": "exil",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "Aucune carte dans {{zone}}",
+    "noFilterMatches": "Aucune carte ne correspond à ce filtre",
+    "organizeGraveyard": "Organiser le cimetière",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} sur {{count}})",
     "castFromZone": "Lancer depuis {{zone}} : {{name}}",
     "activateFromZone": "Activer depuis {{zone}} : {{name}}",
     "viewCount": "Voir {{count}}",
@@ -1594,6 +1600,8 @@
       "destinationTop": "au-dessus de votre bibliothèque",
       "destinationBattlefield": "sur le champ de bataille",
       "destinationHand": "dans votre main",
+      "titleGraveyardOrder": "Ordonnez les cartes pour votre cimetière",
+      "hintGraveyardOrder": "Disposez ces cartes de bas en haut.",
       "titleSplit": "Répartir les cartes restantes",
       "subtitleSplit_one": "Organisez les cartes : {{count}} ira sur le dessus de votre bibliothèque, les {{remaining}} autres iront dessous",
       "subtitleSplit_other": "Organisez les cartes : {{count}} iront sur le dessus de votre bibliothèque, les {{remaining}} autres iront dessous",
@@ -2249,6 +2257,25 @@
     "attachments": "Avec {{names}}"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "Payer le kick {{cost}} ?",
+      "multi": "Payer le multikick {{cost}} ?",
+      "kick": "Kicker ce sort",
+      "without": "Continuer sans kicker",
+      "choose": "Choisir le kick {{cost}}",
+      "skip": "Ignorer ce kick",
+      "too": "Choisir aussi le kick {{cost}}",
+      "keep": "Garder uniquement le kick {{cost}}",
+      "once": "Kicker une fois",
+      "more_one": "Kicker encore une fois ({{count}} au total)",
+      "more_few": "Kicker encore une fois ({{count}} au total)",
+      "more_many": "Kicker encore une fois ({{count}} au total)",
+      "more_other": "Kicker encore une fois ({{count}} au total)",
+      "stop_one": "S’arrêter à {{count}}",
+      "stop_few": "S’arrêter à {{count}}",
+      "stop_many": "S’arrêter à {{count}}",
+      "stop_other": "S’arrêter à {{count}}"
+    },
     "replicate": {
       "title": "Payer le coût de duplication ?",
       "again": "Payer à nouveau le coût de duplication ? (Payé {{times}} fois)",
@@ -2789,6 +2816,13 @@
     "keep": "Conserver"
   },
   "separatePiles": {
+    "faceDown": "Face cachée",
+    "faceUp": "Face visible",
+    "chooseFaceDown": "Choisir le tas face cachée",
+    "chooseFaceUp": "Choisir le tas face visible",
+    "partitionLibrarySubtitle": "Séparez les cartes en deux tas. {{chooser}} en choisira un.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "Un adversaire",
     "chooserName": "Joueur {{number}}",
     "partitionTitle": "Séparer en deux tas",
     "partitionSubtitle": "Séparez vos créatures en deux tas. {{chooser}} en choisira un.",

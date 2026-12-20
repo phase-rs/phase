@@ -33,6 +33,14 @@ vi.mock("../../../components/animation/CardSlamAnimation.tsx", async (importOrig
   const actual = await importOriginal<typeof import("../../../components/animation/CardSlamAnimation.tsx")>();
   return {
     ...actual,
+    applyCombatSlam: vi.fn((_element: HTMLElement, _objectId: number, _x: number, _y: number, _pace: number, _band: unknown, hit: () => void) => {
+      slams.impact = hit;
+      return () => {};
+    }),
+    applyCombatKnockback: vi.fn(() => {
+      slams.knockbacks += 1;
+      return () => {};
+    }),
     applyCardSlam: vi.fn((
       _element: HTMLElement,
       _targetX: number,
@@ -57,7 +65,7 @@ const TOKEN = 9;
 function boardObject(id: number, zone: GameObject["zone"] = "Battlefield"): GameObject {
   return buildGameObject({
     id,
-    name: `Card ${id}`,
+    name: "Llanowar Elves",
     zone,
     display_visible_to_viewer: true,
   });
@@ -88,6 +96,9 @@ function recordingClassic(
     spawnReveal: () => calls.push("reveal"),
     spawnCastArc: (_from, _to, _snapshot, mode) => calls.push(`castArc:${mode}`),
     spawnHandDraw: () => calls.push("handDraw"),
+    spawnQuietRemoval: (box) => calls.push(`quietRemoval:${box.look}:${box.cardName ?? "hidden"}`),
+    quietRemovalPosition: () => rect(),
+    presentingBounds: () => ({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }),
     measureDrawHand: () => new Map(),
     spawnMillReveal: () => calls.push("millReveal"),
     spawnRippleReveal: () => calls.push("rippleReveal"),
@@ -303,7 +314,7 @@ const cases: Case[] = [
     name: "DamageDealt (creature-to-creature slam)",
     effect: slamAtCreature,
     seed: () => seed(gameState(damageSource, damageTarget), gameState(damageSource, damageTarget)),
-    cardElement: () => document.createElement("div"),
+    cardElement: boardObjectElement,
     specKinds: ["blow", "knockback"],
     none: ["particles.slamImpact", "landDamageHit:3:false"],
     accept: ["landDamageHit:3:false"],
@@ -313,7 +324,7 @@ const cases: Case[] = [
     name: "DamageDealt (creature-to-player slam)",
     effect: slamAtPlayer,
     seed: () => seed(gameState(damageSource), gameState(damageSource)),
-    cardElement: () => document.createElement("div"),
+    cardElement: boardObjectElement,
     specKinds: ["blow"],
     none: ["particles.playerDamage", "landDamageHit:3:true"],
     accept: ["landDamageHit:3:true"],
@@ -402,6 +413,7 @@ afterEach(() => {
   useAnimationStore.getState().clearQueue();
   useAnimationStore.getState().setAnimationNewState(null);
   useGameStore.getState().reset();
+  document.body.replaceChildren();
   vi.clearAllMocks();
   vi.useRealTimers();
 });
@@ -864,11 +876,24 @@ describe("event choreographies under both presenters", () => {
       expect(accept.knockbacks).toBe(testCase.knockbacks?.accept ?? 0);
     });
   }
+
+  it("does not knock back an attacker that is mid in-place swing", () => {
+    const source = boardObjectElement();
+    const target = boardObjectElement();
+    target.setAttribute("data-slamming", "");
+
+    const { knockbacks } = run(slamAtCreature, "decline", {
+      cardElement: (objectId) => (objectId === X ? source : target),
+    });
+
+    expect(knockbacks).toBe(0);
+  });
 });
 
 function boardObjectElement(): HTMLElement {
   const element = document.createElement("div");
   element.getBoundingClientRect = rect;
+  document.body.append(element);
   return element;
 }
 
@@ -946,6 +971,30 @@ describe("a combat pair's returning hit", () => {
     expect(calls).toContain("float:-3:#ef4444");
   });
 
+  it("keeps the burst off the life total a hit changes", () => {
+    const box = (element: HTMLElement, bounds: DOMRect) => {
+      element.getBoundingClientRect = () => bounds;
+      Object.defineProperty(element, "offsetWidth", { configurable: true, value: bounds.width });
+      return element;
+    };
+    const plate = box(document.createElement("div"), new DOMRect(100, 680, 600, 60));
+    plate.dataset.playerHud = "1";
+    const life = box(document.createElement("span"), new DOMRect(200, 700, 40, 20));
+    life.dataset.lifeTotal = "1";
+    plate.append(life);
+    const attacker = box(document.createElement("div"), new DOMRect(170, 100, 100, 75));
+    document.body.append(plate, attacker);
+    try {
+      const { specs } = run(slamAtPlayer, "accept", { cardElement: () => attacker });
+      const blow = specs.find((spec) => spec.kind === "blow");
+      // Above the number, by the radius of the burst's core and ring.
+      expect(blow).toMatchObject({ impactPosition: { x: 220, y: 700 - 56 } });
+    } finally {
+      plate.remove();
+      attacker.remove();
+    }
+  });
+
   it("shows the full hit on a player when the attacker is off screen", () => {
     const { calls, scheduled } = present(() => null, [slamAtPlayer]);
     expect(scheduled).toEqual([]);
@@ -984,7 +1033,7 @@ describe("DamageDealt under reduced motion", () => {
   it("keeps the number and drops the swing, knockback and impact particles", () => {
     seed(gameState(damageSource, damageTarget), gameState(damageSource, damageTarget));
 
-    const still = runStill(slamAtCreature, () => document.createElement("div"));
+    const still = runStill(slamAtCreature, boardObjectElement);
 
     expect(still.calls).toEqual(["landDamageHit:3:false"]);
     expect(still.knockbacks).toBe(0);
@@ -1078,6 +1127,77 @@ describe("classic spell flights", () => {
 
     expect(arcs).toEqual([{ from: { x: 321, y: 123 }, to: { x: 50, y: 60 } }]);
   });
+});
+
+describe("quiet removal presentation", () => {
+  it.each([
+    [40, 1, false, 800], [80, 1, false, 800], [40, 0.5, false, 400], [80, 2, false, 1600], [40, 1, true, null],
+  ] as const)("times the last of %i exiles at pace %s (reduced motion %s)", (count, pace, reduceMotion, lastDelay) => {
+    const ids = Array.from({ length: count }, (_, index) => 300 + index);
+    seed(gameState(...ids.map((id) => boardObject(id))), gameState(...ids.map((id) => boardObject(id, "Exile"))));
+    const [step] = normalizeEvents(ids.map((id): GameEvent => ({
+      type: "ZoneChanged", data: { object_id: id, from: "Battlefield", to: "Exile" },
+    })), { quietRemovalPresentation: "classic" });
+    const delays: number[] = [];
+    const classic: ClassicPresenter = { ...recordingClassic([]), spawnQuietRemoval: (box) => delays.push(box.delayMs) };
+    for (const effect of step.effects) {
+      presentEffect(effect, {
+        stepEffects: step.effects, owningStepMs: step.duration, snapshotSeq: 1, pace,
+        vfxQuality: "full", reduceMotion, classic,
+        cardVfx: createCardVfxPresenter(() => layerFor("decline").handle),
+      });
+    }
+    if (lastDelay === null) expect(delays).toEqual([]);
+    else {
+      expect(delays).toHaveLength(count);
+      expect(Math.max(...delays)).toBeCloseTo(lastDelay);
+    }
+  });
+
+  it("offers the presenter's board bounds with a quiet removal's veil lifetime", () => {
+    const move = effectFor({ type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } });
+    seed(gameState(boardObject(X)), gameState(boardObject(X, "Exile")));
+    const layer = layerFor("accept");
+    const bounds = { left: 16, top: 24, right: 1000, bottom: 720 };
+    const classic: ClassicPresenter = { ...recordingClassic([]), presentingBounds: () => bounds };
+
+    presentEffect(move, {
+      stepEffects: [move],
+      owningStepMs: 500,
+      snapshotSeq: 1,
+      pace: 1,
+      vfxQuality: "full",
+      reduceMotion: false,
+      classic,
+      cardVfx: createCardVfxPresenter(() => layer.handle),
+    });
+
+    expect(layer.specs).toHaveLength(1);
+    expect(layer.specs[0]).toMatchObject({ kind: "dissolve", removal: { bounds } });
+  });
+
+  it.each([["Battlefield", "quietRemoval:exile:"], ["Hand", undefined]] as const)(
+    "with the card shown in the %s, presents its exile from the battlefield as %s",
+    (shownIn, cue) => {
+      const move = effectFor({ type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } });
+      seed(gameState(boardObject(X, shownIn)), gameState(boardObject(X, "Exile")));
+      const calls: string[] = [];
+      presentEffect(move, {
+        stepEffects: [move],
+        owningStepMs: 500,
+        snapshotSeq: 1,
+        pace: 1,
+        vfxQuality: "full",
+        reduceMotion: false,
+        classic: recordingClassic(calls),
+        cardVfx: createCardVfxPresenter(() => layerFor("decline").handle),
+      });
+      const boxes = calls.filter((call) => call.startsWith("quietRemoval:"));
+      expect(boxes).toHaveLength(cue ? 1 : 0);
+      if (cue) expect(boxes[0]).toContain(cue);
+      expect(boxes.join()).not.toContain("hidden");
+    },
+  );
 });
 
 describe("a step's mill batch", () => {
@@ -1509,5 +1629,24 @@ describe("a reciprocal pair's lifelink gains, replayed from the engine's report"
     const { published } = replay([0, 1, 2, 3], [], 0, 2);
 
     expect(published).toEqual([[2, 21], [0, 22]]);
+  });
+});
+
+describe("minimal combat presentation", () => {
+  it("keeps the immediate number without a swing, knockback or vignette", () => {
+    const calls: string[] = [];
+    const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => { calls.push("sound"); });
+    try {
+      presentEffect(slamAtPlayer, {
+        stepEffects: [slamAtPlayer], owningStepMs: 900, snapshotSeq: 1,
+        pace: 1, vfxQuality: "minimal", reduceMotion: false,
+        classic: recordingClassic(calls, boardObjectElement),
+        cardVfx: createCardVfxPresenter(() => null),
+      });
+      expect(calls).toEqual(["sound", "float:-3:#ef4444"]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      sfx.mockRestore();
+    }
   });
 });

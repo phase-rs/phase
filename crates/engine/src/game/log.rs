@@ -454,6 +454,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         // CR 701.17a + CR 701.17c: never narrated, because the paired `ZoneChanged`
         // already names the milled card and this event exists for mill triggers.
         GameEvent::Milled { .. }
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::ExtraTurnCreated { .. }
         | GameEvent::PriorityPassed { .. }
@@ -484,6 +485,8 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. }
+        // A cast cancellation has no narrated log entry.
+        | GameEvent::SpellCastCancelled { .. }
         // CR 714.2: bookkeeping the engine publishes so meta-triggers can
         // observe a chapter ability finishing; the chapter's own effects carry
         // the player-visible signal.
@@ -626,6 +629,7 @@ fn tone(event: &GameEvent) -> LogTone {
         GameEvent::Milled { .. }
         | GameEvent::LifeChanged { .. }
         | GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::CreatureExploited { .. }
         | GameEvent::TurnStarted { .. }
@@ -658,6 +662,8 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. }
+        // CR 733.1: undoing a cast is neutral bookkeeping, not damage or loss.
+        | GameEvent::SpellCastCancelled { .. }
         // CR 714.2: neither good nor bad news on its own — the drain or token
         // the observing trigger produces is what carries tone.
         | GameEvent::SagaChapterAbilityResolved { .. }
@@ -787,6 +793,8 @@ fn should_exclude_event(event: &GameEvent) -> bool {
         GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. } => true,
+        // CR 733.1: a cancelled cast is not narrated; its undo has no log line.
+        GameEvent::SpellCastCancelled { .. } => true,
         // ReplacementApplied is engine bookkeeping. The resulting life,
         // counter, zone, or damage event carries the player-facing outcome.
         GameEvent::ReplacementApplied { .. } => true,
@@ -983,6 +991,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         // already names the milled card and this event exists for mill triggers.
         GameEvent::Milled { .. }
         | GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::GameOver { .. }
         // CR 732.2: a halted runaway resolution is game-flow control, grouped
@@ -1013,6 +1022,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::StackResolved { .. }
         // CR 714.2: a chapter ability finishing resolution is a stack event.
         | GameEvent::SagaChapterAbilityResolved { .. }
+        | GameEvent::SpellCastCancelled { .. }
         | GameEvent::SpellCountered { .. } => LogCategory::Stack,
 
         GameEvent::AttackersDeclared { .. }
@@ -1184,6 +1194,23 @@ fn format_segments_inner(
 ) -> Vec<LogSegment> {
     match event {
         GameEvent::GameStarted => vec![text("Game started")],
+        GameEvent::LibraryPileDisclosed(disclosure) => {
+            use crate::types::events::LibraryPileOperation;
+            let count = disclosure.private_cards.len();
+            let description = match disclosure.operation {
+                LibraryPileOperation::Partition => format!(
+                    " separated the cards into piles of {count} face down and {} face up",
+                    disclosure.face_up_names.len(),
+                ),
+                LibraryPileOperation::BottomOrder | LibraryPileOperation::GraveyardOrder => {
+                    format!(" ordered {count} cards")
+                }
+                LibraryPileOperation::BottomPlacement => {
+                    format!(" put {count} cards on the bottom of their library")
+                }
+            };
+            vec![player_seg(state, disclosure.player), text(&description)]
+        }
         GameEvent::HiddenSearchViewed { .. } => vec![],
         GameEvent::ExtraTurnCreated { .. } => vec![],
         // CR 701.17a + CR 701.17c: never narrated, because the paired `ZoneChanged`
@@ -1324,6 +1351,8 @@ fn format_segments_inner(
                 // CR 702.6a: Equip activation.
                 AbilityTag::Equip => " activates equip: ",
                 AbilityTag::Augment => " activates augment: ",
+                // CR 702.43a: Modular's tagged ability is triggered — it never emits a KeywordAbilityActivated event, so this arm is unreachable.
+                AbilityTag::Modular => " activates modular: ",
             };
             vec![
                 player_seg(state, *player_id),
@@ -1395,6 +1424,9 @@ fn format_segments_inner(
             text(" counters "),
             card_seg(state, *object_id),
         ],
+
+        // A cast cancellation has no narrated log entry.
+        GameEvent::SpellCastCancelled { .. } => vec![],
 
         GameEvent::Attached {
             attachment_id,

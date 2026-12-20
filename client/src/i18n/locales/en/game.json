@@ -5,6 +5,9 @@
     "bottom": "Position 1 ends up on top of this pile. The last card ends up at the bottom of its owner’s library.",
     "mulliganBottom": "Position 1 ends up on top of this pile. The last card ends up at the bottom of your library."
   },
+  "animation": {
+    "hiddenCard": "Hidden card"
+  },
   "priorZoneChoices": {
     "heading": "Previous choices",
     "declined": "Declined",
@@ -768,6 +771,9 @@
     "exileLower": "exile",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "No cards in {{zone}}",
+    "noFilterMatches": "No cards match this filter",
+    "organizeGraveyard": "Organize graveyard",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} of {{count}})",
     "castFromZone": "Cast from {{zone}}: {{name}}",
     "activateFromZone": "Activate from {{zone}}: {{name}}",
     "viewCount": "View {{count}}",
@@ -1643,6 +1649,8 @@
       "destinationTop": "on top of your library",
       "destinationBattlefield": "onto the battlefield",
       "destinationHand": "into your hand",
+      "titleGraveyardOrder": "Order Cards Entering Your Graveyard",
+      "hintGraveyardOrder": "Arrange these cards from bottom to top.",
       "titleSplit": "Split the Remaining Cards",
       "subtitleSplit_one": "Arrange {{count}} card for the top of your library; the other {{remaining}} go on the bottom",
       "subtitleSplit_other": "Arrange these cards: {{count}} go on top of your library, the other {{remaining}} go on the bottom",
@@ -2290,6 +2298,25 @@
     "attachments": "With {{names}}"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "Pay kicker {{cost}}?",
+      "multi": "Pay multikicker {{cost}}?",
+      "kick": "Kick this spell",
+      "without": "Continue without kicking",
+      "choose": "Choose the {{cost}} kicker",
+      "skip": "Skip this kicker",
+      "too": "Choose the {{cost}} kicker too",
+      "keep": "Keep only the {{cost}} kicker",
+      "once": "Kick once",
+      "more_one": "Kick once more ({{count}} total)",
+      "more_few": "Kick once more ({{count}} total)",
+      "more_many": "Kick once more ({{count}} total)",
+      "more_other": "Kick once more ({{count}} total)",
+      "stop_one": "Stop at {{count}}",
+      "stop_few": "Stop at {{count}}",
+      "stop_many": "Stop at {{count}}",
+      "stop_other": "Stop at {{count}}"
+    },
     "replicate": {
       "title": "Pay the replicate cost?",
       "again": "Pay the replicate cost again? (Paid {{times}}×)",
@@ -2830,6 +2857,13 @@
     "keep": "Keep"
   },
   "separatePiles": {
+    "faceDown": "Face down",
+    "faceUp": "Face up",
+    "chooseFaceDown": "Choose Face Down",
+    "chooseFaceUp": "Choose Face Up",
+    "partitionLibrarySubtitle": "Separate the cards into two piles. {{chooser}} will choose one.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "An opponent",
     "chooserName": "Player {{number}}",
     "partitionTitle": "Separate into Two Piles",
     "partitionSubtitle": "Separate your creatures into two piles. {{chooser}} will choose one.",

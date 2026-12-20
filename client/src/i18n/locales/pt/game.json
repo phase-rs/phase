@@ -5,6 +5,9 @@
     "bottom": "A carta na posição 1 fica no topo desta pilha. A última carta fica no fundo do grimório de seu dono.",
     "mulliganBottom": "A carta na posição 1 fica no topo desta pilha. A última carta fica no fundo do seu grimório."
   },
+  "animation": {
+    "hiddenCard": "Card oculto"
+  },
   "priorZoneChoices": {
     "heading": "Escolhas anteriores",
     "declined": "Não escolheu nenhum",
@@ -732,6 +735,9 @@
     "exileLower": "exílio",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "Nenhuma carta em {{zone}}",
+    "noFilterMatches": "Nenhum card corresponde a este filtro",
+    "organizeGraveyard": "Organizar cemitério",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} de {{count}})",
     "castFromZone": "Conjurar de {{zone}}: {{name}}",
     "activateFromZone": "Ativar de {{zone}}: {{name}}",
     "viewCount": "Ver {{count}}",
@@ -1594,6 +1600,8 @@
       "destinationTop": "no topo de seu grimório",
       "destinationBattlefield": "no campo de batalha",
       "destinationHand": "em sua mão",
+      "titleGraveyardOrder": "Ordene os cards para o seu cemitério",
+      "hintGraveyardOrder": "Organize estes cards de baixo para cima.",
       "titleSplit": "Dividir as Cartas Restantes",
       "subtitleSplit_one": "Organize as cartas: {{count}} vai para o topo de seu grimório; as outras {{remaining}} vão para o fundo",
       "subtitleSplit_other": "Organize as cartas: {{count}} vão para o topo de seu grimório; as outras {{remaining}} vão para o fundo",
@@ -2249,6 +2257,25 @@
     "attachments": "Com {{names}}"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "Pagar o reforço {{cost}}?",
+      "multi": "Pagar o multirreforço {{cost}}?",
+      "kick": "Reforçar esta mágica",
+      "without": "Continuar sem reforçar",
+      "choose": "Escolher o reforço {{cost}}",
+      "skip": "Pular este reforço",
+      "too": "Escolher também o reforço {{cost}}",
+      "keep": "Manter apenas o reforço {{cost}}",
+      "once": "Reforçar uma vez",
+      "more_one": "Reforçar mais uma vez ({{count}} no total)",
+      "more_few": "Reforçar mais uma vez ({{count}} no total)",
+      "more_many": "Reforçar mais uma vez ({{count}} no total)",
+      "more_other": "Reforçar mais uma vez ({{count}} no total)",
+      "stop_one": "Parar em {{count}}",
+      "stop_few": "Parar em {{count}}",
+      "stop_many": "Parar em {{count}}",
+      "stop_other": "Parar em {{count}}"
+    },
     "replicate": {
       "title": "Pagar o custo de replicar?",
       "again": "Pagar o custo de replicar novamente? (Pago {{times}} vezes)",
@@ -2789,6 +2816,13 @@
     "keep": "Manter"
   },
   "separatePiles": {
+    "faceDown": "Voltado para baixo",
+    "faceUp": "Voltado para cima",
+    "chooseFaceDown": "Escolher o monte voltado para baixo",
+    "chooseFaceUp": "Escolher o monte voltado para cima",
+    "partitionLibrarySubtitle": "Separe os cards em dois montes. {{chooser}} escolherá um.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "Um oponente",
     "chooserName": "Jogador {{number}}",
     "partitionTitle": "Separar em Duas Pilhas",
     "partitionSubtitle": "Separe suas criaturas em duas pilhas. {{chooser}} escolherá uma.",

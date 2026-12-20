@@ -1096,6 +1096,7 @@ async function runAction(
         preEventState: gameState,
         postEventState: newState,
         skipDrawMotion: skipsDrawMotion(),
+        quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
       });
 
   // 7. Play animations through the Director, which owns the one clock. It
@@ -1764,6 +1765,7 @@ async function processRemoteUpdateInner(
         preEventState,
         postEventState: state,
         skipDrawMotion: skipsDrawMotion(),
+        quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
       });
 
   // 4. Play animations through the Director (the one clock, paced by speed ×

@@ -331,6 +331,16 @@ impl ReplayPlayer {
         })
     }
 
+    /// Use a rules-state checkpoint as the start of a fixture-backed recording.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_test_checkpoint(log: ReplayLog, checkpoint: GameState) -> Self {
+        Self {
+            log,
+            checkpoints: BTreeMap::from([(0, checkpoint)]),
+            scratch: None,
+        }
+    }
+
     /// Total number of recorded actions. Valid `seek` targets are `0..=len()`.
     pub fn len(&self) -> u32 {
         self.log.actions.len() as u32
@@ -344,8 +354,15 @@ impl ReplayPlayer {
         &self.log.header
     }
 
-    pub fn action_at(&self, index: u32) -> Option<&RecordedAction> {
-        self.log.actions.get(index as usize)
+    pub fn action_at_for_viewer(
+        &self,
+        index: u32,
+        viewer: Option<PlayerId>,
+    ) -> Option<RecordedAction> {
+        self.log
+            .actions
+            .get(index as usize)
+            .map(|action| action.for_viewer(viewer))
     }
 
     /// Reconstruct and return the state immediately after action `target`
@@ -1922,6 +1939,7 @@ mod tests {
                         .then_some(0),
                 },
                 kind: Default::default(),
+                pile_disclosures: Vec::new(),
             });
             ReplayPlayer::load(log, None, &ComboTable::default())
         };
@@ -3677,7 +3695,7 @@ mod tests {
         );
         let mut replay = ReplayPlayer::load(log, None, &ComboTable::default()).unwrap();
         replay.checkpoints.insert(0, checkpoint);
-        let action = replay.action_at(1).unwrap().clone();
+        let action = replay.action_at_for_viewer(1, Some(PlayerId(0))).unwrap();
         let mut before = replay.seek(1).unwrap().clone();
         let batch = apply(&mut before, action.actor, action.action).unwrap();
         assert_eq!(glows(&batch.events), glows(&events));

@@ -23826,6 +23826,315 @@ fn cancel_targeted_activated_ability_does_not_untap_source() {
     assert!(events.is_empty());
 }
 
+/// CR 601.2 + CR 733.1: Lightning Bolt ("Lightning Bolt deals 3 damage to any
+/// target.") cancelled at target choice emits exactly one
+/// `SpellCastCancelled` naming the bolt and the hand it returned to.
+#[test]
+fn cancel_lightning_bolt_at_target_choice_emits_spell_cast_cancelled() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let card_id = scenario.state.objects[&bolt].card_id;
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    add_mana(&mut scenario.state, P0, ManaType::Red, 1);
+
+    let announced = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("Lightning Bolt should announce and pause for target selection");
+    assert!(
+        matches!(announced.waiting_for, WaitingFor::TargetSelection { .. }),
+        "expected target selection, got {:?}",
+        announced.waiting_for
+    );
+
+    let cancel = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling at target choice is legal");
+    let cancelled: Vec<_> = cancel
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCastCancelled {
+                player_id,
+                object_id,
+                returned_to,
+            } => Some((*player_id, *object_id, *returned_to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, vec![(P0, bolt, Some(Zone::Hand))]);
+    assert_eq!(scenario.state.objects[&bolt].zone, Zone::Hand);
+    assert!(scenario.state.players[0].hand.contains(&bolt));
+}
+
+/// CR 601.2 + CR 733.1: Lightning Bolt ("Lightning Bolt deals 3 damage to any
+/// target.") cancelled at mana payment emits exactly one `SpellCastCancelled`
+/// naming the bolt and the hand it returned to.
+#[test]
+fn cancel_lightning_bolt_at_mana_payment_emits_spell_cast_cancelled() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let card_id = scenario.state.objects[&bolt].card_id;
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    add_mana(&mut scenario.state, P0, ManaType::Red, 1);
+
+    let announced = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Manual,
+        },
+    )
+    .expect("Lightning Bolt should announce and pause for target selection");
+    assert!(
+        matches!(announced.waiting_for, WaitingFor::TargetSelection { .. }),
+        "expected target selection, got {:?}",
+        announced.waiting_for
+    );
+    let payment = apply_as_current(
+        &mut scenario.state,
+        GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        },
+    )
+    .expect("selecting the target should advance the cast to payment");
+    assert!(
+        matches!(payment.waiting_for, WaitingFor::ManaPayment { .. }),
+        "expected mana payment, got {:?}",
+        payment.waiting_for
+    );
+
+    let cancel = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling at mana payment is legal");
+    let cancelled: Vec<_> = cancel
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCastCancelled {
+                player_id,
+                object_id,
+                returned_to,
+            } => Some((*player_id, *object_id, *returned_to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, vec![(P0, bolt, Some(Zone::Hand))]);
+    assert_eq!(scenario.state.objects[&bolt].zone, Zone::Hand);
+    assert!(scenario.state.players[0].hand.contains(&bolt));
+}
+
+/// CR 702.34 + CR 733.1: Think Twice ("Draw a card." / "Flashback {2}{U}") cast
+/// from the graveyard and cancelled returns to the graveyard and emits one
+/// `SpellCastCancelled`.
+#[test]
+fn cancel_flashback_think_twice_returns_to_graveyard() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let think_twice = scenario.add_real_card(P0, "Think Twice", Zone::Graveyard, db);
+    let card_id = scenario.state.objects[&think_twice].card_id;
+    add_mana(&mut scenario.state, P0, ManaType::Blue, 1);
+    add_mana(&mut scenario.state, P0, ManaType::Colorless, 2);
+
+    let start = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: think_twice,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Manual,
+        },
+    )
+    .expect("Think Twice should cast from the graveyard via flashback");
+    assert!(
+        matches!(start.waiting_for, WaitingFor::ManaPayment { .. }),
+        "expected mana payment for the flashback cost, got {:?}",
+        start.waiting_for
+    );
+
+    let cancel = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling the flashback cast is legal");
+    let cancelled: Vec<_> = cancel
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCastCancelled {
+                player_id,
+                object_id,
+                returned_to,
+            } => Some((*player_id, *object_id, *returned_to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, vec![(P0, think_twice, Some(Zone::Graveyard))]);
+    assert_eq!(scenario.state.objects[&think_twice].zone, Zone::Graveyard);
+}
+
+/// CR 903.8 + CR 733.1: Krenko, Mob Boss ("{T}: Create X 1/1 red Goblin
+/// creature tokens, where X is the number of Goblins you control.") cast as a
+/// commander from the command zone and cancelled returns to the command zone.
+#[test]
+fn cancel_commander_cast_returns_to_command_zone() {
+    use crate::types::format::FormatConfig;
+
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let commander = scenario.add_real_card(P0, "Krenko, Mob Boss", Zone::Hand, db);
+    scenario.with_commander(commander);
+    let card_id = scenario.state.objects[&commander].card_id;
+    add_mana(&mut scenario.state, P0, ManaType::Red, 2);
+    add_mana(&mut scenario.state, P0, ManaType::Colorless, 2);
+
+    let start = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: commander,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Manual,
+        },
+    )
+    .expect("the commander should cast from the command zone");
+    assert!(
+        matches!(start.waiting_for, WaitingFor::ManaPayment { .. }),
+        "expected mana payment for the commander cast, got {:?}",
+        start.waiting_for
+    );
+
+    let cancel = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling the commander cast is legal");
+    let cancelled: Vec<_> = cancel
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCastCancelled {
+                player_id,
+                object_id,
+                returned_to,
+            } => Some((*player_id, *object_id, *returned_to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, vec![(P0, commander, Some(Zone::Command))]);
+    assert_eq!(scenario.state.objects[&commander].zone, Zone::Command);
+}
+
+/// CR 601.2i + CR 733.1: a completed cast (Grizzly Bears) emits no
+/// `SpellCastCancelled`.
+#[test]
+fn completed_cast_emits_no_spell_cast_cancelled() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let card_id = scenario.state.objects[&bears].card_id;
+    add_mana(&mut scenario.state, P0, ManaType::Green, 1);
+    add_mana(&mut scenario.state, P0, ManaType::Colorless, 1);
+
+    let completed = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: bears,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("Grizzly Bears should complete casting");
+    assert!(
+        matches!(completed.waiting_for, WaitingFor::Priority { .. }),
+        "expected the completed cast at priority, got {:?}",
+        completed.waiting_for
+    );
+    assert_eq!(scenario.state.objects[&bears].zone, Zone::Stack);
+    assert!(!completed
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::SpellCastCancelled { .. })));
+}
+
+/// CR 733.1: Young Pyromancer ("Whenever you cast an instant or sorcery spell,
+/// create a 1/1 red Elemental creature token.") must not trigger when the cast
+/// of Lightning Bolt ("Lightning Bolt deals 3 damage to any target.") is
+/// cancelled; the undone announcement creates no token and puts no trigger on
+/// the stack.
+#[test]
+fn cancelled_cast_does_not_trigger_young_pyromancer() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Young Pyromancer", Zone::Battlefield, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let card_id = scenario.state.objects[&bolt].card_id;
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    add_mana(&mut scenario.state, P0, ManaType::Red, 1);
+
+    let announced = apply_as_current(
+        &mut scenario.state,
+        GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("Lightning Bolt should announce and pause for target selection");
+    assert!(
+        matches!(announced.waiting_for, WaitingFor::TargetSelection { .. }),
+        "expected target selection, got {:?}",
+        announced.waiting_for
+    );
+
+    let cancel = apply_as_current(&mut scenario.state, GameAction::CancelCast)
+        .expect("cancelling at target choice is legal");
+    // Reach guard: the cancellation really was reported, so "no trigger" below
+    // is the absence of a reaction to an event that fired, not to a cancel the
+    // engine never announced. (Young Pyromancer keys on `SpellCast`, so this
+    // pins that the cancel event is not treated as one.)
+    assert_eq!(
+        cancel
+            .events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::SpellCastCancelled { .. }))
+            .count(),
+        1,
+        "the cancelled cast must report exactly one SpellCastCancelled"
+    );
+    assert!(
+        !cancel
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::TokenCreated { .. })),
+        "a cancelled cast must not create an Elemental token"
+    );
+    assert!(
+        scenario.state.stack.is_empty(),
+        "a cancelled cast must leave no trigger on the stack"
+    );
+    assert!(
+        matches!(scenario.state.waiting_for, WaitingFor::Priority { .. }),
+        "a cancelled cast must return directly to priority, got {:?}",
+        scenario.state.waiting_for
+    );
+    assert_eq!(
+        scenario.state.battlefield.len(),
+        2,
+        "only Young Pyromancer and Grizzly Bears should be on the battlefield"
+    );
+}
+
 #[test]
 fn cost_payment_deducts_mana() {
     let mut state = setup_game_at_main_phase();
