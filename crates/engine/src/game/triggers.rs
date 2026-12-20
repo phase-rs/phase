@@ -6078,9 +6078,10 @@ impl DepartureAdmission {
 
 /// CR 603.10a + CR 701.8a: whether `event` reports the destruction of an
 /// object that left the battlefield simultaneously with the observer whose
-/// departure `record` is (its `co_departed` group). A sacrifice report is
-/// seen through the co-departed collection pass instead, because a sacrifice
-/// payment stamps the group on the ledger rows.
+/// departure `record` is (its `co_departed` group). The window collects such a
+/// report only when the co-departed pass cannot (`reported_co_departure`). A
+/// sacrifice stamps the group on the ledger rows, so that pass claims a
+/// co-departed sacrifice report.
 fn reports_co_departure(
     record: &crate::types::game_state::ZoneChangeRecord,
     event: &GameEvent,
@@ -6112,18 +6113,38 @@ impl DepartureWindowObserver {
     /// collector index `idx`, shared by the initiating-event scan and by the
     /// batch every batched candidate is drawn from, so a candidate the
     /// observer could not have seen is never grouped into one of its firings.
-    fn sight(&self, state: &GameState, idx: usize, event: &GameEvent) -> WindowSight {
+    fn sight(
+        &self,
+        state: &GameState,
+        events: &[GameEvent],
+        idx: usize,
+        event: &GameEvent,
+    ) -> WindowSight {
         let departure = &self.departure;
         if !self.admission.admits(event, state) {
             return WindowSight::Unseen;
         }
+        // CR 603.10a + CR 603.2c: the destroy or sacrifice report of a
+        // permanent whose departure group (read as the co-departed pass reads
+        // it) includes this observer belongs to that pass alone. It groups the
+        // reports of one simultaneous sacrifice by their departures, so
+        // Camellia, the Seedmiser sacrificed with two Foods triggers once,
+        // whichever of them moved first.
+        if reported_co_departure(state, events, event).is_some_and(|(moved_id, group)| {
+            moved_id != departure.object_id() && group.contains(&departure.object_id())
+        }) {
+            return WindowSight::Unseen;
+        }
         if !departure.window_contains(idx) {
             // CR 603.10a + CR 701.8a: a destruction is reported by its own
-            // event after its move. When that move was
-            // part of the same simultaneous departure as the observer's (a board
-            // wipe that destroys Jaws, Relentless Predator and a noncreature
-            // artifact), a look-back trigger of the observer still sees it, even
-            // though the report comes after the observer's own departure. Only a
+            // event after its move. When that move was part of the same
+            // simultaneous departure as the observer's (a board wipe that
+            // destroys Jaws, Relentless Predator and a noncreature artifact),
+            // a look-back trigger of the observer still sees it, even though
+            // the report comes after the observer's own departure. A wipe's
+            // reports are collected after its moves, with no `ZoneChanged` in
+            // their buffer and no group on the ledger rows, so the co-departed
+            // pass cannot claim them and this window collects them. Only a
             // report after the observer's departure can be one; an earlier
             // report names an earlier move.
             return if idx >= departure.before_count
@@ -6167,7 +6188,7 @@ impl DepartureWindowObserver {
         let kept: Vec<(usize, &GameEvent)> = events
             .iter()
             .enumerate()
-            .filter(|(idx, event)| self.sight(state, *idx, event) == WindowSight::Sees)
+            .filter(|(idx, event)| self.sight(state, events, *idx, event) == WindowSight::Sees)
             .collect();
         // CR 608.2c: the lead of the event at `orig_idx` (kept at `new_idx`),
         // counted over the kept events of its instruction only.
@@ -10475,10 +10496,9 @@ fn collect_pending_triggers_with_collection(
         // CR 701.8a + CR 701.21a: a destruction or a sacrifice is reported by
         // its own event after the move, so the co-departed observers see that
         // report too (Jaws, Relentless Predator sacrificed with two Mind Stones
-        // to Kuldotha Forgemaster). The group is read from the moved
-        // incarnation's departure: its `ZoneChanged` in this buffer, else its
-        // per-turn row.
-        let co_departure: Option<(ObjectId, std::borrow::Cow<'_, [ObjectId]>)> = match event {
+        // to Kuldotha Forgemaster). The departure window leaves every report
+        // this pass claims (`reported_co_departure`) to it.
+        let co_departure = match event {
             GameEvent::ZoneChanged {
                 object_id,
                 from: Some(Zone::Battlefield),
@@ -10488,18 +10508,7 @@ fn collect_pending_triggers_with_collection(
                 *object_id,
                 std::borrow::Cow::Borrowed(&record.co_departed[..]),
             )),
-            GameEvent::CreatureDestroyed {
-                object_id,
-                incarnation: Some(incarnation),
-                ..
-            }
-            | GameEvent::PermanentSacrificed {
-                object_id,
-                incarnation: Some(incarnation),
-                ..
-            } => reported_departure_co_departed(state, events, *object_id, *incarnation)
-                .map(|group| (*object_id, group)),
-            _ => None,
+            _ => reported_co_departure(state, events, event),
         };
         if let Some((moved_id, co_departed)) = co_departure {
             let moved_id = &moved_id;
@@ -10802,7 +10811,7 @@ fn collect_pending_triggers_with_collection(
         // and the same printed trigger never fires twice for one event.
         for (ordinal, observer) in departure_window.iter().enumerate() {
             let departure = &observer.departure;
-            match observer.sight(state, event_idx, event) {
+            match observer.sight(state, events, event_idx, event) {
                 WindowSight::Unseen => continue,
                 WindowSight::InstructionCut => {
                     #[cfg(feature = "test-support")]
@@ -14810,6 +14819,33 @@ impl CoDepartureObserverIndex {
             .into_iter()
             .flatten()
             .map(move |&idx| &events[idx])
+    }
+}
+
+/// CR 603.10a + CR 701.8a + CR 701.21a: the reported object and the
+/// simultaneous-departure group of the move a destroy or sacrifice `event`
+/// reports. `None` for any other event, for a report without the incarnation
+/// that left (its move did not happen), and for a move that left alone. The
+/// co-departed collection pass collects exactly these reports for the group's
+/// departed observers, and the departure window leaves them to it.
+fn reported_co_departure<'a>(
+    state: &GameState,
+    events: &'a [GameEvent],
+    event: &GameEvent,
+) -> Option<(ObjectId, std::borrow::Cow<'a, [ObjectId]>)> {
+    match event {
+        GameEvent::CreatureDestroyed {
+            object_id,
+            incarnation: Some(incarnation),
+            ..
+        }
+        | GameEvent::PermanentSacrificed {
+            object_id,
+            incarnation: Some(incarnation),
+            ..
+        } => reported_departure_co_departed(state, events, *object_id, *incarnation)
+            .map(|group| (*object_id, group)),
+        _ => None,
     }
 }
 

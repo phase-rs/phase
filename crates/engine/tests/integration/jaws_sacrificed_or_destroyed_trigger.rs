@@ -19,14 +19,29 @@
 //! Liquimetal Coating (makes a land an artifact), Akroma's Vengeance (a wipe),
 //! Viscera Seer and Kuldotha Forgemaster (sacrifice outlets), and Mycosynth Lattice, Karn, Silver Golem,
 //! Grist, the Hunger Tide and Come Back Wrong (a destroyed creature that returns
-//! as a noncreature artifact). The tests use public actions only (cast,
-//! activate and crew).
+//! as a noncreature artifact). The round-2 review tests add Camellia, the
+//! Seedmiser, Gingerbrute and Death Pit Offering (two Foods sacrificed with
+//! their observer), and Mazirek, Kraul Death Priest, Thraben Inspector (a Clue
+//! token), Rest in Peace and Dauthi Voidwalker (a sacrifice payment that stops
+//! at a replacement choice, also loaded from a save the released v0.147.1
+//! engine wrote). The tests use public actions only (cast, activate, crew and
+//! the payment's choices).
 
+use engine::database::CardDatabase;
+use engine::game::object_reads::Reader;
+use engine::game::printed_cards::{
+    rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityKind, Effect};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
+use engine::types::counter::CounterType;
+use engine::types::game_state::{
+    CastPaymentMode, GameState, PayCostKind, PersistedGameState, PersistedRestoreFinalization,
+    WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -751,4 +766,335 @@ fn jaws_sacrificed_first_with_two_mind_stones_sees_both() {
 #[test]
 fn jaws_sacrificed_last_with_two_mind_stones_sees_both() {
     sacrifice_jaws_with_two_mind_stones(WipeOrder::StoneFirst);
+}
+
+const DEATH_PIT_OFFERING: &str =
+    "When this enchantment enters, sacrifice all creatures you control.\nCreatures you control get +2/+2.";
+
+/// Whether Camellia, the Seedmiser or the two Gingerbrutes leave the
+/// battlefield first when Death Pit Offering sacrifices them together.
+#[derive(Clone, Copy, Debug)]
+enum CamelliaOrder {
+    CamelliaFirst,
+    CamelliaLast,
+}
+
+/// CR 701.21a + CR 603.10a + CR 603.2c: Camellia, the Seedmiser ("Whenever
+/// you sacrifice one or more Foods, create a 1/1 green Squirrel creature
+/// token.") sacrificed by Death Pit Offering together with two Gingerbrutes
+/// (Artifact Creature — Food Golem) sees the one sacrifice event, which
+/// includes two Foods, and triggers once: one Squirrel, whichever of them
+/// moves first. Reach guards: the ledger shows the departure order the test
+/// chose, and all three are in the graveyard.
+fn sacrifice_camellia_with_two_gingerbrutes(order: CamelliaOrder) {
+    let db = CardDatabase::from_integration_fixture().expect("integration card db");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let add_gingerbrutes = |scenario: &mut GameScenario| {
+        [
+            scenario.add_real_card(P0, "Gingerbrute", Zone::Battlefield, &db),
+            scenario.add_real_card(P0, "Gingerbrute", Zone::Battlefield, &db),
+        ]
+    };
+    let (camellia, foods) = match order {
+        CamelliaOrder::CamelliaFirst => {
+            let camellia =
+                scenario.add_real_card(P0, "Camellia, the Seedmiser", Zone::Battlefield, &db);
+            (camellia, add_gingerbrutes(&mut scenario))
+        }
+        CamelliaOrder::CamelliaLast => {
+            let foods = add_gingerbrutes(&mut scenario);
+            (
+                scenario.add_real_card(P0, "Camellia, the Seedmiser", Zone::Battlefield, &db),
+                foods,
+            )
+        }
+    };
+    let offering = scenario
+        .add_enchantment_to_hand_from_oracle(P0, "Death Pit Offering", DEATH_PIT_OFFERING)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+            generic: 2,
+        })
+        .id();
+    let mut runner = scenario.build();
+
+    runner.cast(offering).resolve();
+    for _ in 0..12 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("resolve the top");
+            }
+            _ => break,
+        }
+    }
+
+    let departures: Vec<ObjectId> = runner
+        .state()
+        .zone_changes_this_turn
+        .iter()
+        .filter(|row| row.from_zone == Some(Zone::Battlefield))
+        .map(|row| row.object_id)
+        .collect();
+    let expected = match order {
+        CamelliaOrder::CamelliaFirst => vec![camellia, foods[0], foods[1]],
+        CamelliaOrder::CamelliaLast => vec![foods[0], foods[1], camellia],
+    };
+    assert_eq!(departures, expected, "{order:?}: departure order");
+    for object in [camellia, foods[0], foods[1]] {
+        assert_eq!(
+            zone(&runner, object),
+            Zone::Graveyard,
+            "{order:?}: sacrificed"
+        );
+    }
+    assert_settled(&runner);
+    let squirrels = runner
+        .state()
+        .battlefield
+        .iter()
+        .filter(|id| runner.state().objects[id].name == "Squirrel")
+        .count();
+    assert_eq!(squirrels, 1, "{order:?}: one sacrifice event, one Squirrel");
+}
+
+#[test]
+fn camellia_sacrificed_first_with_two_foods_creates_one_squirrel() {
+    sacrifice_camellia_with_two_gingerbrutes(CamelliaOrder::CamelliaFirst);
+}
+
+#[test]
+fn camellia_sacrificed_last_with_two_foods_creates_one_squirrel() {
+    sacrifice_camellia_with_two_gingerbrutes(CamelliaOrder::CamelliaLast);
+}
+
+/// The F2 payment (round-2 review): P0 controls Mycosynth Lattice, Mind Stone,
+/// Mazirek, Kraul Death Priest ("Whenever a player sacrifices another
+/// permanent, put a +1/+1 counter on each creature you control.") and Kuldotha
+/// Forgemaster, and casts Thraben Inspector, whose trigger investigates (a Clue
+/// token). P1 controls Rest in Peace and Dauthi Voidwalker. P0 pays
+/// Forgemaster's "Sacrifice three artifacts" with the Clue, then Mind Stone,
+/// then Mazirek. Only Rest in Peace applies to the Clue, a token; both apply to
+/// Mind Stone, so the payment stops at P0's replacement choice. This is the
+/// board the released v0.147.1 save below was taken on.
+fn mazirek_payment_at_mind_stone_choice() -> (GameRunner, ObjectId) {
+    let db = CardDatabase::from_integration_fixture().expect("integration card db");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(&[ManaType::White]));
+    scenario.add_real_card(P0, "Mycosynth Lattice", Zone::Battlefield, &db);
+    let mind_stone = scenario.add_real_card(P0, "Mind Stone", Zone::Battlefield, &db);
+    let mazirek = scenario.add_real_card(P0, "Mazirek, Kraul Death Priest", Zone::Battlefield, &db);
+    let forgemaster = scenario
+        .add_creature(P0, "Kuldotha Forgemaster", 3, 5)
+        .as_artifact_creature()
+        .with_subtypes(vec!["Construct"])
+        .with_mana_cost(ManaCost::generic(5))
+        .from_oracle_text(KULDOTHA_FORGEMASTER)
+        .id();
+    let inspector = scenario.add_real_card(P0, "Thraben Inspector", Zone::Hand, &db);
+    scenario.add_real_card(P1, "Rest in Peace", Zone::Battlefield, &db);
+    scenario.add_real_card(P1, "Dauthi Voidwalker", Zone::Battlefield, &db);
+    let mut runner = scenario.build();
+
+    runner.cast(inspector).resolve();
+    for _ in 0..12 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("resolve the top");
+            }
+            _ => break,
+        }
+    }
+    assert_settled(&runner);
+    let clue = named(runner.state(), "Clue");
+    assert!(
+        runner.state().objects[&clue].is_token,
+        "the Clue is a token"
+    );
+    let search = runner.state().objects[&forgemaster]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.kind, AbilityKind::Activated))
+        .expect("Kuldotha Forgemaster's ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: forgemaster,
+            ability_index: search,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Kuldotha Forgemaster");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![clue, mind_stone, mazirek],
+        })
+        .expect("sacrifice the Clue, Mind Stone and Mazirek");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player, .. } if player == P0
+        ),
+        "the payment stops at P0's choice for Mind Stone: {:?}",
+        runner.state().waiting_for
+    );
+    (runner, forgemaster)
+}
+
+/// The one object named `name`.
+fn named(state: &GameState, name: &str) -> ObjectId {
+    let mut ids = state
+        .objects
+        .iter()
+        .filter(|(_, object)| object.name == name)
+        .map(|(id, _)| *id);
+    let id = ids.next().unwrap_or_else(|| panic!("no {name}"));
+    assert!(ids.next().is_none(), "one {name}");
+    id
+}
+
+/// Answer each replacement choice (Rest in Peace's, the first offered) and
+/// resolve the stack, then return the +1/+1 counters on Kuldotha Forgemaster:
+/// one per resolved Mazirek trigger.
+fn finish_payment_and_count_mazirek_triggers(
+    runner: &mut GameRunner,
+    forgemaster: ObjectId,
+) -> u32 {
+    for _ in 0..24 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ReplacementChoice { .. } => {
+                runner
+                    .act(GameAction::ChooseReplacement { index: 0 })
+                    .expect("choose a replacement");
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                runner
+                    .act(GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    })
+                    .expect("order the triggers");
+            }
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("resolve the top");
+            }
+            _ => break,
+        }
+    }
+    assert_settled(runner);
+    // CR 111.7 + CR 704.5d: the exiled Clue token ceased to exist.
+    assert!(
+        runner
+            .state()
+            .battlefield
+            .iter()
+            .all(|id| runner.state().objects[id].name != "Clue"),
+        "the Clue was sacrificed"
+    );
+    for name in ["Mind Stone", "Mazirek, Kraul Death Priest"] {
+        let object = named(runner.state(), name);
+        assert_eq!(zone(runner, object), Zone::Exile, "{name} was sacrificed");
+    }
+    runner.state().objects[&forgemaster]
+        .counters(Reader::Outside)
+        .get(&CounterType::Plus1Plus1)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// CR 701.21a + CR 603.10a: Mazirek, sacrificed last in the payment, looks
+/// back and sees the Clue and Mind Stone sacrificed: two triggers, two +1/+1
+/// counters on Kuldotha Forgemaster. The game is played on this engine only;
+/// the paired restore test below starts from the released save of the same
+/// board.
+#[test]
+fn mazirek_sacrificed_after_a_clue_and_a_mind_stone_triggers_twice() {
+    let (mut runner, forgemaster) = mazirek_payment_at_mind_stone_choice();
+    assert_eq!(
+        finish_payment_and_count_mazirek_triggers(&mut runner, forgemaster),
+        2,
+        "one Mazirek trigger per other permanent sacrificed"
+    );
+}
+
+const RELEASED_MAZIREK_PAYMENT_AT_MIND_STONE_CHOICE: &[u8] = include_bytes!(
+    "../fixtures/legacy_saves/v0_147_1/mazirek_forgemaster_payment_at_mind_stone_choice.json.gz"
+);
+
+/// F2 (round 2). CR 400.7 + CR 603.10a: the released v0.147.1 engine saved the
+/// payment above at P0's choice for Mind Stone. The Clue's sacrifice report,
+/// kept for the resume, carries no `incarnation`: the writer had no such field.
+/// Restored through the card-database rehydrating path, the report is stamped
+/// from the Clue's departure, so Mazirek still sees the Clue: two triggers,
+/// as in the game played on this engine.
+#[test]
+fn released_v0_147_1_save_paused_at_mind_stone_resumes_with_two_mazirek_triggers() {
+    let save: serde_json::Value = serde_json::from_reader(flate2::read::GzDecoder::new(
+        RELEASED_MAZIREK_PAYMENT_AT_MIND_STONE_CHOICE,
+    ))
+    .expect("decode the released save");
+    let deferred =
+        &save["state"]["pending_cost_move_resume"]["SacrificeForCost"]["deferred_cost_events"];
+    let clue_reports: Vec<&serde_json::Value> = deferred
+        .as_array()
+        .expect("the payment keeps its reported events")
+        .iter()
+        .filter(|event| event["type"] == "PermanentSacrificed")
+        .collect();
+    assert_eq!(
+        clue_reports.len(),
+        1,
+        "reach: the Clue's report is kept: {deferred}"
+    );
+    assert!(
+        clue_reports[0]["data"].get("incarnation").is_none(),
+        "reach: the released writer stores no incarnation: {}",
+        clue_reports[0]
+    );
+
+    let db = CardDatabase::from_integration_fixture().expect("integration card db");
+    let restored = serde_json::from_reader::<_, PersistedGameState>(flate2::read::GzDecoder::new(
+        RELEASED_MAZIREK_PAYMENT_AT_MIND_STONE_CHOICE,
+    ))
+    .expect("decode the released save")
+    .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+    .and_then(|prepared| {
+        prepared.finalize_after_rehydration(|state| {
+            rehydrate_game_from_card_db_with_finalization(
+                state,
+                &db,
+                CardDbRehydrationFinalization::Defer,
+            );
+            Ok(())
+        })
+    })
+    .expect("the save restores");
+    assert!(
+        matches!(
+            restored.waiting_for,
+            WaitingFor::ReplacementChoice { player, .. } if player == P0
+        ),
+        "reach: restored at P0's choice for Mind Stone: {:?}",
+        restored.waiting_for
+    );
+    let forgemaster = named(&restored, "Kuldotha Forgemaster");
+    let mut runner = GameRunner::from_state(restored);
+    assert_eq!(
+        finish_payment_and_count_mazirek_triggers(&mut runner, forgemaster),
+        2,
+        "the resumed payment gives Mazirek both triggers"
+    );
 }
