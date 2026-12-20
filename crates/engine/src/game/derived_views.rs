@@ -21,7 +21,7 @@ use std::num::NonZeroUsize;
 
 use crate::analysis::resource::ResourceAxis;
 use crate::database::card_db::CardDbHandle;
-use crate::game::ability_utils::{declared_targets_in_chain, flatten_targets_in_chain};
+use crate::game::ability_utils::{declared_target_entries_in_chain, flatten_targets_in_chain};
 use crate::game::casting::activated_ability_definitions;
 use crate::game::combat::{active_attack_target, AttackTarget, TrampleKind};
 use crate::game::combat_damage::{
@@ -74,6 +74,14 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// A single commander-damage badge the HUD renders: which victim received
 /// `damage` from `commander` (the ObjectId is stable across zone changes
 /// because commanders live in `state.objects` for the life of the game).
@@ -88,6 +96,12 @@ pub struct CommanderDamageView {
 pub struct StackTargetDisplay {
     pub target: TargetRef,
     pub label: String,
+    /// CR 400.7 + CR 608.2b: whether this slot still names the announced
+    /// object. False once the targeted object became a new object (its
+    /// announcement pin no longer matches the live incarnation), so a display
+    /// mounted after the change does not draw an arrow to the returned object.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub current: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -5034,26 +5048,43 @@ fn combat_damage_label(sub_step: CombatDamageSubStep) -> String {
 }
 
 fn stack_entry_targets(state: &GameState, entry: &StackEntry) -> Vec<StackTargetDisplay> {
-    let targets = match &entry.kind {
-        StackEntryKind::KeywordAction { action } => action.targets(),
+    let targets: Vec<(TargetRef, bool)> = match &entry.kind {
+        StackEntryKind::KeywordAction { action } => action
+            .targets()
+            .into_iter()
+            .map(|target| (target, true))
+            .collect(),
         _ => effective_stack_ability(state, entry)
             .ability
             .map(|ability| {
-                let declared = declared_targets_in_chain(ability);
+                let declared = declared_target_entries_in_chain(ability);
                 // An entry that declared no target shows what it holds.
                 if declared.is_empty() {
                     flatten_targets_in_chain(ability)
+                        .into_iter()
+                        .map(|target| (target, true))
+                        .collect()
                 } else {
                     declared
+                        .into_iter()
+                        .map(|entry| {
+                            // CR 400.7 + CR 608.2b: a target whose announced
+                            // incarnation is no longer the live object names a
+                            // new object; player and unpinned targets are current.
+                            let current = entry.pin.is_none_or(|pin| pin.is_current(state));
+                            (entry.target, current)
+                        })
+                        .collect()
                 }
             })
             .unwrap_or_default(),
     };
     targets
         .into_iter()
-        .map(|target| StackTargetDisplay {
+        .map(|(target, current)| StackTargetDisplay {
             label: target_label(state, &target),
             target,
+            current,
         })
         .collect()
 }
@@ -8188,6 +8219,193 @@ mod tests {
             wire["derived"]["stack_entry_details"][trigger.0.to_string()]["provenance"],
             serde_json::json!({"type": "Storm", "data": {"copy_count": 2}}),
             "the frontend's derived stack-detail wire retains Storm provenance",
+        );
+    }
+
+    /// CR 601.2c + CR 400.7: pushes a spell whose targets were announced (pinned
+    /// to the live incarnations) and returns its stack id.
+    fn push_announced_spell(
+        state: &mut GameState,
+        card_id: CardId,
+        name: &str,
+        targets: Vec<TargetRef>,
+    ) -> ObjectId {
+        let spell = create_object(state, card_id, PlayerId(0), name.to_string(), Zone::Stack);
+        let mut ability = ResolvedAbility::new(
+            Effect::Unimplemented {
+                name: "fixture".to_string(),
+                description: None,
+            },
+            targets,
+            spell,
+            PlayerId(0),
+        );
+        ability.announce_target_pins(state);
+        state.stack.push_back(StackEntry {
+            id: spell,
+            source_id: spell,
+            controller: PlayerId(0),
+            kind: StackEntryKind::Spell {
+                card_id,
+                ability: Some(Box::new(ability)),
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        spell
+    }
+
+    #[test]
+    fn stack_target_stays_current_while_the_announced_incarnation_matches() {
+        let mut state = GameState::new_two_player(42);
+        let bears = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let bolt = push_announced_spell(
+            &mut state,
+            CardId(1),
+            "Lightning Bolt",
+            vec![TargetRef::Object(bears)],
+        );
+
+        let views = derive_views(&state, None);
+        let slot = &views.stack_entry_details[&bolt].targets[0];
+        assert_eq!(slot.label, "Grizzly Bears");
+        assert!(slot.current, "the announced incarnation is still the live one");
+
+        let wire = serde_json::to_value(&views).expect("the derived views serialize");
+        let wire_slot = &wire["stack_entry_details"][bolt.0.to_string()]["targets"][0];
+        assert_eq!(wire_slot["label"], "Grizzly Bears");
+        assert!(
+            wire_slot.get("current").is_none(),
+            "the wire omits `current` when the target is current, got {wire_slot}"
+        );
+    }
+
+    #[test]
+    fn stack_target_turns_stale_when_the_object_becomes_a_new_incarnation() {
+        let mut state = GameState::new_two_player(42);
+        let bears = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let bolt = push_announced_spell(
+            &mut state,
+            CardId(1),
+            "Lightning Bolt",
+            vec![TargetRef::Object(bears)],
+        );
+
+        // CR 400.7: a blink returns a new object under the same storage id.
+        state.objects.get_mut(&bears).unwrap().bump_incarnation();
+
+        let views = derive_views(&state, None);
+        let slot = &views.stack_entry_details[&bolt].targets[0];
+        assert_eq!(slot.label, "Grizzly Bears");
+        assert!(
+            !slot.current,
+            "the announced incarnation is no longer the live one"
+        );
+
+        let wire = serde_json::to_value(&views).expect("the derived views serialize");
+        assert_eq!(
+            wire["stack_entry_details"][bolt.0.to_string()]["targets"][0]["current"],
+            serde_json::json!(false),
+        );
+    }
+
+    /// The omitted-when-true wire field round-trips: a payload without `current`
+    /// reads as current, and a stale slot writes `"current": false` and reads back stale.
+    #[test]
+    fn stack_target_current_round_trips_through_the_wire() {
+        let current = StackTargetDisplay {
+            target: TargetRef::Player(PlayerId(1)),
+            label: "Player 1".to_string(),
+            current: true,
+        };
+        let wire = serde_json::to_value(&current).expect("a current slot serializes");
+        assert!(wire.get("current").is_none(), "a current slot omits `current`, got {wire}");
+        let read: StackTargetDisplay = serde_json::from_value(wire).expect("the omitted field reads back");
+        assert!(read.current, "an absent `current` reads as true");
+
+        let stale = StackTargetDisplay { current: false, ..current };
+        let wire = serde_json::to_value(&stale).expect("a stale slot serializes");
+        assert_eq!(wire["current"], serde_json::json!(false));
+        let read: StackTargetDisplay = serde_json::from_value(wire).expect("a stale slot reads back");
+        assert!(!read.current, "`current: false` survives the round trip");
+    }
+
+    #[test]
+    fn stack_player_target_stays_current() {
+        let mut state = GameState::new_two_player(42);
+        let thoughtseize = push_announced_spell(
+            &mut state,
+            CardId(1),
+            "Thoughtseize",
+            vec![TargetRef::Player(PlayerId(1))],
+        );
+
+        let views = derive_views(&state, None);
+        let slot = &views.stack_entry_details[&thoughtseize].targets[0];
+        assert_eq!(slot.label, "Player 1");
+        assert_eq!(slot.target, TargetRef::Player(PlayerId(1)));
+        assert!(slot.current, "a player target is never pinned to an incarnation");
+
+        let wire = serde_json::to_value(&views).expect("the derived views serialize");
+        let wire_slot = &wire["stack_entry_details"][thoughtseize.0.to_string()]["targets"][0];
+        assert!(
+            wire_slot.get("current").is_none(),
+            "a current player target omits `current` on the wire, got {wire_slot}"
+        );
+    }
+
+    #[test]
+    fn stack_two_targets_only_the_blinked_slot_turns_stale() {
+        let mut state = GameState::new_two_player(42);
+        let bears = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let giant = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(1),
+            "Hill Giant".to_string(),
+            Zone::Battlefield,
+        );
+        let fork = push_announced_spell(
+            &mut state,
+            CardId(1),
+            "Forked Bolt",
+            vec![TargetRef::Object(bears), TargetRef::Object(giant)],
+        );
+
+        state.objects.get_mut(&bears).unwrap().bump_incarnation();
+
+        let views = derive_views(&state, None);
+        let targets = &views.stack_entry_details[&fork].targets;
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].label, "Grizzly Bears");
+        assert_eq!(targets[1].label, "Hill Giant");
+        assert!(!targets[0].current, "the blinked slot is stale");
+        assert!(targets[1].current, "the untouched slot stays current");
+
+        let wire = serde_json::to_value(&views).expect("the derived views serialize");
+        let wire_targets = &wire["stack_entry_details"][fork.0.to_string()]["targets"];
+        assert_eq!(wire_targets[0]["current"], serde_json::json!(false));
+        assert!(
+            wire_targets[1].get("current").is_none(),
+            "only the stale slot emits `current`, got {wire_targets}"
         );
     }
 
