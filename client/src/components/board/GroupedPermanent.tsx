@@ -16,7 +16,7 @@ import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { attackSlidePx, attackStepPx, useAttackRoom } from "../../animation/attackSlide.ts";
 
 import type { AttackerInfo, GameObject, ObjectId, WaitingFor } from "../../adapter/types.ts";
-import { ATTACK_MARK, ATTACK_RING, BLOCK_MARK, BLOCK_RING } from "../../viewmodel/boardAffordance.ts";
+import { ATTACK_MARK, ATTACK_RING, BLOCK_MARK, BLOCK_RING, TARGET_MARK } from "../../viewmodel/boardAffordance.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { canPickBlocker, canToggleBlock, replaceBlockGroup, useBlockDraft } from "../../game/choiceDraft.ts";
@@ -287,7 +287,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
           : pickerContext?.mode === "blockers"
             ? BLOCK_MARK
         : canOpenPicker
-          ? "outline outline-2 outline-black/80 ring-4 ring-lime-300 shadow-[0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]"
+          ? TARGET_MARK
           : "";
 
   if (renderMode === "single") {
