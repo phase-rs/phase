@@ -2750,7 +2750,7 @@ export type ChoiceQuestion =
   | { type: "Generic"; description: string | null };
 
 export type ChoiceOutcomeLabel =
-  | { type: "Kick" | "DeclineKicker"; family: KickerFamily }
+  | { type: "Kick" | "DeclineKicker"; family: KickerFamily; damage_instruction?: { amount: number } }
   | (LifeEntry & { life: { before: number; after: number } | null })
   | DiscardEntry
   | { type: "ShuffleLibrary" | "AlwaysShuffleLibrary"; library: PlayerRef }

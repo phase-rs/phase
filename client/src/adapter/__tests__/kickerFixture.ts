@@ -40,7 +40,7 @@ export function capturedKicker(name: keyof typeof frames): ReturnType<typeof kic
   return structuredClone({ view: viewers[chooser].choice_presentation, wait }) as unknown as ReturnType<typeof kickerFrame>;
 }
 
-export const kickerCases = ["Kavu", "Beckoning", "Archangel", "ChaliceOnce", "ChaliceTwice", "ChaliceDelegated", "Delegated"] as const;
+export const kickerCases = ["Burst", "BurstDelegated", "BurstCasualty", "BurstHidden", "Kavu", "Beckoning", "Archangel", "ChaliceOnce", "ChaliceTwice", "ChaliceDelegated", "Delegated"] as const;
 
 export function kickerProjection(name: typeof kickerCases[number]) {
   const { view } = capturedKicker(name);

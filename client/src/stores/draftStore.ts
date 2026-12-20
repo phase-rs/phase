@@ -240,7 +240,7 @@ interface DraftStoreActions {
   setWorkspacePlacement(instanceId: string, placement: DraftCardPlacement): void;
   selectCard(cardInstanceId: string | null): void;
   /** Add one authorized copy; `false` when the store or the engine refused it. */
-  addBasicLand(name: string): boolean;
+  addBasicLand(name: string, stack?: Pick<DraftCardPlacement, "row" | "column">): boolean;
   removeBasicLand(name: string): void;
   autoSuggestDeck(): Promise<void>;
   autoSuggestLands(): Promise<void>;
@@ -2012,11 +2012,11 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
     set({ selectedCard });
   },
 
-  addBasicLand: (name) => {
+  addBasicLand: (name, stack) => {
     const state = get();
     if (workspaceMutationBlocked(state) || !state.workspaceState || !state.view) return false;
     // The engine's capacity, read on the repaired workspace the addition joins.
-    const workspace = addWorkspaceAddition(state.workspaceState, state.view, name);
+    const workspace = addWorkspaceAddition(state.workspaceState, state.view, name, stack);
     if (workspace === null) return false;
     installWorkspace({
       kind: "state",

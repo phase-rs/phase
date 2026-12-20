@@ -56,6 +56,13 @@ function matchesFamily(a: KickerFamily, b: KickerFamily) {
   }
 }
 
+function damageAmount(value: unknown): number | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || Object.keys(value).length !== 1 || !Object.hasOwn(value, "amount") || !("amount" in value)) return;
+  const { amount } = value;
+  if (typeof amount === "number" && Number.isInteger(amount) && amount > 0 && amount <= 0x7fffffff) return amount;
+}
+
 function kickerOptions(
   { cost, pending_cast, origin, gift_kind }: OptionalCostWaitingFor["data"],
   view: ChoicePresentation,
@@ -67,8 +74,8 @@ function kickerOptions(
   const { family } = question;
   const [offer] = cost.data.costs;
   if (cost.data.costs.length !== 1 || offer?.type !== "Mana" || !matchesCost(question.cost, offer.cost)
-    || (source != null && typeof source.name !== "string")
-    || (source?.object_id != null && source.object_id !== pending_cast.object_id)
+    || (source != null && (typeof source.name !== "string" || !source.name.trim()))
+    || (source?.object_id != null && (!Number.isSafeInteger(source.object_id) || source.object_id <= 0 || source.object_id !== pending_cast.object_id))
     || !Array.isArray(outcomes) || outcomes.length !== 2
     || outcomes[0]?.answer?.type === outcomes[1]?.answer?.type
     || !outcomes.every((row) => row?.tone === "neutral" && (
@@ -96,7 +103,13 @@ function kickerOptions(
     }
   };
   const text = labels();
-  return { title, options: outcomes.map(({ answer, tone }) => ({
+  const amounts = outcomes.map(({ label }) =>
+    label.type === "Kick" || label.type === "DeclineKicker" ? damageAmount(label.damage_instruction) : undefined);
+  const showDamage = family.type === "Single" && source?.object_id != null
+    && amounts.every((amount) => amount !== undefined);
+  return { title, options: outcomes.map(({ answer, tone }, index) => ({
+    description: showDamage ? t("optionalCost.kicker.damage", { count: amounts[index] }) : undefined,
+    separateDescription: showDamage,
     id: answer.type, label: text[answer.type], tone,
   })) };
 }

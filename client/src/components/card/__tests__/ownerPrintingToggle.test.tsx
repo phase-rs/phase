@@ -1123,6 +1123,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/draft/PackDisplay.tsx": 1,
       "components/draft/SealedPackOpening.tsx": 1,
       "components/draft/WinstonPileTable.tsx": 1,
+      "components/draft/workspace/CardInspector.tsx": 1,
       "components/draft/workspace/WorkspaceCard.tsx": 1,
     };
     const expectedImages: Record<string, number> = {
