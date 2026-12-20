@@ -520,6 +520,12 @@
     "modelId": "Model id",
     "customModel": "Custom…",
     "modelPlaceholder": "Model id (e.g. gpt-5, claude-sonnet-5)",
+    "maxOutputTokens": {
+      "label": "Max output tokens",
+      "defaultHint": "Leave blank to use the default ({{limit}}).",
+      "hint": "Reasoning uses tokens. If the limit is too low, the model may run out of tokens before it answers and the built-in AI takes over. A higher limit helps models that spend more tokens on reasoning, but replies may take longer, cost more or time out. Try 8192. We recommend staying at or below 16000.",
+      "invalid": "Enter a whole number from 1 to {{max}} or leave the field blank."
+    },
     "endpoint": "Endpoint",
     "endpointPlaceholder": "https://your-server/v1",
     "jevEndpointPlaceholder": "Defaults to your multiplayer server",

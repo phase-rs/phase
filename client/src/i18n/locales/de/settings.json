@@ -520,6 +520,12 @@
     "modelId": "Modell-ID",
     "customModel": "Eigenes …",
     "modelPlaceholder": "Modell-ID (z. B. gpt-5, claude-sonnet-5)",
+    "maxOutputTokens": {
+      "label": "Maximale Ausgabetokens",
+      "defaultHint": "Leer lassen, um den Standardwert ({{limit}}) zu verwenden.",
+      "hint": "Nachdenken (Reasoning) verbraucht Tokens. Ist das Limit zu klein, kommt keine Antwort an und die eingebaute KI übernimmt. Ein höherer Wert hilft bei Modellen, die viel nachdenken. Antworten können dann aber länger dauern, mehr kosten und das Zeitlimit überschreiten. Vorschlag: 8192 ausprobieren, nicht über 16000 gehen.",
+      "invalid": "Gib eine ganze Zahl von 1 bis {{max}} ein oder lass das Feld leer."
+    },
     "endpoint": "Endpunkt",
     "endpointPlaceholder": "https://dein-server/v1",
     "jevEndpointPlaceholder": "Standardmäßig dein Multiplayer-Server",

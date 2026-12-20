@@ -520,6 +520,12 @@
     "modelId": "モデルID",
     "customModel": "カスタム…",
     "modelPlaceholder": "モデルID（例：gpt-5、claude-sonnet-5）",
+    "maxOutputTokens": {
+      "label": "最大出力トークン数",
+      "defaultHint": "空欄にすると既定値（{{limit}}）を使います。",
+      "hint": "推論にもトークンを消費します。上限が低すぎて回答前にトークンを使い切ると、内蔵AIに切り替わります。推論に多くのトークンを使うモデルでは上限を上げると効果がありますが、回答に時間がかかり、費用が増えたり、制限時間を超えたりすることもあります。まずは8192を試し、16000以下に抑えることをおすすめします。",
+      "invalid": "1から{{max}}までの整数を入力するか、空欄にしてください。"
+    },
     "endpoint": "エンドポイント",
     "endpointPlaceholder": "https://your-server/v1",
     "jevEndpointPlaceholder": "既定ではマルチプレイヤーサーバー",

@@ -520,6 +520,12 @@
     "modelId": "Identyfikator modelu",
     "customModel": "Własny…",
     "modelPlaceholder": "Identyfikator modelu (np. gpt-5, claude-sonnet-5)",
+    "maxOutputTokens": {
+      "label": "Maksymalna liczba tokenów wyjściowych",
+      "defaultHint": "Zostaw pole puste, aby użyć wartości domyślnej ({{limit}}).",
+      "hint": "Rozumowanie zużywa tokeny. Jeśli limit jest zbyt niski, model może zużyć wszystkie tokeny przed udzieleniem odpowiedzi. Wtedy grę przejmuje wbudowana AI. Wyższy limit pomaga modelom, które długo rozumują, ale odpowiedzi mogą kosztować więcej i trwać dłużej, a nawet przekroczyć limit czasu. Wypróbuj 8192. Zalecamy nie przekraczać 16000.",
+      "invalid": "Wpisz liczbę całkowitą od 1 do {{max}} lub zostaw pole puste."
+    },
     "endpoint": "Endpoint",
     "endpointPlaceholder": "https://twoj-serwer/v1",
     "jevEndpointPlaceholder": "Domyślnie Twój serwer wieloosobowy",

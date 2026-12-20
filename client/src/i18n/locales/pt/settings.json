@@ -520,6 +520,12 @@
     "modelId": "ID do modelo",
     "customModel": "Personalizado…",
     "modelPlaceholder": "ID do modelo (p. ex. gpt-5, claude-sonnet-5)",
+    "maxOutputTokens": {
+      "label": "Máximo de tokens de saída",
+      "defaultHint": "Deixa o campo em branco para usar o valor predefinido ({{limit}}).",
+      "hint": "O raciocínio consome tokens. Se o limite for demasiado baixo, o modelo pode esgotar os tokens antes de responder e a IA integrada assume o controlo. Um limite mais alto ajuda os modelos que raciocinam mais, mas as respostas podem demorar mais, custar mais e exceder o tempo de espera. Experimenta 8192. Recomendamos que não ultrapasses os 16000.",
+      "invalid": "Introduz um número inteiro de 1 a {{max}} ou deixa o campo em branco."
+    },
     "endpoint": "Endpoint",
     "endpointPlaceholder": "https://o-teu-servidor/v1",
     "jevEndpointPlaceholder": "Por predefinição, o teu servidor multijogador",
