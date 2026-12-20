@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { GameEvent, GameObject, GameState, ManaColor, TargetRef, Zone } from "../../../../adapter/types.ts";
 import { normalizeEvents } from "../../../../animation/eventNormalizer.ts";
+import { presentationCancelEpoch } from "../../../../animation/presentationTail.ts";
 import type { AnimationEvent } from "../../../../animation/types.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers, buildStackEntry } from "../../../../test/factories/gameStateFactory.ts";
@@ -147,19 +148,19 @@ describe("cardFlightSpecFor", () => {
     expect(cardFlightSpecFor(zoneChanged("Stack", "Battlefield"), context(pre, facedown))?.endColors).toBeNull();
   });
 
-  it("V5-1: a draw flies from the owner's library to their hand, face up only when the engine shows it", () => {
+  it("V5-1: a library-to-hand move flies from the library to the hand, face up only when the engine shows it", () => {
     const pre = stateWith(hidden(card.params({ zone: "Library" }).build()));
     const own = cardFlightSpecFor(zoneChanged("Library", "Hand"), context(pre, stateWith(visible(card.inHand().build()))));
     expect(own).toMatchObject({ route: { from: "Library", to: "Hand", ownerId: 0 }, startFace: null, delayMs: 0 });
     expect(own?.endFace).toMatchObject({ cardName: "Llanowar Elves" });
 
-    const opponentCard = gameObjectFactory.withId(X).named("Secret Draw").ownedBy(1);
+    const opponentCard = gameObjectFactory.withId(X).named("Lightning Bolt").ownedBy(1);
     const opponent = cardFlightSpecFor(
       zoneChanged("Library", "Hand"),
       context(pre, stateWith(hidden(opponentCard.inHand().build()))),
     );
     expect(opponent).toMatchObject({ route: { from: "Library", to: "Hand", ownerId: 1 }, startFace: null, endFace: null });
-    expect(JSON.stringify(opponent)).not.toContain("Secret Draw");
+    expect(JSON.stringify(opponent)).not.toContain("Lightning Bolt");
 
     // A revealed library top starts face up, so the card does not turn over.
     const revealed = stateWith(visible(card.params({ zone: "Library" }).build()));
@@ -170,21 +171,33 @@ describe("cardFlightSpecFor", () => {
     expect(cardFlightSpecFor(zoneChanged("Library", "Hand"), context(pre, stateWith()))).toBeNull();
   });
 
-  it.each([3, 7])("V5-2: %i draws in one step leave one after another inside the step's first half", (count) => {
-    const draws = Array.from({ length: count }, (_, i): AnimationEvent => ({
-      type: "ZoneChanged",
-      data: { object_id: 100 + i, from: "Library", to: "Hand" },
-    }));
-    // A non-draw zone change in the step does not take a stagger slot.
-    const stepEvents = [draws[0], zoneChanged("Stack", "Graveyard"), ...draws.slice(1)];
-    const post = stateWith(...draws.map((_, i) => visible(gameObjectFactory.withId(100 + i).inHand().build())));
+  it("V5-2: each owner's draws use their own full stagger at the Director's pace", () => {
+    const owners = [0, 1, 0, 3, 1, 3, 3];
+    const events: GameEvent[] = owners.flatMap((owner, i) => [
+      { type: "ZoneChanged", data: { object_id: 100 + i, from: "Library", to: "Hand" } },
+      { type: "CardDrawn", data: { object_id: 100 + i, player_id: owner, nth_in_turn: 1, nth_in_step: 1 } },
+    ]);
+    const [step] = normalizeEvents(events);
+    const stepEvents = step.effects.map(({ event }) => event);
+    const post = stateWith(...owners.map((owner, i) => hidden(
+      gameObjectFactory.withId(100 + i).named("Llanowar Elves").ownedBy(owner).inHand().build(),
+    )));
     for (const pace of [1, 2]) {
-      const delays = draws.map(
-        (draw) => cardFlightSpecFor(draw, context(null, post, pace, stepEvents))?.delayMs ?? Number.NaN,
-      );
-      expect(delays[0]).toBe(0);
-      for (let i = 1; i < count; i += 1) expect(delays[i]).toBeGreaterThan(delays[i - 1]);
-      expect(delays[count - 1]).toBeLessThanOrEqual(500 / 2);
+      const delays = step.effects.map((effect) => {
+        const spec = cardFlightSpecFor(effect.event, {
+          ...context(null, post, pace, stepEvents),
+          draw: {
+            anchors: { from: null, to: { x: 0, y: 0, w: 0, h: 0, angleDeg: 0 }, layer: "board" },
+            timing: effect.drawFlight!,
+            snapshot: null,
+            projectionEpoch: 0,
+            startsFaceUp: false,
+            cancelEpoch: presentationCancelEpoch(),
+          },
+        });
+        return spec?.delayMs;
+      });
+      expect(delays).toEqual([0, 0, 120, 0, 120, 120, 240].map((delay) => delay * pace));
     }
   });
 
@@ -205,6 +218,27 @@ describe("cardFlightSpecFor", () => {
     ).toBeNull();
     // Reach guard: the same context does route a Stack→Battlefield move.
     expect(cardFlightSpecFor(zoneChanged("Stack", "Battlefield"), ctx)).not.toBeNull();
+  });
+
+  it("flies only uncovered battlefield-to-graveyard moves, using the actual owner and viewer visibility", () => {
+    // Llanowar Elves — “{T}: Add {G}.”
+    const move = zoneChanged("Battlefield", "Graveyard");
+    const elves = card.onBattlefield().ownedBy(4).controlledBy(2);
+    const pre = stateWith(hidden(elves.build()));
+    const post = stateWith(hidden(elves.inGraveyard().build()));
+    const ctx = { ...context(pre, post, 2, [move]), quietRemovalPacing: 1.5 };
+    expect(cardFlightSpecFor(move, ctx)).toMatchObject({
+      route: { from: "Battlefield", to: "Graveyard", ownerId: 4 },
+      startFace: null, endFace: null, endColors: null, delayMs: 420,
+      drain: { delayMs: 0, durationMs: 510 },
+    });
+    expect(cardFlightSpecFor(move, { ...ctx, quietRemovalPacing: 0 })).toBeNull();
+    for (const report of [
+      { type: "CreatureDestroyed", data: { object_id: X, source_id: null } },
+      { type: "PermanentSacrificed", data: { object_id: X, player_id: 2 } },
+    ] satisfies AnimationEvent[]) {
+      expect(cardFlightSpecFor(move, { ...ctx, stepEvents: [move, report] })).toBeNull();
+    }
   });
 
   it("V7-1: a land played from the hand lands on the battlefield face up", () => {

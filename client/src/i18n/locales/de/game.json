@@ -5,6 +5,9 @@
     "bottom": "Position 1 liegt danach oben auf diesem Stapel. Die letzte Karte liegt unter der Bibliothek ihres Besitzers.",
     "mulliganBottom": "Position 1 liegt danach oben auf diesem Stapel. Die letzte Karte liegt unter deiner Bibliothek."
   },
+  "animation": {
+    "hiddenCard": "Verdeckte Karte"
+  },
   "priorZoneChoices": {
     "heading": "Bisherige Entscheidungen",
     "declined": "Verzichtet",
@@ -256,12 +259,10 @@
     "resolveAll": "Alles auflösen",
     "resolveAllTooltip": "Gib die Priorität weiter ab, während sich der Stapel auflöst. Eine erforderliche Wahl oder ein Stopp kann es unterbrechen.",
     "priorityTooltip": "Priorität abgeben. Wenn der Stapel leer ist, rückt dies durch das aktuelle Prioritätsfenster vor. Tastenkürzel: Leertaste.",
-    "pass": "Zug abgeben",
-    "stopPassing": "Abgeben stoppen",
-    "passHint": "Priorität abgeben",
-    "spaceKey": "Leertaste",
-    "passToEndTooltip": "Bis zum Endschritt automatisch abgeben, sofern keine Wahl, kein Stopp oder die volle Kontrolle unterbricht. Tastenkürzel: Eingabe.",
-    "autoPassing": "Automatisch bis zum Endschritt abgeben...",
+    "endTurn": "Zug beenden",
+    "stopPassing": "Nicht passen",
+    "passToEndTooltip": "Gib die Priorität weiter ab, bis dieser Zug endet, sofern keine Wahl, kein Stopp und keine volle Kontrolle unterbrechen. Wirkt ein anderer Spieler einen Zauberspruch oder aktiviert eine Fähigkeit, die keine Manafähigkeit ist, erhältst du Priorität; bei „Weniger Stopps“ nur, wenn du darauf antworten kannst. Tastenkürzel: Eingabe.",
+    "passing": "Passe…",
     "resolvingStack": "Stapel wird aufgelöst..."
   },
   "cardReport": {
@@ -734,6 +735,9 @@
     "exileLower": "Exil",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "Keine Karten in {{zone}}",
+    "noFilterMatches": "Keine Karten passen zu diesem Filter",
+    "organizeGraveyard": "Friedhof ordnen",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} von {{count}})",
     "castFromZone": "Aus {{zone}} wirken: {{name}}",
     "activateFromZone": "Aus {{zone}} aktivieren: {{name}}",
     "viewCount": "{{count}} ansehen",
@@ -1596,6 +1600,8 @@
       "destinationTop": "oben auf deine Bibliothek",
       "destinationBattlefield": "auf das Schlachtfeld",
       "destinationHand": "auf deine Hand",
+      "titleGraveyardOrder": "Reihenfolge für deinen Friedhof",
+      "hintGraveyardOrder": "Ordne diese Karten von unten nach oben.",
       "titleSplit": "Die übrigen Karten aufteilen",
       "subtitleSplit_one": "Ordne die Karten an: {{count}} kommt oben auf deine Bibliothek, die übrigen {{remaining}} kommen nach unten",
       "subtitleSplit_other": "Ordne die Karten an: {{count}} kommen oben auf deine Bibliothek, die übrigen {{remaining}} kommen nach unten",
@@ -2212,6 +2218,7 @@
     "additionalCollectEvidence": "+ Beweise sammeln {{amount}}",
     "additionalDiscard": "+ Eine Karte abwerfen",
     "additionalTapCreatures": "+ Kreaturen tappen",
+    "additionalUntapCreatures": "+ Kreaturen enttappen",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2250,12 +2257,37 @@
     "attachments": "Mit {{names}}"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "Bonus {{cost}} bezahlen?",
+      "multi": "Multibonus {{cost}} bezahlen?",
+      "kick": "Bonus wählen",
+      "damage_one": "Bei Verrechnung {{count}} Schadenspunkt zufügen",
+      "damage_few": "Bei Verrechnung {{count}} Schadenspunkte zufügen",
+      "damage_many": "Bei Verrechnung {{count}} Schadenspunkte zufügen",
+      "damage_other": "Bei Verrechnung {{count}} Schadenspunkte zufügen",
+      "without": "Ohne Bonus fortfahren",
+      "choose": "Bonus {{cost}} wählen",
+      "skip": "Diesen Bonus überspringen",
+      "too": "Auch den Bonus {{cost}} wählen",
+      "keep": "Nur den Bonus {{cost}} behalten",
+      "once": "Bonus einmal wählen",
+      "more_one": "Bonus erneut wählen (insgesamt {{count}})",
+      "more_few": "Bonus erneut wählen (insgesamt {{count}})",
+      "more_many": "Bonus erneut wählen (insgesamt {{count}})",
+      "more_other": "Bonus erneut wählen (insgesamt {{count}})",
+      "stop_one": "Bei {{count}} aufhören",
+      "stop_few": "Bei {{count}} aufhören",
+      "stop_many": "Bei {{count}} aufhören",
+      "stop_other": "Bei {{count}} aufhören"
+    },
     "replicate": {
       "title": "Reproduktion bezahlen?",
       "again": "Reproduktion erneut bezahlen? ({{times}}× bezahlt)",
       "decline": "Fertig",
       "tapSubtype": "Tappe einen ungetappten {{subtype}}, den du kontrollierst",
+      "untapSubtype": "Enttappe eine getappte {{subtype}}, die du kontrollierst",
       "tapCreature": "Tappe eine ungetappte Kreatur",
+      "untapCreature": "Enttappe eine getappte Kreatur",
       "payEnergy": "Bezahle {{amount}} Energie"
     },
     "gift": {
@@ -2788,6 +2820,13 @@
     "keep": "Behalten"
   },
   "separatePiles": {
+    "faceDown": "Verdeckt",
+    "faceUp": "Offen",
+    "chooseFaceDown": "Verdeckten Stapel wählen",
+    "chooseFaceUp": "Offenen Stapel wählen",
+    "partitionLibrarySubtitle": "Teile die Karten in zwei Stapel. {{chooser}} wählt einen aus.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "Ein Gegner",
     "chooserName": "Spieler {{number}}",
     "partitionTitle": "In zwei Stapel aufteilen",
     "partitionSubtitle": "Teile deine Kreaturen in zwei Stapel auf. {{chooser}} wird einen wählen.",
@@ -2869,7 +2908,21 @@
   "advance": {
     "resolve": "Auflösen",
     "passPriority": "Priorität abgeben",
-    "toNextTurn": "Nächster Zug"
+    "toNextTurn": "Zum nächsten Zug",
+    "goTo": {
+      "Untap": "Zum Enttappen",
+      "Upkeep": "Zur Versorgung",
+      "Draw": "Zum Ziehen",
+      "PreCombatMain": "Zur Hauptphase 1",
+      "BeginCombat": "Zum Kampf",
+      "DeclareAttackers": "Zu den Angreifern",
+      "DeclareBlockers": "Zu den Blockern",
+      "CombatDamage": "Zum Schaden",
+      "EndCombat": "Zum Kampfende",
+      "PostCombatMain": "Zur Hauptphase 2",
+      "End": "Zum Endschritt",
+      "Cleanup": "Zum Aufräumen"
+    }
   },
   "outsideGame": {
     "fromExile": "Aus dem Exil",

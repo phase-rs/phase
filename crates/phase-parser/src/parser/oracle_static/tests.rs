@@ -23678,6 +23678,85 @@ fn conjunctive_every_creature_type_runed_stalactite() {
 }
 
 #[test]
+fn conjunctive_pump_and_color_on_enchanted_creature() {
+    // SHAPE: CR 303.4m + CR 604.4: both changes belong to one grant on the Aura's host.
+    for (name, text, toughness) in [
+        (
+            "Sinister Strength",
+            "Enchant creature\nEnchanted creature gets +3/+1 and is black.",
+            1,
+        ),
+        (
+            "Grave Servitude",
+            "You may cast this spell as though it had flash. If you cast it any time a sorcery couldn't have been cast, the controller of the permanent it becomes sacrifices it at the beginning of the next cleanup step.\nEnchant creature\nEnchanted creature gets +3/-1 and is black.",
+            -1,
+        ),
+    ] {
+        let parsed = oracle::parse_oracle_text(
+            text,
+            name,
+            &["Enchant".into()],
+            &["Enchantment".into()],
+            &["Aura".into()],
+        );
+        let mut roots = parsed.abilities.iter().chain(
+            parsed.triggers.iter().filter_map(|trigger| trigger.execute.as_deref()),
+        );
+        assert!(!roots.any(oracle::has_unimplemented), "{name}");
+        let [grant] = parsed.statics.as_slice() else {
+            panic!("{name}: expected a single static, got {:?}", parsed.statics);
+        };
+        assert_eq!(grant.mode, StaticMode::Continuous, "{name}");
+        assert_eq!(grant.condition, None, "{name}");
+        assert_eq!(
+            grant.affected,
+            Some(TargetFilter::Typed(
+                TypedFilter::creature().properties(vec![FilterProp::EnchantedBy])
+            )),
+            "{name}"
+        );
+        // CR 208.1 + CR 105.3: modify both stats and replace all previous colors.
+        let expected = [
+            ContinuousModification::AddPower { value: 3 },
+            ContinuousModification::AddToughness { value: toughness },
+            ContinuousModification::SetColor { colors: vec![ManaColor::Black] },
+        ];
+        assert_eq!(grant.modifications, expected, "{name}");
+
+        // The shared collector receives the predicate with or without the final period.
+        let line = text.lines().next_back().unwrap();
+        let lower = line.to_lowercase();
+        let (_, predicate) = attached_subject_filter(&TextPair::new(line, &lower)).unwrap();
+        for body in [predicate, predicate.trim_end_matches('.')] {
+            assert_eq!(parse_continuous_modifications(body), expected, "{body}");
+        }
+    }
+}
+
+#[test]
+fn conjunctive_pump_and_additive_color_and_type() {
+    // SHAPE: Ghoulflesh. CR 105.3 + CR 205.1b: "in addition" retains colors and types.
+    let grant = parse_static_line(
+        "Enchanted creature gets -1/-1 and is a black Zombie in addition to its other colors and types.",
+    )
+    .unwrap();
+    assert_eq!(grant.mode, StaticMode::Continuous);
+    assert_eq!(
+        grant.modifications,
+        [
+            ContinuousModification::AddPower { value: -1 },
+            ContinuousModification::AddToughness { value: -1 },
+            ContinuousModification::AddColor {
+                color: ManaColor::Black
+            },
+            ContinuousModification::AddSubtype {
+                subtype: "Zombie".into()
+            },
+        ]
+    );
+}
+
+#[test]
 fn parse_continuous_modifications_picks_up_every_creature_type() {
     // Direct test of the parse_continuous_modifications arm — used by
     // every conjunctive caller (parse_continuous_gets_has,
@@ -47351,5 +47430,106 @@ During your end step, Warrior tokens you control have "This token can't be sacri
     assert_eq!(
         definition.mode,
         StaticMode::Other("CantBeSacrificed".into())
+    );
+}
+
+/// CR 601.3 + CR 113.6f: Dark Tutor's whole-line "(Cast only from your
+/// graveyard. Then exile it.)" lowers to the face's own graveyard permission
+/// plus the restriction confining every cast of it to the graveyard — the same
+/// pair as Haakon's "You may cast this card from your graveyard, but not from
+/// anywhere else."
+#[test]
+fn parenthesized_own_cast_zone_rule_lowers_permission_and_restriction() {
+    use crate::types::ability::CastingRestriction;
+    let line = "(Cast only from your graveyard. Then exile it.)";
+    let (permission, restriction) =
+        try_parse_parenthesized_own_cast_zone_rule(line).expect("Dark Tutor's rule lowers");
+    assert_eq!(
+        restriction,
+        CastingRestriction::OnlyFromZones {
+            zones: vec![Zone::Graveyard],
+            pool: GraveyardPermissionPool::OwnGraveyard,
+        }
+    );
+    assert_eq!(permission.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(permission.active_zones, vec![Zone::Graveyard]);
+    assert!(permission.condition.is_none());
+    assert_eq!(permission.description.as_deref(), Some(line));
+    // The pair is exactly the one Haakon's exclusive sentence carries.
+    let haakon = "You may cast this card from your graveyard, but not from anywhere else.";
+    let (haakon_permission, haakon_restriction) =
+        try_parse_exclusive_own_cast_permission(haakon, &haakon.to_lowercase())
+            .expect("Haakon's sentence lowers");
+    assert_eq!(permission.mode, haakon_permission.mode);
+    assert_eq!(permission.affected, haakon_permission.affected);
+    assert_eq!(permission.active_zones, haakon_permission.active_zones);
+    assert_eq!(restriction, haakon_restriction);
+}
+
+/// Dark Tutor's printed parenthetical parses to its cast-zone rule; every
+/// other shape here is reminder text or a near miss that must stay unparsed.
+/// The printed line also shows that the parser recognizes the rule at all.
+#[test]
+fn parenthesized_own_cast_zone_rule_rejects_other_shapes() {
+    let printed = "(Cast only from your graveyard. Then exile it.)";
+    assert!(
+        try_parse_parenthesized_own_cast_zone_rule(printed).is_some(),
+        "{printed} must lower"
+    );
+    for line in [
+        // Reminder text of a CR-defined rule (CR 205.4e legendary sorcery).
+        "(You may cast a legendary sorcery only if you control a legendary creature or planeswalker.)",
+        // Not parenthesized: a rules sentence, not this rule's statement.
+        "Cast only from your graveyard. Then exile it.",
+        // Trailing rules text after the parenthesis.
+        "(Cast only from your graveyard. Then exile it.) Draw a card.",
+        // A zone the permission authority does not model.
+        "(Cast only from your hand. Then exile it.)",
+        // Exile: no cast route reads an Adventure face's own exile permission.
+        "(Cast only from exile. Then exile it.)",
+        "(Cast only from your graveyard or from exile. Then exile it.)",
+        // An unmodeled rider after the zone.
+        "(Cast only from your graveyard during your turn. Then exile it.)",
+        // Without the resolution clause.
+        "(Cast only from your graveyard.)",
+    ] {
+        assert!(
+            try_parse_parenthesized_own_cast_zone_rule(line).is_none(),
+            "{line} must not lower"
+        );
+    }
+}
+
+/// CR 715.3a: the full Dark Tutor face text parses to its zone rule and its
+/// spell ability; the parenthesis is not dropped as reminder text.
+#[test]
+fn dark_tutor_face_carries_its_cast_zone_rule() {
+    use crate::types::ability::CastingRestriction;
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "(Cast only from your graveyard. Then exile it.)\nSearch your library for a card, put it into your hand or graveyard, then shuffle. You lose 3 life.",
+        "Dark Tutor",
+        &[],
+        &["Sorcery".to_string()],
+        &["Vengeance".to_string()],
+    );
+    assert_eq!(
+        parsed.casting_restrictions,
+        vec![CastingRestriction::OnlyFromZones {
+            zones: vec![Zone::Graveyard],
+            pool: GraveyardPermissionPool::OwnGraveyard,
+        }]
+    );
+    assert!(
+        parsed.statics.iter().any(
+            |s| matches!(s.mode, StaticMode::GraveyardCastPermission { .. })
+                && s.affected == Some(TargetFilter::SelfRef)
+                && s.active_zones == vec![Zone::Graveyard]
+        ),
+        "statics = {:?}",
+        parsed.statics
+    );
+    assert!(
+        !parsed.abilities.is_empty(),
+        "the spell ability still parses"
     );
 }

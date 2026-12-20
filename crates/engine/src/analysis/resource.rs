@@ -24369,6 +24369,7 @@ mod tests {
                     object_id: ObjectId(CHURN_SRC),
                     counter_type: crate::types::counter::CounterType::Loyalty,
                     cause: CounterCause::Other,
+                    ability_tag: None,
                 },
                 count: 0,
                 applied: Default::default(),

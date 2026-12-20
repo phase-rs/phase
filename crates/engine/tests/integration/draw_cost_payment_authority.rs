@@ -665,7 +665,9 @@ fn a_concession_after_one_declined_replacement_keeps_the_performed_draw() {
         .iter()
         .map(|event| match event {
             GameEvent::CardDrawn { player_id, .. } if *player_id == P0 => 1,
-            GameEvent::CardsDrawn { player_id, count } if *player_id == P0 => *count,
+            GameEvent::CardsDrawn {
+                player_id, count, ..
+            } if *player_id == P0 => *count,
             _ => 0,
         })
         .sum();
@@ -3264,6 +3266,7 @@ fn checked_restore_refuses_a_tap_creatures_prompt_whose_creatures_left() {
         filter: TypedFilter::creature()
             .controller(ControllerRef::You)
             .into(),
+        direction: engine::types::ability::TapStateChange::Tap,
     });
     checked_round_trip(runner.state()).expect("reach guard: the tap prompt restores");
     let edited = save_with_listed_objects_exiled(&runner, |waiting| match waiting {
@@ -3522,6 +3525,7 @@ fn lent_creature_tap_prompt(
                     filter: TypedFilter::creature()
                         .controller(ControllerRef::You)
                         .into(),
+                    direction: engine::types::ability::TapStateChange::Tap,
                 },
             ],
         }),

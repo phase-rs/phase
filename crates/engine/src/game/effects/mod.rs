@@ -3914,7 +3914,7 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
         // in place, so the whole-library reorder it performed settles before the
         // logical cleanup and before the completion/continuation run.
         if let Some(library_reorder) = library_reorder {
-            library_reorder.finish(state);
+            let _ = library_reorder.finish(state);
         }
         crate::game::triggers::complete_logical_zone_trigger_collection_for(
             state,
@@ -7748,6 +7748,24 @@ pub(super) fn waits_for_instruction_choice(waiting_for: &WaitingFor) -> bool {
         | WaitingFor::ReturnAsAuraTarget { .. }
         // CR 608.2c: token creation still needs its host, then any entry replacement choices.
         | WaitingFor::ChooseTokenHost { .. } => true,
+        // CR 608.2c + CR 608.2d: the private library pile instruction owns
+        // every prompt through disposition. Its sibling instruction must wait.
+        WaitingFor::SeparatePilesChooseOpponent { pile_source, .. }
+        | WaitingFor::SeparatePilesPartition { pile_source, .. }
+        | WaitingFor::SeparatePilesChoice { pile_source, .. } => matches!(
+            pile_source,
+            crate::types::ability::PileSource::RevealedFromLibraryTop {
+                disclosure: crate::types::ability::LibraryTopDisclosure::LookedAtBySeparator,
+                ..
+            }
+        ),
+        WaitingFor::DigRestSplitChoice {
+            completion: Some(crate::types::game_state::LibraryPlacementContinuation::Requests(completion)),
+            ..
+        } => matches!(
+            completion.as_ref(),
+            crate::types::game_state::BatchCompletion::PrivateLibraryPiles
+        ),
         _ => false,
     }
 }
@@ -8406,10 +8424,15 @@ fn batch_completion_matches(
                         if definition_chain_matches(winner_effect, query)
                 )
         }
-        BatchCompletion::RecordInstructionZoneResult { .. }
+        // CR 701.44b + CR 608.2c: a settled explore resumes whatever its
+        // disposition deferred.
+        BatchCompletion::ExploreSettled { then, .. } => then
+            .as_deref()
+            .is_some_and(|inner| batch_completion_matches(inner, query)),
+        BatchCompletion::PrivateLibraryPiles
+        | BatchCompletion::RecordInstructionZoneResult { .. }
         | BatchCompletion::PublishPausedZoneResult { .. }
         | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
-        | BatchCompletion::ExploreLandDeliveryComplete { .. }
         | BatchCompletion::CloakExileDeliveryComplete { .. }
         | BatchCompletion::ExileFaceDownPileDeliveryComplete { .. }
         | BatchCompletion::ExileFaceDownPileReturnComplete { .. }
@@ -10012,6 +10035,13 @@ fn resolve_optional_effect_decision_step(
         );
     }
     let accepted_move = AcceptedOptionalMove::qualify(state, &ability);
+    // CR 608.2c + CR 614.6: answering an optional PutAtLibraryPosition offer
+    // begins that instruction's own result. An accept records its settled
+    // arrival when delivery completes; a decline leaves no library arrival for
+    // a following clause to read.
+    if matches!(ability.effect, Effect::PutAtLibraryPosition { .. }) {
+        state.last_put_at_library_position_arrived = false;
+    }
     if choice == AutoMayChoice::Accept {
         lower_accepted_optional_effect(&mut ability);
     } else {
@@ -12742,6 +12772,13 @@ fn quantity_expr_counts_population_matching(
     filter::quantity_expr_operands_contain(expr, filter_pred)
 }
 
+/// CR 608.2c: Whether `condition` reads the resolution-local "this way"
+/// zone-change ledger (`last_zone_changed_ids`). `ZoneChangedThisWay` and
+/// `DiscardedCardMatchesFilter` are the direct leaves; `QuantityCheck` /
+/// `QuantityQuality` match only when an operand counts a population filtered by
+/// `TargetFilter::LastZoneChanged`.
+///
+/// Predicate helper, not rule-implementing code.
 fn condition_depends_on_zone_change_this_way(condition: &AbilityCondition) -> bool {
     match condition {
         AbilityCondition::ZoneChangedThisWay { .. }
@@ -14587,6 +14624,7 @@ fn replacement_condition_reads_filter_population(
         | ReplacementCondition::EventSourceControlledBy { .. }
         | ReplacementCondition::EffectCausedDiscard
         | ReplacementCondition::EffectCausedPlacement
+        | ReplacementCondition::PlacementByTaggedAbility { .. }
         | ReplacementCondition::OnlyExtraTurn
         | ReplacementCondition::TokenSubtypeMatches { .. }
         | ReplacementCondition::TokenCoreTypeMatches { .. }
@@ -16005,7 +16043,10 @@ fn should_resolve_subability_on_optional_decline(ability: &ResolvedAbility) -> b
                     | EffectOutcomeSignal::RevealUntilMatched
                     // CR 608.2c: the repeat directive is a loop predicate,
                     // not an optional-decline alternative.
-                    | EffectOutcomeSignal::RepeatDirectiveReached,
+                    | EffectOutcomeSignal::RepeatDirectiveReached
+                    // CR 608.2c: a saved placement-arrival result is not an
+                    // optional-decline alternative for an unrelated decision.
+                    | EffectOutcomeSignal::PutAtLibraryPositionArrived,
             },
         ) => false,
     }
@@ -16375,43 +16416,65 @@ fn effect_has_iteration_bound_recipient(effect: &Effect) -> bool {
 /// `effect_reads_filter_population` for every filter and counted population a
 /// condition or effect carries, and `QuantityExpr::any_ref` for amounts.
 fn node_references_scoped_player(node: &ResolvedAbility) -> bool {
-    fn names_scoped_player(filter: &TargetFilter) -> bool {
-        crate::types::ability::filter_contains(filter, &|leaf| {
-            matches!(leaf, TargetFilter::ScopedPlayer)
-                || filter_uses_relative_controller_scoped(leaf)
-        })
-    }
-    fn amount_reads_scoped_player(quantity: &QuantityExpr) -> bool {
-        quantity.any_ref(&mut |qty| qty.player_scope() == Some(&PlayerScope::ScopedPlayer))
-    }
-    fn condition_tests_scoped_player(condition: &AbilityCondition) -> bool {
-        match condition {
-            AbilityCondition::ScopedPlayerMatches { .. } => true,
-            AbilityCondition::Not { condition } => condition_tests_scoped_player(condition),
-            AbilityCondition::And { conditions } | AbilityCondition::Or { conditions } => {
-                conditions.iter().any(condition_tests_scoped_player)
-            }
-            AbilityCondition::QuantityCheck { lhs, rhs, .. } => {
-                amount_reads_scoped_player(lhs) || amount_reads_scoped_player(rhs)
-            }
-            AbilityCondition::QuantityQuality {
-                quantity,
-                quality: _,
-            } => amount_reads_scoped_player(quantity),
-            AbilityCondition::PreviousEffectAmount { rhs, .. } => amount_reads_scoped_player(rhs),
-            _ => false,
-        }
-    }
     let mut effect_amount_reads_scoped_player = false;
     node.effect.for_each_quantity_expr(&mut |quantity| {
         effect_amount_reads_scoped_player |= amount_reads_scoped_player(quantity);
     });
     effect_amount_reads_scoped_player
         || effect_reads_filter_population(&node.effect, &names_scoped_player)
-        || node.condition.as_ref().is_some_and(|condition| {
-            condition_tests_scoped_player(condition)
-                || condition_reads_filter_population(condition, &names_scoped_player)
-        })
+        || node
+            .condition
+            .as_ref()
+            .is_some_and(condition_references_scoped_player)
+}
+
+/// CR 109.5 + CR 608.2c: does `condition` reference the player a surrounding
+/// `player_scope` iteration is bound to? Condition half of
+/// [`node_references_scoped_player`]: true when it tests the scoped player
+/// (`ScopedPlayerMatches` — "each opponent who …"), or when any filter, counted
+/// population or amount in it refers to that player: a
+/// `ControllerRef::ScopedPlayer` controller/owner axis ("a creature they
+/// control", "their graveyard", "equal to the number of creatures they
+/// control"), or a `PlayerScope::ScopedPlayer` amount ("cards in their hand").
+/// `OriginalController` ("you") is deliberately NOT a reference: it names the
+/// printed controller in every iteration.
+///
+/// Single shared condition walker (`condition_tests_scoped_player` +
+/// `condition_reads_filter_population`), consumed by both
+/// [`node_references_scoped_player`] and the player-scope discard collector
+/// gate. Predicate helper, not rule-implementing code.
+fn condition_references_scoped_player(condition: &AbilityCondition) -> bool {
+    condition_tests_scoped_player(condition)
+        || condition_reads_filter_population(condition, &names_scoped_player)
+}
+
+fn names_scoped_player(filter: &TargetFilter) -> bool {
+    crate::types::ability::filter_contains(filter, &|leaf| {
+        matches!(leaf, TargetFilter::ScopedPlayer) || filter_uses_relative_controller_scoped(leaf)
+    })
+}
+
+fn amount_reads_scoped_player(quantity: &QuantityExpr) -> bool {
+    quantity.any_ref(&mut |qty| qty.player_scope() == Some(&PlayerScope::ScopedPlayer))
+}
+
+fn condition_tests_scoped_player(condition: &AbilityCondition) -> bool {
+    match condition {
+        AbilityCondition::ScopedPlayerMatches { .. } => true,
+        AbilityCondition::Not { condition } => condition_tests_scoped_player(condition),
+        AbilityCondition::And { conditions } | AbilityCondition::Or { conditions } => {
+            conditions.iter().any(condition_tests_scoped_player)
+        }
+        AbilityCondition::QuantityCheck { lhs, rhs, .. } => {
+            amount_reads_scoped_player(lhs) || amount_reads_scoped_player(rhs)
+        }
+        AbilityCondition::QuantityQuality {
+            quantity,
+            quality: _,
+        } => amount_reads_scoped_player(quantity),
+        AbilityCondition::PreviousEffectAmount { rhs, .. } => amount_reads_scoped_player(rhs),
+        _ => false,
+    }
 }
 
 /// CR 608.2c + CR 109.5: which seat, if any, a settled-discard reader scopes
@@ -16565,10 +16628,22 @@ fn detach_after_player_scope_local_chain(
     // its implicit controller rebound, once per player. Detached, it resolves
     // once, after `publish_player_scope_clause_results` has published every
     // player's zone changes as the clause's aggregate ledger.
-    let next_is_scoped_player_zone_change_gated = next
-        .condition
-        .as_ref()
-        .is_some_and(condition_depends_on_zone_change_this_way)
+    //
+    // CR 101.4 + CR 608.2c + CR 608.2e + CR 109.5: only a within-instruction
+    // `ContinuationStep` without its own `player_scope` is a per-seat gated
+    // rider. An independent `SequentialSibling` with its own `player_scope`
+    // (Garruk, Veiled Butcher's thresholded Draw; the synthetic count-1
+    // `ZoneChangedThisWay` prepositional form) detaches and fans out as its own
+    // instruction after every seat. Existing ledger-gated siblings (Kroxa,
+    // Titan of Death's Hunger; Strongarm Tactics; Only Blood Ends Your
+    // Nightmares; Distract the Hydra) are all `ContinuationStep` with child
+    // scope None and stay attached.
+    let next_is_scoped_player_zone_change_gated = next.player_scope.is_none()
+        && next.sub_link == SubAbilityLink::ContinuationStep
+        && next
+            .condition
+            .as_ref()
+            .is_some_and(condition_depends_on_zone_change_this_way)
         && node_references_scoped_player(&next);
     // CR 608.2c: When the parser distributes "each player reveals the top card
     // of their library, loses life equal to that card's mana value, then puts
@@ -20740,21 +20815,29 @@ fn when_you_do_mandatory_parent_did_nothing(
 ///   transform it" (Civilized Scholar): the gate names the earlier instruction
 ///   that moved the cards, not the gated effects between, so the untap must
 ///   leave that instruction's ledger in place for the transform.
-fn keeps_this_way_ledger_for_following_head(ability: &ResolvedAbility) -> bool {
-    let is_this_way_head = |condition: Option<&AbilityCondition>| {
-        condition.is_some_and(|condition| condition.zone_changed_this_way_head().is_some())
-    };
-    let next_head = is_this_way_head(
-        ability
-            .sub_ability
-            .as_ref()
-            .and_then(|sub| sub.condition.as_ref()),
-    );
+/// - A nonmoving instruction that emitted no zone change cannot be the move a
+///   later "… this way" head names (Clash of Elements' damage rider between the
+///   declined/accepted placement and the "didn't put the card on top"
+///   destination check), so its empty event slice must not erase the earlier
+///   move's ledger. An observed `ZoneChanged` event always wins.
+fn keeps_this_way_ledger_for_following_head(
+    ability: &ResolvedAbility,
+    zone_changed_ids: &[ObjectId],
+) -> bool {
+    let next_head = ability
+        .sub_ability
+        .as_ref()
+        .and_then(|sub| sub.condition.as_ref())
+        .is_some_and(condition_depends_on_zone_change_this_way);
     next_head
         && (matches!(
             ability.effect,
             Effect::GrantCastingPermission { .. } | Effect::Draw { .. }
-        ) || is_this_way_head(ability.condition.as_ref()))
+        ) || ability
+            .condition
+            .as_ref()
+            .is_some_and(condition_depends_on_zone_change_this_way)
+            || (zone_changed_ids.is_empty() && !effect_moves_objects(&ability.effect)))
 }
 
 /// CR 608.2c: Whether this node is a characteristic-changing step applied to the
@@ -26349,6 +26432,7 @@ fn collect_settled_discards(
                 });
             }
             GameEvent::GameStarted
+            | GameEvent::LibraryPileDisclosed(_)
             | GameEvent::HiddenSearchViewed { .. }
             | GameEvent::TurnStarted { .. }
             | GameEvent::ExtraTurnCreated { .. }
@@ -26374,6 +26458,7 @@ fn collect_settled_discards(
             | GameEvent::CreatureExerted { .. }
             | GameEvent::CreatureEnlisted { .. }
             | GameEvent::ArmyAmassed { .. }
+            | GameEvent::Explored { .. }
             | GameEvent::Foretold { .. }
             | GameEvent::BecameForetold { .. }
             | GameEvent::PlayerLost { .. }
@@ -26398,6 +26483,8 @@ fn collect_settled_discards(
             | GameEvent::DamageDealt { .. }
             | GameEvent::DamagePrevented { .. }
             | GameEvent::SpellCountered { .. }
+            // CR 733.1: a cancelled cast is an undone action, not a discard.
+            | GameEvent::SpellCastCancelled { .. }
             | GameEvent::CounterAdded { .. }
             | GameEvent::SagaChapterAbilityResolved { .. }
             | GameEvent::ObjectIntensified { .. }
@@ -27131,9 +27218,12 @@ fn effect_moves_objects(effect: &Effect) -> bool {
                 | EffectKind::ChangeZoneAll
                 | EffectKind::BounceAll
                 | EffectKind::Bounce
+                | EffectKind::Counter
+                | EffectKind::CounterAll
                 | EffectKind::Seek
                 | EffectKind::Cloak
                 | EffectKind::RevealUntil
+                | EffectKind::PutAtLibraryPosition
                 | EffectKind::PutOnTopOrBottom
         )
 }
@@ -31559,6 +31649,7 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
     state.private_look_ids.clear();
     state.private_look_player = None;
     state.last_zone_changed_ids.clear();
+    state.last_put_at_library_position_arrived = false;
     state.exile_rider_countered_ids.clear();
     // CR 603.7a + CR 608.2c: "that combat" names a phase this resolution's
     // own instructions added, never one an earlier resolution added.
@@ -32953,9 +33044,20 @@ fn resolve_chain_body(
             return Ok(progress);
         }
 
-        // CR 101.4 + CR 608.2f: collect every choice before delivering any
-        // discard. An optional discard's detached tail reads the settled batch.
-        if (after_scope.is_none() || scoped_template.optional)
+        // CR 101.4 + CR 608.2c + CR 608.2e + CR 608.2f: collect every seat's discard
+        // choice in APNAP order before any card moves when this clause has no
+        // detached tail, is optional, or its detached tail is its own scoped
+        // instruction gated on the scoped player. Every other detached tail keeps
+        // the per-seat driver route, which owns clause snapshots, fan-out batches
+        // and tracked-set publication.
+        let after_scope_is_own_scoped_tail = after_scope.as_deref().is_some_and(|tail| {
+            tail.player_scope.is_some()
+                && tail
+                    .condition
+                    .as_ref()
+                    .is_some_and(condition_references_scoped_player)
+        });
+        if (after_scope.is_none() || scoped_template.optional || after_scope_is_own_scoped_tail)
             && scoped_discard::should_collect_player_scope_choices(&scoped_template)
         {
             progress = scoped_discard::start_player_scope_choices(
@@ -35569,7 +35671,7 @@ fn resolve_chain_body(
     // A step that only changes the object the preceding instruction moved (the
     // expansion of `assimilate`) is part of that instruction and keeps the
     // ledger too.
-    if !keeps_this_way_ledger_for_following_head(ability)
+    if !keeps_this_way_ledger_for_following_head(ability, &zone_changed_ids)
         && !(zone_changed_ids.is_empty()
             && moved_object_step_keeps_ledger_for_this_way_head(ability))
     {
@@ -40426,6 +40528,12 @@ fn evaluate_condition_for_reader(
         } => state
             .repeat_process_requested
             .is_some_and(|request| request.source_id == ability.source_id),
+        // CR 608.2c + CR 614.6: the most recent PutAtLibraryPosition
+        // instruction saved whether its own settled delivery put the card in a
+        // library, independent of later instructions' zone changes.
+        AbilityCondition::EffectOutcome {
+            signal: EffectOutcomeSignal::PutAtLibraryPositionArrived,
+        } => state.last_put_at_library_position_arrived,
         AbilityCondition::EventOutcomeWon => state
             .current_trigger_event
             .as_ref()
@@ -42000,6 +42108,50 @@ mod tests {
         LibraryInstructionActor, LibraryPosition, ParentTargetMissingReason,
         SearchSelectionConstraint, SpentColor, UNION_DEPTH_BUDGET,
     };
+
+    /// CR 701.44b + CR 608.2c: a settled explore answers a later-instruction
+    /// query with the chain its `then` wraps; with no `then` it has no chain.
+    #[test]
+    fn explore_settled_matches_through_the_chain_its_then_wraps() {
+        use crate::types::game_state::{BatchCompletion, ExploreCompletion};
+        let chain_completion = |onset: ContinuousEffectOnset| {
+            let mut ability = ResolvedAbility::new(Effect::Explore, vec![], ObjectId(7), P0);
+            ability.entry_onset = onset;
+            BatchCompletion::CastFromZoneExileDeliveryComplete {
+                ability: Box::new(ability),
+                in_place_ids: vec![],
+                exile_delivery_ids: vec![],
+            }
+        };
+        let wrap = |then: Option<BatchCompletion>| BatchCompletion::ExploreSettled {
+            explored: ExploreCompletion {
+                explorer: crate::types::identifiers::ObjectIncarnationRef::of(ObjectId(7), 3),
+                revealed: Some(crate::types::triggers::ExploredCard::Nonland),
+            },
+            then: then.map(Box::new),
+        };
+        let query = LaterInstructionQuery::AppliesWithEntry;
+        for onset in [
+            ContinuousEffectOnset::WithEntry,
+            ContinuousEffectOnset::WhenFollowed,
+        ] {
+            let inner = chain_completion(onset);
+            assert_eq!(
+                batch_completion_matches(&wrap(Some(inner.clone())), query),
+                batch_completion_matches(&inner, query),
+                "the wrapper answers with its wrapped chain, onset {onset:?}"
+            );
+        }
+        // Reach-guard: the positive inner chain really matches.
+        assert!(batch_completion_matches(
+            &wrap(Some(chain_completion(ContinuousEffectOnset::WithEntry))),
+            query
+        ));
+        assert!(
+            !batch_completion_matches(&wrap(None), query),
+            "a settled explore alone carries no chain"
+        );
+    }
 
     fn continuation_die_context_fixture(effect: Effect) -> (GameState, ObjectId, GameEvent) {
         let mut state = GameState::new_two_player(42);
@@ -68110,6 +68262,9 @@ mod tests {
                 "piles chosen",
                 Effect::SeparateIntoPiles {
                     partition_subject: VoterScope::EachOpponent,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter: TargetFilter::Any,
                     chooser: PlayerScope::Controller,
                     chosen_pile_effect: payload(),
@@ -68121,6 +68276,9 @@ mod tests {
                 "piles unchosen",
                 Effect::SeparateIntoPiles {
                     partition_subject: VoterScope::EachOpponent,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter: TargetFilter::Any,
                     chooser: PlayerScope::Controller,
                     chosen_pile_effect: Box::new(AbilityDefinition::new(
@@ -68754,6 +68912,9 @@ mod tests {
                 "SeparateIntoPiles.object_filter",
                 effect_row(|object_filter| Effect::SeparateIntoPiles {
                     partition_subject: VoterScope::EachOpponent,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter,
                     chooser: PlayerScope::Controller,
                     chosen_pile_effect: Box::new(AbilityDefinition::new(
@@ -70962,6 +71123,201 @@ mod tests {
         let tail_draws = tail_draws.expect("a distinct-scope gated child detaches");
         assert!(matches!(tail_draws.effect, Effect::GainLife { .. }));
         assert_eq!(tail_draws.player_scope, Some(drawers));
+    }
+
+    /// CR 101.4 + CR 608.2c + CR 608.2e + CR 109.5: only a within-instruction
+    /// `ContinuationStep` without its own `player_scope` is a per-seat gated
+    /// rider. An independent `SequentialSibling` carrying its own `player_scope`
+    /// detaches from the discard template, so the scoped Draw runs after the
+    /// discard instruction settles; this test checks the split and the scope.
+    /// Covers the SYNTHETIC count-1 own-scope prepositional
+    /// `ZoneChangedThisWay` form (no printed card exists; nearest printed cards
+    /// are Garruk, Veiled Butcher's thresholded decline Draw and Kroxa, Titan of
+    /// Death's Hunger's count-1 subject-only sibling)
+    /// and Garruk's actual thresholded receipt-gated Draw; a Kroxa-shaped child
+    /// (`ContinuationStep`, no own scope) stays attached and reads its own
+    /// iteration's ledger.
+    #[test]
+    fn split_player_scope_detaches_own_scoped_sequential_sibling_zone_change_gate() {
+        let nonland = || {
+            TargetFilter::Typed(TypedFilter::card().with_type(
+                crate::types::ability::TypeFilter::Non(Box::new(
+                    crate::types::ability::TypeFilter::Land,
+                )),
+            ))
+        };
+        let scoped_matches = AbilityCondition::ScopedPlayerMatches {
+            filter: PlayerFilter::Opponent,
+        };
+        let draw_with_condition = |condition: AbilityCondition| {
+            let mut draw = ResolvedAbility::new(
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::OriginalController,
+                },
+                vec![],
+                ObjectId(2),
+                PlayerId(0),
+            );
+            draw.player_scope = Some(PlayerFilter::Opponent);
+            draw.sub_link = SubAbilityLink::SequentialSibling;
+            draw.condition = Some(condition);
+            draw
+        };
+        let discard_head = || {
+            let mut head = ResolvedAbility::new(
+                Effect::Discard {
+                    count: QuantityExpr::Fixed { value: 2 },
+                    target: TargetFilter::Controller,
+                    selection: crate::types::ability::CardSelectionMode::Chosen,
+                    unless_filter: None,
+                    filter: None,
+                    min_count: 0,
+                },
+                vec![],
+                ObjectId(1),
+                PlayerId(0),
+            );
+            head.player_scope = Some(PlayerFilter::Opponent);
+            head
+        };
+
+        // Child A — SYNTHETIC count-1 own-scope class: an own-scoped
+        // SequentialSibling Draw gated on the ledger.
+        let synthetic_condition = AbilityCondition::And {
+            conditions: vec![
+                AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::ZoneChangedThisWay {
+                        filter: nonland(),
+                        destination: None,
+                        arrival_controller: None,
+                    }),
+                },
+                scoped_matches.clone(),
+            ],
+        };
+        let mut head = discard_head();
+        head.sub_ability = Some(Box::new(draw_with_condition(synthetic_condition.clone())));
+        let (scoped, tail) = split_player_scope_chain(&head, &PlayerFilter::Opponent);
+        assert!(
+            scoped.sub_ability.is_none(),
+            "an own-scoped SequentialSibling detaches from the discard template"
+        );
+        let tail = tail.expect("the synthetic own-scoped SequentialSibling detaches");
+        assert_eq!(
+            tail.player_scope,
+            Some(PlayerFilter::Opponent),
+            "the detached Draw keeps its own decline scope"
+        );
+        assert_eq!(
+            tail.condition,
+            Some(synthetic_condition.clone()),
+            "the detached Draw keeps its ledger gate"
+        );
+        assert!(condition_references_scoped_player(&synthetic_condition));
+
+        // Child B — Garruk, Veiled Butcher's thresholded receipt-gate shape:
+        // own-scoped SequentialSibling Draw gated on the settled receipt.
+        let receipt_condition = AbilityCondition::And {
+            conditions: vec![
+                AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::QuantityCheck {
+                        lhs: QuantityExpr::Ref {
+                            qty: QuantityRef::FilteredTrackedSetSize {
+                                filter: Box::new(nonland()),
+                                caused_by: Some(ThisWayCause::Discarded),
+                                destination: None,
+                            },
+                        },
+                        comparator: crate::types::ability::Comparator::GE,
+                        rhs: QuantityExpr::Fixed { value: 2 },
+                    }),
+                },
+                scoped_matches.clone(),
+            ],
+        };
+        let mut garruk = discard_head();
+        garruk.sub_ability = Some(Box::new(draw_with_condition(receipt_condition.clone())));
+        let (scoped_garruk, tail_garruk) =
+            split_player_scope_chain(&garruk, &PlayerFilter::Opponent);
+        assert!(
+            scoped_garruk.sub_ability.is_none(),
+            "Garruk's own-scoped Draw detaches from the discard template"
+        );
+        let tail_garruk = tail_garruk.expect("Garruk's own-scoped Draw detaches");
+        assert_eq!(
+            tail_garruk.player_scope,
+            Some(PlayerFilter::Opponent),
+            "Garruk's detached Draw keeps its own opponent scope"
+        );
+        assert_eq!(
+            tail_garruk.condition,
+            Some(receipt_condition.clone()),
+            "Garruk's detached Draw keeps its threshold receipt gate"
+        );
+        assert!(condition_references_scoped_player(&receipt_condition));
+
+        // Control C — Kroxa-shaped count-1 subject-only sibling: no own scope,
+        // within-instruction ContinuationStep; stays attached in the template.
+        let kroxa_condition = AbilityCondition::And {
+            conditions: vec![
+                AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::ZoneChangedThisWay {
+                        filter: nonland(),
+                        destination: None,
+                        arrival_controller: None,
+                    }),
+                },
+                scoped_matches,
+            ],
+        };
+        let mut lose = ResolvedAbility::new(
+            Effect::LoseLife {
+                amount: QuantityExpr::Fixed { value: 3 },
+                target: Some(TargetFilter::ScopedPlayer),
+            },
+            vec![],
+            ObjectId(2),
+            PlayerId(0),
+        );
+        lose.sub_link = SubAbilityLink::ContinuationStep;
+        lose.condition = Some(kroxa_condition.clone());
+        let mut kroxa = discard_head();
+        kroxa.sub_ability = Some(Box::new(lose));
+        let (scoped_kroxa, tail_kroxa) = split_player_scope_chain(&kroxa, &PlayerFilter::Opponent);
+        assert!(
+            tail_kroxa.is_none(),
+            "a no-scope ContinuationStep ledger-gated sibling stays attached"
+        );
+        let kept = scoped_kroxa
+            .sub_ability
+            .as_ref()
+            .expect("the Kroxa-shaped sibling stays in the template");
+        assert!(matches!(kept.effect, Effect::LoseLife { .. }));
+        assert!(
+            kept.player_scope.is_none(),
+            "the kept sibling carries no own player_scope"
+        );
+        assert_eq!(kept.condition, Some(kroxa_condition));
+
+        // Extracted condition helper: false for a controller-relative Vampire
+        // count (Arterial Flow's tail shape) that names no scoped player.
+        let arterial_flow_condition = AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::Typed(
+                        TypedFilter::creature()
+                            .controller(ControllerRef::You)
+                            .subtype("Vampire".to_string()),
+                    ),
+                },
+            },
+            comparator: crate::types::ability::Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        };
+        assert!(!condition_references_scoped_player(
+            &arterial_flow_condition
+        ));
     }
 
     /// Scholarship Sponsor / Enigma Ridges lower one scoped search with a
@@ -81231,6 +81587,7 @@ mod tests {
         state.current_trigger_event = Some(GameEvent::CardsDrawn {
             player_id: PlayerId(0),
             count: 7,
+            hand_slot: None,
         });
         for player in players {
             for card in 0..7 {

@@ -8834,6 +8834,7 @@ mod tests {
             runner.state_mut().current_trigger_event = Some(GameEvent::CardsDrawn {
                 player_id: P0,
                 count: 1,
+                hand_slot: None,
             });
 
             assert!(

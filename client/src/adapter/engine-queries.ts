@@ -58,7 +58,8 @@ export const ENGINE_QUERIES = {
       engine: EngineModule,
       rows: [max: number, amount: number][],
       maxTotal?: number,
-    ): AmountAssignmentControls => engine.amountAssignmentControls(rows, maxTotal),
+      minTotal?: number,
+    ): AmountAssignmentControls => engine.amountAssignmentControls(rows, maxTotal, minTotal),
   },
   searchCards: {
     needsCardDb: true,

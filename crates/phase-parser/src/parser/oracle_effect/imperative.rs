@@ -3727,6 +3727,7 @@ pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
             cost: AbilityCost::TapCreatures {
                 requirement: TapCreaturesRequirement::total_power_at_least(power),
                 filter: target,
+                direction: TapStateChange::Tap,
             },
             scale: None,
             payer: TargetFilter::Controller,
@@ -10035,10 +10036,14 @@ fn parse_that_player_attach_recipient(input: &str) -> OracleResult<'_, ()> {
 ///   Geargrabber). Their parent is a `GainControl`, so CR 400.7j never applies
 ///   and there is no moved card for "it" to name.
 /// * **A chain whose parent MOVES the card to the battlefield** (Sword of the
-///   Meek, Auriok Survivors) — "it" names the moved card under CR 400.7j, so
-///   `ParentTarget` is NOT correct there. It is rewritten to `SelfRef` after
+///   Meek, Auriok Survivors) — "it" names the moved card under CR 400.7j.
+///   Sword of the Meek ("return this card … then attach it to that creature")
+///   collapses to equal operands, so its anaphor is rewritten to `SelfRef` after
 ///   lowering by `lower::rebind_attach_attachment_to_forwarded_source_if_anaphor_names_moved_card`,
-///   because only that pass can see the parent effect. Nothing changes in this
+///   because only that pass can see the parent effect. Auriok Survivors'
+///   self-hosted attach ("attach it to this creature") keeps the `ParentTarget`
+///   attachment — the return's chosen target, which CR 400.7j lets the effect
+///   find — and its `SelfRef` host, with no forward. Nothing changes in this
 ///   function.
 /// * **The Equipment-ETB class** (Embercleave — "When this Equipment enters,
 ///   attach **it** to target creature you control") — intentionally left at

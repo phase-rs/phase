@@ -31,7 +31,10 @@ use super::mana::{
 use super::phase::{Phase, PhaseGroup, TurnSegment};
 use super::player::{PlayerCounterKind, PlayerId};
 use super::replacements::ReplacementEvent;
-use super::statics::{ActivationExemption, CastFrequency, CostModifyMode, StaticMode};
+use super::statics::{
+    ActivationExemption, CastFrequency, CostModifyMode, GraveyardPermissionPool,
+    PermissionCastLimit, StaticMode,
+};
 use super::stickers::{AppliedSticker, StickerKind};
 use super::text_word_carriers::{carrier_class, walk_strings, WordClass};
 use super::triggers::TriggerMode;
@@ -13295,16 +13298,30 @@ pub enum ReassembleControlMode {
     GainControl,
 }
 
-/// CR 701.26a (tap) / CR 701.26b (untap): Direction of an `Effect::SetTapState`.
-/// Parameterizes the tap/untap axis so a single effect variant covers both
-/// keyword actions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// CR 701.26a (tap) / CR 701.26b (untap): Shared direction of the three
+/// direction-bearing surfaces — `Effect::SetTapState`,
+/// `AbilityCost::TapCreatures`, and `PayCostKind::TapCreatures`.
+/// Parameterizes the tap/untap axis so each surface covers both directions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum TapStateChange {
     /// CR 701.26a: Turn the permanent sideways (tap it).
+    #[default]
     Tap,
     /// CR 701.26b: Rotate the permanent upright (untap it).
     Untap,
+}
+
+impl TapStateChange {
+    /// CR 701.26a: Whether this direction taps a permanent.
+    pub fn is_tap(&self) -> bool {
+        matches!(self, Self::Tap)
+    }
+
+    /// CR 701.26b: Whether this direction untaps a permanent.
+    pub fn is_untap(&self) -> bool {
+        matches!(self, Self::Untap)
+    }
 }
 
 /// CR 709.5f-g: Operation an [`Effect::SetRoomDoorLock`] performs on a door
@@ -21626,14 +21643,25 @@ pub(super) enum TapOneDisplay<'a> {
 }
 
 impl<'a> TapOneDisplay<'a> {
-    pub(super) fn from_filter(filter: &'a TargetFilter) -> Self {
+    /// CR 701.26a + CR 701.26b: Truthful localized descriptor for a fixed
+    /// single-permanent tap/untap cost filter. The descriptor is
+    /// direction-neutral — the engine carries `TapStateChange` separately and
+    /// the frontend selects tap/untap copy from it. Only a controlled creature
+    /// or controlled subtype describes what the cost acts on; non-creature,
+    /// opponent-controlled, controller-less, and disjunctive filters have no
+    /// truthful descriptor and return `None`.
+    pub(super) fn from_filter(filter: &'a TargetFilter) -> Option<Self> {
         match filter {
-            TargetFilter::Typed(typed) if typed.controller == Some(ControllerRef::You) => typed
-                .get_subtype()
-                .map_or(Self::Creature, |subtype| Self::ControlledSubtype {
-                    subtype,
-                }),
-            _ => Self::Creature,
+            TargetFilter::Typed(typed) if typed.controller == Some(ControllerRef::You) => {
+                if let Some(subtype) = typed.get_subtype() {
+                    Some(Self::ControlledSubtype { subtype })
+                } else if typed.get_primary_type() == Some(&TypeFilter::Creature) {
+                    Some(Self::Creature)
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
     }
 }
@@ -21641,6 +21669,7 @@ impl<'a> TapOneDisplay<'a> {
 fn serialize_tap_creatures<S: serde::Serializer>(
     requirement: &TapCreaturesRequirement,
     filter: &TargetFilter,
+    direction: &TapStateChange,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     #[derive(Serialize)]
@@ -21648,14 +21677,20 @@ fn serialize_tap_creatures<S: serde::Serializer>(
         requirement: &'a TapCreaturesRequirement,
         filter: &'a TargetFilter,
         #[serde(skip_serializing_if = "Option::is_none")]
+        direction: Option<&'a TapStateChange>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         tap_display: Option<TapOneDisplay<'a>>,
     }
 
     Payload {
         requirement,
         filter,
+        // Compatibility: `Tap` is the historical default, so only the new
+        // `Untap` direction is emitted on the wire.
+        direction: direction.is_untap().then_some(direction),
         tap_display: matches!(requirement, TapCreaturesRequirement::Count { count: 1 })
-            .then(|| TapOneDisplay::from_filter(filter)),
+            .then(|| TapOneDisplay::from_filter(filter))
+            .flatten(),
     }
     .serialize(serializer)
 }
@@ -21771,12 +21806,16 @@ pub enum AbilityCost {
         value: i32,
         zone: Zone,
     },
-    /// CR 601.2b: Tap creatures as an additional/activation cost. The
-    /// `requirement` axis selects between a fixed count (Conspire's "tap two
-    /// creatures") and an aggregate "any number with total power N or greater"
-    /// constraint (Crew CR 702.122a / Saddle CR 702.171a / Teamwork). Legacy JSON
-    /// that carries a bare `count` field (no `requirement` discriminant)
-    /// deserializes into `Count { count }` via `deserialize_tap_creatures_requirement`.
+    /// CR 601.2b + CR 118.3 + CR 601.2h: Tap or untap a set of permanents as an
+    /// additional/activation cost. The `requirement` axis selects between a
+    /// fixed count (Conspire's "tap two creatures", Halo Fountain's "Untap two
+    /// tapped creatures") and an aggregate "any number with total power N or
+    /// greater" constraint (Crew CR 702.122a / Saddle CR 702.171a / Teamwork).
+    /// `direction` distinguishes `Tap` (CR 701.26a) from `Untap` (CR 701.26b)
+    /// without a sibling variant; absent legacy direction decodes as `Tap`.
+    /// Legacy JSON that carries a bare `count` field (no `requirement`
+    /// discriminant) deserializes into `Count { count }` via
+    /// `deserialize_tap_creatures_requirement`.
     #[serde(serialize_with = "serialize_tap_creatures")]
     TapCreatures {
         #[serde(
@@ -21786,6 +21825,8 @@ pub enum AbilityCost {
         )]
         requirement: TapCreaturesRequirement,
         filter: TargetFilter,
+        #[serde(default)]
+        direction: TapStateChange,
     },
     /// CR 122.1 + CR 601.2h: Remove `count` counters matching `counter_type`
     /// as an additional cost. `CounterMatch::Any` is the untyped "remove a
@@ -22166,6 +22207,7 @@ pub enum CostCategory {
     Discards,
     ExilesCards,
     TapsOtherCreatures,
+    UntapsOtherPermanents,
     RemovesCounters,
     PaysEnergy,
     PaysSpeed,
@@ -22883,7 +22925,10 @@ impl AbilityCost {
             AbilityCost::CollectEvidence { .. } => vec![CostCategory::ExilesCards],
             // CR 117.1: `ExileWithAggregate` exiles other cards from a zone.
             AbilityCost::ExileWithAggregate { .. } => vec![CostCategory::ExilesCards],
-            AbilityCost::TapCreatures { .. } => vec![CostCategory::TapsOtherCreatures],
+            AbilityCost::TapCreatures { direction, .. } => match direction {
+                TapStateChange::Tap => vec![CostCategory::TapsOtherCreatures],
+                TapStateChange::Untap => vec![CostCategory::UntapsOtherPermanents],
+            },
             AbilityCost::RemoveCounter { .. } => vec![CostCategory::RemovesCounters],
             AbilityCost::PayEnergy { .. } => vec![CostCategory::PaysEnergy],
             AbilityCost::PaySpeed { .. } => vec![CostCategory::PaysSpeed],
@@ -22949,29 +22994,21 @@ impl AbilityCost {
         }
     }
 
-    /// CR 118: Classify this cost per payment component — one entry per
-    /// component, each holding that component's `categories()`.
-    ///
-    /// Unlike `categories()`, which yields the deduplicated set of categories
-    /// the whole cost belongs to, this keeps each payment separate: a
-    /// `Composite` concatenates its children's components without
-    /// deduplication, so "Sacrifice a creature, Sacrifice an enchantment" is
-    /// two `[SacrificesPermanent]` components, not one category. `OneOf`
-    /// contributes every branch's payment components, concatenated: any branch
-    /// may be the one paid, so this over-approximates the payments the cost
-    /// can make and an ambiguous reference declines (a branch paying two
-    /// sacrifices stays two components). `PerCounter` delegates to its base
-    /// (the multiplier changes how much is paid, not which payments there
-    /// are). Every other variant is a single component, including `Behold`.
+    /// CR 118: The leaf payment components of this cost tree, in the same
+    /// order as `component_categories`. `Composite` and `OneOf` flatten into
+    /// their children's components without deduplication, `PerCounter`
+    /// delegates to its base (the multiplier changes how much is paid, not
+    /// which payments there are), and every other variant is a single
+    /// component.
     /// Exhaustive match with no wildcard arm, so a new compositional variant
     /// must decide how its payments split.
-    pub fn component_categories(&self) -> Vec<Vec<CostCategory>> {
+    pub fn payment_components(&self) -> Vec<&AbilityCost> {
         match self {
             AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => costs
                 .iter()
-                .flat_map(AbilityCost::component_categories)
+                .flat_map(AbilityCost::payment_components)
                 .collect(),
-            AbilityCost::PerCounter { base, .. } => base.component_categories(),
+            AbilityCost::PerCounter { base, .. } => base.payment_components(),
             AbilityCost::Mana { .. }
             | AbilityCost::ManaDynamic { .. }
             | AbilityCost::Tap
@@ -23002,8 +23039,30 @@ impl AbilityCost {
             | AbilityCost::NinjutsuFamily { .. }
             | AbilityCost::EffectCost { .. }
             | AbilityCost::KeywordCostOfCastSpell { .. }
-            | AbilityCost::Unimplemented { .. } => vec![self.categories()],
+            | AbilityCost::Unimplemented { .. } => vec![self],
         }
+    }
+
+    /// CR 118: Classify this cost per payment component — one entry per
+    /// component, each holding that component's `categories()`.
+    ///
+    /// Unlike `categories()`, which yields the deduplicated set of categories
+    /// the whole cost belongs to, this keeps each payment separate: a
+    /// `Composite` concatenates its children's components without
+    /// deduplication, so "Sacrifice a creature, Sacrifice an enchantment" is
+    /// two `[SacrificesPermanent]` components, not one category. `OneOf`
+    /// contributes every branch's payment components, concatenated: any branch
+    /// may be the one paid, so this over-approximates the payments the cost
+    /// can make and an ambiguous reference declines (a branch paying two
+    /// sacrifices stays two components). `PerCounter` delegates to its base
+    /// (the multiplier changes how much is paid, not which payments there
+    /// are). Every other variant is a single component, including `Behold`.
+    /// The component split is owned by [`Self::payment_components`].
+    pub fn component_categories(&self) -> Vec<Vec<CostCategory>> {
+        self.payment_components()
+            .into_iter()
+            .map(|component| component.categories())
+            .collect()
     }
 
     /// CR 118.3 + CR 702.29a: Returns `true` when paying this cost consumes the
@@ -26563,6 +26622,15 @@ pub enum Effect {
         /// `EachOpponent` is the Make-an-Example shape; Liliana −6 will
         /// extend this with a `TargetPlayers`-style variant on `VoterScope`.
         partition_subject: VoterScope,
+        /// CR 608.2d / CR 115.1: Explicit separator role for private library piles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        separator: Option<PileSeparator>,
+        /// CR 608.2d: Explicit chooser role for private library piles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pile_chooser: Option<PileChooser>,
+        /// CR 700.3: Face assignment for the two piles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pile_faces: Option<PileFaceAssignment>,
         /// Filter applied to each subject's eligible object set (the
         /// resolver constrains the controller to the subject before applying
         /// this filter). Typically `Typed(Creature)` for Make an Example.
@@ -32974,13 +33042,61 @@ fn default_voter_scope_all() -> VoterScope {
 pub enum PileSource {
     /// Objects come from the battlefield (Make an Example shape).
     Battlefield,
-    /// Objects are revealed from the top of the controller's library
-    /// (Fact or Fiction shape). `count` is the number of cards to reveal.
-    RevealedFromLibraryTop { count: u32 },
+    /// Objects come from the top of the controller's library.
+    /// The disclosure determines who can see the cards before partitioning.
+    RevealedFromLibraryTop {
+        count: u32,
+        #[serde(default, skip_serializing_if = "LibraryTopDisclosure::is_revealed")]
+        disclosure: LibraryTopDisclosure,
+    },
     /// Objects were exiled earlier in the same resolution chain
     /// (Boneyard Parley shape). The eligible set is derived from
     /// `linked_exile_cards_for_source` keyed on the ability's source.
     ExiledThisWay,
+}
+
+/// CR 701.20: Who sees the library cards before they are partitioned.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LibraryTopDisclosure {
+    /// CR 701.20a: All players see the cards.
+    #[default]
+    Revealed,
+    /// CR 701.20e: Only the separator looks at the cards.
+    LookedAtBySeparator,
+}
+
+impl LibraryTopDisclosure {
+    fn is_revealed(&self) -> bool {
+        matches!(self, Self::Revealed)
+    }
+}
+
+/// CR 700.3: Face assignment for piles A and B.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PileFaceAssignment {
+    /// CR 701.20a: Pile B is face-up and shown to all players.
+    FaceDownFirst,
+}
+
+/// CR 700.3: The player who separates private library cards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum PileSeparator {
+    /// CR 608.2d: The controller partitions the cards.
+    Controller,
+    /// CR 608.2d: The controller chooses a separator during resolution.
+    ElectedOpponent,
+    /// CR 115.1: The separator is a player targeted on announcement.
+    TargetOpponent { target: TargetFilter },
+}
+
+/// CR 608.2d: The player who chooses a private library pile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PileChooser {
+    /// CR 608.2d: The controller chooses the pile.
+    Controller,
+    /// CR 608.2d: The controller chooses an opponent to choose the pile.
+    ElectedOpponent,
 }
 
 /// Default pile source is Battlefield (backward-compatible with Make an Example).
@@ -35490,6 +35606,11 @@ impl Effect {
                 ..
             } => Some(&TargetFilter::Player),
             Effect::ChooseFromZone { .. } => None,
+            // CR 115.1: Only an announced separator supplies a target slot.
+            Effect::SeparateIntoPiles {
+                separator: Some(PileSeparator::TargetOpponent { target }),
+                ..
+            } => Some(target),
             // --- Effects with a `target: TargetFilter` field ---
             Effect::DealDamage { target, .. }
             // CR 115.1 + CR 725.1: "target opponent becomes the monarch". The
@@ -36072,8 +36193,6 @@ impl Effect {
             // slot — `chooser` is a player ref resolved like `PayCost.payer`, and
             // `filter` constrains the interactive selection, not a targeting slot.
             | Effect::ChooseObjectsIntoTrackedSet { .. }
-            // CR 700.3b: SeparateIntoPiles has no targeting slot — partitioning
-            // is a resolution-time set computation against `object_filter`.
             | Effect::SeparateIntoPiles { .. }
             | Effect::ExileTopCardContest { .. }
             // CR 701.20a: RevealFromHand implicitly targets the controller's own hand;
@@ -36179,6 +36298,11 @@ impl Effect {
                 ..
             } => None,
             Effect::ChooseFromZone { .. } => None,
+            // CR 115.1: Only an announced separator supplies a target slot.
+            Effect::SeparateIntoPiles {
+                separator: Some(PileSeparator::TargetOpponent { target }),
+                ..
+            } => Some(target),
             Effect::DealDamage { target, .. }
             | Effect::BecomeMonarch { target }
             | Effect::Draw { target, .. }
@@ -40340,6 +40464,8 @@ pub enum AbilityTag {
     Equip,
     /// Unstable Augment hand-activated combine ability.
     Augment,
+    /// CR 702.43a: This ability originated from a Modular keyword definition — stamped only on the dies-transfer triggered ability, never on the "enters with N +1/+1 counters" static half.
+    Modular,
 }
 
 impl AbilityTag {
@@ -40358,6 +40484,7 @@ impl AbilityTag {
             AbilityTag::PowerUp => "power-up",
             AbilityTag::Equip => "equip",
             AbilityTag::Augment => "augment",
+            AbilityTag::Modular => "modular",
         }
     }
 
@@ -40374,6 +40501,7 @@ impl AbilityTag {
             "power-up" => Some(AbilityTag::PowerUp),
             "equip" => Some(AbilityTag::Equip),
             "augment" => Some(AbilityTag::Augment),
+            "modular" => Some(AbilityTag::Modular),
             _ => None,
         }
     }
@@ -40452,7 +40580,7 @@ pub enum ActivationManaPaymentRestriction {
 
 /// Structured spell-casting restrictions parsed from Oracle text.
 /// These describe when — and, for `CantSpendMana`, how; for `OnlyFromZones`,
-/// from where — a spell may be cast.
+/// from where — a spell may be cast; `MinimumX` bounds which X may be announced.
 /// Runtime enforcement can be added independently of parsing/export support.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
@@ -40493,6 +40621,16 @@ pub enum CastingRestriction {
     /// Parameterized over the allowed mana colors for paying {X}.
     SpendOnlyOnX {
         colors: Vec<ManaColor>,
+    },
+    /// CR 601.2b + CR 107.3a: "X can't be 0." — the lowest value the caster may
+    /// announce for the spell's X. Rides the object (copied from the face) so it
+    /// reaches an X announced only for an additional cost of a spell with no spell
+    /// ability: a permanent spell's "Kicker {X}" (Thieving Skydiver). A spell's or an
+    /// activated ability's own floor stays `AbilityDefinition::min_x_value`; the cast
+    /// announces at least the larger of the two (`casting::announced_x_floor`). Bounds
+    /// the announcement, never the timing or origin.
+    MinimumX {
+        value: u32,
     },
     /// CR 601.3 + CR 113.6f: "You may cast this card from your graveyard, but
     /// not from anywhere else." (Haakon, Stromgald Scourge) — restricts WHERE
@@ -42725,6 +42863,13 @@ pub enum EffectOutcomeSignal {
     /// the loop head clears every pass; it is a loop predicate, never a
     /// reflexive or optional-decline gate.
     RepeatDirectiveReached,
+    /// CR 608.2c + CR 614.6: the most recent
+    /// `PutAtLibraryPosition` instruction actually placed its object(s) in a
+    /// library after replacement effects settled ("put the card on top of
+    /// their library"). Reads the instruction's own saved delivery result so a
+    /// later clause still sees an arrival that intervening instructions (e.g.
+    /// replaced damage exiling cards) moved past the zone-change ledger.
+    PutAtLibraryPositionArrived,
 }
 
 /// CR 602.2a + CR 608.2c: which per-turn tally of a single printed ability
@@ -43867,7 +44012,8 @@ impl AbilityCondition {
                     EffectOutcomeSignal::CurrentScopeSucceeded
                     | EffectOutcomeSignal::Guessed { .. }
                     | EffectOutcomeSignal::RevealUntilMatched
-                    | EffectOutcomeSignal::RepeatDirectiveReached,
+                    | EffectOutcomeSignal::RepeatDirectiveReached
+                    | EffectOutcomeSignal::PutAtLibraryPositionArrived,
             } => false,
             AbilityCondition::TriggerEventTargetDamagedBySourceThisTurn
             | AbilityCondition::TriggerEventTargetExploitedBySource
@@ -45456,6 +45602,8 @@ pub enum ReplacementCondition {
     /// (`ProposedEvent::AddCounter` via its `CounterPlacement`, or the add
     /// stage of `ProposedEvent::MoveCounter`).
     EffectCausedPlacement,
+    /// CR 614.1a + CR 702.43a: Replacement applies only to an object counter placement proposed by a resolving ability whose keyword origin is `tag` (Zabaz, the Glimmerwasp: "If a modular triggered ability would put one or more +1/+1 counters on ..."). RUNTIME-evaluated by `evaluate_replacement_condition` against `CounterPlacement::Object::ability_tag`, which is snapshotted at proposal and survives modification by other replacements (CR 616.1f + CR 616.2). Player, energy, and `MoveCounter` placements carry no origin and never match.
+    PlacementByTaggedAbility { tag: AbilityTag },
     /// CR 500.7 + CR 614.10: Replacement applies only when the triggering
     /// event is an *extra* turn (granted by an effect, not a natural turn).
     /// Used by Stranglehold ("If a player would begin an extra turn...").
@@ -45623,6 +45771,7 @@ impl ReplacementCondition {
             | Self::EventSourceControlledBy { .. }
             | Self::EffectCausedDiscard
             | Self::EffectCausedPlacement
+            | Self::PlacementByTaggedAbility { .. }
             | Self::OnlyExtraTurn
             | Self::TokenSubtypeMatches { .. }
             | Self::TokenCoreTypeMatches { .. }
@@ -47589,6 +47738,54 @@ impl CostModifierCasterScope {
 }
 
 impl StaticDefinition {
+    /// CR 601.3 + CR 113.6f: the zones of a card's OWN unlimited, rider-free cast
+    /// permission ("You may cast this card from your graveyard [or from exile]"),
+    /// with the permission's graveyard pool (CR 109.5: "your graveyard" is the
+    /// caster's), or `None` for any other permission. The pool travels with the
+    /// zones so the restriction keeps "your", not only "graveyard". The mode is
+    /// destructured without `..`
+    /// so a new permission rider must be classified here before it compiles: a
+    /// rider the exclusivity clause does not account for must refuse, not ride
+    /// along unexamined.
+    pub fn own_unlimited_cast_permission_zones(
+        &self,
+    ) -> Option<(Vec<Zone>, GraveyardPermissionPool)> {
+        let def = self;
+        let StaticMode::GraveyardCastPermission {
+            frequency,
+            play_mode,
+            graveyard_destination_replacement,
+            extra_cost,
+            enters_with_counter,
+            enter_tapped,
+            required_cast_keyword,
+            pool,
+            cast_limit,
+            mana_spend_permission,
+            enters_modifications,
+        } = &def.mode
+        else {
+            return None;
+        };
+        let own_unlimited = *frequency == CastFrequency::Unlimited
+            && *play_mode == CardPlayMode::Cast
+            && graveyard_destination_replacement.is_none()
+            && extra_cost.is_none()
+            && enters_with_counter.is_none()
+            && enter_tapped.is_unspecified()
+            && required_cast_keyword.is_none()
+            && *pool == GraveyardPermissionPool::OwnGraveyard
+            && *cast_limit == PermissionCastLimit::Unlimited
+            && mana_spend_permission.is_none()
+            && enters_modifications.is_empty()
+            && def.affected == Some(TargetFilter::SelfRef)
+            && def.condition.is_none()
+            && def.per_player_condition.is_none()
+            && def.modifications.is_empty()
+            && !def.active_zones.is_empty();
+        own_unlimited.then(|| (def.active_zones.clone(), *pool))
+    }
+
     pub fn new(mode: StaticMode) -> Self {
         Self {
             mode,
@@ -54977,6 +55174,28 @@ mod tests {
         assert_eq!(replacement, deserialized);
     }
 
+    /// CR 614.1a + CR 702.43a: a replacement gated on the proposing ability's
+    /// keyword origin round-trips through JSON with its `AbilityTag` intact.
+    #[test]
+    fn placement_by_tagged_ability_replacement_roundtrip() {
+        let replacement = ReplacementDefinition::new(ReplacementEvent::AddCounter)
+            .quantity_modification(QuantityModification::Plus { value: 1 })
+            .counter_match(CounterMatch::OfType(CounterType::Plus1Plus1))
+            .valid_card(TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::You),
+            ))
+            .condition(ReplacementCondition::PlacementByTaggedAbility {
+                tag: AbilityTag::Modular,
+            });
+        let json = serde_json::to_string(&replacement).unwrap();
+        assert!(
+            json.contains(r#""PlacementByTaggedAbility""#) && json.contains(r#""Modular""#),
+            "serialized condition must carry its variant and tag: {json}"
+        );
+        let deserialized: ReplacementDefinition = serde_json::from_str(&json).unwrap();
+        assert_eq!(replacement, deserialized);
+    }
+
     #[test]
     fn finite_redirect_pins_roundtrip_without_inventing_legacy_identities() {
         let mut definition = ReplacementDefinition::new(ReplacementEvent::DamageDone);
@@ -55239,6 +55458,14 @@ mod tests {
                 filter: TypedFilter::creature()
                     .controller(ControllerRef::You)
                     .into(),
+                direction: TapStateChange::Tap,
+            },
+            AbilityCost::TapCreatures {
+                requirement: TapCreaturesRequirement::count(2),
+                filter: TypedFilter::creature()
+                    .controller(ControllerRef::You)
+                    .into(),
+                direction: TapStateChange::Untap,
             },
             AbilityCost::Sacrifice(SacrificeCost::count(
                 TypedFilter::new(TypeFilter::Artifact).into(),
@@ -55266,6 +55493,7 @@ mod tests {
                 filter: TypedFilter::new(TypeFilter::Artifact)
                     .controller(ControllerRef::You)
                     .into(),
+                direction: TapStateChange::Tap,
             };
             let encoded = serde_json::to_value(&cost).unwrap();
             assert_eq!(
@@ -55301,6 +55529,7 @@ mod tests {
         let invalid = AbilityCost::TapCreatures {
             requirement: TapCreaturesRequirement::count(u32::MAX),
             filter: TargetFilter::Any,
+            direction: TapStateChange::Tap,
         };
         assert!(serde_json::to_value(invalid).is_err());
         let fixed = r#"{"type":"TapCreatures","count":2,"filter":{"type":"Any"}}"#;
@@ -55309,7 +55538,113 @@ mod tests {
             AbilityCost::TapCreatures {
                 requirement: TapCreaturesRequirement::count(2),
                 filter: TargetFilter::Any,
+                direction: TapStateChange::Tap,
             }
+        );
+    }
+
+    #[test]
+    fn tap_creatures_direction_serde_defaults_to_tap_and_roundtrips_untap() {
+        // Legacy JSON without `direction` decodes as Tap and Tap omits the field.
+        let legacy: AbilityCost =
+            serde_json::from_str(r#"{"type":"TapCreatures","count":2,"filter":{"type":"Any"}}"#)
+                .unwrap();
+        let tap = AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::count(2),
+            filter: TargetFilter::Any,
+            direction: TapStateChange::Tap,
+        };
+        assert_eq!(legacy, tap);
+        let tap_json = serde_json::to_value(&tap).unwrap();
+        assert!(
+            tap_json.get("direction").is_none(),
+            "Tap must omit direction: {tap_json}"
+        );
+
+        // CR 701.26b: Untap emits and round-trips its typed direction.
+        let untap = AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::count(1),
+            filter: TypedFilter::creature()
+                .controller(ControllerRef::You)
+                .into(),
+            direction: TapStateChange::Untap,
+        };
+        let untap_json = serde_json::to_value(&untap).unwrap();
+        assert_eq!(
+            untap_json["direction"],
+            serde_json::json!({"type": "Untap"})
+        );
+        assert_eq!(
+            serde_json::from_value::<AbilityCost>(untap_json).unwrap(),
+            untap
+        );
+
+        // Malformed direction is rejected, not silently defaulted.
+        assert!(serde_json::from_str::<AbilityCost>(
+            r#"{"type":"TapCreatures","count":1,"filter":{"type":"Any"},"direction":{"type":"Sideways"}}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn tap_display_truthfulness_is_direction_independent() {
+        let creature_filter: TargetFilter = TypedFilter::creature()
+            .controller(ControllerRef::You)
+            .into();
+        assert!(TapOneDisplay::from_filter(&creature_filter).is_some());
+        let subtype: TargetFilter = TypedFilter::new(TypeFilter::Subtype("Dalek".into()))
+            .controller(ControllerRef::You)
+            .into();
+        assert!(matches!(
+            TapOneDisplay::from_filter(&subtype),
+            Some(TapOneDisplay::ControlledSubtype { subtype: "Dalek" })
+        ));
+        for untruthful in [
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Artifact).controller(ControllerRef::You),
+            ),
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Permanent).controller(ControllerRef::You),
+            ),
+            TargetFilter::Typed(TypedFilter::creature()),
+            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::Opponent)),
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Land).controller(ControllerRef::Opponent),
+            ),
+            TargetFilter::Or {
+                filters: vec![
+                    TypedFilter::new(TypeFilter::Artifact).into(),
+                    TypedFilter::creature().into(),
+                ],
+            },
+            TargetFilter::Any,
+        ] {
+            assert!(
+                TapOneDisplay::from_filter(&untruthful).is_none(),
+                "untruthful descriptor for {untruthful:?}"
+            );
+        }
+
+        // CR 701.26a + CR 701.26b: the descriptor is direction-neutral; the
+        // serialized payload carries `direction` separately and emits the same
+        // `tap_display` for tap- and untap-direction costs.
+        let tap = AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::count(1),
+            filter: creature_filter.clone(),
+            direction: TapStateChange::Tap,
+        };
+        let untap = AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::count(1),
+            filter: creature_filter,
+            direction: TapStateChange::Untap,
+        };
+        let tap_json = serde_json::to_value(&tap).unwrap();
+        let untap_json = serde_json::to_value(&untap).unwrap();
+        assert_eq!(tap_json["tap_display"], untap_json["tap_display"]);
+        assert!(tap_json.get("direction").is_none());
+        assert_eq!(
+            untap_json["direction"],
+            serde_json::json!({"type": "Untap"})
         );
     }
 
@@ -56951,8 +57286,18 @@ mod tests {
                     AbilityCost::TapCreatures {
                         requirement: TapCreaturesRequirement::count(2),
                         filter: TargetFilter::Any,
+                        direction: TapStateChange::Tap,
                     },
                     vec![CostCategory::TapsOtherCreatures],
+                ),
+                (
+                    "untap_other_permanents",
+                    AbilityCost::TapCreatures {
+                        requirement: TapCreaturesRequirement::count(1),
+                        filter: TargetFilter::Any,
+                        direction: TapStateChange::Untap,
+                    },
+                    vec![CostCategory::UntapsOtherPermanents],
                 ),
                 (
                     "remove_counter",

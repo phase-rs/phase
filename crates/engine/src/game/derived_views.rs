@@ -806,9 +806,29 @@ pub enum LaterStep {
     Draw { player: PlayerRef, count: u32 },
 }
 
+/// CR 702.33b + CR 702.33c: independent and repeated declarations at this offer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum KickerFamily {
+    Single,
+    Independent {
+        position: crate::types::ability::KickerVariant,
+        retained: Option<ManaCost>,
+    },
+    Repeatable {
+        declared: u32,
+        next_total: u32,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceQuestion {
+    /// CR 702.33a: the offered addition, before determining the total cost.
+    PayKicker {
+        cost: ManaCost,
+        family: KickerFamily,
+    },
     /// CR 119.4: optional life payment before entry.
     PayLifeForEntry {
         amount: i32,
@@ -833,8 +853,25 @@ pub enum ChoiceQuestion {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixedDamageInstruction {
+    pub amount: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceOutcomeLabel {
+    /// CR 702.33d: declare this kicker.
+    Kick {
+        family: KickerFamily,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        damage_instruction: Option<FixedDamageInstruction>,
+    },
+    /// CR 702.33b + CR 702.33c: preserve prior declarations.
+    DeclineKicker {
+        family: KickerFamily,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        damage_instruction: Option<FixedDamageInstruction>,
+    },
     /// CR 118.11: show totals only when the payment loss is predictable.
     PayLifeForEntry {
         amount: i32,
@@ -896,7 +933,7 @@ impl ChoiceRulesText {
     }
 }
 
-fn printed_shuffle_text(
+fn printed_choice_text(
     state: &GameState,
     source: &GameObject,
     ability: &crate::types::ability::ResolvedAbility,
@@ -979,7 +1016,9 @@ fn choice_default(
     outcomes: &[ChoiceOutcomeView; 2],
 ) -> Option<AutoMayChoice> {
     match question {
-        ChoiceQuestion::Generic { .. } | ChoiceQuestion::PayLifeForEntry { .. } => None,
+        ChoiceQuestion::PayKicker { .. }
+        | ChoiceQuestion::Generic { .. }
+        | ChoiceQuestion::PayLifeForEntry { .. } => None,
         ChoiceQuestion::DiscardLandForEntry { .. } => outcomes
             .iter()
             .find(|o| o.answer == AutoMayChoice::Accept && o.tone == ChoiceOutcomeTone::Safe)
@@ -1128,6 +1167,107 @@ fn entry_payment_presentation(
     })
 }
 
+fn kicker_presentation(
+    state: &GameState,
+    filtered: &GameState,
+    viewer: PlayerId,
+) -> Option<ChoicePresentation> {
+    let (cost, family) = super::casting_costs::kicker_declaration(state)?;
+    let WaitingFor::OptionalCostChoice {
+        player,
+        pending_cast,
+        cost: offer,
+        times_kicked,
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    let WaitingFor::OptionalCostChoice {
+        player: seat,
+        pending_cast: visible,
+        cost: shown,
+        times_kicked: count,
+        ..
+    } = &filtered.waiting_for
+    else {
+        return None;
+    };
+    if player != seat || offer != shown || times_kicked != count {
+        return None;
+    }
+    // CR 400.2 + CR 400.7: an offer alone does not disclose a name. Bind
+    // inspection only to this live incarnation and its visible printed face.
+    let source = (|| {
+        let id = pending_cast.object_id;
+        let spell = state.objects.get(&id)?;
+        let seen = filtered.objects.get(&id)?;
+        let printed = spell.printed_ref.as_ref()?;
+        (id != ObjectId(0)
+            && visible.object_id == id
+            && visible.card_id == pending_cast.card_id
+            && seen.incarnation == spell.incarnation
+            && seen.display_visible_to_viewer
+            && !printed.face_name.is_empty()
+            && printed.face_name != super::visibility::HIDDEN_CARD_NAME
+            && [spell, seen].iter().all(|o| {
+                o.id == id
+                    && o.card_id == pending_cast.card_id
+                    && o.zone == spell.zone
+                    && !o.face_down
+                    && !o.is_copy
+                    && !o.is_token
+                    && o.characteristic_set() == crate::types::ability::CharacteristicSetRef::Own
+                    && o.printed_ref.as_ref() == Some(printed)
+                    && o.base_printed_ref.as_ref() == Some(printed)
+                    && o.name == printed.face_name
+            }))
+        .then(|| ChoiceSourceView {
+            name: seen.name.clone(),
+            object_id: Some(id),
+        })
+    })();
+    let damage = if source.is_some() && family == KickerFamily::Single {
+        super::casting_costs::kicker_damage_instructions(state, pending_cast, &cost)
+    } else {
+        None
+    };
+    let outcome = |answer, label| ChoiceOutcomeView {
+        answer,
+        label,
+        tone: ChoiceOutcomeTone::Neutral,
+        remembered_label: None,
+    };
+    let outcomes = [
+        outcome(
+            AutoMayChoice::Accept,
+            ChoiceOutcomeLabel::Kick {
+                damage_instruction: damage.map(|pair| FixedDamageInstruction { amount: pair[0] }),
+                family: family.clone(),
+            },
+        ),
+        outcome(
+            AutoMayChoice::Decline,
+            ChoiceOutcomeLabel::DeclineKicker {
+                damage_instruction: damage.map(|pair| FixedDamageInstruction { amount: pair[1] }),
+                family: family.clone(),
+            },
+        ),
+    ];
+    let question = ChoiceQuestion::PayKicker { cost, family };
+    Some(ChoicePresentation {
+        interaction_id: super::interaction::single_prompt_id_for_viewer(state, *player, viewer),
+        source,
+        rules_text: None,
+        trigger_events: vec![],
+        done_steps: vec![],
+        later_steps: vec![],
+        default_answer: choice_default(&question, &outcomes),
+        question,
+        outcomes: outcomes.into(),
+    })
+}
+
 fn choice_presentation(
     state: &GameState,
     filtered: &GameState,
@@ -1137,6 +1277,9 @@ fn choice_presentation(
     use crate::types::resolution::OptionalEffectPromptOwner;
 
     let (player, source_id, name, description, remember, owner) = match &filtered.waiting_for {
+        WaitingFor::OptionalCostChoice { .. } => {
+            return kicker_presentation(state, filtered, viewer)
+        }
         WaitingFor::ReplacementChoice { .. } => {
             return entry_payment_presentation(state, filtered, viewer)
         }
@@ -1252,7 +1395,14 @@ fn choice_presentation(
             )
         });
     let default_answer = choice_default(&question, &outcomes);
-    let mut rules_text = None;
+    let rules_text = match (&state.waiting_for, frame, &question) {
+        (
+            WaitingFor::OptionalEffectChoice { .. },
+            Some(frame),
+            ChoiceQuestion::ShuffleLibrary { .. } | ChoiceQuestion::DrawCards { .. },
+        ) => object.and_then(|visible| printed_choice_text(state, visible, &frame.ability)),
+        _ => None,
+    };
     let mut done_steps = Vec::new();
     let mut later_steps = Vec::new();
     if let (
@@ -1269,8 +1419,6 @@ fn choice_presentation(
                 });
             }
         }
-        rules_text =
-            object.and_then(|visible| printed_shuffle_text(state, visible, &frame.ability));
         later_steps.extend(direct_draw(state, &frame.ability, viewer));
     }
     Some(ChoicePresentation {
@@ -1711,6 +1859,21 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stack_revealed_cards: BTreeMap<ObjectId, Vec<String>>,
 
+    /// Standalone back images keyed by the public pile card's display name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub public_pile_back_catalog_names: BTreeMap<String, String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_library_pile: Option<PrivateLibraryPileDisplay>,
+
+    /// The staged arrangement prompt can order cards entering the graveyard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrangement_destination: Option<Zone>,
+
+    /// CR 401.2 + CR 404.3: prompt-only identities for the arranger.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub graveyard_arrangement_names: BTreeMap<ObjectId, String>,
+
     /// CR 702.40a: the public number of copies the current Storm trigger will
     /// create, or that a newly cast Storm spell would create when no Storm
     /// trigger is pending. It is table-wide; spell copies never increment it.
@@ -1770,6 +1933,21 @@ pub struct DerivedViews {
     /// when no viewer or no such card.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub back_face_spell_costs: HashMap<ObjectId, ManaCost>,
+
+    /// CR 202.3: nonzero results of `GameObject::effective_mana_value`, keyed by
+    /// object ID, so a client never adds up a `mana_cost` itself. A split card
+    /// with both halves loaded counts both off the stack, except a battlefield
+    /// Room (CR 202.3d + CR 709.5). A transformed permanent uses its front face's
+    /// cost (CR 202.3b). A finalized {X} spell on the stack uses its recorded X
+    /// (CR 202.3e). The map omits objects marked face down in the supplied state
+    /// and results of zero. It hides nothing itself: what a viewer may see is
+    /// decided by the projection the caller supplies (CR 400.2).
+    ///
+    /// It inherits the gaps of `effective_mana_value`: the door costs of a
+    /// battlefield Room, melded permanents, spells cast with disturb while on the
+    /// stack, and aftermath cards, whose second face is not loaded.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mana_values: BTreeMap<ObjectId, u32>,
 
     /// CR 709.5b + CR 709.5e + CR 707.2: both halves of each battlefield Room,
     /// resolved through `room::effective_room_halves` so a permanent that is a
@@ -2015,6 +2193,186 @@ pub struct DerivedViews {
     /// draw, and between games of a match. Viewer-independent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub game_winners: Vec<PlayerId>,
+}
+
+/// CR 701.20a + CR 701.20e: The face assignment and unindexed display of the chooser's piles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivateLibraryPileDisplay {
+    pub faces: crate::types::ability::PileFaceAssignment,
+    pub face_down_count: usize,
+    pub face_up_names: Vec<String>,
+}
+
+fn private_library_pile_display(
+    state: &GameState,
+    waiting_for: &WaitingFor,
+) -> Option<PrivateLibraryPileDisplay> {
+    let frame = state.private_library_piles.as_ref()?;
+    let (face_down_count, face_up_names) = match waiting_for {
+        WaitingFor::SeparatePilesPartition { .. } => (0, Vec::new()),
+        WaitingFor::SeparatePilesChoice { current, .. } => (
+            current.pile_a.len(),
+            super::effects::separate_piles::private_library::public_pile_names(
+                state,
+                &frame.face_up,
+            ),
+        ),
+        WaitingFor::Priority { .. }
+        | WaitingFor::ResolveAllConsent { .. }
+        | WaitingFor::ResolveAllReady { .. }
+        | WaitingFor::MeldPairChoice { .. }
+        | WaitingFor::MeldAttackTargetChoice { .. }
+        | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::MulliganDecision { .. }
+        | WaitingFor::OpeningHandBottomCards { .. }
+        | WaitingFor::ManaPayment { .. }
+        | WaitingFor::ManaSourceSelection { .. }
+        | WaitingFor::AssistChoosePlayer { .. }
+        | WaitingFor::AssistPayment { .. }
+        | WaitingFor::ChooseXValue { .. }
+        | WaitingFor::TargetSelection { .. }
+        | WaitingFor::DeclareAttackers { .. }
+        | WaitingFor::DeclareBlockers { .. }
+        | WaitingFor::UntapChoice { .. }
+        | WaitingFor::ChooseUntapSubset { .. }
+        | WaitingFor::ExertChoice { .. }
+        | WaitingFor::EnlistChoice { .. }
+        | WaitingFor::GameOver { .. }
+        | WaitingFor::ReplacementChoice { .. }
+        | WaitingFor::ReplacementDecisionOrder { .. }
+        | WaitingFor::EntryControllerChoice { .. }
+        | WaitingFor::OrderTriggers { .. }
+        | WaitingFor::CopyTargetChoice { .. }
+        | WaitingFor::ExploreChoice { .. }
+        | WaitingFor::ReturnAsAuraTarget { .. }
+        | WaitingFor::ChooseTokenHost { .. }
+        | WaitingFor::EquipTarget { .. }
+        | WaitingFor::CrewVehicle { .. }
+        | WaitingFor::StationTarget { .. }
+        | WaitingFor::SaddleMount { .. }
+        | WaitingFor::LibraryTopArrangement { .. }
+        | WaitingFor::ScryChoice { .. }
+        | WaitingFor::RippleRevealChoice { .. }
+        | WaitingFor::RippleBottomOrder { .. }
+        | WaitingFor::RevealUntilBottomOrder { .. }
+        | WaitingFor::DigBottomOrder { .. }
+        | WaitingFor::ArrangePlanarDeckTopChoice { .. }
+        | WaitingFor::RedistributeLifeTotals { .. }
+        | WaitingFor::CoinFlipKeepChoice { .. }
+        | WaitingFor::DieKeepChoice { .. }
+        | WaitingFor::DigChoice { .. }
+        | WaitingFor::DigRestSplitChoice { .. }
+        | WaitingFor::SurveilChoice { .. }
+        | WaitingFor::RevealChoice { .. }
+        | WaitingFor::SearchChoice { .. }
+        | WaitingFor::SearchPartitionChoice { .. }
+        | WaitingFor::OutsideGameChoice { .. }
+        | WaitingFor::ChooseFromZoneChoice { .. }
+        | WaitingFor::BeholdChoice { .. }
+        | WaitingFor::EmpowerJaceChoice { .. }
+        | WaitingFor::MemberOrderChoice { .. }
+        | WaitingFor::ChooseOneOfBranch { .. }
+        | WaitingFor::ConniveDiscard { .. }
+        | WaitingFor::DiscardChoice { .. }
+        | WaitingFor::HeroEventChoice { .. }
+        | WaitingFor::EffectZoneChoice { .. }
+        | WaitingFor::DrawnThisTurnTopdeckChoice { .. }
+        | WaitingFor::LearnChoice { .. }
+        | WaitingFor::ManifestDreadChoice { .. }
+        | WaitingFor::TriggerTargetSelection { .. }
+        | WaitingFor::BetweenGamesSideboard { .. }
+        | WaitingFor::BetweenGamesChoosePlayDraw { .. }
+        | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
+        | WaitingFor::NamedChoice { .. }
+        | WaitingFor::OpponentGuess { .. }
+        | WaitingFor::SpellbookDraft { .. }
+        | WaitingFor::DamageSourceChoice { .. }
+        | WaitingFor::ModeChoice { .. }
+        | WaitingFor::DiscardToHandSize { .. }
+        | WaitingFor::OptionalCostChoice { .. }
+        | WaitingFor::ChooseGiftRecipient { .. }
+        | WaitingFor::SpliceOffer { .. }
+        | WaitingFor::DefilerPayment { .. }
+        | WaitingFor::OrderCostReductions { .. }
+        | WaitingFor::CastOffer { .. }
+        | WaitingFor::ModalFaceChoice { .. }
+        | WaitingFor::AlternativeCastChoice { .. }
+        | WaitingFor::MutateMergeChoice { .. }
+        | WaitingFor::CipherEncodeChoice { .. }
+        | WaitingFor::CastingVariantChoice { .. }
+        | WaitingFor::ChoosePermanentTypeSlot { .. }
+        | WaitingFor::MultiTargetSelection { .. }
+        | WaitingFor::AbilityModeChoice { .. }
+        | WaitingFor::OptionalEffectChoice { .. }
+        | WaitingFor::ResolutionOptionalPaymentChoice { .. }
+        | WaitingFor::PairChoice { .. }
+        | WaitingFor::TributeChoice { .. }
+        | WaitingFor::MiracleReveal { .. }
+        | WaitingFor::OpponentMayChoice { .. }
+        | WaitingFor::LoopShortcut { .. }
+        | WaitingFor::RespondToShortcut { .. }
+        | WaitingFor::PrecastCopyShortcutOffer { .. }
+        | WaitingFor::RespondToPrecastCopyShortcut { .. }
+        | WaitingFor::UnlessPayment { .. }
+        | WaitingFor::UnlessPaymentChooseCost { .. }
+        | WaitingFor::WardDiscardChoice { .. }
+        | WaitingFor::UnlessBlightChoice { .. }
+        | WaitingFor::WardSacrificeChoice { .. }
+        | WaitingFor::UnlessBounceChoice { .. }
+        | WaitingFor::ChooseRingBearer { .. }
+        | WaitingFor::ChooseRoomDoor { .. }
+        | WaitingFor::ChooseDungeon { .. }
+        | WaitingFor::ChooseDungeonRoom { .. }
+        | WaitingFor::SpecializeColor { .. }
+        | WaitingFor::PayCost { .. }
+        | WaitingFor::ActivationCostOneOfChoice { .. }
+        | WaitingFor::CostTypeChoice { .. }
+        | WaitingFor::BlightChoice { .. }
+        | WaitingFor::PayManaAbilityMana { .. }
+        | WaitingFor::ManaAbilityManaPayment { .. }
+        | WaitingFor::ChooseManaColor { .. }
+        | WaitingFor::CollectEvidenceChoice { .. }
+        | WaitingFor::HarmonizeTapChoice { .. }
+        | WaitingFor::RevealUntilKeptChoice { .. }
+        | WaitingFor::RepeatDecision { .. }
+        | WaitingFor::TopOrBottomChoice { .. }
+        | WaitingFor::PopulateChoice { .. }
+        | WaitingFor::ClashChooseOpponent { .. }
+        | WaitingFor::ChooseFromZoneOpponentChooser { .. }
+        | WaitingFor::ChooseAnnouncingOpponent { .. }
+        | WaitingFor::ClashCardPlacement { .. }
+        | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::VoteChoice { .. }
+        | WaitingFor::SeparatePilesChooseOpponent { .. }
+        | WaitingFor::SecretAgendaChoice { .. }
+        | WaitingFor::CompanionReveal { .. }
+        | WaitingFor::ChooseLegend { .. }
+        | WaitingFor::CommanderZoneChoice { .. }
+        | WaitingFor::BattleProtectorChoice { .. }
+        | WaitingFor::ProliferateChoice { .. }
+        | WaitingFor::TimeTravelChoice { .. }
+        | WaitingFor::ChooseObjectsSelection { .. }
+        | WaitingFor::CategoryChoice { .. }
+        | WaitingFor::EachPlayerCopyChosenSelection { .. }
+        | WaitingFor::KeepWithinTotalPowerChoice { .. }
+        | WaitingFor::KeepExactPermanentsChoice { .. }
+        | WaitingFor::CopyRetarget { .. }
+        | WaitingFor::AssignCombatDamage { .. }
+        | WaitingFor::AssignBlockerDamage { .. }
+        | WaitingFor::DistributeAmong { .. }
+        | WaitingFor::MoveCountersDistribution { .. }
+        | WaitingFor::RemoveCountersChoice { .. }
+        | WaitingFor::PayAmountChoice { .. }
+        | WaitingFor::RetargetChoice { .. }
+        | WaitingFor::CombatTaxPayment { .. }
+        | WaitingFor::PhyrexianPayment { .. } => return None,
+    };
+    Some(PrivateLibraryPileDisplay {
+        faces: crate::types::ability::PileFaceAssignment::FaceDownFirst,
+        face_down_count,
+        face_up_names,
+    })
 }
 
 /// Serialize-only wrapper. The wire shape is
@@ -3020,6 +3378,7 @@ fn derive_views_with_authority(
         scry_prompt_id: viewer
             .and_then(|viewer| crate::game::interaction::scry_prompt_id_for_viewer(state, viewer)),
         blocker_assignment_pairs: blocker_assignment_pairs(state),
+        mana_values: mana_values(state),
         debug_library_cards: debug_library_cards(state, viewer),
         shared_piles: shared_piles(state),
         unless_draw_cost: unless_draw_cost(state),
@@ -3053,6 +3412,32 @@ fn derive_views_with_authority(
         views.stack_entry_details = stack_entry_details(state);
     }
     views.stack_revealed_cards = stack_revealed_card_names(state);
+    views.public_pile_back_catalog_names =
+        super::effects::separate_piles::private_library::public_pile_back_catalog_names(state);
+    views.private_library_pile = private_library_pile_display(state, &state.waiting_for);
+    if let Some(arrangement) = super::zone_pipeline::offered_graveyard_arrangement(authority) {
+        views.arrangement_destination = Some(Zone::Graveyard);
+        if viewer.is_some_and(|viewer| {
+            super::visibility::viewer_has_private_access_to_player(
+                authority,
+                viewer,
+                arrangement.owner,
+            )
+        }) {
+            views.graveyard_arrangement_names = arrangement
+                .members
+                .iter()
+                .filter(|member| member.identity.is_current(authority))
+                .filter_map(|member| {
+                    let id = member.identity.object_id;
+                    authority
+                        .objects
+                        .get(&id)
+                        .map(|card| (id, card.name.clone()))
+                })
+                .collect();
+        }
+    }
 
     // CR 303.4 + CR 702.5: Walk the battlefield once and bucket Player-host
     // attachments by their host PlayerId. Object-host attachments are skipped
@@ -3510,6 +3895,18 @@ fn counter_display_views(state: &GameState) -> HashMap<ObjectId, ObjectCounterDi
     display
 }
 
+/// CR 202.3: the nonzero mana values `DerivedViews::mana_values` publishes.
+fn mana_values(state: &GameState) -> BTreeMap<ObjectId, u32> {
+    state
+        .objects
+        .iter()
+        // CR 708.2a + CR 406.3a: a face-down object has no mana value to publish.
+        .filter(|(_, object)| !object.face_down)
+        .map(|(id, object)| (*id, object.effective_mana_value()))
+        .filter(|(_, mana_value)| *mana_value > 0)
+        .collect()
+}
+
 fn delivered_prompt_identity(filtered_state: &GameState) -> serde_json::Result<CanonicalDigest> {
     let projected = crate::game::visibility::project_paid_cast_cleanup_authority(filtered_state);
     let mut prompt = crate::types::display_only::rules_projection(&projected.waiting_for)?;
@@ -3634,6 +4031,12 @@ pub fn derive_filtered_views(
     // channel), so the public presentation is rebuilt from rules state, and
     // the stack grouping keeps entries with different reveals apart.
     views.stack_revealed_cards = stack_revealed_card_names(authoritative_state);
+    views.public_pile_back_catalog_names =
+        super::effects::separate_piles::private_library::public_pile_back_catalog_names(
+            authoritative_state,
+        );
+    views.private_library_pile =
+        private_library_pile_display(authoritative_state, &filtered_state.waiting_for);
     if !filtered_state.stack.is_empty() {
         views.stack_display_groups =
             stack_display_groups_revealing(filtered_state, &views.stack_revealed_cards);
@@ -4767,7 +5170,7 @@ fn trigger_event_display_with_record(
             .map(|pin| pin.object_id)
     };
     match event {
-        GameEvent::HiddenSearchViewed { .. } => None,
+        GameEvent::LibraryPileDisclosed(_) | GameEvent::HiddenSearchViewed { .. } => None,
         // CR 120.1: identify the source and recipient using only viewer-visible labels.
         GameEvent::DamageDealt {
             source_id,
@@ -8185,6 +8588,7 @@ mod tests {
                 trigger_definitions: Vec::new(),
                 trigger_source_context: None,
                 departure_copy: None,
+                pile_hand_controller: None,
                 power: (None).into(),
                 toughness: (None).into(),
                 base_power: (None).into(),
