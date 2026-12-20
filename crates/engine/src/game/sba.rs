@@ -3779,12 +3779,12 @@ mod tests {
         assert_eq!(
             crate::game::perf_counters::snapshot().legend_rule_mode_gate_scans,
             1,
-            "legend-rule SBA must compute the RuleModExemption { action: LegendRule } mode gate once before testing multiple legendary permanents"
+            "legend-rule SBA must compute the RuleModExemption {{ action: LegendRule }} mode gate once before testing multiple legendary permanents"
         );
         assert_eq!(
             crate::game::perf_counters::snapshot().static_full_scans,
             0,
-            "absent RuleModExemption { action: LegendRule } statics must skip the exact check_static_ability scan"
+            "absent RuleModExemption {{ action: LegendRule }} statics must skip the exact check_static_ability scan"
         );
     }
 
