@@ -1865,7 +1865,13 @@ function GamePageContent({
       window.clearTimeout(settle);
       if (page.style.getPropertyValue("--corner-grow-cap") !== before) settle = window.setTimeout(publishSettled, 500);
     };
-    const observer = new ResizeObserver(publish);
+    // The look writes the properties that size the rail and the fan it watches; taking it on the next frame keeps a write
+    // from resizing what is observed within the same delivery (a ResizeObserver loop error).
+    let look = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(look);
+      look = requestAnimationFrame(publish);
+    });
     publish();
     observer.observe(rail);
     if (slot) observer.observe(slot);
@@ -1912,6 +1918,7 @@ function GamePageContent({
       handObserver.disconnect();
       surfaceObserver.disconnect();
       window.cancelAnimationFrame(frame);
+      cancelAnimationFrame(look);
       window.clearTimeout(settle);
       window.clearTimeout(afterHold);
       handRow?.removeEventListener("pointerleave", lookAfterHold);

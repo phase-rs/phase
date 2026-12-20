@@ -27,7 +27,13 @@ export function useHandBandFloor(active: boolean): void {
     designRise.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;width:0;height:var(--player-bar-clearance, 0px)";
     document.body.appendChild(designRise);
     const watched = new Set<Element>();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => measure());
+    // Writing the floor resizes the row and the slot it watches: looking again on the next frame keeps the write out of
+    // the delivery that asked for it (a ResizeObserver loop error otherwise).
+    let look = 0;
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      cancelAnimationFrame(look);
+      look = requestAnimationFrame(measure);
+    });
     function measure() {
       const probe = document.querySelector<HTMLElement>("[data-hand-peek-probe]");
       const row = document.querySelector<HTMLElement>('[data-flex-zone="player-row"]');
@@ -66,6 +72,7 @@ export function useHandBandFloor(active: boolean): void {
     window.addEventListener("resize", measure);
     return () => {
       observer?.disconnect();
+      cancelAnimationFrame(look);
       designRise.remove();
       mounts.disconnect();
       window.removeEventListener("resize", measure);

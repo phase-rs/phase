@@ -12,8 +12,13 @@ export function useBandCentring(active: boolean): void {
     if (!active) return;
     const root = document.documentElement;
     const watched = new Set<Element>();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => measureAndSettle());
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      // The shift moves the bar and the hand that are watched: look again on the next frame, not in this delivery.
+      cancelAnimationFrame(look);
+      look = requestAnimationFrame(measureAndSettle);
+    });
     let settle = 0;
+    let look = 0;
     // The fan's cards turn and slide into place after the hand changes, so the span is read again once they rest.
     const measureAndSettle = () => {
       measure();
@@ -65,6 +70,7 @@ export function useBandCentring(active: boolean): void {
       mounts.disconnect();
       window.removeEventListener("resize", measureAndSettle);
       window.clearTimeout(settle);
+      cancelAnimationFrame(look);
       root.style.removeProperty("--band-centre-shift");
     };
   }, [active]);
