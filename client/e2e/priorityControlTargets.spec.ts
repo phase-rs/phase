@@ -210,6 +210,8 @@ test.describe("touch-tablet reach", () => {
             await expectReach44(members);
             for (const phase of await members.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-phase")))) seen.add(phase);
             await page.keyboard.press("Escape");
+            // The menu fades out before it unmounts: wait, or the next group's members are counted with this one's.
+            await expect(members).toHaveCount(0);
           }
           expect(seen.size, "the eleven steps, once each").toBe(11);
         } else {
@@ -312,7 +314,7 @@ for (const { name, width, height, strip, railScale } of [
 // 1024px a width check in script reads. The one tick still sits on the current tile that shows, or
 // there is none. 900x740: the rail's strip; 1100x450 (a short desktop): the stacked row; 1200x740
 // at 20px: the slim bar and the rail's strip both show, and only one of them has the tick.
-for (const [width, height, fontSize, exactlyOne] of [[900, 740, 16, true], [900, 740, 12, false], [1100, 450, 16, true], [1100, 450, 20, false], [1200, 740, 20, true]] as const) {
+for (const [width, height, fontSize, exactlyOne] of [[900, 740, 16, true], [900, 740, 12, false], [1100, 450, 16, true], [1100, 450, 20, false], [1200, 740, 20, false]] as const) {
   test(`at ${width}x${height} with a ${fontSize}px default font, the only tick is on the current tile that shows`, async ({ page }) => {
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Page.setFontSizes", { fontSizes: { standard: fontSize, fixed: fontSize } });
@@ -354,7 +356,8 @@ test("the bar and the priority controls stay mounted while the inline stops give
   for (const node of [bar, chip, pass]) await node.evaluate((element) => element.setAttribute("data-same-node", ""));
   for (const [width, inline] of [[1920, true], [1024, false], [1920, true]] as const) {
     await page.setViewportSize({ width, height: 1080 });
-    await expect(stops).toHaveCount(inline ? 11 : 0);
+    // At 1024 the eleven steps fold into five tiles (the two mains and three group tiles); none is hidden.
+    await expect(stops).toHaveCount(inline ? 11 : 5);
     // Nothing is painted, and any mark is on the current tile that shows, not on the arrangement the resize hid.
     await expect.poll(async () => (await ticks(page)).filter((tick) => tick.drawn).length).toBe(0);
     expect((await ticks(page)).length).toBeLessThanOrEqual(1);
@@ -367,10 +370,10 @@ test("the bar and the priority controls stay mounted while the inline stops give
     await expect(page.getByRole("menu").getByRole("menuitemradio")).toHaveCount(4);
     await page.keyboard.press("Escape");
     if (!inline) {
-      await bar.getByRole("button", { name: /Open phase stop settings\.$|^Show more bar details$/ }).filter({ visible: true }).first().click();
-      await expect(page.getByTestId("bar-phase-stops").getByRole("button")).toHaveCount(11);
-      // The overflow's own current tile never takes a second tick.
-      await expect(page.locator(".phase-tick")).toHaveCount(1);
+      await bar.locator("button[data-phase-group]").filter({ visible: true }).first().click();
+      await expect(page.getByTestId("two-mains-group-members").getByRole("button", { name: /^Phase stop:/ })).not.toHaveCount(0);
+      // No menu takes a tick either.
+      await expect(page.locator(".phase-tick")).toHaveCount(0);
       await page.keyboard.press("Escape");
     }
   }

@@ -2770,7 +2770,7 @@ select.select-dark option {
 /* The hand and drop icons read at the weight of the step labels (about 1.2x), kept on their centre. */
 .two-mains-modes [data-testid="priority-mode-chips"] button > span[aria-hidden] svg { scale: 1.2; }
 /* ...and the menu's icons read at the same size as the chip's they came from (the menu is told apart from other menus by its label). */
-[role="menu"][aria-label="Priority control"] [role="menuitemradio"] svg { scale: 1.2; }
+html:root:has(.two-mains-modes [data-testid="priority-mode-chips"]) [role="menu"][aria-label="Priority control"] [role="menuitemradio"] svg { scale: 1.2; }
 /* A hair of room after the last chip, so its 44px target is never flush with the row's clip. */
 .two-mains-modes { margin-right: 2px; }
 [data-more-badges="0"] > :nth-child(-n + 0),
@@ -2995,9 +2995,9 @@ select.select-dark option {
 }
 }
 /* A narrow window with a mouse (a tall one 1024px wide): the row scaled by the full height would be wider than the strip, even with
-   the steps gathered, so the scale stops at 1.4. */
+   the steps gathered, so the scale stops at 1.2. */
 @media (min-width: 64rem) and (max-width: 1100px) and (pointer: fine) {
-  html:root { --k: clamp(1, calc(100dvh / 768px), 1.4); }
+  html:root { --k: clamp(1, calc(100dvh / 768px), 1.2); }
 }
 /* A mouse at a height where the row is shorter than a 44px button: the button is centred on the row, so its lower edge falls past
    the bottom of the screen and the part on screen would be a few tenths short of 44px (43.4px at 1440x900). One pixel up fixes that. */
