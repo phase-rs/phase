@@ -46,7 +46,8 @@ export function installReach(): void {
       }
       return [from, to] as const;
     };
-    // A finger lands on the screen only: a target's reach that runs on past the viewport is measured up to its edge.
+    // Nothing past the viewport can be tapped, so a reach box that runs on beyond the screen is measured only up to its edge (a 62px
+    // box 8px over the bottom edge is 54px on screen). The minimum is checked AFTER this clamp: a control under `min` on screen still fails.
     const [rx0, rx1] = extent(rects.filter((r) => r.top <= cy && r.bottom > cy).map((r) => [r.left, r.right]), cx);
     const [ry0, ry1] = extent(rects.filter((r) => r.left <= cx && r.right > cx).map((r) => [r.top, r.bottom]), cy);
     const [x0, x1] = [Math.max(rx0, 0), Math.min(rx1, innerWidth)];

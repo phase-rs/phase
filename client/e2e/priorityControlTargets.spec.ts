@@ -195,6 +195,24 @@ test.describe("touch-tablet reach", () => {
         await expect(current).toBeVisible();
         await expectReach44(current);
         const tiles = bar.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
+        // At the strip's tightest fits the steps sit in group tiles (the mains stay single), or all behind one tile: such a step is the same
+        // stop button one tap further, in its group's menu. Each group tile, and every member in its menu, is a 44px target; all eleven
+        // steps are reached once, whichever way the bar arranges them.
+        const groups = bar.locator("button[data-phase-group]").filter({ visible: true });
+        if (await groups.count()) {
+          if (await tiles.count()) await expectReach44(tiles);
+          await expectReach44(groups);
+          const seen = new Set(await tiles.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-phase"))));
+          for (let index = 0; index < await groups.count(); index++) {
+            await groups.nth(index).click();
+            const members = page.locator('[data-testid="two-mains-group-members"], [data-testid="bar-phase-stops"]').getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
+            await expect(members).not.toHaveCount(0);
+            await expectReach44(members);
+            for (const phase of await members.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-phase")))) seen.add(phase);
+            await page.keyboard.press("Escape");
+          }
+          expect(seen.size, "the eleven steps, once each").toBe(11);
+        } else {
         await expectReach44(tiles);
         const overflow = bar.getByRole("button", { name: /Open phase stop settings\.$|^Show more bar details$/ }).filter({ visible: true });
         if (await overflow.count()) {
@@ -204,6 +222,7 @@ test.describe("touch-tablet reach", () => {
           await expectReach44(stops);
         } else {
           await expect(tiles).toHaveCount(11);
+        }
         }
         await page.keyboard.press("Escape");
         await undo.click();
@@ -281,8 +300,11 @@ for (const { name, width, height, strip, railScale } of [
     const current = page.locator(strip).locator(CURRENT).filter({ visible: true });
     await expect(current).toHaveCount(1);
     const label = (await current.getAttribute("aria-label"))!.split(".")[0];
-    await expect.poll(() => ticks(page)).toEqual([{ name: label, drawn: false }]);
-    expect(await current.evaluate((tile) => tile.querySelectorAll(".phase-tick").length)).toBe(1);
+    // The slim bar's tiles carry no tick at all (its current tile is marked by the gliding highlight); the rail's and stacked strips
+    // keep their one mark, unpainted. Either way: never more than the one, never painted, and on the current tile.
+    const slim = strip === "[data-player-bar-layout]";
+    await expect.poll(() => ticks(page)).toEqual(slim ? [] : [{ name: label, drawn: false }]);
+    expect(await current.evaluate((tile) => tile.querySelectorAll(".phase-tick").length)).toBe(slim ? 0 : 1);
   });
 }
 
@@ -298,8 +320,8 @@ for (const [width, height, fontSize, exactlyOne] of [[900, 740, 16, true], [900,
     await loadControl(page, 2, "closed", "BeginCombat", 1, false);
     // The breakpoint really moved: 64rem is 1024px only at a 16px default.
     expect(await page.evaluate(() => matchMedia("(width < 64rem)").matches)).toBe(width < 64 * fontSize);
-    const placed = () => page.locator(".phase-tick").evaluateAll((marks) => marks.map((mark) =>
-      mark.closest(CURRENT)?.checkVisibility() ?? false));
+    const placed = () => page.locator(".phase-tick").evaluateAll((marks, current) => marks.map((mark) =>
+      mark.closest(current)?.checkVisibility() ?? false), CURRENT);
     if (exactlyOne) await expect.poll(placed).toEqual([true]);
     else {
       await page.waitForTimeout(300);
@@ -333,11 +355,12 @@ test("the bar and the priority controls stay mounted while the inline stops give
   for (const [width, inline] of [[1920, true], [1024, false], [1920, true]] as const) {
     await page.setViewportSize({ width, height: 1080 });
     await expect(stops).toHaveCount(inline ? 11 : 0);
-    await expect.poll(async () => (await ticks(page)).length).toBe(1);
-    // The one tick is on the current tile that shows, not on the arrangement the resize hid.
+    // Nothing is painted, and any mark is on the current tile that shows, not on the arrangement the resize hid.
+    await expect.poll(async () => (await ticks(page)).filter((tick) => tick.drawn).length).toBe(0);
+    expect((await ticks(page)).length).toBeLessThanOrEqual(1);
     const shown = bar.locator(CURRENT).filter({ visible: true });
     await expect(shown).toHaveCount(1);
-    await expect(shown.locator(".phase-tick")).toHaveCount(1);
+    await expect(shown.locator(".phase-tick")).toHaveCount(0);
     for (const node of [bar, chip, pass]) await expect(node).toHaveAttribute("data-same-node", "");
     await pass.click({ trial: true });
     await chip.click();
