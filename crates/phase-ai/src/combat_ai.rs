@@ -8388,6 +8388,123 @@ mod tests {
             .expect("the policy's witness-backed DeclareAttackers action must be reducer-legal");
     }
 
+    /// Issue #12273 production-path guard: the policy must promote a
+    /// reducer-certified lethal alpha strike when two untapped first-strike
+    /// creatures could block the same attacker.
+    ///
+    /// CR 509.1a / CR 510.1c / CR 510.4: Benalish Marshal ("Other creatures you
+    /// control get +1/+1."), Elite Vanguard, Soldier of the Pantheon, Glorious
+    /// Anthem ("Creatures you control get +1/+1.") and two textless 1/1 white
+    /// Soldier token bodies attack for 18 into Archetype of Courage
+    /// ("Creatures you control have first strike. …") and Mikaeus, the Lunarch
+    /// with three +1/+1 counters, under Blind Obedience, at 3 life. Every legal
+    /// block, including a double block that kills Benalish Marshal with first
+    /// strike, leaves at least 10 damage.
+    #[test]
+    fn reducer_certified_swarm_lethal_through_two_first_strike_blockers() {
+        use engine::types::counter::CounterType;
+        use engine::types::mana::ManaColor;
+        use engine::types::zones::Zone;
+        const MIKAEUS_THE_LUNARCH: &str = "Mikaeus enters with X +1/+1 counters on it.\n\
+            {T}: Put a +1/+1 counter on Mikaeus.\n\
+            {T}, Remove a +1/+1 counter from Mikaeus: Put a +1/+1 counter on each other creature you control.";
+
+        let db = crate::test_support::shared_integration_card_db();
+        let mut scenario = engine::game::scenario::GameScenario::new();
+        scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+        let marshal =
+            scenario.add_real_card(PlayerId(0), "Benalish Marshal", Zone::Battlefield, db);
+        let vanguard = scenario.add_real_card(PlayerId(0), "Elite Vanguard", Zone::Battlefield, db);
+        let pantheon = scenario.add_real_card(
+            PlayerId(0),
+            "Soldier of the Pantheon",
+            Zone::Battlefield,
+            db,
+        );
+        scenario.add_real_card(PlayerId(0), "Glorious Anthem", Zone::Battlefield, db);
+        let mut soldier_token = || {
+            scenario
+                .add_creature(PlayerId(0), "Soldier", 1, 1)
+                .with_color(vec![ManaColor::White])
+                .with_subtypes(vec!["Soldier"])
+                .id()
+        };
+        let tokens = [soldier_token(), soldier_token()];
+        scenario.add_real_card(PlayerId(1), "Archetype of Courage", Zone::Battlefield, db);
+        let mikaeus = scenario
+            .add_creature_from_oracle(
+                PlayerId(1),
+                "Mikaeus, the Lunarch",
+                0,
+                0,
+                MIKAEUS_THE_LUNARCH,
+            )
+            .id();
+        scenario.with_counter(mikaeus, CounterType::Plus1Plus1, 3);
+        scenario.add_real_card(PlayerId(1), "Blind Obedience", Zone::Battlefield, db);
+        scenario.with_life(PlayerId(1), 3);
+        let mut runner = scenario.build();
+        for token in tokens {
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&token)
+                .expect("Soldier token body")
+                .is_token = true;
+        }
+        runner.advance_to_combat();
+        let mikaeus_object = &runner.state().objects[&mikaeus];
+        assert_eq!(
+            (
+                mikaeus_object.power(Reader::Outside),
+                mikaeus_object.toughness(Reader::Outside)
+            ),
+            (Some(3), Some(3)),
+            "Mikaeus with three +1/+1 counters is a 3/3"
+        );
+        assert!(mikaeus_object.has_keyword(&Keyword::FirstStrike));
+
+        let (valid_attacker_ids, valid_attack_targets) = match &runner.state().waiting_for {
+            WaitingFor::DeclareAttackers {
+                player,
+                valid_attacker_ids,
+                valid_attack_targets,
+                ..
+            } => {
+                assert_eq!(*player, PlayerId(0));
+                (valid_attacker_ids.clone(), valid_attack_targets.clone())
+            }
+            other => panic!("fixture must reach DeclareAttackers, got {other:?}"),
+        };
+        let alpha_attacks: Vec<_> = [marshal, vanguard, pantheon, tokens[0], tokens[1]]
+            .into_iter()
+            .map(|id| (id, AttackTarget::Player(PlayerId(1))))
+            .collect();
+        let result = adversarial_swarm_witness(runner.state(), PlayerId(0), &alpha_attacks);
+        let SwarmWitnessResult::Certified(witness) = result else {
+            panic!("the issue #12273 alpha strike must certify: {result:?}");
+        };
+        assert!(witness.is_lethal);
+        assert!(witness.binds_declaration(runner.state(), &alpha_attacks));
+
+        let attacks = choose_attackers_with_targets_with_profile(
+            runner.state(),
+            PlayerId(0),
+            &AiProfile::default(),
+            CombatLookahead::Disabled,
+            Some(&valid_attacker_ids),
+            Some(&valid_attack_targets),
+            None,
+        );
+        assert_eq!(
+            attacks, alpha_attacks,
+            "only the engine Certified(lethal) witness may promote this hostile alpha strike"
+        );
+        runner
+            .declare_attackers(&attacks)
+            .expect("the policy's witness-backed DeclareAttackers action must be reducer-legal");
+    }
+
     /// A mandatory commander must be part of the declaration before it is
     /// certified. This hostile commander has trample, so the complete action is
     /// indeterminate and the policy must not promote the optional bears.
