@@ -1065,8 +1065,9 @@ pub(crate) async fn restore_full_sessions(
 ) {
     match game_db.load_restorable_full_sessions() {
         Ok(persisted_games) => {
-            // Startup order, before anything else runs: session → lobby →
-            // hosting, as at run time.
+            // Startup order, before anything else runs: registry → lobby →
+            // hosting. The registry is held across both only here, where no
+            // route can run yet.
             let mut mgr = state.lock().await;
             let mut lob_guard = lobby.lock().await;
             let mut hosting = tournament_hosting.lock().await;
@@ -8867,6 +8868,13 @@ async fn present_retained_terminal(
 /// registry, and a rehost is queued only once this route has removed that
 /// exact session. The session leaves with its routes: a game that reused
 /// the code meanwhile keeps both.
+///
+/// A hosted table is the exception: its closure, a rehost included, was
+/// applied by its commit ([`commit_full_terminal`]) while the route held the
+/// session's guard, so the handoff here finds no binding. A rehost queued
+/// that way has a fresh key, and the old session is refused to a returning
+/// seat once retired; it only counts against the game ceiling until this
+/// removal.
 #[allow(clippy::too_many_arguments)]
 async fn retire_ended_full_game(
     state: &SharedState,
@@ -9939,8 +9947,9 @@ impl TableClosure {
 /// The second presentation of a hosted table's refused terminal
 /// `committing`, made only once a read shows the store no longer holds its
 /// lifetime `key` active (`None` while it does, or when the read fails).
-/// The lifetime's queued saves are cancelled first, so none re-creates its
-/// row after that read.
+/// The lifetime's queued saves are cancelled once that read shows it
+/// inactive, before the presentation and its terminal read, so none
+/// re-creates its row after them.
 async fn present_refused_hosted_terminal(
     game_db: &SharedGameDb,
     key: &server_core::FullSessionKey,
@@ -48902,7 +48911,10 @@ mod game_submission_tests {
     #[derive(Clone, Copy)]
     enum ForfeitRetry {
         SameProcess,
+        /// The terminal still cannot be written at startup.
         AfterRestart,
+        /// The fault has cleared before startup.
+        AfterHealthyRestart,
     }
 
     /// A disconnect forfeit whose terminal cannot be written leaves its match
@@ -48922,6 +48934,14 @@ mod game_submission_tests {
     #[tokio::test]
     async fn a_restart_does_not_publish_an_unwritten_forfeits_winner() {
         unwritten_forfeit_is_retired_with_no_result(ForfeitRetry::AfterRestart).await;
+    }
+
+    /// The same, but the terminal can be written again by the time the server
+    /// restarts: the startup retirement itself ends the table with no result,
+    /// never the saved forfeit's winner, before the server serves.
+    #[tokio::test]
+    async fn a_healthy_restart_does_not_publish_an_unwritten_forfeits_winner() {
+        unwritten_forfeit_is_retired_with_no_result(ForfeitRetry::AfterHealthyRestart).await;
     }
 
     async fn unwritten_forfeit_is_retired_with_no_result(retry: ForfeitRetry) {
@@ -49011,7 +49031,8 @@ mod game_submission_tests {
                     let view = get_tournament_view(&mut event.actor, code).await;
                     assert_eq!(view.pairings[0].outcome, None);
                 }
-                ForfeitRetry::AfterRestart => {
+                ForfeitRetry::AfterRestart | ForfeitRetry::AfterHealthyRestart => {
+                    let healthy = matches!(retry, ForfeitRetry::AfterHealthyRestart);
                     let stayer_token = lock_session(&app.sessions, &game_code)
                         .await
                         .expect("session")
@@ -49066,21 +49087,32 @@ mod game_submission_tests {
                         "reach guard: the shutdown saved both finished matches"
                     );
 
-                    // Startup cannot write the terminal yet: the table is kept,
-                    // bound, and nothing is committed for it.
+                    if healthy {
+                        app.game_db
+                            .clear_terminal_conflict(&key)
+                            .expect("clear the terminal conflict");
+                    }
                     let app = restart_over(&app, &temp_dir).await;
-                    assert!(app.sessions.lock().await.contains_game(&game_code));
-                    assert_eq!(
-                        app.game_db.load_active_full_key(&game_code).unwrap(),
-                        Some(key.clone())
-                    );
-
-                    app.game_db
-                        .clear_terminal_conflict(&key)
-                        .expect("clear the terminal conflict");
-                    while app.sessions.lock().await.contains_game(&game_code) {
-                        sweep_tables_at(&app, Instant::now()).await;
-                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    if healthy {
+                        // The startup retirement, before the server serves,
+                        // ended the table.
+                        assert!(!app.sessions.lock().await.contains_game(&game_code));
+                        assert_eq!(hosted_game_code(&app, code, event.pairing_id).await, None);
+                    } else {
+                        // Startup cannot write the terminal yet: the table is
+                        // kept, bound, and nothing is committed for it.
+                        assert!(app.sessions.lock().await.contains_game(&game_code));
+                        assert_eq!(
+                            app.game_db.load_active_full_key(&game_code).unwrap(),
+                            Some(key.clone())
+                        );
+                        app.game_db
+                            .clear_terminal_conflict(&key)
+                            .expect("clear the terminal conflict");
+                        while app.sessions.lock().await.contains_game(&game_code) {
+                            sweep_tables_at(&app, Instant::now()).await;
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
                     }
                     let delivery = app
                         .game_db
@@ -50903,8 +50935,11 @@ mod game_submission_tests {
             leave_no_terminal(&app, &path, &game, &key, NoTerminalProducer::Retired);
             let held = app.tournament_hosting.lock().await;
             send_test_message(&mut socket, &ClientMessage::ConcedeMatch, false).await;
-            // Reach: the concession holds the game while it waits.
-            while app.sessions.lock().await.try_session(&game).is_some() {
+            // Reach: the concession holds the game, and is parked on the
+            // hosting lock with the lobby (taken just before it) held.
+            while app.sessions.lock().await.try_session(&game).is_some()
+                || app.lobby.try_lock().is_ok()
+            {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             assert!(
