@@ -1,7 +1,7 @@
 // Browser callbacks need DOM types in the Node-side e2e project.
 /// <reference lib="dom" />
 import { readdirSync, readFileSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 // A legal target in the graveyard lights the pile with the battlefield's lime
 // ring, and the ring fades in and out instead of snapping.
@@ -160,6 +160,41 @@ const settledClear = (s: Sample) => {
 // Tailwind's lime-300, oklch(89.7% 0.196 126.665), as Chrome serializes it in either space.
 const LIME_300 = /^(?:oklch\(0\.897 0\.196 126\.6\d*\)|oklab\(0\.897 -0\.11\d* 0\.15\d*\))$/;
 
+/** Cast Raise Dead by dragging it from the hand onto the table; returns the graveyard viewer it opens. */
+async function castRaiseDead(page: Page) {
+  // Wait for the hand to settle: the card's whole box is the same on two reads in a row.
+  const hand = page.locator("[data-hand-card]");
+  await expect(hand).toHaveCount(1);
+  let card = await hand.boundingBox();
+  await expect.poll(async () => {
+    const next = await hand.boundingBox();
+    const same = card !== null && next !== null
+      && (["x", "y", "width", "height"] as const).every((key) => Math.abs(next[key] - card![key]) < 0.5);
+    card = next;
+    return same;
+  }).toBe(true);
+  if (!card) throw new Error("Raise Dead is not in hand");
+  await page.mouse.move(card.x + card.width / 2, card.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(card.x + card.width / 2, card.y - 120, { steps: 8 });
+  await page.mouse.move(683, 384, { steps: 8 });
+  await page.mouse.up();
+  // The engine asks for the target and opens the graveyard: the three creature cards are legal.
+  const viewer = page.getByRole("dialog").filter({ has: page.locator("[data-object-id]") });
+  await expect(viewer).toBeVisible({ timeout: 10_000 });
+  await expect(viewer.locator("button[data-object-id]")).toHaveCount(3);
+  return viewer;
+}
+
+/** Press Tab until this control has focus, as a keyboard player reaches it. */
+async function tabTo(page: Page, control: Locator) {
+  for (let index = 0; index < 60; index++) {
+    if (await control.evaluate((element) => element === document.activeElement)) return;
+    await page.keyboard.press("Tab");
+  }
+  await expect(control).toBeFocused();
+}
+
 test("a legal graveyard target lights the pile's lime ring and clears it, gliding both ways", async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1366, height: 768 });
@@ -170,34 +205,9 @@ test("a legal graveyard target lights the pile's lime ring and clears it, glidin
   await expect.poll(async () => (await read()).samples.length).toBeGreaterThan(2);
   const before = (await read()).samples.length;
 
-  // Cast Raise Dead: drag it from the hand onto the table.
-  const card = await page.locator("[data-hand-card]").first().boundingBox();
-  if (!card) throw new Error("Raise Dead is not in hand");
-  await page.mouse.move(card.x + card.width / 2, card.y + 30);
-  await page.mouse.down();
-  await page.mouse.move(card.x + card.width / 2, card.y - 120, { steps: 8 });
-  await page.mouse.move(683, 384, { steps: 8 });
-  await page.mouse.up();
-
-  // The engine asks for the target and opens the graveyard: the three creature cards are legal.
-  const viewer = page.getByRole("dialog").filter({ has: page.locator("[data-object-id]") });
-  await expect(viewer).toBeVisible({ timeout: 10_000 });
-  await expect(viewer.locator("button[data-object-id]")).toHaveCount(3);
+  const viewer = await castRaiseDead(page);
   await expect.poll(async () => settledLit((await read()).samples.at(-1)!), { timeout: 5_000 }).toBe(true);
   const litAt = (await read()).samples.length - 1;
-
-  // Keyboard focus on a lit target still shows: its dark outline turns white.
-  const bear = viewer.locator('button[data-object-id="200"]');
-  const goblin = viewer.locator('button[data-object-id="202"]');
-  await page.keyboard.press("Shift");
-  await goblin.focus();
-  const outlineOf = (button: typeof bear) => button.evaluate((el) => {
-    const style = getComputedStyle(el);
-    return `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor}`;
-  });
-  await expect.poll(() => outlineOf(goblin)).toMatch(/^solid 2px (?:rgb\(255, 255, 255\)|oklab\(1 0 0\))$/);
-  expect(await outlineOf(bear)).toMatch(/^solid 2px /);
-  expect(await outlineOf(bear)).not.toBe(await outlineOf(goblin));
 
   // Choosing Runeclaw Bear moves the prompt on, and the ring goes.
   await viewer.locator('button[data-object-id="200"]').click();
@@ -242,4 +252,31 @@ test("a legal graveyard target lights the pile's lime ring and clears it, glidin
   const shadowRuns = runs.filter((r) => r.prop === "box-shadow");
   expect(shadowRuns.filter((r) => r.t <= litTime).map((r) => r.duration)).toContain(200);
   expect(shadowRuns.filter((r) => r.t > litTime).map((r) => r.duration)).toContain(200);
+});
+
+// Forced colors draws neither the ring nor the glow (both are box shadows) and repaints every
+// outline in one system colour, so the focused lit card must differ in more than colour.
+test("Tab between two lit cards shows which one is focused, in normal and forced colors", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await load(page);
+  const viewer = await castRaiseDead(page);
+  const bear = viewer.locator('button[data-object-id="200"]');
+  const goblin = viewer.locator('button[data-object-id="202"]');
+  const outlineOf = (button: Locator) => button.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { style: style.outlineStyle, width: style.outlineWidth, offset: style.outlineOffset, color: style.outlineColor };
+  });
+  for (const colors of ["none", "active"] as const) {
+    await page.emulateMedia({ forcedColors: colors, reducedMotion: "reduce" });
+    expect(await page.evaluate(() => matchMedia("(forced-colors: active)").matches)).toBe(colors === "active");
+    for (const [focused, other] of [[bear, goblin], [goblin, bear]] as const) {
+      await tabTo(page, focused);
+      await expect(focused).toBeFocused();
+      // Focused: a solid 4px outline set 2px out; the other lit card keeps the thin 2px one.
+      await expect.poll(() => outlineOf(focused)).toMatchObject({ style: "solid", width: "4px", offset: "2px" });
+      expect(await outlineOf(other)).toMatchObject({ style: "solid", width: "2px", offset: "0px" });
+      if (colors === "none") expect((await outlineOf(focused)).color).toMatch(/^(?:rgb\(255, 255, 255\)|oklab\(1 0 0\))$/);
+    }
+  }
 });

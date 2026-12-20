@@ -20,11 +20,12 @@ export const BLOCK_RING =
  * Solid lime ring and glow: this object is one of the current prompt's legal
  * targets. One mark everywhere: permanents, dialog cards, the graveyard and
  * exile piles and the cards in their viewer (and, by design, a library top with
- * an action available now: LIBRARY_TOP_PLAYABLE). Its dark outline turns white under
- * keyboard focus, so Tab still shows which lit control is focused.
+ * an action available now: LIBRARY_TOP_PLAYABLE). Under keyboard focus its dark
+ * outline turns white and grows to 4px, set 2px out, so Tab still shows which lit
+ * control is focused, in forced colors too, where only the outline is drawn.
  */
 export const TARGET_MARK =
-  "outline outline-2 outline-black/80 focus-visible:outline-white ring-4 ring-lime-300 shadow-[0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]";
+  "outline outline-2 outline-black/80 focus-visible:outline-white focus-visible:outline-4 focus-visible:outline-offset-2 ring-4 ring-lime-300 shadow-[0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]";
 
 /**
  * TARGET_MARK at rest: the same ring and shadow list, fully transparent. With
@@ -54,7 +55,7 @@ export const TARGET_MARK_GLIDE = "transition-[box-shadow,border-color] duration-
  * legal target, chosen so the top reads like the rest of the zones.
  */
 export const LIBRARY_TOP_PLAYABLE =
-  "border-lime-300 outline outline-2 outline-black/80 focus-visible:outline-white ring-4 ring-lime-300 shadow-[0_4px_6px_-1px_rgb(0_0_0/0.1),0_2px_4px_-2px_rgb(0_0_0/0.1),0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]";
+  "border-lime-300 outline outline-2 outline-black/80 focus-visible:outline-white focus-visible:outline-4 focus-visible:outline-offset-2 ring-4 ring-lime-300 shadow-[0_4px_6px_-1px_rgb(0_0_0/0.1),0_2px_4px_-2px_rgb(0_0_0/0.1),0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]";
 
 /** LIBRARY_TOP_PLAYABLE at rest: the drop shadow alone, the ring transparent, no outline. */
 export const LIBRARY_TOP_REST =

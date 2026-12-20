@@ -23,8 +23,10 @@ describe("legal-target mark", () => {
   it.each([
     ["a zone card or pile", TARGET_MARK],
     ["the library top", LIBRARY_TOP_PLAYABLE],
-  ])("turns %s's dark outline white under keyboard focus, so Tab still shows which lit control is focused", (_where, lit) => {
-    expect(classes(lit)).toEqual(expect.arrayContaining(["outline-black/80", "focus-visible:outline-white"]));
+  ])("turns %s's dark outline white and thicker under keyboard focus, so Tab shows the focused lit control in forced colors too", (_where, lit) => {
+    expect(classes(lit)).toEqual(expect.arrayContaining([
+      "outline-2", "outline-black/80", "focus-visible:outline-white", "focus-visible:outline-4", "focus-visible:outline-offset-2",
+    ]));
   });
 
   it.each([
