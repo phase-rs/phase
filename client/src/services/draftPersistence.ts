@@ -1104,26 +1104,50 @@ export function prepareDraftHostLocator(
   return Object.freeze({ previous, next: JSON.stringify(meta) });
 }
 
-export function publishDraftHostLocator(publication: DraftHostLocatorPublication): void {
-  if (captureDraftHostLocator() !== publication.previous) {
-    throw new Error("Draft host locator changed");
-  }
-  localStorage.setItem(ACTIVE_DRAFT_POD_KEY, publication.next);
-  if (captureDraftHostLocator() !== publication.next) {
-    throw new Error("Draft host locator changed during publication");
+/** A host-locator step was refused before its body ran, so it wrote nothing. */
+export class DraftHostLocatorUnavailable extends Error {
+  constructor(reason: string) {
+    super(`Draft host locator unavailable: ${reason}`);
+    this.name = "DraftHostLocatorUnavailable";
   }
 }
 
-export function restoreDraftHostLocator(publication: DraftHostLocatorPublication): void {
-  if (captureDraftHostLocator() !== publication.next) return;
-  if (publication.previous === null) {
-    localStorage.removeItem(ACTIVE_DRAFT_POD_KEY);
-  } else {
-    localStorage.setItem(ACTIVE_DRAFT_POD_KEY, publication.previous);
-  }
-  if (captureDraftHostLocator() !== publication.previous) {
-    throw new Error("Draft host locator compensation failed");
-  }
+/**
+ * Runs `body` inside the host locator's cross-tab transaction. A stale view
+ * skips the body rather than writing a recorded value, because other writers
+ * change the locator outside this transaction. A skipped body wrote nothing and
+ * throws `DraftHostLocatorUnavailable`.
+ */
+async function withDraftHostLocator(body: () => void): Promise<void> {
+  const result = await runCrossTabTransaction(ACTIVE_DRAFT_POD_RESOURCE, body, "run-unguarded");
+  if (result.status === "skipped") throw new DraftHostLocatorUnavailable(result.reason);
+}
+
+export function publishDraftHostLocator(publication: DraftHostLocatorPublication): Promise<void> {
+  return withDraftHostLocator(() => {
+    if (captureDraftHostLocator() !== publication.previous) {
+      throw new Error("Draft host locator changed");
+    }
+    localStorage.setItem(ACTIVE_DRAFT_POD_KEY, publication.next);
+    if (captureDraftHostLocator() !== publication.next) {
+      throw new Error("Draft host locator changed during publication");
+    }
+  });
+}
+
+/** Restores the previous locator only when the stored value is the one this installation wrote. */
+export function restoreDraftHostLocator(publication: DraftHostLocatorPublication): Promise<void> {
+  return withDraftHostLocator(() => {
+    if (captureDraftHostLocator() !== publication.next) return;
+    if (publication.previous === null) {
+      localStorage.removeItem(ACTIVE_DRAFT_POD_KEY);
+    } else {
+      localStorage.setItem(ACTIVE_DRAFT_POD_KEY, publication.previous);
+    }
+    if (captureDraftHostLocator() !== publication.previous) {
+      throw new Error("Draft host locator compensation failed");
+    }
+  });
 }
 
 export function saveActiveDraftPod(meta: ActiveDraftPodMeta): void {
@@ -1863,6 +1887,17 @@ export async function clearDraftGuestRecovery(capability: DraftGuestCapability):
  */
 const ACTIVE_DRAFT_POINTER_GENERATION_KEY = "phase-active-draft-pointer-generation";
 const ACTIVE_DRAFT_POINTER_RECORD_KEY = "phase-active-draft-pointer-record";
+
+/** The host locator's generation counter, kept beside the draft records and in `localStorage`. */
+const ACTIVE_DRAFT_POD_GENERATION_KEY = "phase-active-draft-pod-generation";
+
+const ACTIVE_DRAFT_POD_RESOURCE: CrossTabResource = {
+  lockName: "phase-active-draft-pod",
+  localGenerationKey: ACTIVE_DRAFT_POD_GENERATION_KEY,
+  generationStore: getDraftStore,
+  generationKey: ACTIVE_DRAFT_POD_GENERATION_KEY,
+  staleView: { kind: "adopt-committed" },
+};
 
 const ACTIVE_DRAFT_POINTER_RESOURCE: CrossTabResource<RestoreRecordedRule> = {
   lockName: "phase-active-draft-pointer",

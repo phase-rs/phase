@@ -184,4 +184,37 @@ describe("P2PDraftHost server backup", () => {
 
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  const deleteCalls = () => fetchMock.mock.calls.filter(([, init]) => (init as { method?: string } | undefined)?.method === "DELETE");
+
+  it("deletes the server backup at once when a reported result completes the draft", async () => {
+    const host = makeHost();
+    wireAdapter(host);
+    const adapter = (host as unknown as { adapter: Record<string, unknown> }).adapter;
+    await host.startDraft();
+    await flushPersistQueue(host);
+    fetchMock.mockClear();
+    adapter.reportMatchResult = vi.fn().mockResolvedValue({ ...draftingView, status: "Drafting" });
+
+    // Reach: a result that leaves the draft running deletes nothing.
+    await host.reportMatchResult("match-1", 0);
+    expect(adapter.reportMatchResult).toHaveBeenCalledTimes(1);
+    expect(deleteCalls()).toHaveLength(0);
+
+    adapter.reportMatchResult = vi.fn().mockResolvedValue({ ...draftingView, status: "Complete" });
+    await host.reportMatchResult("match-2", 0);
+    expect(deleteCalls()).toHaveLength(1);
+    expect(deleteCalls()[0]![0]).toBe(`${BACKUP_URL}/p2p-draft-backup/${(host as unknown as { draftCode: string }).draftCode}?host_peer_id=host-peer-abc`);
+  });
+
+  it("deletes the server backup when the host leaves the draft for good", async () => {
+    const host = makeHost();
+    wireAdapter(host);
+    await host.startDraft();
+    await flushPersistQueue(host);
+    fetchMock.mockClear();
+
+    await host.terminateDraft();
+    expect(deleteCalls()).toHaveLength(1);
+  });
 });

@@ -2,6 +2,8 @@ import "fake-indexeddb/auto";
 import { get, set } from "idb-keyval";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
+import { installFifoWebLocks, uninstallWebLocks } from "../../test/helpers/webLocks";
 import type { PersistedDraftHostSession } from "../draftPersistence";
 
 type PersistenceModule = typeof import("../draftPersistence");
@@ -351,5 +353,138 @@ describe("host record committed generation across contexts", () => {
     await later.promote(() => {});
     later.commit();
     expect(await stored(a, id)).toMatchObject({ draftCode: "second", generation: 1 });
+  });
+});
+
+describe("host locator across contexts", () => {
+  let contexts: { a: PersistenceModule; b: PersistenceModule };
+
+  beforeEach(async () => {
+    // The generation counters live in storage that persists between tests; only the locator is reset.
+    localStorage.removeItem(ACTIVE_DRAFT_POD_KEY);
+    const a = await newContext();
+    const b = await newContext();
+    // Reach: two distinct graphs, each with its own storage handle.
+    expect(a.getDraftStore).not.toBe(b.getDraftStore);
+    contexts = { a, b };
+  });
+
+  const metaFor = (id: string) => ({
+    id,
+    roomCode: "ABCDE",
+    kind: "Premier" as const,
+    podSize: 8,
+    hostDisplayName: "Alice",
+    tournamentFormat: "Swiss" as const,
+    podPolicy: "Competitive" as const,
+    phase: "drafting" as const,
+    pickCount: 1,
+    updatedAt: 1_700_000_000_000,
+  });
+
+  /** Runs `onRead` at the first read of the locator key from now, which still returns what it read. */
+  function atFirstLocatorRead(onRead: () => void): { fired: () => number; restore: () => void } {
+    const getItem = localStorage.getItem.bind(localStorage);
+    let fired = 0;
+    const spy = vi.spyOn(localStorage, "getItem").mockImplementation((key: string) => {
+      const seen = getItem(key);
+      if (key === ACTIVE_DRAFT_POD_KEY && fired === 0) {
+        fired += 1;
+        onRead();
+      }
+      return seen;
+    });
+    return { fired: () => fired, restore: () => spy.mockRestore() };
+  }
+
+  it("publishes a locator when no other context interleaves", async () => {
+    const { a } = contexts;
+    installFifoWebLocks();
+    try {
+      const publication = a.prepareDraftHostLocator(null, metaFor("pod-a"));
+      await a.publishDraftHostLocator(publication);
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(publication.next);
+    } finally {
+      uninstallWebLocks();
+    }
+  });
+
+  it("lets exactly one of two publications over the same previous locator resolve", async () => {
+    const { a, b } = contexts;
+    installFifoWebLocks();
+    const publicationA = a.prepareDraftHostLocator(null, metaFor("pod-a"));
+    const publicationB = b.prepareDraftHostLocator(null, metaFor("pod-b"));
+    const published: { b: Promise<unknown> | null } = { b: null };
+    const trigger = atFirstLocatorRead(() => {
+      published.b = outcomeOf((async () => b.publishDraftHostLocator(publicationB))());
+    });
+    try {
+      const outcomeA = await outcomeOf((async () => a.publishDraftHostLocator(publicationA))());
+      const outcomeB = await published.b;
+      // Reach: the other context published at the first compare read of this one.
+      expect(trigger.fired()).toBe(1);
+      const outcomes = [outcomeA, outcomeB];
+      expect(outcomes.filter((outcome) => outcome === "resolved")).toHaveLength(1);
+      const lost = outcomes.find((outcome) => outcome !== "resolved");
+      expect(lost).toBeInstanceOf(Error);
+      expect((lost as Error).message).toBe("Draft host locator changed");
+      const winner = outcomeA === "resolved" ? publicationA : publicationB;
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(winner.next);
+    } finally {
+      trigger.restore();
+      uninstallWebLocks();
+    }
+  });
+
+  it("removes a locator its own installation wrote and leaves one another wrote", async () => {
+    const { a } = contexts;
+    installFifoWebLocks();
+    try {
+      const own = a.prepareDraftHostLocator(null, metaFor("pod-own"));
+      await a.publishDraftHostLocator(own);
+      await a.restoreDraftHostLocator(own);
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBeNull();
+
+      const foreign = JSON.stringify(metaFor("pod-foreign"));
+      await a.publishDraftHostLocator(a.prepareDraftHostLocator(null, metaFor("pod-own-2")));
+      localStorage.setItem(ACTIVE_DRAFT_POD_KEY, foreign);
+      await a.restoreDraftHostLocator(own);
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(foreign);
+    } finally {
+      uninstallWebLocks();
+    }
+  });
+
+  it("never loses a resolved publication to a restore another context interleaves", async () => {
+    const { a, b } = contexts;
+    installFifoWebLocks();
+    try {
+      const publicationA = a.prepareDraftHostLocator(null, metaFor("pod-a"));
+      await a.publishDraftHostLocator(publicationA);
+      const publicationB = b.prepareDraftHostLocator(publicationA.next, metaFor("pod-b"));
+      const published: { b: Promise<unknown> | null } = { b: null };
+      const trigger = atFirstLocatorRead(() => {
+        published.b = outcomeOf((async () => b.publishDraftHostLocator(publicationB))());
+      });
+      try {
+        const restoredA = await outcomeOf((async () => a.restoreDraftHostLocator(publicationA))());
+        const outcomeB = await published.b;
+        // Reach: the other context published between this restore's compare and its write.
+        expect(trigger.fired()).toBe(1);
+        expect(restoredA).toBe("resolved");
+        const stored = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+        if (outcomeB === "resolved") {
+          expect(stored).toBe(publicationB.next);
+        } else {
+          expect(outcomeB).toBeInstanceOf(Error);
+          expect((outcomeB as Error).message).toBe("Draft host locator changed");
+          expect(stored).toBeNull();
+        }
+      } finally {
+        trigger.restore();
+      }
+    } finally {
+      uninstallWebLocks();
+    }
   });
 });

@@ -20,6 +20,7 @@ import { hostRoom, type HostResult } from "../network/connection";
 import type { CommanderSeatDecks, DraftCommanderLaunch, DraftDeckPayload, DraftMatchDeckPayload, DraftMatchLaunch, DraftMatchSettlement, DraftPauseReason } from "../network/draftProtocol";
 import type { BrokerClient, RegisterHostRequest } from "../services/brokerClient";
 import {
+  DraftHostLocatorUnavailable,
   loadDraftHostSession,
   prepareDraftHostSessionTransfer,
   publishDraftHostLocator,
@@ -606,7 +607,13 @@ export class DraftPodHostAdapter {
 
               if (prepared.locator) {
                 locator = prepared.locator;
-                publishDraftHostLocator(locator);
+                try {
+                  await publishDraftHostLocator(locator);
+                } catch (publishError) {
+                  // A refused transaction wrote nothing, so there is nothing to restore.
+                  if (publishError instanceof DraftHostLocatorUnavailable) locator = null;
+                  throw publishError;
+                }
               }
 
               // The point of no return. Everything that can still decline this
@@ -685,7 +692,7 @@ export class DraftPodHostAdapter {
                 }
                 if (locator) {
                   try {
-                    restoreDraftHostLocator(locator);
+                    await restoreDraftHostLocator(locator);
                   } catch (locatorError) {
                     errors.push(locatorError);
                   }

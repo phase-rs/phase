@@ -80,10 +80,10 @@ async function driveHostInstallation(
       workspaceState: null,
     });
     if (prepared.locator) {
-      publishDraftHostLocator(prepared.locator);
+      await publishDraftHostLocator(prepared.locator);
     }
     if (!installation.isPublishedCurrent(prepared.locator)) {
-      if (prepared.locator) restoreDraftHostLocator(prepared.locator);
+      if (prepared.locator) await restoreDraftHostLocator(prepared.locator);
       throw new Error("Draft host installation publication superseded");
     }
     prepared.commit()();

@@ -1053,7 +1053,7 @@ describe("draftPersistence", () => {
       },
     );
 
-    it("publishes, guards, and restores exact host locator receipts including write-then-throw", () => {
+    it("publishes, guards, and restores exact host locator receipts including write-then-throw", async () => {
       const makeMeta = (id: string, roomCode: string) => ({
         id,
         roomCode,
@@ -1070,7 +1070,7 @@ describe("draftPersistence", () => {
       // Normal publish writes exact next value and readback matches
       expect(captureDraftHostLocator()).toBeNull();
       const firstPub = prepareDraftHostLocator(captureDraftHostLocator(), makeMeta("pod-1", "AAAAA"));
-      publishDraftHostLocator(firstPub);
+      await publishDraftHostLocator(firstPub);
       expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(firstPub.next);
 
       // Concurrent overwrite before publish throws without writing
@@ -1078,15 +1078,15 @@ describe("draftPersistence", () => {
       const secondPub = prepareDraftHostLocator(prev, makeMeta("pod-2", "BBBBB"));
       const concurrent = JSON.stringify(makeMeta("pod-other", "CCCCC"));
       localStorage.setItem(ACTIVE_DRAFT_POD_KEY, concurrent);
-      expect(() => publishDraftHostLocator(secondPub)).toThrow("Draft host locator changed");
+      await expect(publishDraftHostLocator(secondPub)).rejects.toThrow("Draft host locator changed");
       expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(concurrent);
 
       // Restore after third-party overwrite preserves third-party value
       const thirdPartyPub = prepareDraftHostLocator(concurrent, makeMeta("pod-3", "DDDDD"));
-      publishDraftHostLocator(thirdPartyPub);
+      await publishDraftHostLocator(thirdPartyPub);
       const newerThirdParty = JSON.stringify(makeMeta("pod-newer", "EEEEE"));
       localStorage.setItem(ACTIVE_DRAFT_POD_KEY, newerThirdParty);
-      restoreDraftHostLocator(thirdPartyPub);
+      await restoreDraftHostLocator(thirdPartyPub);
       expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(newerThirdParty);
 
       // Write-then-throw on setItem restores prior string value
@@ -1098,10 +1098,10 @@ describe("draftPersistence", () => {
         origSetItem(key, value);
         throw new Error("quota after write");
       });
-      expect(() => publishDraftHostLocator(writeThrowPub)).toThrow("quota after write");
+      await expect(publishDraftHostLocator(writeThrowPub)).rejects.toThrow("quota after write");
       expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(writeThrowPub.next);
       setItemSpy.mockRestore();
-      restoreDraftHostLocator(writeThrowPub);
+      await restoreDraftHostLocator(writeThrowPub);
       expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(priorString);
 
       // Write-then-throw when previous === null removes the key on restore
@@ -1111,18 +1111,18 @@ describe("draftPersistence", () => {
         origSetItem(key, value);
         throw new Error("quota after initial write");
       });
-      expect(() => publishDraftHostLocator(nullPrevPub)).toThrow("quota after initial write");
+      await expect(publishDraftHostLocator(nullPrevPub)).rejects.toThrow("quota after initial write");
       expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(nullPrevPub.next);
       nullSpy.mockRestore();
-      restoreDraftHostLocator(nullPrevPub);
+      await restoreDraftHostLocator(nullPrevPub);
       expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBeNull();
 
       // Readback mismatch during restore throws compensation failure
       const mismatchPub = prepareDraftHostLocator(priorString, makeMeta("pod-6", "HHHHH"));
       localStorage.setItem(ACTIVE_DRAFT_POD_KEY, priorString!);
-      publishDraftHostLocator(mismatchPub);
+      await publishDraftHostLocator(mismatchPub);
       const noopRestore = vi.spyOn(localStorage, "setItem").mockImplementationOnce(() => {});
-      expect(() => restoreDraftHostLocator(mismatchPub)).toThrow(
+      await expect(restoreDraftHostLocator(mismatchPub)).rejects.toThrow(
         "Draft host locator compensation failed",
       );
       noopRestore.mockRestore();

@@ -1291,6 +1291,253 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
     await runBlockedScenario("locatorRestore", false);
   });
 
+  describe("the host locator and the server backup around the commit", () => {
+    const BACKUP_URL = "https://backup.example";
+
+    /** A lock manager that grants the first `grants` requests and refuses the rest. */
+    function installLockManager(grants: number): { requests: () => number } {
+      let requests = 0;
+      Object.defineProperty(globalThis.navigator, "locks", {
+        configurable: true,
+        value: {
+          request: vi.fn(async (_name: string, _options: unknown, callback: (lock: unknown) => unknown) => {
+            requests += 1;
+            if (requests > grants) throw new DOMException("refused", "NotAllowedError");
+            return callback({ name: _name });
+          }),
+          query: async () => ({ held: [], pending: [] }),
+        },
+      });
+      return { requests: () => requests };
+    }
+
+    afterEach(() => {
+      Reflect.deleteProperty(globalThis.navigator, "locks");
+      vi.unstubAllGlobals();
+    });
+
+    async function installLiveHost(key: string, roomCode: string) {
+      const adapter = new DraftPodHostAdapter();
+      await adapter.initialize(
+        makeConfig({ persistenceId: key, preferredRoomCode: roomCode }),
+        makeInstallation({ persistenceId: key }).installation,
+      );
+      await adapter.startDraft();
+      return adapter;
+    }
+
+    it("leaves the predecessor resumed and the installation unblocked when the locator publication is refused", async () => {
+      const predecessor = await installLiveHost("loc-refused", "QRFA2");
+      const priorLocator = captureDraftHostLocator();
+      expect(priorLocator).not.toBeNull();
+
+      const locks = installLockManager(0);
+      const order: string[] = [];
+      const refused = makeInstallation({ predecessor, persistenceId: "loc-refused", orderLog: order });
+      const failure = await new DraftPodHostAdapter()
+        .initialize(makeConfig({ persistenceId: "loc-refused", preferredRoomCode: "QRFB2" }), refused.installation)
+        .then(() => null, (error: unknown) => error);
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toBe("Draft host locator unavailable: lock-refused");
+      // Reach: the one request was the publication's; nothing was written, so nothing was restored.
+      expect(locks.requests()).toBe(1);
+      expect(captureDraftHostLocator()).toBe(priorLocator);
+      expect(refused.blocked()).toBeNull();
+      expect(order).toEqual(["enter", "prepare"]);
+      await predecessor.submitPick(["card-after-refusal"]);
+      await predecessor.dispose({ preserveSession: true });
+
+      // Positive control: a granting lock manager installs the same host.
+      Reflect.deleteProperty(globalThis.navigator, "locks");
+      installLockManager(Number.POSITIVE_INFINITY);
+      const control = new DraftPodHostAdapter();
+      await control.initialize(
+        makeConfig({ persistenceId: "loc-control", preferredRoomCode: "QRFC2" }),
+        makeInstallation({ persistenceId: "loc-control" }).installation,
+      );
+      expect(control.status).toBe("lobby");
+      await control.dispose({ preserveSession: true });
+    });
+
+    it("blocks the installation when a published locator cannot be restored", async () => {
+      // Blocking the engine authority is process-wide state, so this runs in its own module graph.
+      vi.resetModules();
+      idbState.store.clear();
+      idbState.getHook = null;
+      idbState.setHook = null;
+      idbState.delHook = null;
+      wasmState.sessionJson = null;
+      wasmState.pickNumber = 1;
+      localStorage.clear();
+      const hostMod = await import("../draftPodHostAdapter");
+      const persistMod = await import("../../services/draftPersistence");
+
+      let captured: string | null = null;
+      let blocked: unknown = null;
+      const installation: DraftPodHostInstallation = {
+        predecessor: null,
+        isPreparingCurrent: () => true,
+        async enter() {
+          captured = persistMod.captureDraftHostLocator();
+          return () => {};
+        },
+        prepare(publication: DraftPodHostPublication) {
+          return {
+            locator: persistMod.prepareDraftHostLocator(captured, makeLocatorMeta("loc-restore", publication.roomCode)),
+            commit() {
+              return () => {};
+            },
+          };
+        },
+        isPublishedCurrent: () => true,
+        beginCommit: () => {},
+        block(error) {
+          blocked = error;
+        },
+      };
+
+      const locks = installLockManager(1);
+      idbState.setHook = async (key, _value, fallback) => {
+        if (key.startsWith("phase-draft-host:")) throw new Error("promotion write failed");
+        await fallback();
+      };
+      const failure = await new hostMod.DraftPodHostAdapter()
+        .initialize(makeConfig({ persistenceId: "loc-restore", preferredRoomCode: "QRSA2" }), installation)
+        .then(() => null, (error: unknown) => error);
+      idbState.setHook = null;
+      expect(failure).toBeInstanceOf(Error);
+      const expected = "Draft host installation compensation failed: Draft host locator unavailable: lock-refused";
+      expect((failure as Error).message).toBe(expected);
+      expect(blocked).toBeInstanceOf(Error);
+      expect((blocked as Error).message).toBe(expected);
+      // Reach: the publication landed and the refused restore left it in place.
+      expect(locks.requests()).toBe(2);
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).not.toBeNull();
+    });
+
+    describe("a final settlement replayed while the installation is provisional", () => {
+      const binding = {
+        podId: "pod-1",
+        matchId: "m-1",
+        round: 1,
+        sessionKey: "sk-1",
+        lease: "lease-1",
+        nonce: "nonce-1",
+        revision: 1,
+        matchAuthoritySeat: 0,
+      };
+
+      function replayConfig(key: string, roomCode: string): DraftPodHostConfig {
+        const session = makeSavedSession({
+          persistenceId: key,
+          roomCode,
+          matchBindings: [binding],
+          settlementOutbox: [{ receiptId: "rcpt-1", binding, winnerSeat: 0 }],
+          draftSessionJson: JSON.stringify({
+            status: "Drafting",
+            pick_number: 1,
+            tag: "saved",
+            pairings: [{ match_id: "m-1", round: 1, seat_a: 0, seat_b: 1, status: "InProgress" }],
+          }),
+        });
+        idbState.store.set(`phase-draft-host:${key}`, session);
+        return makeConfig({
+          persistenceId: key,
+          preferredRoomCode: roomCode,
+          backupEndpoint: BACKUP_URL,
+          recovery: { session },
+        });
+      }
+
+      /** The replayed result completes the draft, as a final settlement does. */
+      function completeOnReport(): void {
+        wasmMock.apply_draft_action.mockImplementationOnce(() => {
+          wasmState.sessionJson = JSON.stringify({
+            status: "Complete",
+            pick_number: 1,
+            pairings: [{ match_id: "m-1", round: 1, seat_a: 0, seat_b: 1, status: "Complete" }],
+          });
+        });
+      }
+
+      function recordDeletes(order: string[], hang = false): { deletes: () => number } {
+        let deletes = 0;
+        vi.stubGlobal("fetch", vi.fn((_url: string, init?: { method?: string }) => {
+          if (init?.method !== "DELETE") return Promise.resolve({ ok: true });
+          deletes += 1;
+          order.push("DELETE");
+          return hang ? new Promise(() => {}) : Promise.resolve({ ok: true });
+        }));
+        return { deletes: () => deletes };
+      }
+
+      it("issues no backup deletion when the publication is superseded", async () => {
+        const order: string[] = [];
+        const recorder = recordDeletes(order);
+        completeOnReport();
+        const installation = makeInstallation({ persistenceId: "bk-sup", orderLog: order, isPublishedCurrent: () => false });
+        await expect(
+          new DraftPodHostAdapter().initialize(replayConfig("bk-sup", "BKSA2"), installation.installation),
+        ).rejects.toThrow("Draft host installation publication superseded");
+        // Reach: the replay ran (the engine saw the report) before the installation was refused.
+        expect(wasmMock.apply_draft_action).toHaveBeenCalledWith(expect.stringContaining("ReportMatchResult"));
+        expect(order).toEqual(["enter", "prepare", "publishLocator"]);
+        expect(recorder.deletes()).toBe(0);
+      });
+
+      it("issues no backup deletion when the promotion fails", async () => {
+        const order: string[] = [];
+        const recorder = recordDeletes(order);
+        completeOnReport();
+        idbState.setHook = async (key, _value, fallback) => {
+          if (key.startsWith("phase-draft-host:")) throw new Error("promotion write failed");
+          await fallback();
+        };
+        const installation = makeInstallation({ persistenceId: "bk-promo", orderLog: order });
+        await expect(
+          new DraftPodHostAdapter().initialize(replayConfig("bk-promo", "BKPA2"), installation.installation),
+        ).rejects.toThrow("promotion write failed");
+        idbState.setHook = null;
+        expect(wasmMock.apply_draft_action).toHaveBeenCalledWith(expect.stringContaining("ReportMatchResult"));
+        expect(order).toEqual(["enter", "prepare", "publishLocator", "beginCommit"]);
+        expect(recorder.deletes()).toBe(0);
+      });
+
+      it("deletes the backup once, after the commit", async () => {
+        const order: string[] = [];
+        const recorder = recordDeletes(order);
+        completeOnReport();
+        const installation = makeInstallation({ persistenceId: "bk-commit", orderLog: order });
+        const adapter = new DraftPodHostAdapter();
+        await adapter.initialize(replayConfig("bk-commit", "BKCA2"), installation.installation);
+        await vi.waitFor(() => expect(recorder.deletes()).toBe(1));
+        expect(order).toEqual(["enter", "prepare", "publishLocator", "beginCommit", "commit", "notify", "DELETE"]);
+        await adapter.dispose({ preserveSession: true });
+        expect(recorder.deletes()).toBe(1);
+      });
+
+      it("does not let a backup deletion that never settles stall later host mutations", async () => {
+        const order: string[] = [];
+        const recorder = recordDeletes(order, true);
+        completeOnReport();
+        const installation = makeInstallation({ persistenceId: "bk-hung", orderLog: order });
+        const adapter = new DraftPodHostAdapter();
+        await adapter.initialize(replayConfig("bk-hung", "BKHA2"), installation.installation);
+        await vi.waitFor(() => expect(recorder.deletes()).toBe(1));
+        const host = internalHost(adapter) as unknown as {
+          enqueueAuthoritativeMutation: <T>(mutation: () => Promise<T>) => Promise<T>;
+        };
+        const later = await Promise.race([
+          host.enqueueAuthoritativeMutation(async () => "ran"),
+          new Promise<string>((resolve) => setTimeout(() => resolve("BLOCKED"), 200)),
+        ]);
+        expect(later).toBe("ran");
+        expect(recorder.deletes()).toBe(1);
+        await adapter.dispose({ preserveSession: true });
+      });
+    });
+  });
+
   describe("the point of no return", () => {
     const hostKey = (id: string) => `phase-draft-host:${id}`;
     const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));

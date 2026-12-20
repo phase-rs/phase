@@ -178,7 +178,7 @@ it("settles a v34 Commander Draft receipt and publishes the latest accepted comm
     await useMultiplayerDraftStore.getState().leave(true);
     await host?.dispose();
     await awaitSavedDeckLibraryIdle();
-    await delMany(records.map(([key]) => key), disk);
+    await delMany([...records.map(([key]) => key), "phase-active-draft-pod-generation"], disk);
     await resetSavedDeckLibraryForTests();
     uninstallWebLocks();
     vi.restoreAllMocks();
@@ -351,7 +351,7 @@ it.each(["designated", "undesignated"] as const)(
       cleanup();
       await pod().leave(true);
       await awaitSavedDeckLibraryIdle();
-      await delMany([hostKey], disk);
+      await delMany([hostKey, "phase-active-draft-pod-generation"], disk);
       await resetSavedDeckLibraryForTests();
       uninstallWebLocks();
       vi.unstubAllGlobals();
@@ -558,7 +558,7 @@ it("repairs a guest's legacy grant through the real decoder and draft-core, and 
     await useMultiplayerDraftStore.getState().leave(true);
     for (const host of hosts) await host.dispose();
     await awaitSavedDeckLibraryIdle();
-    await delMany([hostKey, guestKey], disk);
+    await delMany([hostKey, guestKey, "phase-active-draft-pod-generation"], disk);
     await resetSavedDeckLibraryForTests();
     uninstallWebLocks();
     vi.restoreAllMocks();

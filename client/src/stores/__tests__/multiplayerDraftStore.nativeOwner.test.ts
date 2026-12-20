@@ -364,9 +364,9 @@ async function driveHostInstallation(
     });
     if (prepared.locator) {
       const { publishDraftHostLocator, restoreDraftHostLocator } = await import("../../services/draftPersistence");
-      publishDraftHostLocator(prepared.locator);
+      await publishDraftHostLocator(prepared.locator);
       if (!installation.isPublishedCurrent(prepared.locator)) {
-        restoreDraftHostLocator(prepared.locator);
+        await restoreDraftHostLocator(prepared.locator);
         throw new Error("Draft host installation publication superseded");
       }
     } else if (!installation.isPublishedCurrent(null)) {

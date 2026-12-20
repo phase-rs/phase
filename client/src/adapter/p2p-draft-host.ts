@@ -411,7 +411,8 @@ type OwedPublication =
       matchId: string;
       gameNumber: number;
       timerMs: number;
-    };
+    }
+  | { kind: "backupCleanup"; epoch: number };
 
 /** The messages `sendToSeat` carries: one seat's share of a committed result. */
 type SeatMessage = Extract<
@@ -444,6 +445,7 @@ function owedKey(entry: OwedPublication): string {
     case "views":
     case "lobby":
     case "pause":
+    case "backupCleanup":
       return entry.kind;
     case "graceExpired":
     case "kick":
@@ -513,6 +515,7 @@ function owedScope(entry: OwedPublication): ReadonlyMap<number, string | null> {
     case "pause":
     case "event":
     case "matchTail":
+    case "backupCleanup":
       return new Map();
     default:
       return assertNever(entry);
@@ -3466,6 +3469,13 @@ export class P2PDraftHost {
         return this.deliverSeatMessage(entry);
       case "matchTail":
         return this.deliverMatchTail(entry);
+      case "backupCleanup":
+        // Detached: the drain runs inside the authoritative mutation queue and a
+        // fetch has no timeout, so awaiting the request could stall every later mutation.
+        if (!this.canPublish()) return "kept";
+        this.owed.delete(owedKey(entry));
+        void this.deleteServerBackup();
+        return "delivered";
       default:
         return assertNever(entry);
     }
@@ -6159,10 +6169,21 @@ export class P2PDraftHost {
   }
 
   /**
-   * Delete the server backup on clean draft completion (best-effort).
+   * Delete the server backup on clean draft completion (best-effort). While the
+   * installation is provisional the deletion is owed until it commits, so a
+   * rolled-back installation leaves the backup intact.
    */
   private async cleanupServerBackup(): Promise<void> {
     if (!this.backupEndpoint || !this.draftStarted) return;
+    if (this.lifecycle === "provisional") {
+      this.recordOwed({ kind: "backupCleanup", epoch: this.engineEpoch });
+      return;
+    }
+    await this.deleteServerBackup();
+  }
+
+  private async deleteServerBackup(): Promise<void> {
+    if (!this.backupEndpoint) return;
     try {
       const params = new URLSearchParams({ host_peer_id: this.hostPeer.id });
       await fetch(
