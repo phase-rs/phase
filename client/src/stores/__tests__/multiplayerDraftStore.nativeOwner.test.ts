@@ -404,6 +404,7 @@ import {
   currentDraftOwnerGeneration,
   DRAFT_RECOVERY_CONNECTION_ERROR,
   DRAFT_RECOVERY_SAVE_ERROR,
+  DraftDeckNotSubmittedError,
   useMultiplayerDraftStore,
 } from "../multiplayerDraftStore";
 import { useMultiplayerStore } from "../multiplayerStore";
@@ -640,6 +641,28 @@ async function endHarness(): Promise<void> {
 describe("the native draft owner", () => {
   beforeEach(resetHarness);
   afterEach(endHarness);
+
+  it("refuses a deck confirmation while the native pod keeps its submission window closed", async () => {
+    await expect(store().createNativeDraft({ endpoint: ENDPOINT, settings: createSettings }))
+      .resolves.toEqual({ status: "opened" });
+    const owner = native.instances[0]!;
+    const closed = view({
+      status: "Deckbuilding", deck_submission_open: false, pool: [], pool_groups: EMPTY_DRAFT_POOL_GROUPS, addable_cards: [],
+    });
+    owner.emit({ type: "draftViewUpdated", view: closed });
+    expect(store()).toMatchObject({ transport: "native", phase: "deckbuilding" });
+
+    const outcome = await store().submitDeck().then(() => "fulfilled" as const, (error: unknown) => error);
+    expect(outcome).not.toBe("fulfilled");
+    expect(outcome).toBeInstanceOf(DraftDeckNotSubmittedError);
+    expect(owner.submitDeck).not.toHaveBeenCalled();
+
+    // Reach guard: once the window opens, the same confirmation reaches the owner once.
+    owner.emit({ type: "draftViewUpdated", view: view({ ...closed, deck_submission_open: true }) });
+    owner.submitDeck.mockResolvedValueOnce(view({ ...closed, status: "Pairing" }));
+    await store().submitDeck();
+    expect(owner.submitDeck).toHaveBeenCalledOnce();
+  });
 
   it.each(["host", "guest"] as const)(
     "nativeBuilderSubmitsExactCopiesForBothParticipantRoles: %s",

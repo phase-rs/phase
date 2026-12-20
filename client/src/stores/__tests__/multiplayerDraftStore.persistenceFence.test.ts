@@ -1917,112 +1917,117 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       },
     );
 
-    it("retains pickInteractionLocked on a host whose compensation blocked, clears the store lock on leave(true) after a rejected leave(false), and refuses subsequent hostDraft on the blocked engine", async () => {
+    const blockedOwnerResume = (id: string) => ({
+      config: {
+        poolInput: recoveredHost.poolInput,
+        kind: recoveredHost.kind,
+        podSize: recoveredHost.podSize,
+        hostDisplayName: recoveredHost.hostDisplayName,
+        tournamentFormat: recoveredHost.tournamentFormat,
+        podPolicy: recoveredHost.podPolicy,
+        persistenceId: id,
+        preferredRoomCode: recoveredHost.roomCode,
+        recovery: { session: { ...recoveredHost, persistenceId: id } },
+      },
+      isCurrent: () => true,
+      routeSignal: new AbortController().signal,
+    });
+
+    // Installs a host owner over the recovered-host harness.
+    async function installOwner() {
       vi.resetModules();
+      const storeMod = await import("../multiplayerDraftStore");
+      const hostMod = await import("../../adapter/p2p-draft-host");
+      const store = storeMod.useMultiplayerDraftStore;
+      idbState.store.clear();
+      idbState.writes.length = 0;
+      idbState.deletes.length = 0;
+      idbState.store.set("phase-draft-host:recovered-b", structuredClone(recoveredHost));
+      wasmState.sessionJson = null;
+      wasmState.imports.length = 0;
+      wasmState.importFailure = null;
+      wasmState.afterImport = null;
+      wasmState.importHook = null;
+      checkRestorableSession.mockReturnValue({ type: "Admitted" });
+      const started = vi.spyOn(hostMod.P2PDraftHost.prototype, "prepareInstallation");
+      await expect(store.getState().hostDraft({
+        poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+        kind: "Premier",
+        podSize: 8,
+        hostDisplayName: "Host",
+        tournamentFormat: "Swiss",
+        podPolicy: "Competitive",
+        persistenceId: "installed-owner",
+      })).resolves.toEqual({ status: "opened" });
+      const hostA = started.mock.contexts[0] as InstanceType<typeof hostMod.P2PDraftHost>;
+      const boundAdapter = Reflect.get(hostA, "boundAdapter") as DraftAdapter;
+      await boundAdapter.importSession(installedSession, 2);
+      Reflect.set(hostA, "draftStarted", true);
+      await (Reflect.get(hostA, "persistSessionStrict") as () => Promise<void>).call(hostA);
+      return { store, hostMod, hostA };
+    }
+
+    // Fails a replacement's compensation so the installed owner's host has its
+    // installation blocked while it stays installed.
+    async function blockInstalledOwner() {
+      const installed = await installOwner();
+      const { store } = installed;
+      let restoreFailed = false;
+      wasmState.importHook = (json, _difficulty, fallback) => {
+        if (json === installedSession && !restoreFailed) {
+          restoreFailed = true;
+          throw new Error("engine restore corrupted");
+        }
+        return fallback();
+      };
+      hostRoom.mockImplementationOnce(async () => ({
+        roomCode: "BBBBB",
+        peerId: "host-BBBBB-block",
+        peer: { destroy: vi.fn() } as never,
+        onGuestConnected: vi.fn(() => {
+          throw new Error("subscribe failed after import");
+        }),
+        destroy: vi.fn(),
+      }));
+      const outcome = await store.getState().resumeHostedDraft(blockedOwnerResume("recovered-b"));
+      expect(restoreFailed).toBe(true);
+      expect(outcome).toBe("initializationFailure");
+      expect(store.getState()).toMatchObject({ role: "host", hostPersistenceId: "installed-owner", pickInteractionLocked: true });
+      return installed;
+    }
+
+    // A write finds the owner race lost: the host's result is blocked while its
+    // installation stays installed.
+    async function loseStorageAuthority() {
+      const installed = await installOwner();
+      idbState.setHook = async () => {
+        throw Object.assign(new Error("record lost"), { name: "DraftHostRecordConflictError" });
+      };
+      await expect(
+        (Reflect.get(installed.hostA, "persistSessionStrict") as () => Promise<void>).call(installed.hostA),
+      ).rejects.toThrow("record lost");
+      idbState.setHook = null;
+      expect(Reflect.get(installed.hostA, "resultState")).toMatchObject({ kind: "blocked" });
+      return installed;
+    }
+
+    it("leaves a blocked installed owner without ending its draft, deleting its record, or touching its locator, and repeats", async () => {
       try {
-        const freshStoreMod = await import("../multiplayerDraftStore");
-        const freshHostMod = await import("../../adapter/p2p-draft-host");
-        const freshStore = freshStoreMod.useMultiplayerDraftStore;
-
-        idbState.store.clear();
-        idbState.writes.length = 0;
+        const { store, hostMod } = await blockInstalledOwner();
+        const terminate = vi.spyOn(hostMod.P2PDraftHost.prototype, "terminateDraft");
+        const locatorBefore = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
         idbState.deletes.length = 0;
-        idbState.store.set("phase-draft-host:recovered-b", structuredClone(recoveredHost));
-        wasmState.sessionJson = null;
-        wasmState.imports.length = 0;
-        wasmState.importFailure = null;
-        wasmState.afterImport = null;
-        wasmState.importHook = null;
-        checkRestorableSession.mockReturnValue({ type: "Admitted" });
-
-        const started = vi.spyOn(freshHostMod.P2PDraftHost.prototype, "prepareInstallation");
-        await expect(freshStore.getState().hostDraft({
-          poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
-          kind: "Premier",
-          podSize: 8,
-          hostDisplayName: "Host",
-          tournamentFormat: "Swiss",
-          podPolicy: "Competitive",
-          persistenceId: "installed-owner",
-        })).resolves.toEqual({ status: "opened" });
-        const hostA = started.mock.contexts[0] as InstanceType<typeof freshHostMod.P2PDraftHost>;
-        const boundAdapter = Reflect.get(hostA, "boundAdapter") as DraftAdapter;
-        await boundAdapter.importSession(installedSession, 2);
-        Reflect.set(hostA, "draftStarted", true);
-        await (Reflect.get(hostA, "persistSessionStrict") as () => Promise<void>).call(hostA);
-
-        // Fail B's publication AND fail restoreCheckpoint(installedSession) during compensation -> triggers block().
-        let restoreFailed = false;
-        wasmState.importHook = (json, _difficulty, fallback) => {
-          if (json === recoveredSession) {
-            const view = fallback();
-            // Fail right after B writes engine, via hostRoom onGuestConnected throwing or importHook.
-            return view;
-          }
-          if (json === installedSession && !restoreFailed) {
-            restoreFailed = true;
-            throw new Error("engine restore corrupted");
-          }
-          return fallback();
-        };
-        hostRoom.mockImplementationOnce(async () => ({
-          roomCode: "BBBBB",
-          peerId: "host-BBBBB-block",
-          peer: { destroy: vi.fn() } as never,
-          onGuestConnected: vi.fn(() => {
-            throw new Error("subscribe failed after import");
-          }),
-          destroy: vi.fn(),
-        }));
-
-        const outcome = await freshStore.getState().resumeHostedDraft({
-          config: {
-            poolInput: recoveredHost.poolInput,
-            kind: recoveredHost.kind,
-            podSize: recoveredHost.podSize,
-            hostDisplayName: recoveredHost.hostDisplayName,
-            tournamentFormat: recoveredHost.tournamentFormat,
-            podPolicy: recoveredHost.podPolicy,
-            persistenceId: recoveredHost.persistenceId,
-            preferredRoomCode: recoveredHost.roomCode,
-            recovery: { session: recoveredHost },
-          },
-          isCurrent: () => true,
-          routeSignal: new AbortController().signal,
-        });
-
-        expect(restoreFailed).toBe(true);
-        expect(outcome).toBe("initializationFailure");
-        expect(freshStore.getState()).toMatchObject({
-          role: "host",
-          hostPersistenceId: "installed-owner",
-          pickInteractionLocked: true,
-        });
-
-        // Blocked host has lost storage rights: leave(false) rejects rather than claiming deletion.
-        await expect(freshStore.getState().leave(false)).rejects.toThrow(
-          "Persistent draft host lacks storage rights",
-        );
-        expect(freshStore.getState().pickInteractionLocked).toBe(true);
+        await expect(store.getState().leave(false)).resolves.toBeUndefined();
+        expect(terminate).not.toHaveBeenCalled();
         expect(idbState.store.has("phase-draft-host:installed-owner")).toBe(true);
-
-        // Retrying leave(false) re-marks and rejects again.
-        await expect(freshStore.getState().leave(false)).rejects.toThrow(
-          "Persistent draft host lacks storage rights",
-        );
-
-        // leave(true) succeeds cleanly (hostAdapterTeardowns and leftHostAdapters cleared on rejection).
-        await expect(freshStore.getState().leave(true)).resolves.toBeUndefined();
-        expect(freshStore.getState()).toMatchObject({
-          role: null,
-          phase: "idle",
-          pickInteractionLocked: false,
-        });
+        expect(idbState.deletes.filter((key) => String(key).includes("installed-owner"))).toEqual([]);
+        expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(locatorBefore);
+        expect(store.getState()).toMatchObject({ role: null, phase: "idle", pickInteractionLocked: false });
+        await expect(store.getState().leave(false)).resolves.toBeUndefined();
+        expect(terminate).not.toHaveBeenCalled();
         expect(idbState.store.has("phase-draft-host:installed-owner")).toBe(true);
-
-        // Subsequent hostDraft on the permanently blocked engine is refused.
         wasmState.importHook = null;
-        const refused = await freshStore.getState().hostDraft({
+        const refused = await store.getState().hostDraft({
           poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
           kind: "Premier",
           podSize: 8,
@@ -2035,48 +2040,154 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         expect(String(refused.status === "failed" ? refused.error : "")).toMatch(
           /Draft engine authority blocked|Draft engine installation is not ready/,
         );
+      } finally {
+        idbState.setHook = null;
+        wasmState.importHook = null;
+        vi.resetModules();
+      }
+    });
 
-        // Ownerless block() scenario in a second isolated module: clears on both leave(false) and reset().
+    it("refuses a same-owner resume while the installed owner is blocked, with and without a reset in between", async () => {
+      try {
+        const { store } = await blockInstalledOwner();
+        await expect(store.getState().resumeHostedDraft(blockedOwnerResume("installed-owner"))).resolves.toBe("initializationFailure");
+        // The lock is read through the store's own blocked predicate: a pick is ignored as busy.
+        await expect(store.getState().submitPick("")).resolves.toMatchObject({ status: "ignored", reason: "busy" });
+        store.getState().reset();
+        await expect(store.getState().resumeHostedDraft(blockedOwnerResume("installed-owner"))).resolves.toBe("initializationFailure");
+      } finally {
+        wasmState.importHook = null;
+        vi.resetModules();
+      }
+    });
+
+    it("keeps refusing the same owner after a blocked Leave and a reset, because the engine itself stays blocked", async () => {
+      try {
+        const { store } = await blockInstalledOwner();
+        await expect(store.getState().leave(false)).resolves.toBeUndefined();
+        store.getState().reset();
+        expect(store.getState()).toMatchObject({ role: null, pickInteractionLocked: false });
+        await expect(store.getState().resumeHostedDraft(blockedOwnerResume("installed-owner"))).resolves.toBe("initializationFailure");
+        // The cause is the blocked engine, not a leftover owner: a new host is refused the same way.
+        wasmState.importHook = null;
+        const refused = await store.getState().hostDraft({
+          poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+          kind: "Premier", podSize: 8, hostDisplayName: "Again", tournamentFormat: "Swiss",
+          podPolicy: "Competitive", persistenceId: "again",
+        });
+        expect(refused).toMatchObject({ status: "failed", error: "Draft engine authority blocked" });
+      } finally {
+        wasmState.importHook = null;
+        vi.resetModules();
+      }
+    });
+
+    it("treats a host whose write found its storage authority lost as blocked: Leave keeps the record, the lock and the resume refuse", async () => {
+      try {
+        const { store } = await loseStorageAuthority();
+        await expect(store.getState().submitPick("")).resolves.toMatchObject({ status: "ignored", reason: "busy" });
+        await expect(store.getState().resumeHostedDraft(blockedOwnerResume("installed-owner"))).resolves.toBe("initializationFailure");
+        const locatorBefore = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+        idbState.deletes.length = 0;
+        await expect(store.getState().leave(false)).resolves.toBeUndefined();
+        expect(idbState.store.has("phase-draft-host:installed-owner")).toBe(true);
+        expect(idbState.deletes.filter((key) => String(key).includes("installed-owner"))).toEqual([]);
+        expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(locatorBefore);
+        expect(store.getState().role).toBeNull();
+      } finally {
+        idbState.setHook = null;
+        wasmState.importHook = null;
+        vi.resetModules();
+      }
+    });
+
+    it("clears an ownerless block when its draft is left, so a later pick reads the ordinary refusal", async () => {
+      try {
         vi.resetModules();
         const ownerlessStoreMod = await import("../multiplayerDraftStore");
-        const ownerlessStore = ownerlessStoreMod.useMultiplayerDraftStore;
+        const ownerless = ownerlessStoreMod.useMultiplayerDraftStore;
         idbState.store.clear();
         idbState.store.set("phase-draft-host:recovered-b", structuredClone(recoveredHost));
         wasmState.sessionJson = null;
-        // The failure is injected where compensation can still fail: the
-        // locator is written and then throws, and its restore cannot remove it.
+        wasmState.importHook = null;
         const originalSetItem = localStorage.setItem.bind(localStorage);
         const publishThrows = vi.spyOn(localStorage, "setItem").mockImplementation((key: string, value: string) => {
           originalSetItem(key, value);
           if (key === ACTIVE_DRAFT_POD_KEY) throw new Error("locator quota after write");
         });
         const keepLocator = vi.spyOn(localStorage, "removeItem").mockImplementation(() => {});
-        idbState.writes.length = 0;
-        const ownerlessOutcome = await ownerlessStore.getState().resumeHostedDraft({
-          config: {
-            poolInput: recoveredHost.poolInput,
-            kind: recoveredHost.kind,
-            podSize: recoveredHost.podSize,
-            hostDisplayName: recoveredHost.hostDisplayName,
-            tournamentFormat: recoveredHost.tournamentFormat,
-            podPolicy: recoveredHost.podPolicy,
-            persistenceId: recoveredHost.persistenceId,
-            preferredRoomCode: recoveredHost.roomCode,
-            recovery: { session: recoveredHost },
-          },
-          isCurrent: () => true,
-          routeSignal: new AbortController().signal,
-        });
-        expect(ownerlessOutcome).toBe("initializationFailure");
-        expect(ownerlessStore.getState().pickInteractionLocked).toBe(true);
-        await expect(ownerlessStore.getState().leave(false)).resolves.toBeUndefined();
-        expect(ownerlessStore.getState().pickInteractionLocked).toBe(false);
-        ownerlessStore.getState().reset();
-        expect(ownerlessStore.getState().pickInteractionLocked).toBe(false);
-        keepLocator.mockRestore();
-        publishThrows.mockRestore();
+        try {
+          await expect(ownerless.getState().resumeHostedDraft(blockedOwnerResume("recovered-b"))).resolves.toBe("initializationFailure");
+          await expect(ownerless.getState().submitPick("")).resolves.toMatchObject({ status: "ignored", reason: "busy" });
+          // Leave is the exit here: no reset has run.
+          await expect(ownerless.getState().leave(false)).resolves.toBeUndefined();
+          expect(ownerless.getState().pickInteractionLocked).toBe(false);
+          await expect(ownerless.getState().submitPick("")).resolves.toMatchObject({ status: "rejected", reason: "invalid-request" });
+        } finally {
+          keepLocator.mockRestore();
+          publishThrows.mockRestore();
+        }
       } finally {
-        idbState.setHook = null;
+        wasmState.importHook = null;
+        vi.resetModules();
+      }
+    });
+
+    it("still resumes an installed owner that is not blocked (reach control)", async () => {
+      try {
+        vi.resetModules();
+        const storeMod = await import("../multiplayerDraftStore");
+        const store = storeMod.useMultiplayerDraftStore;
+        idbState.store.clear();
+        wasmState.importHook = null;
+        checkRestorableSession.mockReturnValue({ type: "Admitted" });
+        await expect(store.getState().hostDraft({
+          poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+          kind: "Premier", podSize: 8, hostDisplayName: "Host", tournamentFormat: "Swiss",
+          podPolicy: "Competitive", persistenceId: "installed-owner",
+        })).resolves.toEqual({ status: "opened" });
+        await expect(store.getState().resumeHostedDraft(blockedOwnerResume("installed-owner"))).resolves.toBe("resumed");
+      } finally {
+        vi.resetModules();
+      }
+    });
+
+    it("keeps a blocked installed owner blocked when reset runs without a prior Leave, and clears an ownerless block on reset", async () => {
+      try {
+        const { store } = await blockInstalledOwner();
+        store.getState().reset();
+        expect(store.getState().role).toBeNull();
+        // The state flag is clear after reset; the readers still refuse, because the host stays blocked.
+        expect(store.getState().pickInteractionLocked).toBe(false);
+        await expect(store.getState().submitPick("")).resolves.toMatchObject({ status: "ignored", reason: "busy" });
+        await expect(store.getState().resumeHostedDraft(blockedOwnerResume("installed-owner"))).resolves.toBe("initializationFailure");
+
+        vi.resetModules();
+        const ownerlessStoreMod = await import("../multiplayerDraftStore");
+        const ownerless = ownerlessStoreMod.useMultiplayerDraftStore;
+        idbState.store.clear();
+        idbState.store.set("phase-draft-host:recovered-b", structuredClone(recoveredHost));
+        wasmState.sessionJson = null;
+        wasmState.importHook = null;
+        const originalSetItem = localStorage.setItem.bind(localStorage);
+        const publishThrows = vi.spyOn(localStorage, "setItem").mockImplementation((key: string, value: string) => {
+          originalSetItem(key, value);
+          if (key === ACTIVE_DRAFT_POD_KEY) throw new Error("locator quota after write");
+        });
+        const keepLocator = vi.spyOn(localStorage, "removeItem").mockImplementation(() => {});
+        try {
+          await expect(ownerless.getState().resumeHostedDraft(blockedOwnerResume("recovered-b"))).resolves.toBe("initializationFailure");
+          expect(ownerless.getState().pickInteractionLocked).toBe(true);
+          // Reset is the only exit here: no Leave has run.
+          await expect(ownerless.getState().submitPick("")).resolves.toMatchObject({ status: "ignored", reason: "busy" });
+          ownerless.getState().reset();
+          expect(ownerless.getState().pickInteractionLocked).toBe(false);
+          await expect(ownerless.getState().submitPick("")).resolves.toMatchObject({ status: "rejected", reason: "invalid-request" });
+        } finally {
+          keepLocator.mockRestore();
+          publishThrows.mockRestore();
+        }
+      } finally {
         wasmState.importHook = null;
         vi.resetModules();
       }
@@ -2219,7 +2330,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       idbState.setHook = null;
       await expect(host.getHostView()).rejects.toThrow("Leave engine compensation failed");
       await expect(useMultiplayerDraftStore.getState().submitPick("card-0", "deck"))
-        .resolves.toEqual({ status: "rejected", reason: "adapter" });
+        .resolves.toEqual({ status: "ignored", reason: "busy" });
     });
   });
 

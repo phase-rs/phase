@@ -76,6 +76,7 @@ import {
   type DraftRoomLeaveReference,
   COMMANDER_P2P_SEAT_CEILING,
   currentDraftOwnerGeneration,
+  DraftDeckNotSubmittedError,
   draftPodScreen,
   intergamePromptKey,
   isDraftPodWorkspacePhase,
@@ -1551,7 +1552,9 @@ function PodDeckBuilder({
     submission.then(() => {
       if (mode.kind === "betweenRounds") mode.onSubmitted();
       pending.resolve();
-    }, pending.reject);
+    }, (error: unknown) => {
+      pending.reject(error instanceof DraftDeckNotSubmittedError ? new Error(t("limitedDeck.submitFailed")) : error);
+    });
   };
   const handleCancelSubmit = () => takePendingSubmission()?.resolve();
 

@@ -1125,7 +1125,15 @@ export class DraftPodHostAdapter {
 
   // ── Cleanup ────────────────────────────────────────────────────────
 
-  async dispose(options: { preserveSession?: boolean } = {}): Promise<void> {
+  private blockedHostSeen = false;
+
+  get isInstallationBlocked(): boolean {
+    return this.blockedHostSeen || (this.host?.installationBlocked ?? false);
+  }
+
+  async dispose(rawOptions: { preserveSession?: boolean } = {}): Promise<void> {
+    this.blockedHostSeen = this.isInstallationBlocked;
+    const options = this.blockedHostSeen ? { ...rawOptions, preserveSession: true } : rawOptions;
     this.releaseListing();
     this.disposed = true;
     const pendingDispose = this.pendingDispose;

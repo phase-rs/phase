@@ -236,6 +236,14 @@ export interface HostedDraftRecoveryAttempt {
   onCommitted?: () => void;
 }
 
+/** A deck confirmation the store declined to submit; the deck dialog reads a rejection as a failure. */
+export class DraftDeckNotSubmittedError extends Error {
+  constructor() {
+    super("Draft deck was not submitted");
+    this.name = "DraftDeckNotSubmittedError";
+  }
+}
+
 /** Every value `resumeHostedDraft` returns, and nothing else. */
 export type HostedDraftRecoveryOutcome =
   | "resumed"
@@ -1274,8 +1282,16 @@ const hostWorkspaceWrites = new Set<Promise<void>>();
 const hostPicks = new Set<Promise<DraftPickOutcome>>();
 
 function isCurrentOwnerBlocked(): boolean {
+  if (installedDraftOwner?.role === "host" && installedDraftOwner.adapter.isInstallationBlocked) return true;
   return blockedHostInstallation !== null
     && (installedDraftOwner?.lifetime.generation ?? null) === blockedHostInstallation.ownerGeneration;
+}
+
+/** A deck confirmation is refused while recovery holds the draft or its owner has lost storage authority. */
+function deckConfirmationRefused(): boolean {
+  return useMultiplayerDraftStore.getState().pickInteractionLocked
+    || hostInstallationToken !== null
+    || isCurrentOwnerBlocked();
 }
 // Reset by the same lifecycle generation that fences installed owner events.
 const submittedNamesOnlyWorkspaces = new Map<string, DraftWorkspaceState>();
@@ -1897,9 +1913,16 @@ function disposeHostAdapter(adapter: DraftPodHostAdapter, preserveSession: boole
  * Ends a host marked in `leftHostAdapters`: overrides the caller's
  * `preserveSession` to `false`, then clears the active-pod locator for the
  * persistence id captured when `leave` marked it (`clearActiveDraftPodFor`),
- * so a locator this player's own left pod saved does not outlive it.
+ * so a locator this player's own left pod saved does not outlive it. A host
+ * that lost its storage authority is only set down: its mark is dropped and it
+ * is disposed with `preserveSession` true, so its record and locator stay.
  */
 async function tearDownHostAdapter(adapter: DraftPodHostAdapter, preserveSession: boolean): Promise<void> {
+  if (adapter.isInstallationBlocked) {
+    leftHostAdapters.delete(adapter);
+    await adapter.dispose({ preserveSession: true });
+    return;
+  }
   if (!leftHostAdapters.has(adapter)) {
     await adapter.dispose({ preserveSession });
     return;
@@ -3888,7 +3911,7 @@ export const useMultiplayerDraftStore = create<
       // the captured lifecycle protocol.
       const installed = installedDraftOwner;
       if (installed?.role === "host" && installed.persistenceId === attempt.config.persistenceId) {
-        return "resumed";
+        return isCurrentOwnerBlocked() ? "initializationFailure" : "resumed";
       }
 
       // The recovery begins to act here: it allocates the host that will
@@ -3905,7 +3928,7 @@ export const useMultiplayerDraftStore = create<
 
       const predecessorOwner = installedDraftOwner;
       if (predecessorOwner?.role === "host" && predecessorOwner.persistenceId === attempt.config.persistenceId) {
-        return "resumed";
+        return isCurrentOwnerBlocked() ? "initializationFailure" : "resumed";
       }
 
       const outcome = await installP2PHostThroughTransaction({
@@ -4723,15 +4746,15 @@ export const useMultiplayerDraftStore = create<
 
   submitDeck: async (commanders = [], companion = null) => {
     const state = get();
-    if (state.pickInteractionLocked || hostInstallationToken !== null || isCurrentOwnerBlocked()) return;
+    if (deckConfirmationRefused()) throw new DraftDeckNotSubmittedError();
     const { role, view, workspaceState } = state;
-    if (!view || !workspaceState) return;
+    if (!view || !workspaceState) throw new DraftDeckNotSubmittedError();
     // The engine's repair of the saved workspace is what any submission binds.
     const workspace = reconcileDraftWorkspace(workspaceState, view).workspace;
 
     const native = installedNative();
     if (native) {
-      if (!view.deck_submission_open) return;
+      if (!view.deck_submission_open) throw new DraftDeckNotSubmittedError();
       const { mainDeck, mainCopySelection } = projectWorkspaceSubmission(workspace, view.pool);
       // CR 100.4b: the registration the saved deck records, as the engine
       // resolves it (`null`, and so no autosave, while it is not prepared).
@@ -4768,9 +4791,9 @@ export const useMultiplayerDraftStore = create<
     }
     const owner = installedDraftOwner;
     const adapter = role === "host" ? installedHost() : role === "guest" ? installedGuest() : null;
-    if (!adapter) return;
+    if (!adapter) throw new DraftDeckNotSubmittedError();
     if (usesExactP2PDraftDecks(view)) {
-      if (!view.deck_submission_open) return;
+      if (!view.deck_submission_open) throw new DraftDeckNotSubmittedError();
       const { mainDeck, mainCopySelection } = projectWorkspaceSubmission(workspace, view.pool);
       // CR 100.4b: the sideboard the engine registers with these exact copies.
       const registration = projectWorkspaceRegistration(workspace, view.pool, "exact-copies");
@@ -4781,7 +4804,11 @@ export const useMultiplayerDraftStore = create<
       const { printings } = await submitDeckList({
         main_deck: mainDeck, sideboard, commander: capturedCommanders, companion: companion ? [companion] : [],
       });
-      if (installedDraftOwner !== owner || lifecycleGeneration !== generation) return;
+      // The metadata await can outlast the owner or a recovery's lock: the same
+      // refusal that stopped the confirmation at its start stops it here.
+      if (installedDraftOwner !== owner || lifecycleGeneration !== generation || deckConfirmationRefused()) {
+        throw new DraftDeckNotSubmittedError();
+      }
       await adapter.submitDeck(mainDeck, capturedCommanders, companion ?? undefined, {
         copySelection: mainCopySelection, printings,
       });

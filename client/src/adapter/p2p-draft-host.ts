@@ -1420,6 +1420,18 @@ export class P2PDraftHost {
     return this.persistenceId;
   }
 
+  /**
+   * Whether this host has lost its storage authority: its installation was
+   * blocked or retired, or a write it made found the owner race lost or the
+   * storage lane already blocked. A draft in this state can only be set down,
+   * never terminated or resumed.
+   */
+  get installationBlocked(): boolean {
+    return this.lifecycle === "blocked"
+      || this.lifecycle === "retired"
+      || this.resultState.kind === "blocked";
+  }
+
   get canResumeInstallation(): boolean {
     return !this.persistenceClosed && this.lifecycle === "quiesced";
   }

@@ -68,6 +68,8 @@ vi.mock("../../adapter/p2p-draft-host", async () => {
       // As the real host's termination does, it clears the saved session.
       readonly terminateDraft = vi.fn(async () => {
         if (mocks.terminateGate) await mocks.terminateGate;
+        // As the real host's termination does, a host without storage rights cannot end its draft.
+        if (!this.storageOwner && (this.retired || this.blocked)) throw new Error("Persistent draft host lacks storage rights");
         if (this.storageOwner) {
           await persistence.clearOwnedDraftHostSession(this.storageOwner);
           persistence.releaseDraftHostSession(this.storageOwner);
@@ -86,6 +88,7 @@ vi.mock("../../adapter/p2p-draft-host", async () => {
       get installedStorageOwner() { return this.storageOwner; }
       get storageId() { return typeof this.id === "string" ? this.id : null; }
       get canResumeInstallation() { return !this.retired && !this.blocked; }
+      get installationBlocked() { return this.retired || this.blocked; }
       async prepareProcedure() {}
       async quiesceInstallation() {}
       async captureInstallation() {}
@@ -516,6 +519,25 @@ describe("DraftPodPage exits", () => {
       expect(useDraftPodStore.getState().hostRecoveryFailure).toBeNull();
       expect(inspectActiveDraftPod()).toMatchObject({ type: "present", capture: { id: savedPod.persistenceId } });
       await expectSeatKept();
+      expect(rejections).toEqual([]);
+    });
+
+    it.each([
+      ["the lobby Leave", /Leave/],
+      ["End Draft", /End Draft/],
+    ] as const)("leaves the route of a host whose installation is blocked through %s, without ending its draft", async (_name, button) => {
+      const running = await openRunningHost();
+      (running as unknown as { blockInstallation: () => void }).blockInstallation();
+      window.confirm = () => true;
+      renderApp(["/", "/draft-pod"]);
+      await settle(20);
+
+      await userEvent.setup().click(screen.getAllByRole("button", { name: button })[0]!);
+      await settle(100);
+
+      expect(pathname).toBe("/");
+      expect(running.terminateDraft).not.toHaveBeenCalled();
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null });
       expect(rejections).toEqual([]);
     });
 
