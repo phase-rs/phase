@@ -17,7 +17,7 @@
 //! against the emitted `DieRolled` results, never a hard-coded value.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{DieRollModifier, Effect, QuantityExpr};
+use engine::types::ability::{DieRollModifier, Effect, EffectKind, QuantityExpr};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
@@ -25,6 +25,7 @@ use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::zones::Zone;
 
 const LUCK_BOBBLEHEAD: &str = "{T}: Add one mana of any color.\n{1}, {T}: Roll X six-sided dice, where X is the number of Bobbleheads you control. Create a tapped Treasure token for each even result. If you rolled 6 exactly seven times, you win the game.";
 const MIND_STONE: &str = "{T}: Add {C}.\n{1}, {T}, Sacrifice this artifact: Draw a card.";
@@ -412,8 +413,9 @@ fn an_ignored_roll_chosen_at_a_tie_prompt_creates_no_treasure() {
 }
 
 /// R8. CR 706.1 + CR 608.2c: an earlier resolution's results never reach a
-/// later roll of zero dice. Proves the resolution-start clear (`resolve_top`)
-/// and the zero-dice clear together.
+/// later resolution's roll of zero dice. This is a cross-resolution check: any
+/// one of the ledger's clears (as Luck's ability finishes resolving, as the
+/// spell starts resolving, or on rolling zero dice) is enough for it to pass.
 #[test]
 fn a_later_zero_dice_roll_reads_no_earlier_results() {
     let seed = find_seed("some even result", |seed| evens(&rolled(seed, 1)) > 0);
@@ -438,6 +440,17 @@ fn a_later_zero_dice_roll_reads_no_earlier_results() {
 
     add_mana(&mut runner, ManaType::Black, 2);
     let outcome = runner.cast(murder).x(0).target_object(victim).resolve();
+    assert!(
+        outcome.events().iter().any(|event| matches!(
+            event,
+            GameEvent::EffectResolved {
+                kind: EffectKind::RollDie,
+                ..
+            }
+        )),
+        "reach guard: Attempted Murder's roll instruction resolved"
+    );
+    assert_eq!(outcome.zone_of(murder), Zone::Graveyard);
     assert!(
         die_results(outcome.events()).is_empty(),
         "X = 0 rolls no dice"

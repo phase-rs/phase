@@ -70555,7 +70555,10 @@ mod iteration_destination_rebinding_tests {
 
     /// CR 706.4 + CR 122.6: a die-result iteration folds into the effect's
     /// count, scaled by its per-result amount ("a token" → the matching
-    /// results; "two -1/-1 counters" → twice the matching results).
+    /// results; "two -1/-1 counters" → twice the matching results). The token
+    /// is a stand-in; `clown_car_parses_for_each_odd_and_even_result` and
+    /// `attempted_murder_parses_for_each_even_and_odd_result` cover the printed
+    /// cards through assembly.
     #[test]
     fn die_result_fold_scales_the_per_unit_count() {
         use crate::types::ability::Parity;
@@ -70579,9 +70582,9 @@ mod iteration_destination_rebinding_tests {
         );
     }
 
-    /// The die-result fold refuses every other quantity and effect shape, so
-    /// other "for each" loops (Mind Maggots, Selvala's Enforcer, Canoptek
-    /// Scarab Swarm) keep their `repeat_for`.
+    /// The die-result fold refuses the non-die quantities and the effect shapes
+    /// below and leaves the effect unchanged. This exercises the helper alone,
+    /// not a printed card's assembled ability.
     #[test]
     fn die_result_fold_refuses_other_quantities_and_shapes() {
         use crate::types::ability::Parity;
