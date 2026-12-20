@@ -35333,6 +35333,64 @@ fn neyith_fight_or_become_blocked_not_split() {
     assert_eq!(triggers[0].mode, TriggerMode::Fight);
 }
 
+/// CR 603.1 + CR 603.2 + CR 701.8a + CR 701.21a: Jaws, Relentless Predator —
+/// "Whenever a noncreature artifact is sacrificed or destroyed, Jaws deals 1
+/// damage to each opponent." The second leg elides its auxiliary ("or [is]
+/// destroyed"). It names a second trigger event, so the line lowers to one
+/// `Sacrificed` and one `Destroyed` definition sharing the subject and effect.
+/// Before the split the "or destroyed" leg was dropped.
+#[test]
+fn elided_passive_auxiliary_splits_sacrificed_or_destroyed_jaws() {
+    let triggers = parse_trigger_lines(
+        "Whenever a noncreature artifact is sacrificed or destroyed, Jaws deals 1 damage to each opponent.",
+        "Jaws, Relentless Predator",
+    );
+    assert_eq!(triggers.len(), 2);
+    assert_eq!(triggers[0].mode, TriggerMode::Sacrificed);
+    assert_eq!(triggers[1].mode, TriggerMode::Destroyed);
+    let subject = Some(TargetFilter::Typed(
+        TypedFilter::new(TypeFilter::Artifact)
+            .with_type(TypeFilter::Non(Box::new(TypeFilter::Creature))),
+    ));
+    for trigger in &triggers {
+        assert_eq!(trigger.valid_card, subject);
+        assert_eq!(trigger.trigger_zones, vec![Zone::Battlefield]);
+        assert!(matches!(
+            trigger.execute.as_deref().map(|ability| &*ability.effect),
+            Some(Effect::DamageEachPlayer { .. })
+        ));
+    }
+    assert_eq!(
+        triggers[1].description.as_deref(),
+        Some("Whenever a noncreature artifact is destroyed, ~ deals 1 damage to each opponent.")
+    );
+}
+
+/// The elided-auxiliary leg is one bare word. A quantity disjunction inside a
+/// state condition ("there are four or more … counters", Force Bubble) also has
+/// "are <word> or" before its "or" and must not split.
+#[test]
+fn elided_passive_auxiliary_ignores_quantity_disjunction() {
+    let triggers = parse_trigger_lines(
+        "When there are four or more depletion counters on this enchantment, sacrifice it.",
+        "Force Bubble",
+    );
+    assert_eq!(triggers.len(), 1);
+}
+
+/// Trial and Error: "Whenever Trial and Error is countered or fizzles, …". The
+/// second leg is a finite verb, not an elided participle, and the first leg is
+/// not a passive event head, so the line is not split into a fabricated
+/// "is fizzles" arm.
+#[test]
+fn elided_passive_auxiliary_needs_a_passive_event_first_leg() {
+    let triggers = parse_trigger_lines(
+        "Whenever Trial and Error is countered or fizzles, you may copy it and choose new targets for the copy.",
+        "Trial and Error",
+    );
+    assert_eq!(triggers.len(), 1);
+}
+
 #[test]
 fn state_change_event_head_shape_is_open() {
     // OPEN over the complement: any single participle/designation word after

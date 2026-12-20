@@ -17,6 +17,7 @@ use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use engine::types::format::{GameFormat, SelectedFormat};
+use engine::types::triggers::TriggerMode;
 use serde_json::{Map, Value};
 use strum::IntoEnumIterator;
 
@@ -787,6 +788,52 @@ fn showdown_of_the_skalds_stale_census_row_is_retired() {
     let before = report(&database(&marked));
     assert!(!before[KEY].supported);
     assert_eq!(handlers(&before[KEY]), ["Misparse:wrong_duration"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Jaws, Relentless Predator: "Whenever a noncreature artifact is sacrificed or
+/// destroyed, Jaws deals 1 damage to each opponent." The line now lowers to a
+/// `Sacrificed` and a `Destroyed` trigger (CR 603.2); the destroy leg used to be
+/// dropped. Runtime evidence (destroying and sacrificing Mind Stone, an
+/// opponent's Mind Stone, an artifact creature) lives in
+/// `jaws_sacrificed_or_destroyed_trigger.rs`.
+#[test]
+fn jaws_relentless_predator_census_row_is_retired() {
+    const KEY: &str = "jaws, relentless predator";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the fixed row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name(KEY)
+        .expect("Jaws, Relentless Predator fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let modes: Vec<_> = face.triggers.iter().map(|t| t.mode.clone()).collect();
+    assert_eq!(
+        modes,
+        [
+            TriggerMode::DamageDone,
+            TriggerMode::Sacrificed,
+            TriggerMode::Destroyed
+        ]
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::TriggerWrong);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:trigger_wrong"]);
 
     let restored = stamped_export(&marked, committed);
     assert_eq!(restored, raw);
