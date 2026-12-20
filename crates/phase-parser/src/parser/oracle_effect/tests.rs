@@ -16163,11 +16163,12 @@ fn leading_duration_conjunct_cut_leaves_other_shapes_alone() {
             .map(|chunk| chunk.text)
             .collect()
     };
-    assert!(
-        texts("target creature gets +2/+2, and draw a card, then discard a card")
-            .iter()
-            .all(|chunk| !chunk.starts_with("until ")),
-        "no leading window, no window-headed chunk"
+    // Perch Protection's clause minus its "until your next turn, " window: no
+    // earlier arm cuts this ", and <subject> …" conjunct, so only the
+    // leading-duration recognizer could, and it must not without a window.
+    assert_eq!(
+        texts("all permanents you control phase out, and your life total can't change"),
+        vec!["all permanents you control phase out, and your life total can't change"]
     );
     assert_eq!(
         texts(
