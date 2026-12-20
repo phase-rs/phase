@@ -22931,7 +22931,11 @@ mod tests {
         );
         for declined in [
             "a creature with the greatest power among creatures you control",
-            "target creature with the greatest power among creatures that player controls",
+            // Shape test for the printed-`target` guard: the valid "up to one "
+            // prefix carries the row past the quantity check so only the guard
+            // declines it. Printed analogue: Decoy Gambit ("For each opponent,
+            // choose up to one target creature that player controls, ...").
+            "up to one target creature with the greatest power among creatures that player controls",
             "a creature among creatures that player controls",
             "a creature with the greatest power among creatures you control that player controls",
         ] {
