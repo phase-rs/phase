@@ -268,7 +268,9 @@ test.describe("the rail keeps its own taps, desktop", () => {
     await page.mouse.down();
     await page.mouse.move(from.x - 200, from.y - 100, { steps: 10 });
     await page.mouse.up();
-    await expect.poll(async () => Math.round(before.x - (await rail.boundingBox())!.x)).toBeGreaterThan(150);
+    // The drag from the corner grows the rail by 1.56x about its right edge, so its left edge travels 0.56 of its width.
+    // Main's rail is 344px wide at 1920 (191px of travel); the approved panel beside the slim bar (6170, 6183) is 200px (111px).
+    await expect.poll(async () => Math.round(before.x - (await rail.boundingBox())!.x)).toBeGreaterThan(100);
   });
 });
 
