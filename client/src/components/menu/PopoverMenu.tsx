@@ -231,7 +231,7 @@ export function PopoverMenu({
     }
     if (!wasOpen.current) return;
     wasOpen.current = false;
-    if (document.documentElement.dataset.strip !== "1" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     setClosing(true);
     const timer = window.setTimeout(() => setClosing(false), 150);
     return () => window.clearTimeout(timer);

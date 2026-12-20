@@ -2397,12 +2397,6 @@ function GamePageContent({
               </DraggableWidget>
             </div>
           )}
-          {slimBar && (
-            <>
-              <div data-strip-dock="life" className="strip-dock strip-dock-life" style={{ zIndex: GAME_Z.slimBar }} />
-              <div data-strip-dock="modes" className="strip-dock strip-dock-modes" style={{ zIndex: GAME_Z.slimBar }} />
-            </>
-          )}
         </div>
       </div>
 

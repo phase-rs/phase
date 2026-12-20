@@ -1,20 +1,7 @@
 import { useLayoutEffect } from "react";
 
-import { usePreferencesStore } from "../stores/preferencesStore.ts";
-import { boardGridHeightPx } from "../utils/gridHeight.ts";
-import { screenScale } from "../utils/screenScale.ts";
-
 /** A little clear space above the resting peek, and the playable outline's width. */
 const HAND_CLEAR_PX = 4;
-
-/** How much of the floor's growth over the saved band the focused opponent is given back, out of the viewer's share. */
-export const OPPONENT_SHARE_OF_EXCESS = 0.7;
-
-/** Below this window height the viewer's rows are already tight: nothing moves to the opponent. */
-const TRANSFER_MIN_WINDOW_PX = 700;
-
-/** The most the opponent takes from the viewer, as a share of the battlefield's height. */
-const TRANSFER_MAX_BATTLEFIELD_SHARE = 0.08;
 
 /** No more than this share of the screen's height, however the page is laid out. */
 const MAX_FLOOR_SHARE = 0.4;
@@ -54,7 +41,7 @@ export function useHandBandFloor(active: boolean): void {
           observer?.unobserve(node);
         }
       }
-      for (const node of [probe, row, slot, document.querySelector<HTMLElement>('[data-flex-zone="battlefield"]')]) {
+      for (const node of [probe, row, slot]) {
         if (node && !watched.has(node)) {
           watched.add(node);
           observer?.observe(node);
@@ -63,24 +50,12 @@ export function useHandBandFloor(active: boolean): void {
       if (!probe || !row || !slot) {
         root.style.removeProperty("--hand-band-floor");
         root.style.removeProperty("--hand-plate-rise");
-        root.style.removeProperty("--hand-band-excess");
         return;
       }
       const designed = designRise.getBoundingClientRect().height;
       const rise = designed > 0 ? designed : Math.max(0, row.getBoundingClientRect().bottom - slot.getBoundingClientRect().top);
       const peek = probe.getBoundingClientRect().height;
       const floor = Math.ceil(Math.min(rise + peek + HAND_CLEAR_PX, window.innerHeight * MAX_FLOOR_SHARE));
-      // What the floor adds to the saved band: the viewer's own area, which has room to give, takes most of it so the
-      // focused opponent's rows keep their size (GameBoard reads this).
-      const saved = usePreferencesStore.getState().flexLayout.gridBands.bottom;
-      const savedPx = Math.min((saved.pct / 100) * boardGridHeightPx(), saved.pxCap * screenScale());
-      const battlefield = document.querySelector<HTMLElement>('[data-flex-zone="battlefield"]')?.getBoundingClientRect().height ?? 0;
-      // The viewer's area gives it only while its rows stay usable: never on a short window, and never more than a
-      // fixed share of the battlefield (the battlefield does not change with what moves between the two seats).
-      const transfer = window.innerHeight < TRANSFER_MIN_WINDOW_PX || root.dataset.strip
-        ? 0
-        : Math.min(OPPONENT_SHARE_OF_EXCESS * Math.max(0, floor - savedPx), TRANSFER_MAX_BATTLEFIELD_SHARE * battlefield);
-      root.style.setProperty("--hand-band-excess", `${Math.round(transfer)}px`);
       root.style.setProperty("--hand-plate-rise", `${Math.ceil(rise)}px`);
       root.style.setProperty("--hand-band-floor", `${floor}px`);
     }
@@ -89,10 +64,6 @@ export function useHandBandFloor(active: boolean): void {
     const mounts = new MutationObserver(measure);
     mounts.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-hand-peek-probe"] });
     window.addEventListener("resize", measure);
-    // A drag of the bottom splitter changes the saved band, and with it what the floor adds.
-    const unsubscribe = usePreferencesStore.subscribe((state, previous) => {
-      if (state.flexLayout.gridBands.bottom !== previous.flexLayout.gridBands.bottom) measure();
-    });
     return () => {
       observer?.disconnect();
       designRise.remove();
@@ -100,8 +71,6 @@ export function useHandBandFloor(active: boolean): void {
       window.removeEventListener("resize", measure);
       root.style.removeProperty("--hand-band-floor");
       root.style.removeProperty("--hand-plate-rise");
-      root.style.removeProperty("--hand-band-excess");
-      unsubscribe();
     };
   }, [active]);
 }

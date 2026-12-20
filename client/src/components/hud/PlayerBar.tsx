@@ -1,4 +1,3 @@
-import { StripDock } from "./StripDock";
 import {
   useCallback,
   useEffect,
@@ -243,14 +242,13 @@ export function PlayerBar({
   const [fold, setFold] = useState(0);
   // Scratch strip mock-ups: the bar never folds into a popover. Overflow steps density 0..4
   // (names to a dot, smaller pips and tiles, a compact step row, five groups) first.
-  const stripMode = typeof document !== "undefined" && document.documentElement.dataset.strip === "1";
   const [density, setDensity] = useState(0);
   const manaTotal = useGameStore((s) => s.gameState?.players[playerId]?.mana_pool.mana.length ?? 0);
   // How many pips the pool shows (units of one kind share a pip).
   const pipGroups = useGameStore((s) => groupManaPoolUnits(s.gameState?.players[playerId]?.mana_pool.mana ?? NO_MANA).length);
   // At the tightest level the pips stack in rows; two or more would wrap onto a second row, so they sit behind one count chip
   // (a tap opens them). A single pip stays a pip.
-  const stripCountChip = stripMode && density >= STRIP_MAX_DENSITY && pipGroups >= 2;
+  const stripCountChip = density >= STRIP_MAX_DENSITY && pipGroups >= 2;
   // The previous commit's arrangement and inline trailing-content width. A
   // content shrink (mana spent, a badge lost) is a width decrease at an
   // unchanged arrangement; re-entering `full` then finds the widest fit again.
@@ -334,7 +332,7 @@ export function PlayerBar({
     const overflowing = rowOverflows(content);
     const count = badgesRef.current?.children.length ?? badgeCount;
     if (count !== badgeCount) setBadgeCount(count);
-    if (stripMode && overflowing && density < STRIP_MAX_DENSITY) {
+    if (overflowing && density < STRIP_MAX_DENSITY) {
       setDensity(density + 1);
       return;
     }
@@ -343,33 +341,20 @@ export function PlayerBar({
       setCapStep(capStep + 1);
       return;
     }
-    // The strip's fit levels answer overflow first. Only when the tightest level still overflows, the pips give way to
+    // The fit levels answer overflow first. Only when the tightest level still overflows, the pips give way to
     // one count chip (a tap opens them), so the row keeps its spacing and its 44px targets.
-    if (stripMode && overflowing && density >= STRIP_MAX_DENSITY && fold === 0 && manaTotal > 0) {
+    if (overflowing && density >= STRIP_MAX_DENSITY && fold === 0 && manaTotal > 0) {
       setFold(1);
       return;
     }
-    if (overflowing && layout === "compact" && !stripMode && fold < 2) {
-      setFold(fold === 0 && manaTotal > 0 ? 1 : 2);
-      return;
-    }
-    const next = stripMode ? layout : nextBarLayout(layout, overflowing);
-    if (next === layout) {
-      if (refocusMoreRef.current) {
-        refocusMoreRef.current = false;
-        if (document.activeElement === document.body) {
-          const more = Array.from(content.querySelectorAll<HTMLElement>("button"))
-            .find((button) => button.getAttribute("aria-label") === t("playerBar.moreAria"));
-          (more ?? shownPhaseControl())?.focus();
-        }
+    if (refocusMoreRef.current) {
+      refocusMoreRef.current = false;
+      if (document.activeElement === document.body) {
+        const more = Array.from(content.querySelectorAll<HTMLElement>("button"))
+          .find((button) => button.getAttribute("aria-label") === t("playerBar.moreAria"));
+        (more ?? shownPhaseControl())?.focus();
       }
-      return;
     }
-    // Entering or leaving `collapsed` swaps the trailing row for the popover.
-    // That DOM change reaches the mutation observer, which must not read it as
-    // new content and reset the ladder — otherwise the two would oscillate.
-    if (layout === "collapsed" || next === "collapsed") selfSwapRef.current = true;
-    setLayout(next);
   });
 
   // A new step changes what the row holds: start again from the widest form.
@@ -387,13 +372,13 @@ export function PlayerBar({
   useLayoutEffect(() => {
     const frame = frameRef.current;
     const slot = frame ? findBarSlot(frame) : null;
-    if (!frame || !slot || !stripMode || typeof ResizeObserver === "undefined") return;
+    if (!frame || !slot || typeof ResizeObserver === "undefined") return;
     const publish = () => slot.style.setProperty("--strip-hug", `${Math.ceil(frame.getBoundingClientRect().width)}px`);
     publish();
     const observer = new ResizeObserver(publish);
     observer.observe(frame);
     return () => { observer.disconnect(); slot.style.removeProperty("--strip-hug"); };
-  }, [stripMode]);
+  }, []);
 
   // Leaving `collapsed` unmounts the open popover with no close to report.
   useLayoutEffect(() => {
@@ -496,7 +481,7 @@ export function PlayerBar({
       ref={frameRef}
       data-two-mains=""
       data-turn-mine={turnActive ? "" : undefined}
-      data-density={stripMode ? density : undefined}
+      data-density={density}
       className="relative inline-flex w-max min-w-0 max-w-full justify-center"
       style={{ "--turn": seatColor ?? "#2dd4bf" } as CSSProperties}
     >
@@ -509,8 +494,7 @@ export function PlayerBar({
         {underAttack && (
           <>
             {/* The docked strip already carries the rose tint and edge line; a ring and glow round its faded ends read as a stray circle. */}
-            {!stripMode && <UnderAttackOverlay />}
-            <span className="sr-only">{t("avatar.underAttack", { name: label })}</span>
+                        <span className="sr-only">{t("avatar.underAttack", { name: label })}</span>
           </>
         )}
         {isDebugHighlighted && (
@@ -525,7 +509,7 @@ export function PlayerBar({
           data-hud-bar-content=""
           className={`relative flex h-full min-w-0 flex-1 items-center overflow-x-clip whitespace-nowrap pl-4 ${tight ? "gap-1" : "gap-6 max-[1499px]:gap-3"}`}
         >
-        <StripDock slot="life" seatColor={seatColor}><div className="two-mains-left">
+        <div className="two-mains-left">
         {/* Life. While the seat is a legal target it is the button that answers
             the prompt. */}
         <TargetCluster
@@ -538,7 +522,7 @@ export function PlayerBar({
           title={`${label} - ${step.turn}`}
           className={`relative flex min-w-9 shrink-0 items-center justify-center rounded-md px-0.5 ${tone === "lime" ? "cursor-pointer ring-2 ring-lime-300" : ""}`}
         >
-          {stripMode && <StripAvatar label={label} seatColor={seatColor} avatarIdentity={avatarIdentity} />}
+          {<StripAvatar label={label} seatColor={seatColor} avatarIdentity={avatarIdentity} />}
           <div data-glide="life" data-testid="bar-life" className="two-mains-life flex leading-none [&_span]:!py-0">
             <LifeTotal playerId={playerId} size="lg" hideLabel pop />
           </div>
@@ -649,16 +633,16 @@ export function PlayerBar({
         )}
         {/* Whose turn, in words, only when it is not yours; always read out. */}
         <span
-          data-glide={(turnActive && !stripMode) || fold > 1 ? undefined : `who-${step.turn}`}
+          data-glide={fold > 1 ? undefined : `who-${step.turn}`}
           data-testid="bar-turn-owner"
           title={step.turn}
-          className={(turnActive && !stripMode) || fold > 1 ? "sr-only" : "two-mains-who"}
+          className={fold > 1 ? "sr-only" : "two-mains-who"}
         >
           {step.turn}
         </span>
-        {stripMode && step.phase != null && hasTile ? <span aria-hidden className="two-mains-div" /> : null}
-        {stripMode && step.phase != null && hasTile ? <StepNameSlot phase={step.phase} /> : null}
-        </div></StripDock>
+        {step.phase != null && hasTile ? <span aria-hidden className="two-mains-div" /> : null}
+        {step.phase != null && hasTile ? <StepNameSlot phase={step.phase} /> : null}
+        </div>
         {layout === "collapsed" ? (
           <div className="flex min-w-0 shrink items-center gap-1.5 touch-tablet:mx-5">
             {stepChip}
@@ -667,15 +651,15 @@ export function PlayerBar({
         ) : (
           <div ref={tilesRef} className="two-mains-steps flex shrink-0 items-center gap-1.5">
             {stepChip}
-            <TwoMainsTrack grouped={stripMode && density >= STRIP_GROUPED_DENSITY} />
+            <TwoMainsTrack grouped={density >= STRIP_GROUPED_DENSITY} />
           </div>
         )}
-        <StripDock slot="modes" seatColor={seatColor}><div className="two-mains-right">
+        <div className="two-mains-right">
         <span className="flex shrink-0 items-center empty:hidden">{nextUp}</span>
         <div data-glide="modes" className="two-mains-modes flex shrink-0 items-center">
           <PriorityModeChip />
         </div>
-        </div></StripDock>
+        </div>
         </div>
       </div>
     </div>

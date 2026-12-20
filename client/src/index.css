@@ -2765,25 +2765,18 @@ select.select-dark option {
 [data-plate-badges][data-badge-cap="2"] > :nth-child(n + 3),
 [data-plate-badges][data-badge-cap="3"] > :nth-child(n + 4) { display: none; }
 
-/* ===== Scratch strip mock-ups (never pushed). html[data-strip="1|2|3"] picks the direction. =====
-   1 = table edge, 2 = floating plate, 3 = split strip. The bar never overlays the hand: the hand
-   band is clipped at a fixed line, and every resting card ends there. */
+/* ===== The docked bar, a strip along the table edge. The bar never overlays the hand: the hand
+   band is clipped at a fixed line, and every resting card ends there. ===== */
 @media (min-width: 64rem) {
-  html[data-strip="1"] { --player-bar-bottom: 0px; --strip-clip: var(--player-bar-height); }
-  html[data-strip="3"] { --player-bar-bottom: 0px; --strip-clip: var(--player-bar-height); }
-  html[data-strip="2"] {
-    --player-bar-bottom: calc(6px * var(--screen-scale));
-    --strip-clip: calc(var(--player-bar-bottom) + var(--player-bar-height) + 10px * var(--screen-scale));
-  }
-  html[data-strip] { --strip-line: rgb(251 113 133 / 0.5); --strip-who: #fb7185; }
-  html[data-strip]:has([data-turn-mine]) { --strip-line: rgb(52 211 153 / 0.7); --strip-who: #34d399; }
-  html[data-strip] [data-slim-hand-band] {
+  html:root { --player-bar-bottom: 0px; --strip-clip: var(--player-bar-height); }
+  html:root { --strip-line: rgb(251 113 133 / 0.5); --strip-who: #fb7185; }
+  html:root:has([data-turn-mine]) { --strip-line: rgb(52 211 153 / 0.7); --strip-who: #34d399; }
+  html:root [data-slim-hand-band] {
     bottom: var(--strip-clip) !important;
     clip-path: inset(-100vh -100vw 0 -100vw);
   }
   /* The strip is drawn on the bar's slot (below the bar's own content), as wide as its zone. */
-  html[data-strip="1"] [data-player-bar-slot]::before,
-  html[data-strip="3"] [data-player-bar-slot]::before {
+  html:root [data-player-bar-slot]::before {
     content: "";
     position: absolute;
     z-index: -1;
@@ -2794,80 +2787,41 @@ select.select-dark option {
     transition: border-color 240ms cubic-bezier(0.2, 0, 0, 1);
     pointer-events: none;
   }
-  html[data-strip="1"] [data-player-bar-slot]::before { left: var(--hand-piles-reserve, 0px); right: var(--corner-hand-reserve, 0px); }
-  html[data-strip="3"] [data-player-bar-slot]::before {
-    left: 0; right: 0;
-    background:
-      linear-gradient(90deg, transparent calc(var(--hand-piles-reserve, 0px) - 1px), #1e293b 0 var(--hand-piles-reserve, 0px),
-        transparent 0 calc(100% - var(--corner-hand-reserve, 0px)), #1e293b 0 calc(100% - var(--corner-hand-reserve, 0px) + 1px), transparent 0),
-      #02040c;
-  }
-  html[data-strip="1"] .two-mains-fade, html[data-strip="3"] .two-mains-fade { display: none; }
+  html:root [data-player-bar-slot]::before { left: var(--hand-piles-reserve, 0px); right: var(--corner-hand-reserve, 0px); }
+  html:root .two-mains-fade { display: none; }
   /* 2: a plate as wide as the fan, with its own gap of board under the hand. */
-  html[data-strip="2"] .two-mains-fade {
-    inset: 0 -480px 0;
-    clip-path: inset(0 480px 0 480px round 12px);
-    border-radius: 12px;
-    box-shadow: inset 0 0 0 1px var(--strip-line);
-    transition: box-shadow 280ms cubic-bezier(0.2, 0, 0, 1);
-  }
-  html[data-strip="2"] .two-mains-row { min-width: calc((var(--hand-fan-span, 0px) + 24px) / var(--screen-scale)); }
-  /* The docks outside the bar: life and the mode chips. */
-  .strip-dock { position: absolute; display: flex; align-items: center; pointer-events: none; }
-  .strip-dock:empty { display: none; }
-  .strip-dock > * { pointer-events: auto; zoom: var(--screen-scale); }
-  html[data-strip="3"] .strip-dock-life { left: 0; bottom: 0; width: var(--hand-piles-reserve, 0px); height: var(--player-bar-height); justify-content: center; }
-  html[data-strip="3"] .strip-dock-modes { right: 0; bottom: 0; width: var(--corner-hand-reserve, 0px); height: var(--player-bar-height); justify-content: center; }
-  html[data-strip="2"] .strip-dock-life {
-    left: 12px;
-    bottom: calc(max(clamp(45px, 4.5vw, 70px), min(6.48vh, 3.65vw)) * 1.4 + 36px);
-    height: var(--player-bar-height);
-  }
-  html[data-strip="3"] [data-flex-zone="playerPiles"] { bottom: var(--player-bar-height) !important; }
-  html[data-strip="3"] [data-flex-zone="actionRail"] { bottom: calc(env(safe-area-inset-bottom) + var(--action-btn-bottom) + var(--player-bar-height)) !important; }
   /* Emphasis: a calm life number, the current step in the turn owner's colour, set stops stay lit,
      everything else steps back on an opponent's turn. */
-  html[data-strip] .two-mains-life span { color: #e8eef7; }
-  html[data-strip] .two-mains-step { transition: color 240ms, background-color 240ms, border-color 240ms, opacity 240ms; }
-  html[data-strip] .two-mains-step[data-phase-current] {
+  html:root .two-mains-life span { color: #e8eef7; }
+  html:root .two-mains-step { transition: color 240ms, background-color 240ms, border-color 240ms, opacity 240ms; }
+  html:root .two-mains-step[data-phase-current] {
     --turn: var(--strip-who);
     background: color-mix(in srgb, var(--turn) 26%, transparent);
     border-color: color-mix(in srgb, var(--turn) 85%, transparent);
     color: #fff;
   }
-  html[data-strip]:not(:has([data-turn-mine])) .two-mains-step:not([data-phase-stop]):not([data-phase-current]) { opacity: 0.55; }
-}
-@media (min-width: 64rem) and (pointer: fine) and (max-width: 1499px) {
-  .strip-dock > * { zoom: calc(var(--screen-scale) * 0.8); }
-  .strip-dock [data-testid="priority-mode-chips"] { zoom: 1.25; }
-  html[data-strip="2"] .two-mains-row { min-width: calc((var(--hand-fan-span, 0px) + 24px) / (var(--screen-scale) * 0.8)); }
-}
-@media (min-width: 64rem) {
-  html[data-strip="2"] .strip-dock-life > .two-mains-left {
-    padding: 0 12px; height: 100%; border-radius: 10px; background: #02040c;
-    box-shadow: inset 0 0 0 1px var(--strip-line);
-  }
+  html:root:not(:has([data-turn-mine])) .two-mains-step:not([data-phase-stop]):not([data-phase-current]) { opacity: 0.55; }
 }
 
-/* ===== Refine 1-4 (scratch), one block. Direction 1 along the bottom edge, scaled with the screen's height:
+/* ===== The strip along the bottom edge, scaled with the screen's height:
    --k is 1 at 768px tall, 1.41 at 1080, 1.9 at 1440, 2.8 at 2160 (a finger gets a gentler slope). Strip 34k (44k touch),
    life 26k, tiles 30k high with 18k icons, current step a pill with a 14k label. The bar never folds: a measured fit
    ladder (data-density 0..4) keeps every step and stop in the row. The hand is the v2 hand; the strip tucks under it. ===== */
 @property --strip-who { syntax: "<color>"; inherits: true; initial-value: #34d399; }
 @property --strip-tint { syntax: "<number>"; inherits: true; initial-value: 0.1; }
 @media (min-width: 64rem) {
-  html[data-strip] { transition: --strip-who 260ms cubic-bezier(0.2, 0, 0, 1), --strip-tint 260ms cubic-bezier(0.2, 0, 0, 1); }
-  html[data-strip]:not(:has([data-turn-mine])) { --strip-tint: 0.28; }
-  html[data-strip="1"] {
+  html:root { transition: --strip-who 260ms cubic-bezier(0.2, 0, 0, 1), --strip-tint 260ms cubic-bezier(0.2, 0, 0, 1); }
+  html:root:not(:has([data-turn-mine])) { --strip-tint: 0.28; }
+  html:root {
     --k: clamp(1, calc(100dvh / 768px), 2.9);
     --player-bar-height: calc(30px * var(--k));
   }
   /* The HUD widget is already zoomed by --screen-scale; the strip scales by --k alone, so cancel it. */
-  html[data-strip="1"] [data-two-mains] { --two-mains-h: calc(30px * var(--k)); zoom: calc(1 / var(--screen-scale, 1)); }
-  html[data-strip="1"] [data-two-mains] [data-testid="priority-mode-chips"] { zoom: var(--k); }
-  html[data-strip="1"] [data-glide="mana"], html[data-strip="1"] [data-plate-badges] { zoom: var(--k); }
+  html:root [data-two-mains] { --two-mains-h: calc(30px * var(--k)); zoom: calc(1 / var(--screen-scale, 1)); }
+  html:root [data-two-mains] [data-testid="priority-mode-chips"] { zoom: var(--k); }
+  html:root [data-glide="mana"], html:root [data-plate-badges] { zoom: var(--k); }
   /* The table edge: a lit top line that fades at both ends, a soft turn-owner tint, rounded shoulders. */
-  html[data-strip="1"] [data-player-bar-slot]::before {
+  html:root [data-player-bar-slot]::before {
     border-top: 0;
     border-radius: calc(12px * var(--k)) calc(12px * var(--k)) 0 0;
     background:
@@ -2877,7 +2831,7 @@ select.select-dark option {
     -webkit-mask-image: linear-gradient(90deg, transparent, #000 calc(36px * var(--k)), #000 calc(100% - 36px * var(--k)), transparent);
             mask-image: linear-gradient(90deg, transparent, #000 calc(36px * var(--k)), #000 calc(100% - 36px * var(--k)), transparent);
   }
-  html[data-strip="1"] [data-player-bar-slot]::after {
+  html:root [data-player-bar-slot]::after {
     content: "";
     position: absolute;
     z-index: -1;
@@ -2898,101 +2852,101 @@ select.select-dark option {
     box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5), 0 0 calc(12px * var(--k)) -2px color-mix(in srgb, var(--seat, #94a3b8) 75%, transparent);
   }
   .two-mains-avatar img { width: 100%; height: 100%; object-fit: cover; }
-  html[data-strip="1"] .two-mains-life span { font-size: calc(20px * var(--k)); font-weight: 800; font-variant-numeric: tabular-nums; color: #f1f5f9; text-shadow: 0 1px 0 rgb(0 0 0 / 0.5); }
-  html[data-strip="1"] .two-mains-life { min-width: calc(48px * var(--k)); justify-content: center; }
-  html[data-strip="1"] [data-two-mains][data-turn-mine] .two-mains-life span { color: #ecfdf5; }
+  html:root .two-mains-life span { font-size: calc(20px * var(--k)); font-weight: 800; font-variant-numeric: tabular-nums; color: #f1f5f9; text-shadow: 0 1px 0 rgb(0 0 0 / 0.5); }
+  html:root .two-mains-life { min-width: calc(48px * var(--k)); justify-content: center; }
+  html:root [data-two-mains][data-turn-mine] .two-mains-life span { color: #ecfdf5; }
   /* Steps: every icon readable, the current step a pill, set stops outlined with a bar. */
-  html[data-strip="1"] .two-mains-step {
+  html:root .two-mains-step {
     height: calc(25px * var(--k)); min-width: calc(25px * var(--k)); padding: 0 calc(5px * var(--k)); border-radius: calc(7px * var(--k));
     color: #d3dbe8; opacity: 1;
     transition: color 240ms, background-color 240ms, border-color 240ms, opacity 240ms;
   }
-  html[data-strip="1"] .two-mains-step svg { width: calc(18px * var(--k)); height: calc(18px * var(--k)); }
-  html[data-strip="1"]:not(:has([data-turn-mine])) .two-mains-step:not([data-phase-stop]):not([data-phase-current]) { opacity: 0.82; }
-  html[data-strip="1"] .two-mains-step[data-phase-current] {
+  html:root .two-mains-step svg { width: calc(18px * var(--k)); height: calc(18px * var(--k)); }
+  html:root:not(:has([data-turn-mine])) .two-mains-step:not([data-phase-stop]):not([data-phase-current]) { opacity: 0.82; }
+  html:root .two-mains-step[data-phase-current] {
     min-width: calc(132px * var(--k)); justify-content: center; gap: calc(6px * var(--k));
     box-shadow: 0 0 calc(14px * var(--k)) -4px var(--strip-who);
   }
-  html[data-strip="1"] .two-mains-step-name { font-size: calc(14px * var(--k)); }
-  html[data-strip="1"] .two-mains-step[data-phase-stop]::after {
+  html:root .two-mains-step-name { font-size: calc(14px * var(--k)); }
+  html:root .two-mains-step[data-phase-stop]::after {
     content: ""; position: absolute; left: calc(4px * var(--k)); right: calc(4px * var(--k)); bottom: calc(2px * var(--k));
     height: calc(3px * var(--k)); border-radius: 2px; background: var(--stop);
   }
-  html[data-strip="1"] .two-mains-track, html[data-strip="1"] .two-mains-group { gap: calc(4px * var(--k)); }
-  html[data-strip="1"] .two-mains-who { font-size: calc(14px * var(--k)); }
-  html[data-strip="1"] .two-mains-left, html[data-strip="1"] .two-mains-right { gap: calc(12px * var(--k)); }
+  html:root .two-mains-track, html:root .two-mains-group { gap: calc(4px * var(--k)); }
+  html:root .two-mains-who { font-size: calc(14px * var(--k)); }
+  html:root .two-mains-left, html:root .two-mains-right { gap: calc(12px * var(--k)); }
   .two-mains-left > .two-mains-life, .two-mains-left [data-hud-target] { gap: calc(8px * var(--k)); }
   /* The priority menu opens anchored to its chip (PopoverMenu places it against the trigger, above the strip) and pops out of it. */
   /* Fit ladder. 1: whose turn becomes a dot. 2: smaller pips, badges, tiles. 3: compact step row. 4: five groups. */
-  html[data-strip="1"] :is([data-density="1"], [data-density="2"], [data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-who {
+  html:root :is([data-density="1"], [data-density="2"], [data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-who {
     font-size: calc(11px * var(--k)); flex: none; max-width: calc(60px * var(--k)); overflow: hidden; text-overflow: ellipsis;
   }
-  html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-life span { font-size: calc(24px * var(--k)); }
-  html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-life { min-width: calc(40px * var(--k)); }
-  html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"], [data-density="5"]) [data-glide="mana"],
-  html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"], [data-density="5"]) [data-plate-badges] { zoom: calc(var(--k) * 0.85); }
-  html[data-strip="1"] [data-density="2"] .two-mains-step:not([data-phase-current]) { min-width: calc(27px * var(--k)); padding: 0 calc(3px * var(--k)); }
-  html[data-strip="1"] [data-density="2"] .two-mains-step[data-phase-current] { min-width: calc(120px * var(--k)); }
-  html[data-strip="1"] [data-density="2"] .two-mains-track, html[data-strip="1"] [data-density="2"] .two-mains-group { gap: calc(3px * var(--k)); }
-  html[data-strip="1"] :is([data-density="3"], [data-density="4"], [data-density="5"]) [data-glide="mana"],
-  html[data-strip="1"] :is([data-density="3"], [data-density="4"], [data-density="5"]) [data-plate-badges] { zoom: calc(var(--k) * 0.72); }
-  html[data-strip="1"] [data-density="5"] [data-glide="mana"],
-  html[data-strip="1"] [data-density="5"] [data-plate-badges] { zoom: calc(var(--k) * 0.56); }
-  html[data-strip="1"] [data-density="3"] .two-mains-step:not([data-phase-current]) { min-width: calc(23px * var(--k)); padding: 0 calc(2px * var(--k)); }
-  html[data-strip="1"] [data-density="3"] .two-mains-step svg { width: calc(16px * var(--k)); height: calc(16px * var(--k)); }
-  html[data-strip="1"] [data-density="3"] .two-mains-step[data-phase-current] { min-width: calc(104px * var(--k)); }
-  html[data-strip="1"] [data-density="3"] .two-mains-track, html[data-strip="1"] [data-density="3"] .two-mains-group { gap: calc(2px * var(--k)); }
-  html[data-strip="1"] [data-density="3"] .two-mains-left, html[data-strip="1"] [data-density="3"] .two-mains-right { gap: calc(8px * var(--k)); }
-  html[data-strip="1"] [data-density="3"] .two-mains-track > :nth-child(2),
-  html[data-strip="1"] [data-density="3"] .two-mains-track > :nth-child(4) { margin: 0 calc(4px * var(--k)); }
-  html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-step:not([data-phase-current]) { min-width: calc(32px * var(--k)); padding: 0 calc(4px * var(--k)); }
-  html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-step[data-phase-current] { min-width: calc(112px * var(--k)); }
-  html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-track { gap: calc(4px * var(--k)); }
-  html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-track > :nth-child(2),
-  html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-track > :nth-child(4) { margin: 0; }
-  html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-left, html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-right { gap: calc(8px * var(--k)); }
-  html[data-strip="1"] :is([data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-avatar { display: none; }
-  html[data-strip="1"] [data-density="2"] .two-mains-avatar { width: calc(24px * var(--k)); height: calc(24px * var(--k)); font-size: calc(12px * var(--k)); }
+  html:root :is([data-density="2"], [data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-life span { font-size: calc(24px * var(--k)); }
+  html:root :is([data-density="2"], [data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-life { min-width: calc(40px * var(--k)); }
+  html:root :is([data-density="2"], [data-density="3"], [data-density="4"], [data-density="5"]) [data-glide="mana"],
+  html:root :is([data-density="2"], [data-density="3"], [data-density="4"], [data-density="5"]) [data-plate-badges] { zoom: calc(var(--k) * 0.85); }
+  html:root [data-density="2"] .two-mains-step:not([data-phase-current]) { min-width: calc(27px * var(--k)); padding: 0 calc(3px * var(--k)); }
+  html:root [data-density="2"] .two-mains-step[data-phase-current] { min-width: calc(120px * var(--k)); }
+  html:root [data-density="2"] .two-mains-track, html:root [data-density="2"] .two-mains-group { gap: calc(3px * var(--k)); }
+  html:root :is([data-density="3"], [data-density="4"], [data-density="5"]) [data-glide="mana"],
+  html:root :is([data-density="3"], [data-density="4"], [data-density="5"]) [data-plate-badges] { zoom: calc(var(--k) * 0.72); }
+  html:root [data-density="5"] [data-glide="mana"],
+  html:root [data-density="5"] [data-plate-badges] { zoom: calc(var(--k) * 0.56); }
+  html:root [data-density="3"] .two-mains-step:not([data-phase-current]) { min-width: calc(23px * var(--k)); padding: 0 calc(2px * var(--k)); }
+  html:root [data-density="3"] .two-mains-step svg { width: calc(16px * var(--k)); height: calc(16px * var(--k)); }
+  html:root [data-density="3"] .two-mains-step[data-phase-current] { min-width: calc(104px * var(--k)); }
+  html:root [data-density="3"] .two-mains-track, html:root [data-density="3"] .two-mains-group { gap: calc(2px * var(--k)); }
+  html:root [data-density="3"] .two-mains-left, html:root [data-density="3"] .two-mains-right { gap: calc(8px * var(--k)); }
+  html:root [data-density="3"] .two-mains-track > :nth-child(2),
+  html:root [data-density="3"] .two-mains-track > :nth-child(4) { margin: 0 calc(4px * var(--k)); }
+  html:root [data-density="4"], [data-density="5"] .two-mains-step:not([data-phase-current]) { min-width: calc(32px * var(--k)); padding: 0 calc(4px * var(--k)); }
+  html:root [data-density="4"], [data-density="5"] .two-mains-step[data-phase-current] { min-width: calc(112px * var(--k)); }
+  html:root [data-density="4"], [data-density="5"] .two-mains-track { gap: calc(4px * var(--k)); }
+  html:root [data-density="4"], [data-density="5"] .two-mains-track > :nth-child(2),
+  html:root [data-density="4"], [data-density="5"] .two-mains-track > :nth-child(4) { margin: 0; }
+  html:root [data-density="4"], [data-density="5"] .two-mains-left, html:root [data-density="4"], [data-density="5"] .two-mains-right { gap: calc(8px * var(--k)); }
+  html:root :is([data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-avatar { display: none; }
+  html:root [data-density="2"] .two-mains-avatar { width: calc(24px * var(--k)); height: calc(24px * var(--k)); font-size: calc(12px * var(--k)); }
   .two-mains-group-count { font-size: 11px; font-weight: 700; margin-left: 2px; color: #e2e8f0; }
   .two-mains-group-members { display: flex; gap: 4px; padding: 6px; }
   .two-mains-group-members .two-mains-step-name { display: none; }
   .two-mains-group-members .two-mains-step[data-phase-current] { min-width: 32px; }
 }
 @media (min-width: 64rem) and (pointer: coarse) {
-  html[data-strip="1"] { --k: clamp(1, calc(100dvh / 1000px), 1.5); --player-bar-height: calc(44px * var(--k)); }
-  html[data-strip="1"] [data-two-mains] { --two-mains-h: calc(44px * var(--k)); }
-  html[data-strip="1"] .two-mains-step { height: calc(44px * var(--k)); min-width: calc(44px * var(--k)); }
-  html[data-strip="1"] .two-mains-step::before { inset: 0; }
-  html[data-strip="1"] .two-mains-track, html[data-strip="1"] .two-mains-group { gap: 0; }
-  html[data-strip="1"] .two-mains-step[data-phase-current] { min-width: calc(124px * var(--k)); }
-  html[data-strip="1"] [data-density="2"] .two-mains-step:not([data-phase-current]),
-  html[data-strip="1"] [data-density="3"] .two-mains-step:not([data-phase-current]),
-  html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-step:not([data-phase-current]) { min-width: calc(44px * var(--k)); padding: 0 4px; }
-  html[data-strip="1"] [data-density="2"] .two-mains-step[data-phase-current],
-  html[data-strip="1"] [data-density="3"] .two-mains-step[data-phase-current] { min-width: calc(108px * var(--k)); }
-  html[data-strip="1"] [data-density="3"] .two-mains-step svg { width: calc(18px * var(--k)); height: calc(18px * var(--k)); }
-  html[data-strip="1"] [data-density="3"] .two-mains-track, html[data-strip="1"] [data-density="3"] .two-mains-group { gap: 0; }
-  html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-step[data-phase-current] { min-width: calc(84px * var(--k)); }
-  html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-step[data-phase-current] .two-mains-step-name { font-size: calc(13px * var(--k)); }
-  html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-life { min-width: calc(36px * var(--k)); }
-  html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-left, html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-right { gap: 4px; }
-  html[data-strip="1"] [data-density="4"], [data-density="5"] [data-glide="mana"], html[data-strip="1"] [data-density="4"], [data-density="5"] [data-plate-badges] { zoom: calc(var(--k) * 0.6); }
-  html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-track { gap: 2px; }
-  html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-avatar { display: none; }
+  html:root { --k: clamp(1, calc(100dvh / 1000px), 1.5); --player-bar-height: calc(44px * var(--k)); }
+  html:root [data-two-mains] { --two-mains-h: calc(44px * var(--k)); }
+  html:root .two-mains-step { height: calc(44px * var(--k)); min-width: calc(44px * var(--k)); }
+  html:root .two-mains-step::before { inset: 0; }
+  html:root .two-mains-track, html:root .two-mains-group { gap: 0; }
+  html:root .two-mains-step[data-phase-current] { min-width: calc(124px * var(--k)); }
+  html:root [data-density="2"] .two-mains-step:not([data-phase-current]),
+  html:root [data-density="3"] .two-mains-step:not([data-phase-current]),
+  html:root [data-density="4"], [data-density="5"] .two-mains-step:not([data-phase-current]) { min-width: calc(44px * var(--k)); padding: 0 4px; }
+  html:root [data-density="2"] .two-mains-step[data-phase-current],
+  html:root [data-density="3"] .two-mains-step[data-phase-current] { min-width: calc(108px * var(--k)); }
+  html:root [data-density="3"] .two-mains-step svg { width: calc(18px * var(--k)); height: calc(18px * var(--k)); }
+  html:root [data-density="3"] .two-mains-track, html:root [data-density="3"] .two-mains-group { gap: 0; }
+  html:root [data-density="4"], [data-density="5"] .two-mains-step[data-phase-current] { min-width: calc(84px * var(--k)); }
+  html:root [data-density="4"], [data-density="5"] .two-mains-step[data-phase-current] .two-mains-step-name { font-size: calc(13px * var(--k)); }
+  html:root [data-density="4"], [data-density="5"] .two-mains-life { min-width: calc(36px * var(--k)); }
+  html:root [data-density="4"], [data-density="5"] .two-mains-left, html:root [data-density="4"], [data-density="5"] .two-mains-right { gap: 4px; }
+  html:root [data-density="4"], [data-density="5"] [data-glide="mana"], html:root [data-density="4"], [data-density="5"] [data-plate-badges] { zoom: calc(var(--k) * 0.6); }
+  html:root [data-density="4"], [data-density="5"] .two-mains-track { gap: 2px; }
+  html:root [data-density="4"], [data-density="5"] .two-mains-avatar { display: none; }
   .two-mains-group-members .two-mains-step { min-width: 44px; height: 44px; }
 }
 
 /* ===== Refine 5 (scratch): findings of the independent review. ===== */
 @media (min-width: 64rem) {
   /* Identity: a framed capsule, in the seat colour, that never drops its avatar. */
-  html[data-strip="1"] :is([data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-avatar { display: grid; width: calc(22px * var(--k)); height: calc(22px * var(--k)); font-size: calc(11px * var(--k)); }
-  html[data-strip="1"] .two-mains-left [data-hud-target] {
+  html:root :is([data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-avatar { display: grid; width: calc(22px * var(--k)); height: calc(22px * var(--k)); font-size: calc(11px * var(--k)); }
+  html:root .two-mains-left [data-hud-target] {
     padding: calc(2px * var(--k)) calc(10px * var(--k)) calc(2px * var(--k)) calc(3px * var(--k)); border-radius: 999px;
     background: color-mix(in srgb, var(--seat-cap, #94a3b8) 16%, #0a1120); border: 1px solid color-mix(in srgb, var(--seat-cap, #94a3b8) 60%, transparent);
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08);
   }
   /* The slab: an opaque face, a clear top edge with end caps, a stronger turn tint. */
-  html[data-strip="1"] [data-player-bar-slot]::before {
+  html:root [data-player-bar-slot]::before {
     -webkit-mask-image: none; mask-image: none;
     border: 1px solid rgb(255 255 255 / 0.12); border-bottom: 0;
     background:
@@ -3000,28 +2954,28 @@ select.select-dark option {
       linear-gradient(180deg, #121b2f, #060a14);
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14), inset 0 -10px 18px -10px rgb(0 0 0 / 0.6), 0 -14px 32px -12px color-mix(in srgb, var(--strip-who) 70%, transparent);
   }
-  html[data-strip="1"] [data-player-bar-slot]::after {
+  html:root [data-player-bar-slot]::after {
     left: calc(var(--hand-piles-reserve, 0px) + 6px * var(--k)); right: calc(var(--corner-hand-reserve, 0px) + 6px * var(--k));
     height: calc(3px * var(--k)); bottom: calc(var(--player-bar-height) - 3px * var(--k)); opacity: 1;
     background: linear-gradient(90deg, color-mix(in srgb, var(--strip-who) 35%, transparent), var(--strip-who) 8%, var(--strip-who) 92%, color-mix(in srgb, var(--strip-who) 35%, transparent));
     border-radius: calc(12px * var(--k)) calc(12px * var(--k)) 0 0;
   }
-  html[data-strip]:not(:has([data-turn-mine])) { --strip-tint: 0.5; }
-  html[data-strip="1"] .two-mains-who { color: var(--strip-who); }
-  html[data-strip="1"] .two-mains-step[data-phase-stop]::after { height: calc(4px * var(--k)); }
-  html[data-strip="1"] .two-mains-group-members { gap: 6px; padding: 8px; }
-  html[data-strip="1"] .two-mains-group-members .two-mains-step { flex-direction: column; height: auto; min-height: 52px; min-width: 64px; padding: 6px 4px; gap: 3px; }
-  html[data-strip="1"] .two-mains-group-members .two-mains-step-name { display: block; font-size: 11px; white-space: nowrap; }
-  html[data-strip="1"] .two-mains-group-members .two-mains-step svg { width: 20px; height: 20px; }
+  html:root:not(:has([data-turn-mine])) { --strip-tint: 0.5; }
+  html:root .two-mains-who { color: var(--strip-who); }
+  html:root .two-mains-step[data-phase-stop]::after { height: calc(4px * var(--k)); }
+  html:root .two-mains-group-members { gap: 6px; padding: 8px; }
+  html:root .two-mains-group-members .two-mains-step { flex-direction: column; height: auto; min-height: 52px; min-width: 64px; padding: 6px 4px; gap: 3px; }
+  html:root .two-mains-group-members .two-mains-step-name { display: block; font-size: 11px; white-space: nowrap; }
+  html:root .two-mains-group-members .two-mains-step svg { width: 20px; height: 20px; }
 }
 @media (min-width: 64rem) and (pointer: coarse) {
-  html[data-strip="1"] { --k: clamp(1, calc(100dvh / 1000px), 1.3); }
+  html:root { --k: clamp(1, calc(100dvh / 1000px), 1.3); }
   /* Drawn tile inside the strip with room for its outline and bar; the hit box stays 44px. */
-  html[data-strip="1"] .two-mains-step { height: calc(38px * var(--k)); min-width: 44px; }
-  html[data-strip="1"] .two-mains-step::before { inset: calc(-3px * var(--k)) 0; }
-  html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-step:not([data-phase-current]) { min-width: 44px; }
-  html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-step[data-phase-current] { min-width: calc(80px * var(--k)); }
-  html[data-strip="1"] [data-density="4"], [data-density="5"] .two-mains-avatar { display: grid; width: calc(20px * var(--k)); height: calc(20px * var(--k)); font-size: calc(10px * var(--k)); }
+  html:root .two-mains-step { height: calc(38px * var(--k)); min-width: 44px; }
+  html:root .two-mains-step::before { inset: calc(-3px * var(--k)) 0; }
+  html:root [data-density="4"], [data-density="5"] .two-mains-step:not([data-phase-current]) { min-width: 44px; }
+  html:root [data-density="4"], [data-density="5"] .two-mains-step[data-phase-current] { min-width: calc(80px * var(--k)); }
+  html:root [data-density="4"], [data-density="5"] .two-mains-avatar { display: grid; width: calc(20px * var(--k)); height: calc(20px * var(--k)); font-size: calc(10px * var(--k)); }
 }
 @media (orientation: portrait) {
   /* The v2 hand's portrait peek: a bit more than half, so a name, cost and art stay readable (portrait only). */
@@ -3029,73 +2983,72 @@ select.select-dark option {
 
 /* Refine 6 (scratch): the capsule slims down at the dense levels so the step row keeps its room. */
 @media (min-width: 64rem) {
-  html[data-strip="1"] :is([data-density="2"], [data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-left [data-hud-target] { padding: calc(2px * var(--k)) calc(6px * var(--k)) calc(2px * var(--k)) calc(2px * var(--k)); gap: calc(5px * var(--k)); }
-  html[data-strip="1"] :is([data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-left [data-hud-target] { padding: calc(1px * var(--k)) calc(4px * var(--k)) calc(1px * var(--k)) calc(1px * var(--k)); gap: calc(4px * var(--k)); }
+  html:root :is([data-density="2"], [data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-left [data-hud-target] { padding: calc(2px * var(--k)) calc(6px * var(--k)) calc(2px * var(--k)) calc(2px * var(--k)); gap: calc(5px * var(--k)); }
+  html:root :is([data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-left [data-hud-target] { padding: calc(1px * var(--k)) calc(4px * var(--k)) calc(1px * var(--k)) calc(1px * var(--k)); gap: calc(4px * var(--k)); }
 }
 
 /* Strip dividers: a hairline between the life, mana, badge, step and mode groups. The ones inside the life
    cluster are spans placed before the group they introduce and hidden when that group is empty; the step and
    mode ones belong to those groups, which are never empty (modes: only with a button). */
-html[data-strip="1"] .two-mains-div,
-html[data-strip="1"] .two-mains-steps::before,
-html[data-strip="1"] .two-mains-right:has(button)::before {
+html:root .two-mains-div,
+html:root .two-mains-steps::before,
+html:root .two-mains-right:has(button)::before {
   display: block; flex: none; align-self: center; width: 1px; height: calc(18px * var(--k));
   background: linear-gradient(to bottom, transparent, rgba(255, 255, 255, 0.14) 20%, rgba(255, 255, 255, 0.14) 80%, transparent);
   transition: opacity 240ms;
 }
-html[data-strip="1"] .two-mains-steps::before, html[data-strip="1"] .two-mains-right:has(button)::before { content: ""; }
-html[data-strip="1"] .two-mains-div { margin: 0 calc(3px * var(--k)); }
-html[data-strip="1"] .two-mains-div:has(+ [data-glide="mana"]:empty),
-html[data-strip="1"] .two-mains-div:has(+ [data-plate-badges]:empty) { width: 0; margin: 0 -0.375rem; opacity: 0; } /* the negative margins take back the flex gap on either side */
-html:not([data-strip="1"]) .two-mains-div { display: none; }
-html[data-strip="1"] .two-mains-steps { padding-left: calc(10px * var(--k)); gap: calc(6px * var(--k)); }
-html[data-strip="1"] .two-mains-steps::before { margin-right: calc(4px * var(--k)); }
-html[data-strip="1"] .two-mains-right:has(button) { display: flex; align-items: center; gap: calc(8px * var(--k)); }
+html:root .two-mains-steps::before, html:root .two-mains-right:has(button)::before { content: ""; }
+html:root .two-mains-div { margin: 0 calc(3px * var(--k)); }
+html:root .two-mains-div:has(+ [data-glide="mana"]:empty),
+html:root .two-mains-div:has(+ [data-plate-badges]:empty) { width: 0; margin: 0 -0.375rem; opacity: 0; } /* the negative margins take back the flex gap on either side */
+html:root .two-mains-steps { padding-left: calc(10px * var(--k)); gap: calc(6px * var(--k)); }
+html:root .two-mains-steps::before { margin-right: calc(4px * var(--k)); }
+html:root .two-mains-right:has(button) { display: flex; align-items: center; gap: calc(8px * var(--k)); }
 /* Not at the tightest fit: the pips and badges are already as small as they go. */
-html[data-strip="1"] [data-density="5"] .two-mains-div { width: 0; margin: 0 -0.375rem; opacity: 0; } /* the negative margins take back the flex gap on either side */
+html:root [data-density="5"] .two-mains-div { width: 0; margin: 0 -0.375rem; opacity: 0; } /* the negative margins take back the flex gap on either side */
 /* Tightest fit on a narrow upright screen: a smaller life block and pips so the unfolded mana still fits. */
-html[data-strip="1"] [data-density="5"] [data-glide="mana"],
-html[data-strip="1"] [data-density="5"] [data-plate-badges] { zoom: calc(var(--k) * 0.46); }
-html[data-strip="1"] [data-density="5"] .two-mains-life span { font-size: calc(21px * var(--k)); }
-html[data-strip="1"] [data-density="5"] .two-mains-life { min-width: calc(32px * var(--k)); }
-html[data-strip="1"] [data-density="5"] .two-mains-avatar { width: calc(22px * var(--k)); height: calc(22px * var(--k)); }
+html:root [data-density="5"] [data-glide="mana"],
+html:root [data-density="5"] [data-plate-badges] { zoom: calc(var(--k) * 0.46); }
+html:root [data-density="5"] .two-mains-life span { font-size: calc(21px * var(--k)); }
+html:root [data-density="5"] .two-mains-life { min-width: calc(32px * var(--k)); }
+html:root [data-density="5"] .two-mains-avatar { width: calc(22px * var(--k)); height: calc(22px * var(--k)); }
 /* Grouped levels (4, 5): the step and mode dividers and the step row's side padding give their room back. */
-html[data-strip="1"] :is([data-density="4"], [data-density="5"]) .two-mains-steps { padding-left: 0; gap: calc(4px * var(--k)); }
-html[data-strip="1"] :is([data-density="4"], [data-density="5"]) .two-mains-steps::before { display: none; }
-html[data-strip="1"] [data-density="5"] .two-mains-right:has(button)::before { display: none; }
-html[data-strip="1"] [data-density="5"] .two-mains-right:has(button) { gap: calc(4px * var(--k)); }
+html:root :is([data-density="4"], [data-density="5"]) .two-mains-steps { padding-left: 0; gap: calc(4px * var(--k)); }
+html:root :is([data-density="4"], [data-density="5"]) .two-mains-steps::before { display: none; }
+html:root [data-density="5"] .two-mains-right:has(button)::before { display: none; }
+html:root [data-density="5"] .two-mains-right:has(button) { gap: calc(4px * var(--k)); }
 /* Tightest fit: the mana pips and the badges each stack in two rows, so six colours still sit unfolded. */
-html[data-strip="1"] [data-density="5"] [data-mana-pool-summary],
-html[data-strip="1"] [data-density="5"] [data-plate-badges] {
+html:root [data-density="5"] [data-mana-pool-summary],
+html:root [data-density="5"] [data-plate-badges] {
   display: grid; grid-template-rows: repeat(2, auto); grid-auto-flow: column; gap: calc(2px * var(--k)); align-items: center; justify-items: center;
 }
-html[data-strip="1"] [data-density="5"] [data-glide="mana"],
-html[data-strip="1"] [data-density="5"] [data-plate-badges] { zoom: calc(var(--k) * 0.6); }
+html:root [data-density="5"] [data-glide="mana"],
+html:root [data-density="5"] [data-plate-badges] { zoom: calc(var(--k) * 0.6); }
 /* Tightest fit: the current-step pill shrinks to its label, which buys room for the unfolded mana. */
-html[data-strip="1"] [data-density="5"] .two-mains-step[data-phase-current] { min-width: 0; padding: 0 calc(8px * var(--k)); transition: color 240ms, background-color 240ms, border-color 240ms, opacity 240ms; } /* no width easing here: the fit pass measures the row right after the level changes */
+html:root [data-density="5"] .two-mains-step[data-phase-current] { min-width: 0; padding: 0 calc(8px * var(--k)); transition: color 240ms, background-color 240ms, border-color 240ms, opacity 240ms; } /* no width easing here: the fit pass measures the row right after the level changes */
 /* Tightest fit, last few pixels (iPad portrait with six colours, poison and energy). */
-html[data-strip="1"] [data-density="5"] [data-glide="mana"],
-html[data-strip="1"] [data-density="5"] [data-plate-badges] { zoom: calc(var(--k) * 0.5); }
-html[data-strip="1"] [data-density="5"] .two-mains-life span { font-size: calc(19px * var(--k)); }
-html[data-strip="1"] [data-density="5"] .two-mains-life { min-width: calc(28px * var(--k)); }
-html[data-strip="1"] [data-density="5"] .two-mains-steps { gap: calc(2px * var(--k)); }
-html[data-strip="1"] [data-density="5"] .two-mains-right:has(button) { gap: calc(2px * var(--k)); }
+html:root [data-density="5"] [data-glide="mana"],
+html:root [data-density="5"] [data-plate-badges] { zoom: calc(var(--k) * 0.5); }
+html:root [data-density="5"] .two-mains-life span { font-size: calc(19px * var(--k)); }
+html:root [data-density="5"] .two-mains-life { min-width: calc(28px * var(--k)); }
+html:root [data-density="5"] .two-mains-steps { gap: calc(2px * var(--k)); }
+html:root [data-density="5"] .two-mains-right:has(button) { gap: calc(2px * var(--k)); }
 /* Strip polish (Howard's notes after playing it): the strip hugs the hand on ultrawide screens, the turn tints are calmer,
    the face is dimmer and softer, and both ends fade out instead of stopping at a hard cap. */
-html[data-strip="1"] {
+html:root {
   /* The widest the strip ever gets, scaled by screen height so it stays in proportion to the hand. */
   --strip-cap: calc(100dvh * 1.3);
   --strip-tint: 0.05;
 }
-html[data-strip]:not(:has([data-turn-mine])) { --strip-tint: 0.17; }
-html[data-strip="1"] [data-player-bar-slot]::before,
-html[data-strip="1"] [data-player-bar-slot]::after {
+html:root:not(:has([data-turn-mine])) { --strip-tint: 0.17; }
+html:root [data-player-bar-slot]::before,
+html:root [data-player-bar-slot]::after {
   --strip-centre: calc((var(--hand-piles-reserve, 0px) + 100% - var(--corner-hand-reserve, 0px)) / 2);
   --strip-edge: calc(24px * var(--k));
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 var(--strip-edge), #000 calc(100% - var(--strip-edge)), transparent);
   mask-image: linear-gradient(90deg, transparent, #000 var(--strip-edge), #000 calc(100% - var(--strip-edge)), transparent);
 }
-html[data-strip="1"] [data-player-bar-slot]::before {
+html:root [data-player-bar-slot]::before {
   left: max(var(--hand-piles-reserve, 0px), calc(var(--strip-centre) - var(--strip-w) / 2));
   right: max(var(--corner-hand-reserve, 0px), calc(100% - var(--strip-centre) - var(--strip-w) / 2));
   border-color: rgb(255 255 255 / 0.07);
@@ -3105,7 +3058,7 @@ html[data-strip="1"] [data-player-bar-slot]::before {
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08), 0 -10px 26px -16px color-mix(in srgb, var(--strip-who) 28%, transparent);
   border-radius: 0;
 }
-html[data-strip="1"] [data-player-bar-slot]::after {
+html:root [data-player-bar-slot]::after {
   /* An accent, not a rule across the strip: the line runs only as far as the phase panel (the row), its ends fading out. */
   left: max(var(--hand-piles-reserve, 0px), calc(var(--strip-centre) - var(--strip-hug, 9999px) / 2));
   right: max(var(--corner-hand-reserve, 0px), calc(100% - var(--strip-centre) - var(--strip-hug, 9999px) / 2));
@@ -3113,83 +3066,81 @@ html[data-strip="1"] [data-player-bar-slot]::after {
   background: color-mix(in srgb, var(--strip-who) 55%, transparent);
   border-radius: 0;
 }
-html[data-strip]:has([data-turn-mine]) { --strip-line: rgb(52 211 153 / 0.45); }
-html[data-strip]:not(:has([data-turn-mine])) { --strip-line: rgb(251 113 133 / 0.3); }
+html:root:has([data-turn-mine]) { --strip-line: rgb(52 211 153 / 0.45); }
+html:root:not(:has([data-turn-mine])) { --strip-line: rgb(251 113 133 / 0.3); }
 /* Nothing leaves the strip when the step changes: the amber tick that arcs 26px above the bar is not drawn (the current-step
    pill already marks the step and glides inside the bar), and the step flash stays inside the tile instead of ringing out of it. */
-html[data-strip] .phase-tick { display: none; }
-html[data-strip] .phase-tile-flash { animation: strip-step-flash 420ms ease-out; }
+html:root .phase-tick { display: none; }
+html:root .phase-tile-flash { animation: strip-step-flash 420ms ease-out; }
 @keyframes strip-step-flash {
   0% { box-shadow: inset 0 0 0 999px rgb(255 255 255 / 0.2); }
   100% { box-shadow: inset 0 0 0 999px rgb(255 255 255 / 0); }
 }
 /* Smooth step change: the step name is always in the tile and only its width and opacity change, so the old pill closes and
    the new one opens together on one 240ms curve (no label popping in or out, no stepped min-width). */
-html[data-strip="1"] .two-mains-step .two-mains-step-name {
+html:root .two-mains-step .two-mains-step-name {
   display: inline-block; max-width: 0; opacity: 0; overflow: hidden; white-space: nowrap; margin-left: calc(-6px * var(--k));
   transition: opacity 200ms ease; /* layout changes at once; the row glide (translate) carries every item, so no width easing on top of it */
 }
-html[data-strip="1"] .two-mains-step[data-phase-current] .two-mains-step-name,
-html[data-strip="1"] .two-mains-step .two-mains-step-name[data-shown] { max-width: calc(120px * var(--k)); opacity: 1; margin-left: 0; }
-html[data-strip="1"] .two-mains-step { transition: color 240ms, background-color 240ms, border-color 240ms, opacity 240ms; }
-html[data-strip="1"] .two-mains-step[data-phase-current] { min-width: calc(25px * var(--k)) !important; padding: 0 calc(10px * var(--k)); }
-html[data-strip="1"] .two-mains-group-members .two-mains-step .two-mains-step-name { max-width: none; opacity: 1; margin-left: 0; display: block; }
+html:root .two-mains-step[data-phase-current] .two-mains-step-name,
+html:root .two-mains-step .two-mains-step-name[data-shown] { max-width: calc(120px * var(--k)); opacity: 1; margin-left: 0; }
+html:root .two-mains-step { transition: color 240ms, background-color 240ms, border-color 240ms, opacity 240ms; }
+html:root .two-mains-step[data-phase-current] { min-width: calc(25px * var(--k)) !important; padding: 0 calc(10px * var(--k)); }
+html:root .two-mains-group-members .two-mains-step .two-mains-step-name { max-width: none; opacity: 1; margin-left: 0; display: block; }
 /* The turn owner stays on the bar at every fit level ("Your turn" in green, the opponent's in rose): smaller as the row tightens. */
-html[data-strip="1"] .two-mains-who { display: block; white-space: nowrap; font-weight: 700; letter-spacing: 0.01em; }
-html[data-strip="1"] :is([data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-who { font-size: calc(9.5px * var(--k)); max-width: calc(48px * var(--k)); }
-html[data-strip="1"] [data-density="5"] .two-mains-who { font-size: calc(8.5px * var(--k)); max-width: calc(40px * var(--k)); }
+html:root .two-mains-who { display: block; white-space: nowrap; font-weight: 700; letter-spacing: 0.01em; }
+html:root :is([data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-who { font-size: calc(9.5px * var(--k)); max-width: calc(48px * var(--k)); }
+html:root [data-density="5"] .two-mains-who { font-size: calc(8.5px * var(--k)); max-width: calc(40px * var(--k)); }
 
 /* ===== Step change without reflow: tiles keep one size, one highlight slides (transform), the step name sits in a fixed slot. ===== */
-html[data-strip="1"] .two-mains-track { position: relative; }
-html[data-strip="1"] .two-mains-track .two-mains-step { z-index: 1; transition: none; }
-html[data-strip="1"] .two-mains-track .two-mains-step:hover { transition: color 150ms, background-color 150ms; }
-html[data-strip="1"] .two-mains-track .two-mains-step[data-phase-now] { color: #fff; opacity: 1 !important; }
-html[data-strip="1"] .two-mains-track .two-mains-step .two-mains-step-name { display: none; }
+html:root .two-mains-track { position: relative; }
+html:root .two-mains-track .two-mains-step { z-index: 1; transition: none; }
+html:root .two-mains-track .two-mains-step:hover { transition: color 150ms, background-color 150ms; }
+html:root .two-mains-track .two-mains-step[data-phase-now] { color: #fff; opacity: 1 !important; }
+html:root .two-mains-track .two-mains-step .two-mains-step-name { display: none; }
 .strip-step-hl {
   position: absolute; left: 0; top: 0; z-index: 0; box-sizing: border-box; pointer-events: none; will-change: transform; opacity: 0;
   border-radius: 7px;
   background: color-mix(in srgb, var(--strip-who) 26%, transparent);
   border: 1.5px solid color-mix(in srgb, var(--strip-who) 85%, transparent);
 }
-html:not([data-strip="1"]) .strip-step-hl { display: none; }
-html[data-strip="1"] .two-mains-step-slot {
+html:root .two-mains-step-slot {
   flex: none; display: block; width: calc(64px * var(--k)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   --slot-fs: calc(12.5px * var(--k)); font-size: var(--slot-fs); font-weight: 700; color: #e8eef7;
 }
-html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-step-slot { width: calc(52px * var(--k)); --slot-fs: calc(10.5px * var(--k)); }
-html[data-strip="1"] [data-density="5"] .two-mains-step-slot { width: calc(44px * var(--k)); --slot-fs: calc(9px * var(--k)); }
+html:root :is([data-density="3"], [data-density="4"]) .two-mains-step-slot { width: calc(52px * var(--k)); --slot-fs: calc(10.5px * var(--k)); }
+html:root [data-density="5"] .two-mains-step-slot { width: calc(44px * var(--k)); --slot-fs: calc(9px * var(--k)); }
 /* A name too long for its fixed slot breaks onto two small lines (never an ellipsis): the slot keeps its width, the text a size
    of 10px at least, and both lines sit inside the strip. */
-html[data-strip="1"] .two-mains-step-slot[data-wrap] {
+html:root .two-mains-step-slot[data-wrap] {
   display: flex; flex-direction: column; justify-content: center; align-items: center; white-space: normal; text-overflow: clip; overflow: visible;
   font-size: max(10px, calc(var(--slot-fs) * 0.9)); line-height: 1.05;
   word-spacing: 100vw; /* each word on its own line: two small lines, not one shrunken one */
 }
-html:not([data-strip="1"]) .two-mains-step-slot { display: none; }
 /* Hug: the row is as wide as its controls (no equal-share outer columns), the face is that width plus even padding, centred. */
-html[data-strip="1"] [data-hud-bar-content] { grid-template-columns: max-content max-content max-content; } /* never narrower than the content: a row too wide overflows, so the fit ladder sees it (auto tracks shrank and drew items on top of each other) */
-html[data-strip="1"] {
+html:root [data-hud-bar-content] { grid-template-columns: max-content max-content max-content; } /* never narrower than the content: a row too wide overflows, so the fit ladder sees it (auto tracks shrank and drew items on top of each other) */
+html:root {
   --strip-pad: calc(28px * var(--k));
 }
-html[data-strip="1"] [data-player-bar-slot] { --strip-w: min(var(--strip-cap), calc(var(--strip-hug, 9999px) + var(--strip-pad))); }
+html:root [data-player-bar-slot] { --strip-w: min(var(--strip-cap), calc(var(--strip-hug, 9999px) + var(--strip-pad))); }
 /* Degrade order at the tightest fits (never truncate a word): level 4 the turn label becomes colour only (a dot; the edge line and tint
    carry whose turn it is, and the words stay in the accessibility tree), level 5 the step name drops to the highlight alone. */
-html[data-strip="1"] :is([data-density="4"], [data-density="5"]) .two-mains-who {
+html:root :is([data-density="4"], [data-density="5"]) .two-mains-who {
   font-size: 0; width: calc(9px * var(--k)); height: calc(9px * var(--k)); max-width: none; border-radius: 50%; background: var(--strip-who); flex: none; overflow: hidden;
 }
-html[data-strip="1"] [data-density="5"] .two-mains-step-slot { display: none; }
+html:root [data-density="5"] .two-mains-step-slot { display: none; }
 
 @keyframes strip-pop-in { from { opacity: 0; transform: scale(0.9); } to { opacity: 1; transform: scale(1); } }
 @keyframes strip-pop-out { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(0.9); } }
-html[data-strip="1"] [data-popover-menu][data-state="open"] { animation: strip-pop-in 150ms ease-out; }
-html[data-strip="1"] [data-popover-menu][data-state="closing"] { animation: strip-pop-out 150ms ease-in forwards; pointer-events: none; }
-@media (prefers-reduced-motion: reduce) { html[data-strip="1"] [data-popover-menu] { animation: none !important; } }
+html:root [data-popover-menu][data-state="open"] { animation: strip-pop-in 150ms ease-out; }
+html:root [data-popover-menu][data-state="closing"] { animation: strip-pop-out 150ms ease-in forwards; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { html:root [data-popover-menu] { animation: none !important; } }
 /* Howard: the step name is centred in its slot, between the turn divider and the steps' divider. */
-html[data-strip="1"] .two-mains-step-slot { text-align: center; }
+html:root .two-mains-step-slot { text-align: center; }
 /* ...with equal room either side: the turn divider sits one gap + margin before the slot, and the steps' divider sits flush after it,
    so the slot keeps that same room as a right margin (fixed width, so nothing reflows). */
-html[data-strip="1"] .two-mains-step-slot { margin-right: calc(16px * var(--k)); }
-html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-step-slot { margin-right: calc(12px * var(--k)); }
+html:root .two-mains-step-slot { margin-right: calc(16px * var(--k)); }
+html:root :is([data-density="3"], [data-density="4"]) .two-mains-step-slot { margin-right: calc(12px * var(--k)); }
 
 /* Cards behind the bar. The strip's own surface is translucent, but the hand band ended at the strip's top edge and
    clipped there, so nothing of the cards ever sat behind it. Let each resting card run on down to the strip's bottom
@@ -3198,17 +3149,17 @@ html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-step
    browser without backdrop-filter keep the cut at the strip's top and the surface as it was. */
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   @media (min-width: 64rem) and (not (prefers-reduced-transparency: reduce)) {
-    html[data-strip="1"] [data-slim-hand-band] {
+    html:root [data-slim-hand-band] {
       clip-path: inset(-100vh -100vw calc(-1 * var(--strip-clip)) -100vw);
     }
-    html[data-strip="1"] [data-player-bar-slot]::before {
+    html:root [data-player-bar-slot]::before {
       background:
         linear-gradient(180deg, color-mix(in srgb, var(--strip-who) calc(var(--strip-tint) * 100%), transparent), transparent 90%),
         linear-gradient(180deg, rgb(8 12 26 / 0.2), rgb(2 4 10 / 0.3));
     }
-    html[data-strip="1"] { --strip-tint: 0.075; }
-    html[data-strip]:not(:has([data-turn-mine])) { --strip-tint: 0.22; }
-    html[data-strip="1"] .two-mains-fade {
+    html:root { --strip-tint: 0.075; }
+    html:root:not(:has([data-turn-mine])) { --strip-tint: 0.22; }
+    html:root .two-mains-fade {
       display: block;
       inset: 0 -480px 0;
       border-radius: 0;
@@ -3223,32 +3174,32 @@ html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-step
 /* The hand's fan and the bar sit on the page's centre, not on the centre of the room between the piles and the
    rail (useBandCentring publishes the move, limited to the room there is). The move glides when a resize changes it. */
 @media (min-width: 64rem) {
-  html[data-strip="1"] [data-slim-hand-band] [data-flex-zone="playerHandRow"],
-  html[data-strip="1"] [data-player-bar-slot] {
+  html:root [data-slim-hand-band] [data-flex-zone="playerHandRow"],
+  html:root [data-player-bar-slot] {
     translate: var(--band-centre-shift, 0px) 0;
     transition: translate 220ms cubic-bezier(0.2, 0, 0, 1);
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  html[data-strip="1"] [data-slim-hand-band] [data-flex-zone="playerHandRow"],
-  html[data-strip="1"] [data-player-bar-slot] { transition: none; }
+  html:root [data-slim-hand-band] [data-flex-zone="playerHandRow"],
+  html:root [data-player-bar-slot] { transition: none; }
 }
 
 /* The tightest fit: each mode button's 44px box is mostly empty to the right of its icon (the icon sits against the left edge), and
    scaled with the row that is 78px of box for a 50px icon, which put the pair's boxes 19px past the strip. Trim the unused part
    (the target stays 60px wide) so the row fits its frame. */
-html[data-strip="1"] [data-density="5"] [data-testid="priority-mode-chips"] > button { width: 34px; }
+html:root [data-density="5"] [data-testid="priority-mode-chips"] > button { width: 34px; }
 
 /* iPad held upright (the tightest fit): the current step's name comes back, on two small lines of 10px, in a 60px slot. The room comes
    from the five step tiles, which were 57px wide for a 44px target, and from the gaps between the icons. */
-html[data-strip="1"] [data-density="5"] .two-mains-left,
-html[data-strip="1"] [data-density="5"] .two-mains-track { gap: 8px; }
-html[data-strip="1"] [data-density="5"] .two-mains-track > .two-mains-step:not([data-phase-current]) { width: 44px; min-width: 44px; padding-inline: 0; }
-html[data-strip="1"] [data-density="5"] .two-mains-step-slot,
-html[data-strip="1"] [data-density="5"] .two-mains-step-slot[data-wrap] {
+html:root [data-density="5"] .two-mains-left,
+html:root [data-density="5"] .two-mains-track { gap: 8px; }
+html:root [data-density="5"] .two-mains-track > .two-mains-step:not([data-phase-current]) { width: 44px; min-width: 44px; padding-inline: 0; }
+html:root [data-density="5"] .two-mains-step-slot,
+html:root [data-density="5"] .two-mains-step-slot[data-wrap] {
   display: block; width: 60px; margin-right: 0; font-size: 10px; line-height: 1.1; white-space: normal; text-overflow: clip; overflow: visible; text-align: center;
 }
 
 /* The count chip that holds the mana pips at the tightest fit reads at full size (its digit is 11px) and keeps a 44px touch target. */
-html[data-strip="1"] [data-density="5"] [data-testid="bar-folded-mana"] { zoom: var(--k); position: relative; }
-html[data-strip="1"] [data-density="5"] [data-testid="bar-folded-mana"]::after { content: ""; position: absolute; inset: -10px; }
+html:root [data-density="5"] [data-testid="bar-folded-mana"] { zoom: var(--k); position: relative; }
+html:root [data-density="5"] [data-testid="bar-folded-mana"]::after { content: ""; position: absolute; inset: -10px; }
