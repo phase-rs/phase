@@ -540,6 +540,23 @@ function holdNextReconnect(): { entered: () => boolean; release: () => void } {
   };
 }
 
+/** The next host's installation takes its turn and holds it until released; it then fails. */
+function holdNextHostInstallation(): { entered: () => boolean; release: () => void } {
+  const gate = held();
+  let entered = false;
+  hosts.nextInitialize.push(async (_config, installation) => {
+    const release = await installation.enter();
+    try {
+      entered = true;
+      await gate.promise;
+      throw new Error("held installation ended");
+    } finally {
+      release();
+    }
+  });
+  return { entered: () => entered, release: () => gate.resolve() };
+}
+
 /** A committed record and its published pointer, as a committed native join leaves them. */
 async function storeNativePair(): Promise<{ capabilityId: string; pointerText: string }> {
   const pointer = await saveNativeDraftCapability({
@@ -1443,6 +1460,265 @@ describe("the native draft owner", () => {
     expect(native.instances).toHaveLength(1);
     expect(native.instances[0]!.disposeCount).toBe(1);
     expect(localStorage.getItem(POINTER_KEY)).toBe(pointerText);
+  });
+
+  describe("a native start that waits out a host installation", () => {
+    const OFFLINE_ERROR = "offline.startUnavailable";
+    const legs = [
+      ["create", "cancelled"],
+      ["create", "offline"],
+      ["join", "cancelled"],
+      ["join", "offline"],
+    ] as const;
+
+    function startNative(start: "create" | "join", signal: AbortSignal) {
+      return start === "create"
+        ? store().createNativeDraft({ endpoint: ENDPOINT, settings: createSettings, signal })
+        : store().joinNativeDraft({ endpoint: ENDPOINT, draftCode: "NAT001", displayName: "Bo", signal });
+    }
+
+    function endWait(how: "cancelled" | "offline", controller: AbortController): void {
+      if (how === "cancelled") controller.abort();
+      else useConnectivityStore.setState({ forcedOffline: true });
+    }
+
+    it.each(legs)(
+      "a native %s %s while it waits for a held host installation leaves no host presentation behind",
+      async (start, how) => {
+        const installation = holdNextHostInstallation();
+        const hosting = store().hostDraft({ ...hostConfig, persistenceId: "A-POD" });
+        await vi.waitFor(() => expect(installation.entered()).toBe(true));
+        // Reach: the held installation's host is the published session and no owner is installed.
+        expect(store()).toMatchObject({ role: "host", transport: "p2p", phase: "connecting" });
+
+        const controller = new AbortController();
+        const starting = startNative(start, controller.signal);
+        const opening = track(starting);
+        await flush();
+        // Reach: the start took the session over and waits for the installation's turn.
+        expect(opening.state()).toBe("pending");
+        endWait(how, controller);
+        installation.release();
+
+        await expect(hosting).resolves.toEqual({ status: "superseded" });
+        await expect(starting).resolves.toEqual(
+          how === "cancelled" ? { status: "superseded" } : { status: "failed", error: OFFLINE_ERROR },
+        );
+        expect(store()).toMatchObject({
+          role: null,
+          transport: null,
+          phase: "idle",
+          error: how === "cancelled" ? null : OFFLINE_ERROR,
+        });
+        expect(native.instances).toHaveLength(0);
+      },
+    );
+
+    it.each(legs)(
+      "a native %s %s while it waits for a recovery's installation leaves the installed predecessor's session",
+      async (start, how) => {
+        await expect(store().hostDraft({ ...hostConfig, persistenceId: "A-POD" })).resolves.toEqual({ status: "opened" });
+        const installation = holdNextHostInstallation();
+        const recovering = store().resumeHostedDraft(recoveryOf("C-POD"));
+        await vi.waitFor(() => expect(installation.entered()).toBe(true));
+
+        const controller = new AbortController();
+        const starting = startNative(start, controller.signal);
+        const opening = track(starting);
+        await flush();
+        expect(opening.state()).toBe("pending");
+        endWait(how, controller);
+        installation.release();
+
+        await expect(recovering).resolves.toBe("superseded");
+        await expect(starting).resolves.toEqual(
+          how === "cancelled" ? { status: "superseded" } : { status: "failed", error: OFFLINE_ERROR },
+        );
+        // The predecessor was never detached, so the session on screen is still its own.
+        expect(store()).toMatchObject({ role: "host", transport: "p2p", phase: "lobby", hostPersistenceId: "A-POD" });
+        expect(store().error).toBe(how === "cancelled" ? null : OFFLINE_ERROR);
+        expect(hosts.instances[0]!.dispose).not.toHaveBeenCalled();
+        expect(native.instances).toHaveLength(0);
+      },
+    );
+
+    const starts = ["create", "join"] as const;
+
+    it.each(starts)("a waiting native %s that a newer route supersedes publishes nothing when its wait ends", async (start) => {
+      const installation = holdNextHostInstallation();
+      const hosting = store().hostDraft({ ...hostConfig, persistenceId: "A-POD" });
+      await vi.waitFor(() => expect(installation.entered()).toBe(true));
+      const waiting = startNative(start, new AbortController().signal);
+      const state = track(waiting);
+      await flush();
+      // Reach: the native start waits for the held installation before the newer route starts.
+      expect(state.state()).toBe("pending");
+      const newer = store().joinDraft({ kind: "new", roomCode: "CJOIN", displayName: "C" });
+      await flush();
+
+      const sessions: Array<{ role: string | null; phase: string }> = [];
+      const unsubscribe = useMultiplayerDraftStore.subscribe(({ role, phase }) => {
+        sessions.push({ role, phase });
+      });
+      try {
+        installation.release();
+        await expect(hosting).resolves.toEqual({ status: "superseded" });
+        await expect(waiting).resolves.toEqual({ status: "superseded" });
+        await expect(newer).resolves.toEqual({ status: "opened" });
+      } finally {
+        unsubscribe();
+      }
+      // Reach: the newer route's own publications were recorded.
+      expect(sessions).toContainEqual({ role: "guest", phase: "connecting" });
+      expect(sessions.filter(({ role }) => role === null)).toEqual([]);
+      expect(store()).toMatchObject({ role: "guest", phase: "lobby" });
+      expect(native.instances).toHaveLength(0);
+    });
+
+    it.each(starts)("a waiting native %s that a reset ended publishes nothing when its wait ends", async (start) => {
+      const installation = holdNextHostInstallation();
+      const hosting = store().hostDraft({ ...hostConfig, persistenceId: "A-POD" });
+      await vi.waitFor(() => expect(installation.entered()).toBe(true));
+      const waiting = startNative(start, new AbortController().signal);
+      const state = track(waiting);
+      await flush();
+      expect(state.state()).toBe("pending");
+
+      store().reset();
+      expect(store()).toMatchObject({ role: null, phase: "idle" });
+      const sessions: unknown[] = [];
+      const unsubscribe = useMultiplayerDraftStore.subscribe((published) => {
+        sessions.push(published);
+      });
+      try {
+        installation.release();
+        await expect(hosting).resolves.toEqual({ status: "superseded" });
+        await expect(waiting).resolves.toEqual({ status: "superseded" });
+      } finally {
+        unsubscribe();
+      }
+      expect(sessions).toEqual([]);
+      expect(native.instances).toHaveLength(0);
+    });
+
+    it.each(starts)("a waiting native %s that a recovery's start ends while it waits leaves no host presentation", async (start) => {
+      const installation = holdNextHostInstallation();
+      const hosting = store().hostDraft({ ...hostConfig, persistenceId: "A-POD" });
+      await vi.waitFor(() => expect(installation.entered()).toBe(true));
+      const waiting = startNative(start, new AbortController().signal);
+      const state = track(waiting);
+      await flush();
+      expect(state.state()).toBe("pending");
+      // The recovery begins to act, which ends the waiting start without moving the epoch;
+      // it fails in its own installation, so it publishes nothing itself.
+      hosts.nextInitialize.push(async () => {
+        throw new Error("recovery installation failed");
+      });
+      const recovering = store().resumeHostedDraft(recoveryOf("C-POD"));
+      await flush();
+      installation.release();
+
+      await expect(hosting).resolves.toEqual({ status: "superseded" });
+      await expect(recovering).resolves.toBe("initializationFailure");
+      await expect(waiting).resolves.toEqual({ status: "superseded" });
+      expect(store()).toMatchObject({ role: null, transport: null, phase: "idle" });
+      expect(native.instances).toHaveLength(0);
+    });
+  });
+
+  it.each([
+    "the saved record read",
+    "the server's reconnect",
+    "the refresh write",
+    "the wait for a host installation",
+  ] as const)("a reset during a native resume at %s ends it with no owner, no pointer and its adapter disposed", async (during) => {
+    await joinP2PGuest();
+    const { capabilityId, pointerText } = await storeNativePair();
+    let release: () => void;
+    let entered: () => boolean;
+    let hosting: Promise<unknown> | null = null;
+    switch (during) {
+      case "the saved record read": {
+        const gate = held();
+        storage.loadGate = gate.promise;
+        release = () => gate.resolve();
+        entered = () => storage.log.includes("load:enter");
+        break;
+      }
+      case "the server's reconnect": {
+        const hold = holdNextReconnect();
+        release = hold.release;
+        entered = hold.entered;
+        break;
+      }
+      case "the refresh write": {
+        const gate = held();
+        storage.saveGate = gate.promise;
+        release = () => gate.resolve();
+        entered = () => storage.log.includes("privateSave:enter");
+        break;
+      }
+      case "the wait for a host installation": {
+        const installation = holdNextHostInstallation();
+        hosting = store().hostDraft({ ...hostConfig, persistenceId: "H-POD" });
+        await vi.waitFor(() => expect(installation.entered()).toBe(true));
+        release = installation.release;
+        entered = () => storage.log.includes("privateSave:committed");
+        break;
+      }
+      default:
+        throw new Error(`unhandled leg ${String(during)}`);
+    }
+    try {
+      const resuming = store().resumeNativeDraft();
+      // Reach: the resume is parked where this leg holds it.
+      await vi.waitFor(() => expect(entered()).toBe(true));
+      await flush();
+      expect(storage.log.filter((entry) => entry.startsWith("republish:"))).toEqual([]);
+
+      store().reset();
+      release();
+
+      await expect(resuming).resolves.toEqual({ status: "superseded" });
+      await hosting;
+      expect(store()).toMatchObject({ role: null, transport: null, phase: "idle" });
+      expect(storage.log.filter((entry) => entry.startsWith("republish:"))).toEqual([]);
+      expect(localStorage.getItem(POINTER_KEY)).toBe(pointerText);
+      await expect(storedRecord(capabilityId)).resolves.toMatchObject({ capabilityId });
+      if (during === "the saved record read") {
+        // The reset ended it before it built an adapter.
+        expect(native.instances).toHaveLength(0);
+      } else {
+        expect(native.instances).toHaveLength(1);
+        expect(native.instances[0]!.disposeCount).toBe(1);
+      }
+    } finally {
+      release();
+    }
+  });
+
+  it("a native resume registered during a host start's installation resumes after that host commits", async () => {
+    await storeNativePair();
+    const gate = held();
+    hosts.nextInitialize.push(async (config, installation) => {
+      await gate.promise;
+      await driveHostInstallation(config, installation);
+    });
+    const hosting = store().hostDraft({ ...hostConfig, persistenceId: "H-POD" });
+    await flush();
+    const read = held();
+    storage.loadGate = read.promise;
+    const resuming = store().resumeNativeDraft();
+    // Reach: the resume is reading its saved record, before it acts.
+    await vi.waitFor(() => expect(storage.log).toContain("load:enter"));
+    gate.resolve();
+    await expect(hosting).resolves.toEqual({ status: "opened" });
+    // Reach: the host start has committed before the resume is released.
+    expect(store()).toMatchObject({ role: "host", phase: "lobby" });
+    read.resolve();
+
+    await expect(resuming).resolves.toEqual({ status: "resumed" });
+    expect(store()).toMatchObject({ role: "guest", transport: "native" });
   });
 
   describe("a waiting leave", () => {
@@ -2504,7 +2780,7 @@ describe("a native owner under the cross-tab recovery-pointer transaction", () =
     }
   });
 
-  it.each(["a leave", "going offline"] as const)(
+  it.each(["a leave", "going offline", "a reset"] as const)(
     "a native resume overtaken while it waits for the pointer lock writes nothing: %s",
     async (overtaken) => {
       await joinP2PGuest();
@@ -2521,9 +2797,10 @@ describe("a native owner under the cross-tab recovery-pointer transaction", () =
 
         const leaving = overtaken === "a leave" ? store().leave(true) : null;
         if (overtaken === "going offline") useConnectivityStore.setState({ forcedOffline: true });
+        if (overtaken === "a reset") store().reset();
         holder.release();
         await holder.held;
-        await expect(resuming).resolves.toEqual({ status: overtaken === "a leave" ? "superseded" : "offline" });
+        await expect(resuming).resolves.toEqual({ status: overtaken === "going offline" ? "offline" : "superseded" });
         await leaving;
 
         expect(localStorage.getItem(POINTER_KEY)).toBe(pointerText);

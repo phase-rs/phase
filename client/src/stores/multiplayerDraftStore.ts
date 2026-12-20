@@ -1260,6 +1260,11 @@ const DRAFT_MATCH_FORMAT_CONFIG = FORMAT_DEFAULTS.Limited;
 export const COMMANDER_P2P_SEAT_CEILING = 6;
 let lifecycleGeneration = 0;
 /**
+ * Moves only when the session is reset. A resume that registered before a reset ends with it;
+ * another attempt's commit moves `lifecycleGeneration` but not this, so it leaves the resume alone.
+ */
+let resetCount = 0;
+/**
  * Source of every published `interactionGeneration`: one monotone counter for
  * an owner's install, a leave, a reset and every prompt move alike, so no
  * value is issued twice. Separate from `lifecycleGeneration`, which gates
@@ -2996,6 +3001,22 @@ function replaceDraftSession(set: SetFn, next: Partial<MultiplayerDraftState>): 
   set({ ...initialState, ...next });
 }
 
+/**
+ * An attempt that waited out a host installation clears the session it left published only
+ * while it still owns it: no successor moved the epoch, no reset or leave moved the lifecycle
+ * generation, and no owner is installed. Returns whether it cleared.
+ */
+function clearAbandonedPresentation(
+  set: SetFn,
+  epoch: number,
+  generation: number,
+  patch: Partial<MultiplayerDraftState> = {},
+): boolean {
+  if (epoch !== draftAdapterEpoch || generation !== lifecycleGeneration || installedDraftOwner !== null) return false;
+  replaceDraftSession(set, patch);
+  return true;
+}
+
 /** The adapter a host start, a recovery's commit, a guest join or a native start or handoff installs. */
 type DraftOwnerInstall =
   | { readonly role: "host"; readonly adapter: DraftPodHostAdapter; readonly persistenceId: string | null }
@@ -3662,10 +3683,13 @@ async function openNativeOwner(
         || !isCurrentProvisional(provisional)
         || signal?.aborted
       ) {
+        clearAbandonedPresentation(set, epoch, waitingGeneration);
         return { status: "superseded" };
       }
       if (getEffectiveOffline()) {
-        set({ error: DRAFT_OFFLINE_ERROR });
+        if (!clearAbandonedPresentation(set, epoch, waitingGeneration, { error: DRAFT_OFFLINE_ERROR })) {
+          set({ error: DRAFT_OFFLINE_ERROR });
+        }
         return { status: "failed", error: DRAFT_OFFLINE_ERROR };
       }
     }
@@ -3881,7 +3905,9 @@ export const useMultiplayerDraftStore = create<
     // Provisional from here: a leave or a later attempt supersedes it. It
     // supersedes other attempts only once it begins to act, below.
     const provisionalOwner = registerProvisionalOwner();
-    const isCurrentRecovery = () => attempt.isCurrent() && isCurrentProvisional(provisionalOwner);
+    const generation = resetCount;
+    const isCurrentRecovery = () => attempt.isCurrent() && isCurrentProvisional(provisionalOwner)
+      && generation === resetCount;
     try {
       // The check runs before anything is detached, so a typed refusal, or a
       // check that cannot answer, leaves an installed owner untouched.
@@ -3995,10 +4021,13 @@ export const useMultiplayerDraftStore = create<
           || !isCurrentProvisional(provisional)
           || config.signal?.aborted
         ) {
+          clearAbandonedPresentation(set, epoch, waitingGeneration);
           return { status: "superseded" };
         }
         if (getEffectiveOffline()) {
-          set({ error: DRAFT_OFFLINE_ERROR });
+          if (!clearAbandonedPresentation(set, epoch, waitingGeneration, { error: DRAFT_OFFLINE_ERROR })) {
+            set({ error: DRAFT_OFFLINE_ERROR });
+          }
           return { status: "failed", error: DRAFT_OFFLINE_ERROR };
         }
       }
@@ -4110,10 +4139,12 @@ export const useMultiplayerDraftStore = create<
           || !isCurrentProvisional(provisional)
           || config.signal?.aborted
         ) {
+          clearAbandonedPresentation(set, epoch, waitingGeneration);
           return { status: "superseded" };
         }
         if (getEffectiveOffline()) {
-          if (failureReport === "store") set({ error: DRAFT_OFFLINE_ERROR });
+          const patch = failureReport === "store" ? { error: DRAFT_OFFLINE_ERROR } : {};
+          if (!clearAbandonedPresentation(set, epoch, waitingGeneration, patch) && failureReport === "store") set(patch);
           return { status: "failed", error: DRAFT_OFFLINE_ERROR };
         }
       }
@@ -4243,7 +4274,9 @@ export const useMultiplayerDraftStore = create<
       // Provisional while it reads its seat: a leave or a later attempt
       // supersedes it. It supersedes nobody itself; its join does, on entry.
       const provisional = registerProvisionalOwner();
-      const isCurrentResume = () => isCurrent() && isCurrentProvisional(provisional);
+      const generation = resetCount;
+      const isCurrentResume = () => isCurrent() && isCurrentProvisional(provisional)
+        && generation === resetCount;
       try {
         let session: Awaited<ReturnType<typeof loadDraftGuestSession>>;
         try {
@@ -4342,7 +4375,9 @@ export const useMultiplayerDraftStore = create<
     // Provisional until its handoff: a leave or a later attempt supersedes it.
     // It supersedes other attempts only once it begins to act, below.
     const provisional = registerProvisionalOwner();
-    const isCurrentResume = () => isCurrentProvisional(provisional) && !signal?.aborted;
+    const generation = resetCount;
+    const isCurrentResume = () => isCurrentProvisional(provisional) && !signal?.aborted
+      && generation === resetCount;
     // The preference as this reattach begins, before its first await: a mode
     // picked at any later point of it is newer than the board of a match its
     // answer announces. Only this resume's handoff passes it on.
@@ -6377,6 +6412,7 @@ export const useMultiplayerDraftStore = create<
     redirectedHostDeparture = null;
     for (const attempt of pendingCloseResponders.keys()) attempt.abort.abort();
     blockedHostInstallation = null;
+    resetCount += 1;
     beginDraftLifecycle();
     disposeMatchAdapter(set);
     replaceDraftSession(set, { interactionGeneration: nextInteractionGeneration() });

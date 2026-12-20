@@ -98,9 +98,14 @@ const hosts = vi.hoisted(() => ({
   nextDispose: [] as Array<() => Promise<void>>,
   /** The lifecycle's recovery check answers this. */
   preflight: { type: "admitted" } as { type: "admitted" | "incompatible" },
+  /** The lifecycle's recovery check waits for this before it answers. */
+  preflightGate: null as Promise<void> | null,
 }));
 vi.mock("../../adapter/draftPodHostAdapter", () => ({
-  preflightDraftPodHostRecovery: async () => hosts.preflight,
+  preflightDraftPodHostRecovery: async () => {
+    await hosts.preflightGate;
+    return hosts.preflight;
+  },
   UnreadableSavedDraftError: class UnreadableSavedDraftError extends Error {},
   DraftPodHostAdapter: vi.fn().mockImplementation(function () {
     const init = hosts.nextInitialize.shift() ?? driveHostInstallation;
@@ -231,6 +236,7 @@ describe("session-open outcome of a superseded attempt", () => {
     hosts.nextInitialize = [];
     hosts.nextDispose = [];
     hosts.preflight = { type: "admitted" };
+    hosts.preflightGate = null;
     persist.inspectActiveDraftGuest.mockReturnValue({ type: "absent" });
     net.joinRoom.mockImplementation((code: string, signal?: AbortSignal) => {
       const next = net.plan.shift();
@@ -1061,4 +1067,365 @@ describe("session-open outcome of a superseded attempt", () => {
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle" });
     },
   );
+});
+
+describe("a route that waits out a host installation", () => {
+  const OFFLINE_ERROR = "offline.startUnavailable";
+  const store = () => useMultiplayerDraftStore.getState();
+  const published = () => {
+    const { role, transport, phase, error } = store();
+    return { role, transport, phase, error };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    net.plan = [];
+    guests.instances = [];
+    guests.nextInitialize = [];
+    guests.nextLeave = [];
+    hosts.instances = [];
+    hosts.nextInitialize = [];
+    hosts.nextDispose = [];
+    hosts.preflight = { type: "admitted" };
+    hosts.preflightGate = null;
+    persist.inspectActiveDraftGuest.mockReturnValue({ type: "absent" });
+    net.joinRoom.mockImplementation((code: string, signal?: AbortSignal) => {
+      const next = net.plan.shift();
+      return next ? next(code, signal) : Promise.resolve(joinResult(code));
+    });
+  });
+
+  afterEach(async () => {
+    useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
+    await store().leave(true);
+  });
+
+  /** The next host's installation takes its turn and holds it until released; it then fails. */
+  function holdNextInstallation(): { entered: () => boolean; release: () => void } {
+    const gate = held();
+    let entered = false;
+    hosts.nextInitialize.push(async (_config, installation) => {
+      const release = await installation.enter();
+      try {
+        entered = true;
+        await gate.promise;
+        throw new Error("held installation ended");
+      } finally {
+        release();
+      }
+    });
+    return { entered: () => entered, release: () => gate.resolve() };
+  }
+
+  function startRoute(route: "hostDraft" | "joinDraft", signal: AbortSignal) {
+    return route === "hostDraft"
+      ? store().hostDraft({ ...hostConfig, persistenceId: "B-POD", signal })
+      : store().joinDraft({ kind: "new", roomCode: "BJOIN", displayName: "B", signal });
+  }
+
+  /** Ends the waiting route's wait the way a test leg asks, before the held installation is released. */
+  function endWait(how: "cancelled" | "offline", controller: AbortController): void {
+    if (how === "cancelled") controller.abort();
+    else useConnectivityStore.setState({ forcedOffline: true });
+  }
+
+  const legs = [
+    ["hostDraft", "cancelled"],
+    ["hostDraft", "offline"],
+    ["joinDraft", "cancelled"],
+    ["joinDraft", "offline"],
+  ] as const;
+
+  it.each(legs)(
+    "a %s %s while it waits for a held installation leaves no host presentation behind",
+    async (route, how) => {
+      const first = holdNextInstallation();
+      const hosting = store().hostDraft({ ...hostConfig, persistenceId: "A-POD" });
+      await vi.waitFor(() => expect(first.entered()).toBe(true));
+      // Reach: the held installation's host is the published session and no owner is installed.
+      expect(published()).toMatchObject({ role: "host", phase: "connecting" });
+
+      const controller = new AbortController();
+      const starting = startRoute(route, controller.signal);
+      const start = track(starting);
+      await flush();
+      // Reach: the route took the session over and waits for the installation's turn.
+      expect(start.state()).toBe("pending");
+      endWait(how, controller);
+      first.release();
+
+      await expect(hosting).resolves.toEqual({ status: "superseded" });
+      await expect(starting).resolves.toEqual(
+        how === "cancelled" ? { status: "superseded" } : { status: "failed", error: OFFLINE_ERROR },
+      );
+      expect(published()).toEqual({
+        role: null,
+        transport: null,
+        phase: "idle",
+        error: how === "cancelled" ? null : OFFLINE_ERROR,
+      });
+      expect(hosts.instances).toHaveLength(1);
+      expect(guests.instances).toHaveLength(0);
+    },
+  );
+
+  it.each(legs)(
+    "a %s %s while it waits for a recovery's installation leaves the installed predecessor's session",
+    async (route, how) => {
+      await expect(store().hostDraft({ ...hostConfig, persistenceId: "A-POD" })).resolves.toEqual({ status: "opened" });
+      const second = holdNextInstallation();
+      const recovering = store().resumeHostedDraft(recoveryOf("C-POD"));
+      await vi.waitFor(() => expect(second.entered()).toBe(true));
+
+      const controller = new AbortController();
+      const starting = startRoute(route, controller.signal);
+      const start = track(starting);
+      await flush();
+      expect(start.state()).toBe("pending");
+      endWait(how, controller);
+      second.release();
+
+      await expect(recovering).resolves.toBe("superseded");
+      await expect(starting).resolves.toEqual(
+        how === "cancelled" ? { status: "superseded" } : { status: "failed", error: OFFLINE_ERROR },
+      );
+      // The predecessor was never detached, so the session on screen is still its own.
+      expect(published()).toMatchObject({ role: "host", transport: "p2p", phase: "lobby" });
+      expect(store().hostPersistenceId).toBe("A-POD");
+      expect(store().error).toBe(how === "cancelled" ? null : OFFLINE_ERROR);
+      expect(hosts.instances[0]!.dispose).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["hostDraft", "joinDraft"] as const)(
+    "a waiting %s that a newer route supersedes publishes nothing when its wait ends",
+    async (route) => {
+      const first = holdNextInstallation();
+      const hosting = store().hostDraft({ ...hostConfig, persistenceId: "A-POD" });
+      await vi.waitFor(() => expect(first.entered()).toBe(true));
+      const superseded = startRoute(route, new AbortController().signal);
+      const waiting = track(superseded);
+      await flush();
+      // Reach: the route waits for the held installation before the newer route starts.
+      expect(waiting.state()).toBe("pending");
+      const newer = store().joinDraft({ kind: "new", roomCode: "CJOIN", displayName: "C" });
+      await flush();
+
+      const sessions: Array<{ role: string | null; phase: string }> = [];
+      const unsubscribe = useMultiplayerDraftStore.subscribe(({ role, phase }) => {
+        sessions.push({ role, phase });
+      });
+      try {
+        first.release();
+        await expect(hosting).resolves.toEqual({ status: "superseded" });
+        await expect(superseded).resolves.toEqual({ status: "superseded" });
+        await expect(newer).resolves.toEqual({ status: "opened" });
+      } finally {
+        unsubscribe();
+      }
+      // Reach: the newer route's own publications were recorded.
+      expect(sessions).toContainEqual({ role: "guest", phase: "connecting" });
+      expect(sessions.filter(({ role }) => role === null)).toEqual([]);
+      expect(published()).toMatchObject({ role: "guest", phase: "lobby" });
+    },
+  );
+
+  it.each(["hostDraft", "joinDraft"] as const)(
+    "a waiting %s that a reset ended publishes nothing when its wait ends",
+    async (route) => {
+      const first = holdNextInstallation();
+      const hosting = store().hostDraft({ ...hostConfig, persistenceId: "A-POD" });
+      await vi.waitFor(() => expect(first.entered()).toBe(true));
+      const starting = startRoute(route, new AbortController().signal);
+      const start = track(starting);
+      await flush();
+      expect(start.state()).toBe("pending");
+
+      store().reset();
+      expect(published()).toMatchObject({ role: null, phase: "idle" });
+      const sessions: unknown[] = [];
+      const unsubscribe = useMultiplayerDraftStore.subscribe((state) => {
+        sessions.push(state);
+      });
+      try {
+        first.release();
+        await expect(hosting).resolves.toEqual({ status: "superseded" });
+        await expect(starting).resolves.toEqual({ status: "superseded" });
+      } finally {
+        unsubscribe();
+      }
+      expect(sessions).toEqual([]);
+      expect(guests.instances).toHaveLength(0);
+    },
+  );
+
+  it.each(["hostDraft", "joinDraft"] as const)(
+    "a waiting %s that a recovery's start ends while it waits leaves no host presentation",
+    async (route) => {
+      const first = holdNextInstallation();
+      const hosting = store().hostDraft({ ...hostConfig, persistenceId: "A-POD" });
+      await vi.waitFor(() => expect(first.entered()).toBe(true));
+      const starting = startRoute(route, new AbortController().signal);
+      const start = track(starting);
+      await flush();
+      expect(start.state()).toBe("pending");
+      // The recovery begins to act, which ends the waiting route without moving the epoch;
+      // it fails in its own installation, so it publishes nothing itself.
+      hosts.nextInitialize.push(async () => {
+        throw new Error("recovery installation failed");
+      });
+      const recovering = store().resumeHostedDraft(recoveryOf("C-POD"));
+      await flush();
+      first.release();
+
+      await expect(hosting).resolves.toEqual({ status: "superseded" });
+      await expect(recovering).resolves.toBe("initializationFailure");
+      await expect(starting).resolves.toEqual({ status: "superseded" });
+      expect(published()).toMatchObject({ role: null, phase: "idle" });
+    },
+  );
+});
+
+describe("a resume that a reset overtakes", () => {
+  const store = () => useMultiplayerDraftStore.getState();
+  const published = () => {
+    const { role, transport, phase } = store();
+    return { role, transport, phase };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    net.plan = [];
+    guests.instances = [];
+    guests.nextInitialize = [];
+    guests.nextLeave = [];
+    hosts.instances = [];
+    hosts.nextInitialize = [];
+    hosts.nextDispose = [];
+    hosts.preflight = { type: "admitted" };
+    hosts.preflightGate = null;
+    persist.inspectActiveDraftGuest.mockReturnValue({ type: "absent" });
+    net.joinRoom.mockImplementation((code: string, signal?: AbortSignal) => {
+      const next = net.plan.shift();
+      return next ? next(code, signal) : Promise.resolve(joinResult(code));
+    });
+  });
+
+  afterEach(async () => {
+    useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
+    await store().leave(true);
+  });
+
+  it.each([
+    ["the recovery check", "a reset"],
+    ["the recovery check", "nothing"],
+    ["the wait for an earlier host's teardown", "a reset"],
+    ["the wait for an earlier host's teardown", "nothing"],
+  ] as const)("a host recovery held in %s ends with %s", async (hold, overtaken) => {
+    const gate = held();
+    let recovering: Promise<string>;
+    let starting: Promise<unknown> | null = null;
+    if (hold === "the recovery check") {
+      hosts.preflightGate = gate.promise;
+      recovering = store().resumeHostedDraft(recoveryOf("R-POD"));
+      await flush();
+    } else {
+      hosts.nextDispose.push(() => gate.promise);
+      await expect(store().hostDraft({ ...hostConfig, persistenceId: "R-POD" })).resolves.toEqual({ status: "opened" });
+      starting = store().hostDraft({ ...hostConfig, persistenceId: "B-POD" });
+      // Reach: the earlier host is retired and its teardown is held.
+      await vi.waitFor(() => expect(hosts.instances[0]!.dispose).toHaveBeenCalledTimes(1));
+      recovering = store().resumeHostedDraft(recoveryOf("R-POD"));
+      await flush();
+    }
+    const built = hosts.instances.length;
+    if (overtaken === "a reset") store().reset();
+    gate.resolve();
+    await starting;
+    const outcome = await recovering;
+
+    if (overtaken === "a reset") {
+      expect(outcome).toBe("superseded");
+      expect(hosts.instances).toHaveLength(built);
+      expect(published()).toEqual({ role: null, transport: null, phase: "idle" });
+    } else {
+      // Reach: the same hold, left alone, lets the recovery commit its host.
+      expect(outcome).toBe("resumed");
+      expect(hosts.instances).toHaveLength(built + 1);
+      expect(published()).toMatchObject({ role: "host", transport: "p2p", phase: "lobby" });
+    }
+  });
+
+  it.each(["a reset", "nothing"] as const)("a guest resume reading its saved seat ends with %s", async (overtaken) => {
+    persist.inspectActiveDraftGuest.mockReturnValue({ type: "present", meta: savedSeat, capture: savedSeat });
+    const read = held<{ draftToken: string }>();
+    persist.loadDraftGuestSession.mockImplementationOnce(() => read.promise);
+    const resuming = store().resumeDraft();
+    // Reach: the resume is reading its seat.
+    await vi.waitFor(() => expect(persist.loadDraftGuestSession).toHaveBeenCalledTimes(1));
+    if (overtaken === "a reset") store().reset();
+    read.resolve({ draftToken: "tok" });
+
+    if (overtaken === "a reset") {
+      await expect(resuming).resolves.toBe("superseded");
+      expect(guests.instances).toHaveLength(0);
+      expect(published()).toEqual({ role: null, transport: null, phase: "idle" });
+    } else {
+      await expect(resuming).resolves.toBe("resumed");
+      expect(guests.instances).toHaveLength(1);
+      expect(published()).toMatchObject({ role: "guest", transport: "p2p", phase: "lobby" });
+    }
+  });
+
+  /** A host start that holds before its installation takes its turn, then installs as an ordinary start. */
+  function holdNextHostBeforeTurn(): () => void {
+    const gate = held();
+    hosts.nextInitialize.push(async (config, installation) => {
+      await gate.promise;
+      await driveHostInstallation(config, installation);
+    });
+    return () => gate.resolve();
+  }
+
+  it.each([
+    ["the same persistence id", "H-POD"],
+    ["another persistence id", "R-POD"],
+  ] as const)("a host recovery registered during a host start's installation, for %s, resumes after that host commits", async (_label, recoveryId) => {
+    const releaseHost = holdNextHostBeforeTurn();
+    const hosting = store().hostDraft({ ...hostConfig, persistenceId: "H-POD" });
+    await flush();
+    const gate = held();
+    hosts.preflightGate = gate.promise;
+    const recovering = store().resumeHostedDraft(recoveryOf(recoveryId));
+    await flush();
+
+    releaseHost();
+    await expect(hosting).resolves.toEqual({ status: "opened" });
+    // Reach: the host start has committed before the recovery is released.
+    expect(published()).toMatchObject({ role: "host", transport: "p2p", phase: "lobby" });
+    gate.resolve();
+
+    await expect(recovering).resolves.toBe("resumed");
+    expect(published()).toMatchObject({ role: "host", transport: "p2p", phase: "lobby" });
+  });
+
+  it("a guest resume reading its saved seat during a host start's installation resumes after that host commits", async () => {
+    persist.inspectActiveDraftGuest.mockReturnValue({ type: "present", meta: savedSeat, capture: savedSeat });
+    const releaseHost = holdNextHostBeforeTurn();
+    const hosting = store().hostDraft({ ...hostConfig, persistenceId: "H-POD" });
+    await flush();
+    const read = held<{ draftToken: string }>();
+    persist.loadDraftGuestSession.mockImplementationOnce(() => read.promise);
+    const resuming = store().resumeDraft();
+    await vi.waitFor(() => expect(persist.loadDraftGuestSession).toHaveBeenCalledTimes(1));
+
+    releaseHost();
+    await expect(hosting).resolves.toEqual({ status: "opened" });
+    expect(published()).toMatchObject({ role: "host", transport: "p2p", phase: "lobby" });
+    read.resolve({ draftToken: "tok" });
+
+    await expect(resuming).resolves.toBe("resumed");
+    expect(guests.instances).toHaveLength(1);
+    expect(published()).toMatchObject({ role: "guest", transport: "p2p", phase: "lobby" });
+  });
 });
