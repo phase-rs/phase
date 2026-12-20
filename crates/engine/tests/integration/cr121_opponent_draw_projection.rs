@@ -83,14 +83,16 @@ fn divination_draws_reach_the_opponent_as_counts_and_the_caster_in_full() {
         vec![
             &GameEvent::CardsDrawn {
                 player_id: P0,
-                count: 1
+                count: 1,
+                hand_slot: Some(0),
             },
             &GameEvent::CardsDrawn {
                 player_id: P0,
-                count: 1
+                count: 1,
+                hand_slot: Some(1),
             },
         ],
-        "the opponent sees two count-only draws"
+        "the opponent sees two count-only draws, each with the hand slot it filled"
     );
     assert!(
         !opponent_view
@@ -127,6 +129,9 @@ use engine::types::player::PlayerId;
 /// The seat id the server gives a spectator (`SPECTATOR_PLAYER_ID` in
 /// `phase-server`): no seated player has it, so it sees only public facts.
 const SPECTATOR: PlayerId = PlayerId(u8::MAX);
+
+const TIMETWISTER_ORACLE: &str =
+    "Each player shuffles their hand and graveyard into their library, then draws seven cards.";
 
 const TUTOR_ORACLE: &str =
     "Search your library for a card, put that card into your hand, then shuffle.";
@@ -165,6 +170,9 @@ fn hands_as_seen(state: &GameState, viewer: PlayerId) -> serde_json::Value {
                     "zone": object["zone"],
                     "name": object["name"],
                     "face_down": object["face_down"],
+                    // The flag that lets a face show: it is false for every card a viewer may
+                    // not look at, and is what the client's flight checks before it shows one.
+                    "display_visible_to_viewer": object["display_visible_to_viewer"].as_bool().unwrap_or(false),
                 }),
             )
         })
@@ -258,7 +266,67 @@ fn opponent_and_spectator_wire_matches_the_client_golden() {
         .events;
     let tutor_wire = both_viewers(&before, cast.state(), &events);
 
-    let golden = serde_json::json!({ "divination": divination_wire, "tutor": tutor_wire });
+    // Timetwister: the caster's two cards in hand are shuffled into the library and drawn again with
+    // the other five, so every card of the new hand was in the old one or comes from the pile: the
+    // viewer cannot tell a kept card from a redrawn one by comparing hands.
+    let mut wheel = GameScenario::new();
+    wheel.at_phase(Phase::PreCombatMain);
+    let spell = wheel
+        .add_spell_to_hand_from_oracle(P0, "Timetwister", false, TIMETWISTER_ORACLE)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    wheel.with_cards_in_hand(P0, &["Kept One", "Kept Two"]);
+    wheel.with_library_top(P0, &["L1", "L2", "L3", "L4", "L5"]);
+    wheel.with_library_top(P1, &["M1", "M2", "M3", "M4", "M5", "M6", "M7"]);
+    let mut runner = wheel.build();
+    let mut cast = runner.cast(spell).commit();
+    let mut before = cast.state().clone();
+    let mut resolution = Vec::new();
+    for _ in 0..3 {
+        before = cast.state().clone();
+        resolution = cast
+            .act(GameAction::PassPriority)
+            .expect("passing priority is accepted")
+            .events;
+        if resolution
+            .iter()
+            .any(|event| matches!(event, GameEvent::CardDrawn { .. }))
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        cast.state().players[0].hand.len(),
+        7,
+        "the caster drew seven, two of them the cards that were already in hand"
+    );
+    // Each of the seven draws tells the other seat which hand slot it filled, with no card named, so the two cards that went back and forth are as visible as the five new ones.
+    for viewer in [P1, SPECTATOR] {
+        let mut slots: Vec<u32> = filter_events_for_viewer(&resolution, cast.state(), viewer)
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::CardsDrawn {
+                    player_id,
+                    count: 1,
+                    hand_slot: Some(slot),
+                } if *player_id == P0 => Some(*slot),
+                _ => None,
+            })
+            .collect();
+        slots.sort_unstable();
+        assert_eq!(
+            slots,
+            (0..7).collect::<Vec<u32>>(),
+            "viewer {viewer:?} is told the seven slots the draws filled"
+        );
+    }
+    let timetwister_wire = both_viewers(&before, cast.state(), &resolution);
+
+    let golden = serde_json::json!({
+        "divination": divination_wire,
+        "tutor": tutor_wire,
+        "timetwister": timetwister_wire,
+    });
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../client/src/test/fixtures/opponent-draw-wire.json"

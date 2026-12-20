@@ -322,6 +322,7 @@ mod tests {
             GameEvent::CardsDrawn {
                 player_id: PlayerId(0),
                 count: 2,
+                hand_slot: None,
             },
             GameEvent::SpellCast {
                 card_id: CardId(5),

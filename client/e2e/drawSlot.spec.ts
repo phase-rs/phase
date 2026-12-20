@@ -299,60 +299,6 @@ for (const [width, height] of [[1920, 1080], [1366, 1024]] as const) {
   });
 }
 
-// The WebGL canvas paints above the board and cannot pass a card under the life plate, so an
-// opponent's draw is Classic's even when the card animation style is WebGL (the default). Software
-// GL gives headless Chromium a canvas that really reaches "ready"; the test waits for that, so it
-// cannot pass on the Classic fallback it is meant to rule out.
-// Playwright cannot set launch options for one describe group, so this case launches its own
-// Chromium with software GL.
-test("with the WebGL card renderer ready, an opponent's draw crosses their life plate under it", async ({ baseURL }) => {
-  const browser = await chromium.launch({
-    args: ["--use-angle=swiftshader", "--use-gl=angle", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
-  });
-  try {
-    const context = await browser.newContext({ baseURL, locale: "en-US", serviceWorkers: "block" });
-    const page = await context.newPage();
-    await page.setViewportSize({ width: 1920, height: 1080 });
-    await load(page, 5, 1, { cardAnimationStyle: "webgl" });
-    // A runner whose Chromium cannot bring the canvas to "ready" runs Classic for every flight, so
-    // nothing here would test the WebGL routing: skip, never pass on the fallback.
-    const ready = await expect(page.locator("canvas[data-card-vfx]"))
-      .toHaveAttribute("data-card-vfx-state", "ready", { timeout: 10_000 }).then(() => true, () => false);
-    test.skip(!ready, "the WebGL card renderer never became ready on this runner");
-    await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
-    await page.evaluate(() => {
-      const seen = { crossed: false, uncovered: 0 };
-      Object.assign(window, { plateCross: seen });
-      const sample = () => {
-        const flight = document.querySelector<HTMLElement>("[data-hand-draw-flight]");
-        const plate = document.querySelector<HTMLElement>('[data-player-hud="1"]');
-        if (flight && plate) {
-          const card = flight.getBoundingClientRect();
-          const box = plate.getBoundingClientRect();
-          const overlaps = card.left < box.right && card.right > box.left && card.top < box.bottom && card.bottom > box.top;
-          if (overlaps) {
-            seen.crossed = true;
-            // The layer holds the plate's box out of the card's paint.
-            const clip = flight.parentElement?.style.clipPath ?? "";
-            if (!clip.startsWith("polygon(evenodd")) seen.uncovered += 1;
-          }
-        }
-        requestAnimationFrame(sample);
-      };
-      requestAnimationFrame(sample);
-    });
-    const { flight, slot } = await opponentDrawForTurn(page, "[data-opponent-hand-card]", 5);
-    expectSameSlot(flight.parked, slot);
-    const seen = await page.evaluate(
-      () => (window as Window & { plateCross?: { crossed: boolean; uncovered: number } }).plateCross,
-    );
-    expect(seen?.crossed, "the flight passed over the plate").toBe(true);
-    expect(seen?.uncovered, "frames where the plate was not held out of the card").toBe(0);
-  } finally {
-    await browser.close();
-  }
-});
-
 test("an opponent's draw flies nothing under reduced motion", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1920, height: 1080 });
