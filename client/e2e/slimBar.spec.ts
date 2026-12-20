@@ -455,7 +455,8 @@ test.describe("the bar's controls on a touch tablet", () => {
         )).toBeLessThanOrEqual(0);
         expect(await barLayouts(page)).toHaveLength(1);
         const tiles = bar.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
-        await expectReach44(tiles);
+        // With all the steps behind one tile there are no step tiles on the bar: that tile (below) is the target.
+        if (await tiles.count()) await expectReach44(tiles);
         const triggers = bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true });
         if (await triggers.count()) {
           await expectReach44(triggers);
