@@ -1296,8 +1296,13 @@ fn swarm_witness_certifies_a_poison_win_from_the_games_result() {
 /// four Grizzly Bears and two Hill Giants. None of them can block Wind Drake
 /// (CR 702.9b), so each of the six can block one of the three Giants or nothing:
 /// 4⁶ = `SWARM_WITNESS_MAX_DECLARATIONS` declarations, and the Drake's 2 damage is
-/// lethal under every one, so only a complete replay could certify. Paired
-/// positive: the issue #12273 board still certifies with enough time.
+/// lethal under every one, so only a complete replay could certify.
+/// A deadline that expires mid-replay is found by doubling a budget from 1 ms
+/// until one replays a declaration before it expires. The witness's setup (the
+/// attack and the advance to the block declaration) runs before its first
+/// deadline check and costs about one declaration, so that budget expires after
+/// a few of the 4096, however fast the runner is. Paired positive: the issue
+/// #12273 board still certifies under a deadline it never comes near.
 #[cfg(feature = "test-support")]
 #[test]
 fn swarm_witness_abstains_once_the_search_deadline_expires() {
@@ -1371,23 +1376,53 @@ fn swarm_witness_abstains_once_the_search_deadline_expires() {
         "an expired deadline must stop before the first declaration is replayed"
     );
 
-    let mut counters = SwarmWitnessCounters::default();
-    assert_eq!(
-        adversarial_swarm_witness_with_counters(
+    // Budgets of 1, 2, 4, … ms, up to 65,536 ms. A budget the setup outlasts
+    // stops at the first deadline check, like the expired one above; the first
+    // that outlasts the setup expires a few declarations into the replay.
+    const MAX_BUDGET_SHIFT: u32 = 16;
+    let mut cut = None;
+    for budget_ms in (0..=MAX_BUDGET_SHIFT).map(|shift| 1u32 << shift) {
+        let mut counters = SwarmWitnessCounters::default();
+        let result = adversarial_swarm_witness_with_counters(
             runner.state(),
             P0,
             &declared_attacks,
-            Deadline::after(20),
+            Deadline::after(budget_ms),
             &mut counters,
-        ),
+        );
+        if counters.raw_leaves > 0 {
+            cut = Some((budget_ms, result, counters));
+            break;
+        }
+        assert_eq!(
+            result,
+            SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::DeadlineExpired),
+            "a {budget_ms} ms budget that replays nothing must stop at the first deadline check"
+        );
+    }
+    let Some((budget_ms, result, counters)) = cut else {
+        panic!(
+            "no budget up to {} ms replayed a declaration before it expired",
+            1u32 << MAX_BUDGET_SHIFT
+        );
+    };
+    assert_eq!(
+        result,
         SwarmWitnessResult::Indeterminate(SwarmWitnessIndeterminate::DeadlineExpired),
-        "a short deadline must stop the replay without a lethal result"
+        "a short deadline must stop the replay without a lethal result ({budget_ms} ms): {counters:?}"
+    );
+    assert!(
+        counters.legal_leaves >= 1,
+        "reach guard: the {budget_ms} ms deadline expired after a legal declaration was replayed: {counters:?}"
     );
     assert!(
         counters.raw_leaves < SWARM_WITNESS_MAX_DECLARATIONS,
-        "a short deadline must stop before every declaration is replayed: {counters:?}"
+        "a short deadline must stop before every declaration is replayed ({budget_ms} ms): {counters:?}"
     );
 
+    // Ten minutes, as phase-ai's planner-test `LIVE_TIME_BUDGET_MS`: past CI's
+    // 240 s hard kill, so no CI run that finishes can expire it.
+    const LIVE_DEADLINE_MS: u32 = 600_000;
     let (issue_runner, issue_attackers, _) = build_issue_12273_board(db, |scenario| {
         scenario.add_real_card(P1, "Archetype of Courage", Zone::Battlefield, db);
         let mikaeus = scenario
@@ -1401,7 +1436,7 @@ fn swarm_witness_abstains_once_the_search_deadline_expires() {
         issue_runner.state(),
         P0,
         &attacks(&issue_attackers),
-        Deadline::after(60_000),
+        Deadline::after(LIVE_DEADLINE_MS),
         &mut counters,
     );
     let SwarmWitnessResult::Certified(witness) = result else {

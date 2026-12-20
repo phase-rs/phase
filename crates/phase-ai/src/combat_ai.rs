@@ -305,6 +305,15 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_threat(
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The deadline each engine swarm witness call runs under (the attack
+    /// policy's `AttackTargetingContext::search_deadline`), in call order.
+    /// `pub(crate)` so the quiescence test in `planner::tests` reads it.
+    pub(crate) static SWARM_WITNESS_DEADLINES: std::cell::RefCell<Vec<Deadline>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// The root combat path supplies its normalized shared deadline and its
 /// difficulty-bounded threat profile. Lookahead callers pass no threat, which
 /// retains their existing inexpensive heuristic.
@@ -454,13 +463,11 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
             .iter()
             .map(|&id| (id, AttackTarget::Player(opponents[0])))
             .collect();
+        let witness_deadline = targeting.search_deadline;
+        #[cfg(test)]
+        SWARM_WITNESS_DEADLINES.with_borrow_mut(|deadlines| deadlines.push(witness_deadline));
         if matches!(
-            adversarial_swarm_witness(
-                state,
-                player,
-                &certified_attacks,
-                targeting.search_deadline
-            ),
+            adversarial_swarm_witness(state, player, &certified_attacks, witness_deadline),
             SwarmWitnessResult::Certified(witness)
                 if witness.is_lethal && witness.binds_declaration(state, &certified_attacks)
         ) {

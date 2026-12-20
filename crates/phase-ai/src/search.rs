@@ -24485,8 +24485,8 @@ one on the bottom of your library.";
     /// The root combat fast path runs before candidate scoring and before any
     /// loop-top deadline check, so the search deadline it runs under is the one
     /// the engine swarm witness sees: expired, the witness abstains and the
-    /// issue #12273 alpha strike is not promoted; with no deadline, or the
-    /// production fresh budget, the root attacks with all five.
+    /// issue #12273 alpha strike is not promoted; with no deadline, or a fresh
+    /// budget the decision never comes near, the root attacks with all five.
     ///
     /// Issue #12273's board (`test_support::issue_12273_board`): Benalish Marshal
     /// ("Other creatures you control get +1/+1."), Glorious Anthem ("Creatures
@@ -24498,7 +24498,10 @@ one on the bottom of your library.";
         let (runner, [marshal, vanguard, pantheon, token_a, token_b]) =
             crate::test_support::issue_12273_board();
         let state = runner.state().clone();
-        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        let mut config = create_config(AiDifficulty::Hard, Platform::Native);
+        // The `None` row starts a fresh deadline from this budget. The production
+        // budget would let a slow runner expire it before the witness finishes.
+        config.search.time_budget_ms = Some(crate::planner::tests::LIVE_TIME_BUDGET_MS);
         assert!(
             !config.execution_mode.is_measurement(),
             "fixture: measurement mode would force the deadline to none"
@@ -24533,7 +24536,7 @@ one on the bottom of your library.";
         assert_eq!(
             score(None),
             alpha,
-            "reach guard: the production fresh budget attacks with all five"
+            "reach guard: a fresh budget from the config attacks with all five"
         );
         assert_ne!(
             score(Some(engine::util::Deadline::after(0))),
