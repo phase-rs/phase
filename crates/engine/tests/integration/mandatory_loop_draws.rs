@@ -20,6 +20,7 @@ use engine::analysis::repetition_delta::{
 use engine::analysis::resource::{
     ObjectGrowthVerdict, PeriodSignature, ResourceAxis, SignatureScope,
 };
+use engine::game::derived_views::derive_filtered_views;
 use engine::game::engine::{apply, EngineError};
 use engine::game::game_object::{AttachTarget, GameObject};
 use engine::game::interaction::{
@@ -6473,9 +6474,10 @@ fn a_take_reveals_the_card_that_diverges_it_before_it_stops() {
 }
 
 /// What `seat` is sent at a frame: its view of the board, the events and log of the action that
-/// produced the frame, its legal actions and its interaction.
+/// produced the frame, its derived views, its legal actions and its interaction.
 struct SeatFrame {
     state: serde_json::Value,
+    derived: serde_json::Value,
     events: Option<Vec<GameEvent>>,
     log: Option<Vec<GameLogEntry>>,
     legal: LegalActionsFull,
@@ -6490,6 +6492,8 @@ impl SeatFrame {
         let view = filter_state_for_viewer(&bound, seat);
         Self {
             state: serde_json::to_value(&view).expect("a view serializes"),
+            derived: serde_json::to_value(derive_filtered_views(&bound, &view, Some(seat)))
+                .expect("derived views serialize"),
             events: produced.map(|result| filter_events_for_viewer(&result.events, state, seat)),
             log: produced.map(|result| result.log_entries.clone()),
             legal: legal_actions_for_viewer(state, seat),
@@ -6501,6 +6505,7 @@ impl SeatFrame {
     fn differs(&self, other: &Self) -> Vec<&'static str> {
         [
             ("state", self.state == other.state),
+            ("derived", self.derived == other.derived),
             ("events", self.events == other.events),
             ("log", self.log == other.log),
             ("legal", self.legal == other.legal),
@@ -6510,6 +6515,22 @@ impl SeatFrame {
         .filter_map(|(part, equal)| (!equal).then_some(part))
         .collect()
     }
+}
+
+/// Each seat's parts that differ between two frames.
+fn seats_differ(
+    seats: &[SeatFrame; 2],
+    other_seats: &[SeatFrame; 2],
+) -> Vec<(PlayerId, &'static str)> {
+    [P0, P1]
+        .into_iter()
+        .zip(seats.iter().zip(other_seats))
+        .flat_map(|(seat, (sent, other_sent))| {
+            sent.differs(other_sent)
+                .into_iter()
+                .map(move |part| (seat, part))
+        })
+        .collect()
 }
 
 /// CR 401.2 + CR 732.2a: Altar of the Brood ("Whenever another permanent you control enters, each
@@ -6563,15 +6584,7 @@ fn a_shortcut_offer_at_one_life_reads_no_hidden_card() {
                 if *milled > diverges || *other_milled > diverges {
                     break;
                 }
-                let differs: Vec<(PlayerId, &str)> = [P0, P1]
-                    .into_iter()
-                    .zip(seats.iter().zip(other_seats))
-                    .flat_map(|(seat, (sent, other_sent))| {
-                        sent.differs(other_sent)
-                            .into_iter()
-                            .map(move |part| (seat, part))
-                    })
-                    .collect();
+                let differs = seats_differ(seats, other_seats);
                 assert!(
                     differs.is_empty(),
                     "{bolts} vs {other} Bolts, frame {frame}: {differs:?}"
@@ -6604,10 +6617,10 @@ fn a_shortcut_offer_at_one_life_reads_no_hidden_card() {
         let mut proposed = offered.clone();
         let declared = apply(&mut proposed, P0, declare(offered_count(offered).clone()))
             .unwrap_or_else(|error| panic!("{bolts} Bolts: {error:?}"));
-        declarations.push([P0, P1].map(|seat| {
-            let sent = SeatFrame::at(&proposed, Some(&declared), seat);
-            (sent.state, sent.events, sent.log)
-        }));
+        declarations.push((
+            bolts,
+            [P0, P1].map(|seat| SeatFrame::at(&proposed, Some(&declared), seat)),
+        ));
         let (taken, _) = admitted(
             &proposed,
             P1,
@@ -6635,10 +6648,14 @@ fn a_shortcut_offer_at_one_life_reads_no_hidden_card() {
             "{bolts} Bolts"
         );
     }
-    assert!(
-        declarations.iter().all(|sent| *sent == declarations[0]),
-        "the declaration differs across libraries"
-    );
+    let (first, first_seats) = &declarations[0];
+    for (bolts, seats) in &declarations[1..] {
+        let differs = seats_differ(first_seats, seats);
+        assert!(
+            differs.is_empty(),
+            "{first} vs {bolts} Bolts, declaration: {differs:?}"
+        );
+    }
 }
 
 /// CR 732.2a: an offer's first repetition is its forecast's first cycle, so when Altar of the
