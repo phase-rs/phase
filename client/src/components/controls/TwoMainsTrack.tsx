@@ -130,6 +130,7 @@ function PhaseGroupTile({ steps, name, gathered = false }: { steps: Phase[]; nam
       menuWidthPx={gathered ? 4 * 72 + 28 : steps.length * 72 + 28}
       ownsActivationKeys
       matchTriggerScale
+      fadeOnClose
       renderTrigger={({ ref, open, toggle }) => (
         <button
           ref={ref}

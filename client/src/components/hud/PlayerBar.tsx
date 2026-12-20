@@ -531,6 +531,7 @@ export function PlayerBar({
               menuWidthPx={248}
               ownsActivationKeys
               matchTriggerScale
+              fadeOnClose
               renderTrigger={({ ref, open, toggle }) => (
                 <button
                   ref={ref}
@@ -568,6 +569,7 @@ export function PlayerBar({
               menuWidthPx={248}
               ownsActivationKeys
               matchTriggerScale
+              fadeOnClose
               renderTrigger={({ ref, open, toggle }) => (
                 <button
                   ref={ref}
