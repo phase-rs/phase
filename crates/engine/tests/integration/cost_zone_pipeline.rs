@@ -37,7 +37,7 @@ use engine::types::phase::Phase;
 use engine::types::proposed_event::{ProposedEvent, ReplacementId};
 use engine::types::replacements::ReplacementEvent;
 use engine::types::resolution::ResolutionStateWire;
-use engine::types::triggers::TriggerMode;
+use engine::types::triggers::{ExploredCard, TriggerMode};
 use engine::types::zones::{EtbTapState, Zone};
 use serde_json::Value;
 use std::sync::Arc;
@@ -15395,6 +15395,19 @@ fn cloak_tracked_exile_delivery_stays_synchronous_and_cloaks_every_member() {
 
 /// W-169 (red first): a revealed explore land's replaceable Library→Hand move
 /// must settle before the Explore trigger event or a chained continuation runs.
+///
+/// The redirect board is synthetic because no printed, non-Un card redirects a
+/// card being put into a hand. The MTGJSON `5.3.0+20261203` AtomicCards query
+/// for "would be put into … hand … instead" / "instead of putting … into …
+/// hand" hits only Back for Seconds, Caravan Vigil, Celestial Reunion and The
+/// Five Doctors (alternatives inside the spell's own instruction, not standing
+/// replacements) and The Grand Calcutron. The Grand Calcutron is disqualified:
+/// it is an Un-card (UST/ULST, `isFunny`, no format legality) and its
+/// "program" destination is not a zone in the Comprehensive Rules. Draw
+/// replacements do not apply, since explore's land delivery is a put-into-hand,
+/// not a draw. The real-card counterpart for the same paused-completion seam
+/// is `nicanzil_nonland_graveyard_redirect_publishes_after_replacement_choice`
+/// (Rest in Peace + Leyline of the Void on the nonland graveyard move).
 #[test]
 fn explore_land_redirect_pauses_before_explore_tail() {
     let mut scenario = GameScenario::new();
@@ -15453,6 +15466,12 @@ fn explore_land_redirect_pauses_before_explore_tail() {
         )),
         "the explore tail must not precede the replacement choice"
     );
+    assert!(
+        !initial_events
+            .iter()
+            .any(|event| matches!(event, GameEvent::Explored { .. })),
+        "CR 701.44b: the permanent has not explored before the land delivery settles"
+    );
 
     let completed = runner
         .act(GameAction::ChooseReplacement { index: 0 })
@@ -15478,6 +15497,29 @@ fn explore_land_redirect_pauses_before_explore_tail() {
             .count(),
         1,
         "a redirected land still completes exactly one explore"
+    );
+    // CR 701.44a: the branch is bound at reveal, so a land redirected away
+    // from the hand still made this an explore of a land card.
+    let explored: Vec<_> = initial_events
+        .iter()
+        .chain(completed.events.iter())
+        .filter_map(|event| match event {
+            GameEvent::Explored {
+                explorer: snapshot,
+                revealed,
+            } => Some((
+                snapshot
+                    .as_deref()
+                    .map(|snapshot| snapshot.identity.object_id),
+                *revealed,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        explored,
+        vec![(Some(explorer), Some(ExploredCard::Land))],
+        "a redirected land is still explored as a land card, exactly once"
     );
     assert_eq!(
         initial_events

@@ -8,6 +8,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { CardBackFallback } from "../card/CardBackFallback.tsx";
 import { ResolvedAnimationImage } from "./ResolvedAnimationImage.tsx";
 import { drawHandSurface, measureDrawHandCard, type CardPose } from "./cardVfx/cardAnchors.ts";
+import { opponentRowStripProgress, useOpponentRowFlight } from "./opponentRowFlight.ts";
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const clamp = (t: number) => Math.min(1, Math.max(0, t));
@@ -72,6 +73,10 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
     return host;
   });
   const withdrawn = useGameStore((state) => draw.snapshot !== null && drawFaceWithdrawn(state, draw));
+  // The board decides whose row the card lands in (see `drawAnchors`), not the viewer's seat.
+  const opponentRow = draw.opponentRow === true;
+  const { stripRef: stripLayer, clipRef: clipLayer, paint: paintOpponentRow, turn } =
+    useOpponentRowFlight(opponentRow, draw.ownerId);
   const [redacted, setRedacted] = useState(false);
   if (withdrawn && !redacted) setRedacted(true);
   const snapshot = withdrawn || redacted ? null : draw.snapshot;
@@ -117,6 +122,7 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
             pose.h *= 1 + lift * 0.14;
           }
           paint(pose);
+          paintOpponentRow(opponentRowStripProgress(t));
         } else {
           const target = drawHandSurface(objectId, ownerId);
           if (target) {
@@ -124,6 +130,7 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
             landingAt ??= now;
             const settle = clamp((now - landingAt) / (DRAW_LANDING_MS * pace));
             paint(between(to, measureDrawHandCard(target).pose, ease(settle)));
+            paintOpponentRow(1);
             // The card's own placeholder covers a pending or failed image; the
             // card must be usable as soon as the flight lands.
             released = settle >= 1;
@@ -140,22 +147,35 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
       stop();
       portal.remove();
     };
-  }, [draw, portal]);
+  }, [draw, paintOpponentRow, portal]);
 
   const back = <CardBackFallback sleeve={draw.endBack ?? draw.startBack} style={fill} />;
+  // A face-down card in flight looks like the resting one it becomes: the same back, border and corners.
+  const hiddenBack = (
+    <CardBackFallback sleeve={draw.endBack ?? draw.startBack} className="rounded-lg border border-gray-600" style={fill} />
+  );
+  const layerZ = draw.layer === "drawer" ? GAME_Z.mobileHandDrawer + 1
+    : draw.layer === "review" ? GAME_Z.modal + 1
+    : GAME_Z.handDrag;
   const flight = (
+    <div
+      ref={stripLayer}
+      style={{ position: "fixed", inset: 0, pointerEvents: "none", zIndex: layerZ }}
+    >
+    <div
+      ref={clipLayer}
+      style={{ position: "fixed", inset: 0, pointerEvents: "none", zIndex: layerZ }}
+    >
     <div
       ref={shell}
       data-hand-draw-flight
       aria-hidden="true"
       className="rounded-lg shadow-lg"
       style={{
-        position: "fixed", left: 0, top: 0, pointerEvents: "none", visibility: "hidden",
-        zIndex: draw.layer === "drawer" ? GAME_Z.mobileHandDrawer + 1
-          : draw.layer === "review" ? GAME_Z.modal + 1
-          : GAME_Z.handDrag,
+        position: "fixed", left: 0, top: 0, pointerEvents: "none", visibility: "hidden", zIndex: layerZ,
       }}
     >
+      <div style={{ ...fill, transform: turn }}>
       {snapshot ? (
         <div ref={faces} style={{ ...fill, transformStyle: "preserve-3d" }}>
           <div className="overflow-hidden rounded-lg" style={side}>
@@ -174,14 +194,17 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
         </div>
       ) : (
         <div className="h-full overflow-hidden rounded-lg">
-          {back}
+          {hiddenBack}
           {draw.from && draw.startBack?.seat !== draw.endBack?.seat && (
             <div ref={departureBack} style={{ position: "absolute", inset: 0 }}>
-              <CardBackFallback sleeve={draw.startBack} className="rounded-lg" style={fill} />
+              <CardBackFallback sleeve={draw.startBack} className="rounded-lg border border-gray-600" style={fill} />
             </div>
           )}
         </div>
       )}
+      </div>
+    </div>
+    </div>
     </div>
   );
   return createPortal(flight, portal);

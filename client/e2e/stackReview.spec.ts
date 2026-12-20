@@ -333,7 +333,7 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.addInitScript(({ language, dock, dx, dy, logPanelLastChoice, scale, motion }) => {
-    // Seed schema 41 so the board also exercises the 41 -> 42 preferences migration.
+    // Seed schema 41 so the board also exercises the 41 -> 43 preferences migration.
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 41, state: {
       language, stackDockSide: dock, logPanelLastChoice: logPanelLastChoice ?? "open", cardSize: "small", multiplayerBoardLayout: "focused",
       multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: motion ? 1 : 0,
@@ -686,7 +686,7 @@ for (const dock of ["left", "right"] as const) {
     expect(await page.evaluate(() => {
       const saved = JSON.parse(localStorage.getItem("phase-preferences")!);
       return { version: saved.version, dock: saved.state.stackDockSide, offset: saved.state.flexLayout.widgets.stackPanel };
-    })).toEqual({ version: 42, dock, offset: { dx, dy: 0 } });
+    })).toEqual({ version: 43, dock, offset: { dx, dy: 0 } });
     const measureExpanded = () => panel.evaluate((element, dockSide) => {
       const widget = element.closest<HTMLElement>('[data-flex-zone="stackPanel"]');
       const board = widget?.closest<HTMLElement>(".contain-paint");
@@ -2939,7 +2939,7 @@ for (const table of ["two seats", "three-seat free-for-all", "two-headed giant, 
       const resolvingStack = page.getByRole("button", { name: "Resolving Stack...", exact: true });
       const resolve = page.getByRole("button", { name: "Resolve", exact: true });
 
-      await page.getByRole("button", { name: /^Resolve All/ }).click();
+      await page.getByRole("button", { name: /^Resolve all/ }).click();
       for (const remaining of [3, 2, 1]) {
         // The run waits on this player's own pass: both controls are offered.
         await expect(page.locator("[data-stack-entry]")).toHaveCount(remaining);

@@ -129,7 +129,7 @@ export function OpponentSeatPane({
           so the preview never opens. The container stays pointer-events-none and
           only the card <img>s re-enable pointer events, so gaps between cards
           still fall through to the header (click-to-target, life, kick). */}
-      <div className="pointer-events-none absolute inset-x-0 top-[calc(0.25rem+var(--game-seat-header-height,2.25rem)*var(--split-chrome-scale,var(--screen-scale)))] z-40 grid h-[var(--game-seat-hand-peek,2rem)] grid-cols-[1fr_auto_1fr] overflow-hidden">
+      <div data-opponent-hand-clip={playerId} className="pointer-events-none absolute inset-x-0 top-[calc(0.25rem+var(--game-seat-header-height,2.25rem)*var(--split-chrome-scale,var(--screen-scale)))] z-40 grid h-[var(--game-seat-hand-peek,2rem)] grid-cols-[1fr_auto_1fr] overflow-hidden">
         <div className="flex min-w-0 items-center justify-start pl-1.5">
           {waitingReasonText && (
             <span

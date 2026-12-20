@@ -1,115 +1,86 @@
-import { useEffect, useRef, useState } from "react";
+import { useMemo } from "react";
 
-import type { BlockerAssignmentPair } from "../adapter/types.ts";
-import { objectAnchorSelector } from "../utils/objectAnchorSelector.ts";
-import { visibleRect } from "../utils/visibleRect.ts";
+import { BLOCK_HEAD_SPACING, blockArrowEndpoints, type Point } from "../components/targeting/arcPath.ts";
+import { ARROW_ENDPOINT_GAP } from "../components/targeting/arrowVisuals.ts";
+import { screenScale } from "../utils/screenScale.ts";
+import {
+  useLiveElementRects,
+  type AnchorSelectors,
+  type LiveRect,
+} from "./useLiveElementRects.ts";
 
-export interface LinePosition {
-  from: { x: number; y: number };
-  to: { x: number; y: number };
-  length: number;
+/** One arrow: what it is called for growth/focus identity, and the DOM anchors
+ *  to try for each end, most specific first. */
+export interface ArrowLine {
+  key: string;
+  from: AnchorSelectors;
+  to: AnchorSelectors;
 }
 
-/** RAF polling for element positions — stabilizes after 10 unchanged frames. */
+export interface LinePosition {
+  from: Point;
+  to: Point;
+  /** The measured source box (the blocker's card or the seat plate standing in
+   *  for it), for routing a block arrow's tail along its visible outline. */
+  sourceRect: LiveRect;
+}
+
+/**
+ * Live endpoints for a list of arrows.
+ *
+ * Anchors are resolved through {@link useLiveElementRects}, so a block line
+ * follows its two cards — or the HUD plates that stand in for off-screen seats
+ * — instead of freezing at the end of an initial polling sweep.
+ */
 export function useRafPositions(
-  pairs: readonly BlockerAssignmentPair[],
+  lines: readonly ArrowLine[],
+  scale: number = screenScale(),
 ): Map<string, LinePosition> {
-  const [positions, setPositions] = useState<Map<string, LinePosition>>(new Map());
-  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
-  const stableCountRef = useRef(0);
-
-  useEffect(() => {
-    if (pairs.length === 0) {
-      setPositions(new Map());
-      return;
+  const anchors = useMemo(() => {
+    const map = new Map<string, AnchorSelectors>();
+    for (const line of lines) {
+      const from = line.from[0];
+      const to = line.to[0];
+      if (from != null) map.set(from, line.from);
+      if (to != null) map.set(to, line.to);
     }
+    return map;
+  }, [lines]);
 
-    stableCountRef.current = 0;
-    prevRectsRef.current = new Map();
-    let rafId = 0;
+  const rects = useLiveElementRects(anchors);
 
-    function poll() {
-      const currentRects = new Map<string, DOMRect>();
-      let changed = false;
-
-      for (const [fromId, toId] of pairs) {
-        for (const id of [fromId, toId]) {
-          const key = String(id);
-          if (currentRects.has(key)) continue;
-          const el = document.querySelector(objectAnchorSelector(id));
-          if (!el) continue;
-          const rect = visibleRect(el);
-          currentRects.set(key, rect);
-          const prev = prevRectsRef.current.get(key);
-          if (
-            !prev ||
-            Math.abs(prev.left - rect.left) > 0.5 ||
-            Math.abs(prev.top - rect.top) > 0.5 ||
-            Math.abs(prev.width - rect.width) > 0.5 ||
-            Math.abs(prev.height - rect.height) > 0.5
-          ) {
-            changed = true;
-          }
-        }
-      }
-
-      if (changed) {
-        stableCountRef.current = 0;
-      } else {
-        stableCountRef.current++;
-      }
-
-      prevRectsRef.current = currentRects;
-
-      const next = new Map<string, LinePosition>();
-      for (const [fromId, toId] of pairs) {
-        const fromRect = currentRects.get(String(fromId));
-        const toRect = currentRects.get(String(toId));
-        if (!fromRect || !toRect) continue;
-        const from = {
-          x: fromRect.left + fromRect.width / 2,
-          y: fromRect.top + fromRect.height / 2,
-        };
-        const to = {
-          x: toRect.left + toRect.width / 2,
-          y: toRect.top + toRect.height / 2,
-        };
-        const dx = to.x - from.x;
-        const dy = to.y - from.y;
-        next.set(`${fromId}:${toId}`, { from, to, length: Math.sqrt(dx * dx + dy * dy) });
-      }
-      setPositions(next);
-
-      // Stop polling after 10 stable frames
-      if (stableCountRef.current < 10) {
-        rafId = requestAnimationFrame(poll);
-      } else {
-        rafId = 0;
-      }
+  return useMemo(() => {
+    const positions = new Map<string, LinePosition>();
+    const gap = ARROW_ENDPOINT_GAP * scale;
+    // Blocks landing on one box spread their heads across it, ordered left to
+    // right by blocker so the lines do not cross. The box is the one drawn on
+    // screen, not the attacker: every creature hidden in a pile is drawn as the
+    // pile, so two blocks into one pile land apart instead of on one spot.
+    const byTarget = new Map<string, { key: string; fromRect: LiveRect; toRect: LiveRect }[]>();
+    for (const line of lines) {
+      const fromKey = line.from[0];
+      const toKey = line.to[0];
+      if (fromKey == null || toKey == null) continue;
+      const fromRect = rects.get(fromKey);
+      const toRect = rects.get(toKey);
+      if (!fromRect || !toRect) continue;
+      const landing = `${Math.round(toRect.left)},${Math.round(toRect.top)},${Math.round(toRect.width)},${Math.round(toRect.height)}`;
+      const group = byTarget.get(landing) ?? [];
+      group.push({ key: line.key, fromRect, toRect });
+      byTarget.set(landing, group);
     }
-
-    const restartPolling = () => {
-      if (rafId !== 0) cancelAnimationFrame(rafId);
-      stableCountRef.current = 0;
-      prevRectsRef.current = new Map();
-      rafId = requestAnimationFrame(poll);
-    };
-
-    restartPolling();
-    // Capture-phase `scroll` catches scrolling inside inner containers (e.g. the
-    // crowded-creature overflow grid) where cards move but `resize` never fires;
-    // without it, the stabilized line endpoints freeze and desync from the cards.
-    window.addEventListener("resize", restartPolling);
-    window.visualViewport?.addEventListener("resize", restartPolling);
-    window.addEventListener("scroll", restartPolling, true);
-
-    return () => {
-      if (rafId !== 0) cancelAnimationFrame(rafId);
-      window.removeEventListener("resize", restartPolling);
-      window.visualViewport?.removeEventListener("resize", restartPolling);
-      window.removeEventListener("scroll", restartPolling, true);
-    };
-  }, [pairs]);
-
-  return positions;
+    for (const group of byTarget.values()) {
+      group.sort((a, b) => (a.fromRect.left + a.fromRect.width / 2) - (b.fromRect.left + b.fromRect.width / 2)
+        || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      group.forEach(({ key, fromRect, toRect }, index) => {
+        // `to` is the visible tip's target; the router pulls the path end back
+        // along the chosen route's actual end tangent by the head projection.
+        const endpoints = blockArrowEndpoints(
+          fromRect, toRect, gap, index, group.length, BLOCK_HEAD_SPACING * scale,
+        );
+        positions.set(key, { ...endpoints, sourceRect: fromRect });
+      });
+    }
+    return positions;
+  }, [lines, rects, scale]);
 }

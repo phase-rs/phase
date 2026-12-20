@@ -9,6 +9,7 @@ import type { GameObject, Keyword, ObjectId } from "../../adapter/types.ts";
 import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
+import { canPickBlocker, useBlockDraft } from "../../game/choiceDraft.ts";
 import {
   ATTACHMENT_CONTROL_ATTRIBUTE,
   retainTouchTracking,
@@ -16,18 +17,22 @@ import {
   UN_TOUCH_INCARNATION_ATTRIBUTE,
 } from "../../game/unTouch.ts";
 import { ArtCropCard } from "../card/ArtCropCard.tsx";
+import { artCropArtTop } from "../card/artCropGeometry.ts";
 import { CardImage } from "../card/CardImage.tsx";
 import { PTBox } from "./PTBox.tsx";
 import { useCardHover } from "../../hooks/useCardHover.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
+import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
-import { useAnimationStore } from "../../stores/animationStore.ts";
+import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
 import { attackLungeBand } from "../../animation/attackLunge.ts";
 import { attackSlidePx, attackRoomPx, attackStepPx, seatNow, shapeLunge, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
+import { ownCombatMotion } from "../animation/CardSlamAnimation.tsx";
+import { takeCardLanding } from "../../animation/cardLanding.ts";
 import {
   forgetEndedAttacks,
   lungeRecord,
@@ -36,9 +41,11 @@ import {
   type CardLunge,
 } from "../../animation/attackLungeLedger.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { elementInCardPreview } from "../../utils/cardHoverProbe.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
+import { ATTACK_MARK, ATTACK_RING, BLOCK_MARK, BLOCK_RING, TARGET_MARK } from "../../viewmodel/boardAffordance.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../../viewmodel/abilityBlockReason.ts";
 import { buildGrantedKeywordSources, buildPTSources } from "../../viewmodel/attribution.ts";
 import { COUNTER_COLORS, computePTDisplay, counterIconClass, formatCounterType, toRoman } from "../../viewmodel/cardProps.ts";
@@ -75,7 +82,19 @@ interface PermanentCardProps {
    *  (card slam, position lookup) can resolve a non-rendered swarm member to this
    *  visible card instead of silently no-op'ing. */
   coveredIds?: number[];
+  /** The collapsed pile around this card steps and lunges; the card itself only turns. */
+  movesWithPile?: boolean;
+  /** A counted pile's outline, for every card in it. Drawn on this card in place of its own, so that it turns with it. */
+  pileRingClass?: string;
+  /** A counted pile's count, drawn on the card at the top-left of its art, just below the name bar: clear of the
+   *  name, mana cost, power and toughness and counters, and of the edges of the row it sits in. It turns with the card. */
+  pileCount?: React.ReactNode;
+  /** Stationary mixed fronts keep their marks but never carry the pile in a lunge. */
+  pileAttack?: "advancing" | "stationary";
 }
+
+/** What a counted pile's own outline already says; a target, choice or other mark still shows beside it. */
+const COMBAT_MARKS: ReadonlySet<string> = new Set([ATTACK_RING, ATTACK_MARK, BLOCK_RING, BLOCK_MARK]);
 
 // Attachments stagger to the RIGHT of the host instead of above so the host
 // row's vertical layout is unchanged — adding marginTop to reserve peek
@@ -382,6 +401,10 @@ export const PermanentCard = memo(function PermanentCard({
   attachmentRenderPath = [],
   onPrimaryClickOverride,
   coveredIds,
+  movesWithPile = false,
+  pileRingClass = "",
+  pileCount,
+  pileAttack = "advancing",
 }: PermanentCardProps) {
   const { t } = useTranslation("game");
   const isMobile = useIsMobile();
@@ -417,7 +440,13 @@ export const PermanentCard = memo(function PermanentCard({
   // An active animation (the meld forge) or a card flight is presenting this
   // card itself.
   const isVeiledByAnimation = useAnimationStore((s) => s.veiledObjectIds.has(objectId));
-  const flightHidden = useFlightVeil(objectId);
+  const rawFlightHidden = useFlightVeil(objectId, "Battlefield");
+  // A collapsed group shows one shared tile for all its members. A flight
+  // veiling the representative must not hide the members that never moved.
+  const sharedTileStays = useAnimationStore((s) =>
+    coveredIds !== undefined && coveredIds.length > 1
+    && coveredIds.some((id) => !flightVeilCovers(s, id, "Battlefield")));
+  const flightHidden = rawFlightHidden && !sharedTileStays;
   const isManaPaymentPreviewSource = useGameStore((s) =>
     s.manaPaymentPreviewSourceIds.includes(objectId),
   );
@@ -462,6 +491,7 @@ export const PermanentCard = memo(function PermanentCard({
     activatableObjectIds,
     boardChoiceObjectIds,
     committedAttackerIds,
+    committedBlockerIds,
     incomingAttackerCounts,
     manaTappableObjectIds,
     selectableManaCostCreatureIds,
@@ -479,7 +509,9 @@ export const PermanentCard = memo(function PermanentCard({
   const combatMode = useUiStore((s) => s.combatMode);
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
   const toggleAttacker = useUiStore((s) => s.toggleAttacker);
+  const { offer: blockOffer, assignments: draftBlockerAssignments } = useBlockDraft();
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
+  const pendingBlocker = useUiStore((s) => s.pendingBlocker);
   const combatClickHandler = useUiStore((s) => s.combatClickHandler);
   const selectedCardIds = useUiStore((s) => s.selectedCardIds);
   const toggleSelectedCard = useUiStore((s) => s.toggleSelectedCard);
@@ -510,23 +542,20 @@ export const PermanentCard = memo(function PermanentCard({
   const hasActivatableAbility = activatableObjectIds.has(objectId);
   const canTapForMana = manaTappableObjectIds.has(objectId);
   const isActivatable = hasActivatableAbility || canTapForMana;
-  const tapCreatureCostChoice = useGameStore((s) =>
-    s.waitingFor?.type === "PayCost"
-    && s.waitingFor.data.kind.type === "TapCreatures"
-    && s.waitingFor.data.player === playerId
-      ? s.waitingFor.data
-      : null,
-  );
   const waitingFor = useGameStore((s) => s.waitingFor);
   const boardChoice = useMemo(() => {
     const choice = getBoardChoiceView(waitingFor, gameObjects);
     return canActForWaitingState ? choice : null;
   }, [canActForWaitingState, gameObjects, waitingFor]);
-  const equipTargetChoice = useGameStore((s) =>
-    s.waitingFor?.type === "EquipTarget" && s.waitingFor.data.player === playerId
-      ? s.waitingFor.data
-      : null,
-  );
+  // The prompt authority may authorize a different viewer from its named seat.
+  const tapCreatureCostChoice = canActForWaitingState
+    && waitingFor?.type === "PayCost"
+    && waitingFor.data.kind.type === "TapCreatures"
+    ? waitingFor.data
+    : null;
+  const equipTargetChoice = canActForWaitingState && waitingFor?.type === "EquipTarget"
+    ? waitingFor.data
+    : null;
   const isSelectableForManaCost = selectableManaCostCreatureIds.has(objectId);
   const isSelectedForManaCost = isSelectableForManaCost && selectedCardIds.includes(objectId);
   const isSelectableForBoardChoice = boardChoiceObjectIds.has(objectId) && boardChoice != null;
@@ -569,9 +598,11 @@ export const PermanentCard = memo(function PermanentCard({
 
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const leaveInspect = useUiStore((s) => s.leaveInspect);
+  const retainTouchPreview = useUiStore((s) => s.retainTouchPreview);
+  const { handlers: clickHandlers, takePointerType } = useClickPointerType();
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(
-    useCallback(() => {
-      inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId));
+    useCallback((pointerType: string) => {
+      inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId), pointerType);
     }, [inspectObjectSticky, objectId]),
   );
 
@@ -603,8 +634,10 @@ export const PermanentCard = memo(function PermanentCard({
   useEffect(() => (reportsTouch ? retainTouchTracking() : undefined), [reportsTouch]);
   const handlePointerEnter = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (isMobile || event.pointerType === "touch") return;
-    hoverObject(objectId); inspectObject(objectId);
-  }, [hoverObject, inspectObject, isMobile, objectId]);
+    hoverObject(objectId);
+    if (retainTouchPreview(hoverOwner(objectId))) return;
+    inspectObject(objectId);
+  }, [hoverObject, inspectObject, isMobile, objectId, retainTouchPreview]);
 
   // Composes with useLongPress's own `onPointerLeave` instead of replacing it —
   // this handler wins the key collision in the spread below, so dropping the
@@ -616,11 +649,13 @@ export const PermanentCard = memo(function PermanentCard({
     if (isMobile || event.pointerType === "touch") return;
     const nextObjectId = objectIdFromRelatedTarget(event.relatedTarget);
     hoverObject(nextObjectId);
+    // The touch overlay can cover this card under a stationary mouse.
+    if (retainTouchPreview(hoverOwner(objectId), elementInCardPreview(event.relatedTarget))) return;
     // Moving straight onto a neighbour still ends this card's own request: during a
     // refusal the neighbour's hover is dropped, so nothing else would close it.
     leaveInspect(objectId);
     if (nextObjectId != null) inspectObject(nextObjectId);
-  }, [cancelLongPress, hoverObject, inspectObject, isMobile, leaveInspect, objectId]);
+  }, [cancelLongPress, hoverObject, inspectObject, isMobile, leaveInspect, objectId, retainTouchPreview]);
 
   const controllerIdentity = useGameStore(
     (s) => obj && s.gameState?.players?.find((p) => p.id === obj.controller)?.commander_color_identity,
@@ -653,13 +688,17 @@ export const PermanentCard = memo(function PermanentCard({
   // attack nobody picked here, on the update that declares it. The ledger lets a
   // redrawn card carry on where it was. A restored session is never a new attack.
   const reduceMotion = useReducedMotion() === true;
-  const attackingNow =
-    committedAttackerIds.has(objectId)
-    || (combatMode === "attackers" && selectedAttackers.includes(objectId));
+  const attackPace = usePreferencesStore((s) => s.animationSpeedMultiplier);
+  const attackingMember = (coveredIds ?? [objectId]).find((id) =>
+    committedAttackerIds.has(id)
+    || (combatMode === "attackers" && selectedAttackers.includes(id)));
+  const attackingNow = attackingMember !== undefined;
   const [lunge, setLunge] = useState<CardLunge | null>(null);
   const sessionGeneration = useGameStore((s) => s.gameSessionGeneration);
   const rewindCount = useGameStore((s) => s.rewindCount);
   const effectPace = usePreferencesStore((s) => s.animationSpeedMultiplier * s.pacingMultipliers.effects);
+  // A landing is owed at any speed above zero; the effects pacing slider does not decide it.
+  const landingSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
   const tapped = obj?.tapped === true;
   const restingRotate = tapped ? tapAngle : 0;
   const incarnation = obj?.incarnation;
@@ -764,24 +803,27 @@ export const PermanentCard = memo(function PermanentCard({
     seenAttack.current = { generation: sessionGeneration, attacking: attackingNow };
 
     const advance = () => {
-      if (!attackingNow || (seen && seen.generation !== sessionGeneration)) {
+      if ((movesWithPile && pileAttack === "stationary") || !attackingNow || (seen && seen.generation !== sessionGeneration)) {
         setLunge(null);
         return;
       }
-      if (seen?.attacking) return;
-      const multiplier = usePreferencesStore.getState().animationSpeedMultiplier;
+      const multiplier = attackPace;
       const still = reduceMotion || !(multiplier > 0);
-      const played = lungeRecord(objectId, sessionGeneration);
+      if (seen?.attacking) {
+        if (still) setLunge(null);
+        return;
+      }
+      const played = lungeRecord(attackingMember ?? objectId, sessionGeneration);
       if (played) {
         setLunge(still ? null : remainingLunge(played, performance.now()));
         return;
       }
       // A card that appears already attacking is new only if this update says so.
-      const picked = !committedAttackerIds.has(objectId);
-      if (!seen && !picked && !declaredNow(objectId)) return;
+      const picked = !committedAttackerIds.has(attackingMember ?? objectId);
+      if (!seen && !picked && !declaredNow(attackingMember ?? objectId)) return;
       if (still) {
         // Spent unplayed: turning motion on later must not start it late.
-        recordLunge(objectId, { generation: sessionGeneration, startedAt: 0, lunge: null });
+        recordLunge(attackingMember ?? objectId, { generation: sessionGeneration, startedAt: 0, lunge: null });
         setLunge(null);
         return;
       }
@@ -792,26 +834,28 @@ export const PermanentCard = memo(function PermanentCard({
       // follows the area that renders the card: the perspective seat's own area
       // is at the bottom, every other seat's is mirrored above it.
       const direction = obj.controller === perspectivePlayerId ? -1 : 1;
+      // A counted pile moves as one: its wrapper is what steps.
+      const moving = movesWithPile ? cardRef.current?.closest<HTMLElement>("[data-group-visual]") ?? null : cardRef.current;
       // The thrust and the rest both stop at the edge of the card's own area, the line between the seats.
       // An attacker picked but not yet declared is measured already turned: a small tilt arrives with the declaration.
       const turn = obj.tapped || tapAngle <= 45 ? tapAngle : 0;
       const room = attackRoomPx(cardRef.current, direction, turn, seatNow(cardRef.current));
       const half = turnedHalfHeight(cardRef.current, turn);
-      const intent = { band, direction, from: currentTranslateY(cardRef.current), durationMs: band.durationMs * Math.min(multiplier, 1) } as const;
+      const intent = { band, direction, from: currentTranslateY(moving), durationMs: band.durationMs * Math.min(multiplier, 1) } as const;
       const next = shapeLunge(intent, room, half, attackSlidePx(isCompactHeight));
-      recordLunge(objectId, { generation: sessionGeneration, startedAt: performance.now(), lunge: next, intent });
+      recordLunge(attackingMember ?? objectId, { generation: sessionGeneration, startedAt: performance.now(), lunge: next, intent });
       setLunge(next);
     };
     advance();
 
     // A collapsed card plays for the members it stands in for: spend theirs too,
     // so expanding the group later does not play them late.
-    const own = lungeRecord(objectId, sessionGeneration);
+    const own = lungeRecord(attackingMember ?? objectId, sessionGeneration);
     for (const id of coveredIds ?? []) {
       if (id === objectId || !isAttacker(id) || lungeRecord(id, sessionGeneration)) continue;
       recordLunge(id, own ?? { generation: sessionGeneration, startedAt: 0, lunge: null });
     }
-  }, [attackingNow, combatMode, committedAttackerIds, coveredIds, objectId, obj, isCompactHeight, perspectivePlayerId, reduceMotion, selectedAttackers, sessionGeneration, tapAngle]);
+  }, [attackingNow, attackingMember, combatMode, committedAttackerIds, coveredIds, objectId, obj, isCompactHeight, perspectivePlayerId, reduceMotion, selectedAttackers, sessionGeneration, movesWithPile, pileAttack, attackPace, tapAngle]);
 
   // The lunge is a finite keyframe run; after it, y is the resting slide again.
   useEffect(() => {
@@ -819,6 +863,23 @@ export const PermanentCard = memo(function PermanentCard({
     const timer = window.setTimeout(() => setLunge(null), lunge.durationMs - lunge.elapsedMs);
     return () => window.clearTimeout(timer);
   }, [lunge]);
+
+  // Paint the representative's schedule on the complete pile; the card turns inside it.
+  useLayoutEffect(() => {
+    if (!movesWithPile || pileAttack === "stationary" || !lunge || reduceMotion) return;
+    const visual = cardRef.current?.closest<HTMLElement>("[data-group-visual]");
+    if (!visual?.animate) return;
+    const frames = lunge.yKeyframes.map((y, index) => {
+      const ease = Array.isArray(lunge.ease) ? lunge.ease[index] : lunge.ease;
+      return {
+        transform: `translateY(${y}px) scale(${lunge.scaleKeyframes[index]})`,
+        offset: lunge.times[index],
+        easing: ease === "easeOut" ? "ease-out" : ease === "easeIn" ? "ease-in" : "linear",
+      };
+    });
+    const animation = visual.animate(frames, { duration: lunge.durationMs, delay: -lunge.elapsedMs, fill: "none" });
+    return ownCombatMotion(() => animation.cancel());
+  }, [movesWithPile, pileAttack, lunge, reduceMotion]);
 
   const lungeY = lunge?.yKeyframes ?? null;
   const lungeScale = lunge?.scaleKeyframes ?? null;
@@ -857,7 +918,10 @@ export const PermanentCard = memo(function PermanentCard({
   const instantMoves = useContext(InstantMovesContext);
   const cardTransition = useMemo<Transition>(() => {
     const spring = PERMANENT_SPRING;
-    const moves = instantMoves ? { layout: { duration: 0 } } : {};
+    // Reduced motion and game speed zero move a card to its new place at once,
+    // as instant moves do: its layout animation would otherwise run inside a
+    // stepping pile and feed back into the pile's measured attack room.
+    const moves = instantMoves || reduceMotion || !(attackPace > 0) ? { layout: { duration: 0 } } : {};
     if (!lunge) return { rotate: spring, opacity: spring, y: spring, scale: spring, ...moves };
     // Declarative rotation/opacity keep the spring; only y and scale run
     // lunge keyframes. Tap edges own rotation through the imperative tween.
@@ -869,7 +933,7 @@ export const PermanentCard = memo(function PermanentCard({
       delay: -lunge.elapsedMs / 1000,
     };
     return { rotate: spring, opacity: spring, y: keyframes, scale: keyframes, ...moves };
-  }, [lunge, instantMoves]);
+  }, [lunge, instantMoves, reduceMotion, attackPace]);
   useEffect(() => {
     if (!activeTapTurn || !cardRef.current) return;
     const { sequence, from, tapped: turningTapped, angle, pace } = activeTapTurn;
@@ -910,7 +974,7 @@ export const PermanentCard = memo(function PermanentCard({
   const attackTurn = obj?.tapped || tapAngle <= 45 ? tapAngle : 0;
   const { room: attackRoom, half: attackHalf } = useAttackRoom(
     cardRef,
-    committedAttackerIds.has(objectId) || (combatMode === "attackers" && selectedAttackers.includes(objectId)),
+    attackingNow && !(movesWithPile && pileAttack === "stationary"),
     attackDirection,
     attackTurn,
   );
@@ -920,7 +984,7 @@ export const PermanentCard = memo(function PermanentCard({
   // picks it up, shape the rest of the run: same timing, nothing replayed.
   useLayoutEffect(() => {
     if (!lunge || !Number.isFinite(attackRoom)) return;
-    const record = lungeRecord(objectId, sessionGeneration);
+    const record = lungeRecord(attackingMember ?? objectId, sessionGeneration);
     const left = record && remainingLunge(record, performance.now());
     if (!record?.intent || !left) return;
     const shaped = shapeLunge(record.intent, attackRoom, attackHalf, attackSlidePx(isCompactHeight));
@@ -929,8 +993,14 @@ export const PermanentCard = memo(function PermanentCard({
     const same = (a: number[], b: number[]) => a.every((value, index) => value === b[index]);
     if (same(shaped.yKeyframes, lunge.yKeyframes) && same(shaped.scaleKeyframes, lunge.scaleKeyframes)) return;
     setLunge({ ...shaped, elapsedMs: left.elapsedMs });
-  }, [lunge, attackRoom, attackHalf, isCompactHeight, objectId, sessionGeneration]);
+  }, [lunge, attackRoom, attackHalf, isCompactHeight, objectId, attackingMember, sessionGeneration]);
 
+  const landingSeq = useGameStore((s) => s.lastCommittedSeq);
+  useLayoutEffect(() => {
+    if (cardRef.current && landingSpeed > 0) {
+      takeCardLanding(objectId, incarnation ?? 0, sessionGeneration, landingSeq, cardRef.current);
+    }
+  }, [objectId, incarnation, sessionGeneration, landingSeq, landingSpeed]);
   if (!obj) return null;
 
   const isLand = obj.card_types.core_types.includes("Land");
@@ -1009,8 +1079,17 @@ export const PermanentCard = memo(function PermanentCard({
     combatMode === "attackers" && selectedAttackers.includes(objectId);
   const isCommittedAttacker = committedAttackerIds.has(objectId);
   const isAttacking = isSelectingAttacker || isCommittedAttacker;
+  const canAttackNow = canActForWaitingState
+    && combatMode === "attackers" && isValidAttacker;
+  // The outline follows the same live offer as the click: none while an Undo is pending.
+  const canBlockNow = canActForWaitingState
+    && combatMode === "blockers"
+    && waitingFor?.type === "DeclareBlockers"
+    && canPickBlocker(blockOffer, draftBlockerAssignments, objectId);
   const isBlocking =
-    combatMode === "blockers" && blockerAssignments.has(objectId);
+    (combatMode === "blockers"
+      && (pendingBlocker === objectId || blockerAssignments.has(objectId)))
+    || committedBlockerIds.has(objectId);
   // Passive imposed state: how many creatures are attacking this permanent?
   // Nonzero means a Planeswalker / Battle target declaration points here.
   const incomingAttackerCount = incomingAttackerCounts.get(objectId) ?? 0;
@@ -1025,14 +1104,15 @@ export const PermanentCard = memo(function PermanentCard({
   // (4) idle selection.
   let glowClass = "";
   if (isValidTarget) {
-    glowClass =
-      "outline outline-2 outline-black/80 ring-4 ring-lime-300 shadow-[0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]";
+    glowClass = TARGET_MARK;
   } else if (isAttacking) {
-    glowClass =
-      "ring-2 ring-teal-300 shadow-[0_0_12px_3px_rgba(94,234,212,0.6)]";
+    glowClass = ATTACK_RING;
+  } else if (canAttackNow) {
+    glowClass = ATTACK_MARK;
   } else if (isBlocking) {
-    glowClass =
-      "ring-2 ring-orange-500 shadow-[0_0_12px_3px_rgba(249,115,22,0.7)]";
+    glowClass = BLOCK_RING;
+  } else if (canBlockNow) {
+    glowClass = BLOCK_MARK;
   } else if (isUnderAttack) {
     glowClass =
       "ring-2 ring-red-500 shadow-[0_0_14px_4px_rgba(220,38,38,0.55)]";
@@ -1088,7 +1168,7 @@ export const PermanentCard = memo(function PermanentCard({
   // classifies nothing — it renders the rows it is given, in the order it is given them.
   const counters = pillsOf(counterDisplay);
 
-  // Tap rotation: 17deg in MTGA mode (or compact-height), 90deg in classic mode
+  // Tap opacity follows the selected style; tapGeometry owns all rotation angles.
   const tapBaseOpacity = (isCompactHeight || tapRotation === "mtga") && obj.tapped ? 0.85 : 1;
   // CR 702.26: Phased-out permanents render at 70% opacity (matching the
   // player-area phasing treatment in PlayerArea.tsx commit 4d6cfb506) so the
@@ -1096,12 +1176,10 @@ export const PermanentCard = memo(function PermanentCard({
   const tapOpacity = isPhasedOut ? Math.min(tapBaseOpacity, 0.7) : tapBaseOpacity;
   const isRotatedFull = obj.tapped;
 
-  // Attacker slide-forward: the perspective player's creatures slide up, every
-  // other area's slide down; the card follows the area that renders it.
-  // Reduced on compact-height where 30px would overflow the small creature row.
   const attackSlide = isAttacking ? attackDirection * attackStep : 0;
 
   const handleClick = (e: React.MouseEvent) => {
+    const pointerType = takePointerType(e);
     if (longPressFired.current) { longPressFired.current = false; return; }
     if (useUiStore.getState().debugInteractionMode) {
       e.stopPropagation();
@@ -1242,7 +1320,7 @@ export const PermanentCard = memo(function PermanentCard({
       selectObject(objectId);
       showAttachmentFan();
     } else if (isMobile) {
-      inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId));
+      inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId), pointerType);
     } else {
       selectObject(isSelected ? null : objectId);
     }
@@ -1279,8 +1357,11 @@ export const PermanentCard = memo(function PermanentCard({
         return member ? `${id}:${member.incarnation ?? 0}` : null;
       }).filter((token) => token !== null).join(" ") || undefined}
       data-card-hover
-      layoutId={`permanent-${objectId}`}
-      className="relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none"
+      // Reduced motion has no layout projection, so a newly arrived permanent paints at full size.
+      layoutId={reduceMotion ? undefined : `permanent-${objectId}`}
+      // The class keeps the veil: a shared-layout projection resets an inline
+      // visibility, and a landing veils the card just after it mounts.
+      className={`relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none${isVeiledByAnimation || flightHidden ? " invisible" : ""}`}
       style={{
         // A small tilt's corners reach into the row beside it, and that row's layer (z-10) would take their clicks.
         zIndex: attachmentsLifted ? HOVERED_ATTACHMENT_HOST_Z_INDEX : isHovered ? HOVERED_CARD_Z_INDEX : isAttacking ? 50 : isRotatedFull && tapAngle <= 45 ? TILTED_CARD_Z_INDEX : undefined,
@@ -1306,10 +1387,11 @@ export const PermanentCard = memo(function PermanentCard({
       animate={{
         rotate: declarativeRotate,
         opacity: tapOpacity,
-        y: lungeY ?? attackSlide,
-        ...(lungeScale ? { scale: lungeScale } : {}),
+        y: movesWithPile ? 0 : lungeY ?? attackSlide,
+        scale: movesWithPile ? 1 : lungeScale ?? 1,
       }}
       transition={cardTransition}
+      {...clickHandlers}
       onClick={handleClick}
       {...longPressHandlers}
       onPointerEnter={handlePointerEnter}
@@ -1601,7 +1683,27 @@ export const PermanentCard = memo(function PermanentCard({
 
       <AbilityChoiceRing objectId={objectId} coveredIds={coveredIds} radiusClass={highlightRadiusClass} />
 
-      {glowClass && !choosing && (
+      {pileRingClass && (
+        <div
+          aria-hidden
+          data-pile-ring=""
+          className={`pointer-events-none absolute inset-[-3px] z-30 rounded-xl ${pileRingClass}`}
+        />
+      )}
+
+      {pileCount != null && (
+        // Top-left of the art, so the hand strip over the bottom of the viewer's lowest row cannot cover it. In art
+        // crop the name bar is a band across the top of the crop and the art starts just below it; on a full card the
+        // printed art box starts about a tenth of the way down.
+        <div data-pile-count="" className="absolute z-40 flex"
+          style={useArtCrop
+            ? { left: "calc(var(--art-crop-w) * 0.06)", top: artCropArtTop(isCompactHeight) }
+            : { left: "calc(var(--card-w) * 0.1)", top: "calc(var(--card-h) * 0.12)" }}>
+          {pileCount}
+        </div>
+      )}
+
+      {glowClass && !(pileRingClass && COMBAT_MARKS.has(glowClass)) && !choosing && (
         <div
           aria-hidden
           data-card-affordance-highlight="true"
@@ -1780,7 +1882,7 @@ const ExileGhostCard = memo(function ExileGhostCard({ objectId, offset }: ExileG
   const sleeve = useObjectBack(objectId);
   const { handlers: hoverHandlers } = useCardHover(objectId);
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
-  const flightHidden = useFlightVeil(objectId);
+  const flightHidden = useFlightVeil(objectId, "Exile");
   const controllerIdentity = useGameStore(
     (s) => obj && s.gameState?.players?.find((p) => p.id === obj.controller)?.commander_color_identity,
   );
@@ -1831,6 +1933,7 @@ function AttackArrow({ upward, reachPx }: { upward: boolean; reachPx: number }) 
     <motion.div
       aria-hidden
       data-attack-arrow={upward ? "up" : "down"}
+      data-row-overlay=""
       className={`pointer-events-none absolute inset-x-[4%] z-0 ${upward ? "bottom-[94%]" : "top-[94%]"}`}
       initial={{ opacity: 0, scaleY: reduceMotion ? 1 : 0.72 }}
       animate={{ opacity: 1, scaleY: 1 }}
@@ -1840,9 +1943,9 @@ function AttackArrow({ upward, reachPx }: { upward: boolean; reachPx: number }) 
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" className={`block h-full w-full overflow-visible ${upward ? "" : "rotate-180"}`}>
         <defs>
           <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="#d9fbff" stopOpacity="0.9" />
-            <stop offset="0.35" stopColor="#67dcf2" stopOpacity="0.55" />
-            <stop offset="1" stopColor="#1495c0" stopOpacity="0" />
+            <stop offset="0" stopColor="#ffe7d1" stopOpacity="0.9" />
+            <stop offset="0.35" stopColor="#fb923c" stopOpacity="0.55" />
+            <stop offset="1" stopColor="#c2410c" stopOpacity="0" />
           </linearGradient>
         </defs>
         <path d="M4 62 L50 4 L96 62 L96 81 L50 28 L4 81 Z" fill={`url(#${gradientId})`} />
@@ -1850,7 +1953,7 @@ function AttackArrow({ upward, reachPx }: { upward: boolean; reachPx: number }) 
         <path
           d="M4 62 L50 4 L96 62"
           fill="none"
-          stroke="#8cdeee"
+          stroke="#fdba74"
           strokeWidth="1.5"
           strokeLinejoin="miter"
           vectorEffect="non-scaling-stroke"
@@ -1859,7 +1962,7 @@ function AttackArrow({ upward, reachPx }: { upward: boolean; reachPx: number }) 
           <motion.path
             d="M4 62 L50 4 L96 62"
             fill="none"
-            stroke="#effeff"
+            stroke="#fff7ed"
             strokeWidth="2"
             vectorEffect="non-scaling-stroke"
             pathLength={1}

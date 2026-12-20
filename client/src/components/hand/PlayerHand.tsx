@@ -17,6 +17,8 @@ import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { elementInCardPreview } from "../../utils/cardHoverProbe.ts";
+import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
@@ -42,7 +44,9 @@ import {
   HAND_REORDER_SELECTOR,
 } from "./handInsertionSlot.ts";
 import { useCastableZoneObjects } from "../../hooks/useCastableZoneObjects.ts";
+import { pendingCastForSeat } from "../../viewmodel/pendingCast.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
+import { useStillPendingCast } from "../../hooks/useStillPendingCast.ts";
 import { useRestingHover } from "../../hooks/useRestingHover.ts";
 import { ZONE_THEME, type ZoneTheme } from "../../viewmodel/zoneAffordance.ts";
 import { useCardOrganizer } from "../modal/cardChoice/useCardOrganizer.ts";
@@ -147,12 +151,9 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
   const manaPaymentPreviewRequestId = useRef(0);
 
-  // Hide the card being cast (shown on stack as preview during TargetSelection)
-  const pendingObjectId = useGameStore((s) => {
-    const wf = s.waitingFor;
-    if (wf?.type === "TargetSelection") return wf.data.pending_cast.object_id;
-    return null;
-  });
+  // Only this seat's own cast locks its hand: another seat's payment is not ours to wait on.
+  const pendingObjectId = useGameStore((s) => pendingCastForSeat(s.gameState, playerId));
+  const stillPendingId = useStillPendingCast();
 
   const canActForWaitingState = useCanActForWaitingState();
   const hasPriority = useGameStore((s) =>
@@ -178,9 +179,12 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   const flexEditMode = useUiStore((s) => s.flexEditMode);
   const stripTapThrough = slimBar && flexEditMode && !interactionDisabled;
   const handCardIds = useMemo(
-    () => (player?.hand ?? []).filter((id) => objects?.[id] && id !== pendingObjectId),
-    [player?.hand, objects, pendingObjectId],
+    () => (player?.hand ?? []).filter((id) => objects?.[id] && id !== stillPendingId),
+    [player?.hand, objects, stillPendingId],
   );
+  // A card left out of the fan shifts every slot after it, so a drop would name the wrong place.
+  const reorderLocked = pendingObjectId != null
+    || (stillPendingId != null && (player?.hand.includes(stillPendingId) ?? false));
 
   useEffect(() => {
     const interactionBegan = interactionDisabled && !interactionWasDisabledRef.current;
@@ -434,7 +438,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         info.point.y <= bounds.bottom;
       const show =
         !isMobile &&
-        pendingObjectId == null &&
+        !reorderLocked &&
         !organizeActive &&
         marker != null &&
         insideHand &&
@@ -454,7 +458,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         draggingIndexMV.set(-1);
       }
     },
-    [isMobile, pendingObjectId, organizeActive, arrowXRaw, arrowYRaw, arrowRotateRaw, arrowOpacity, insertionSlotMV, draggingIndexMV, cardHeightMV, exileCards.length, graveyardCards.length, companionCount],
+    [isMobile, reorderLocked, organizeActive, arrowXRaw, arrowYRaw, arrowRotateRaw, arrowOpacity, insertionSlotMV, draggingIndexMV, cardHeightMV, exileCards.length, graveyardCards.length, companionCount],
   );
 
   // The hand's release rule. The pointer decides (never the trailing card):
@@ -473,12 +477,12 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         source: "hand",
         offset,
         insideHand,
-        reorderAllowed: hand != null && pendingObjectId == null && !organizeActive,
+        reorderAllowed: hand != null && !reorderLocked && !organizeActive,
         eligible: hasPriority && playableObjectIds.has(objectId),
         disabled: interactionDisabled,
       });
     },
-    [hand, pendingObjectId, organizeActive, hasPriority, playableObjectIds, interactionDisabled],
+    [hand, reorderLocked, organizeActive, hasPriority, playableObjectIds, interactionDisabled],
   );
 
   const commitHandReorder = useCallback(
@@ -495,7 +499,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         hand,
         objectId as ObjectId,
         targetSlot,
-        pendingObjectId != null || organizeActive,
+        reorderLocked || organizeActive,
       );
       // Re-read the hand at drop time and drop the gesture when it no longer
       // matches, rather than replaying a slot index chosen against the old
@@ -517,12 +521,12 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         dispatchAction({ type: "ReorderHand", data: { order: nextOrder } }, playerId);
       }
     },
-    [hand, playerId, pendingObjectId, organizeActive],
+    [hand, playerId, reorderLocked, organizeActive],
   );
 
   const handleCardClick = useCallback(
-    (objectId: number, e?: React.MouseEvent) => {
-      if (useUiStore.getState().debugInteractionMode && e) {
+    (objectId: number, e: React.MouseEvent, pointerType?: string) => {
+      if (useUiStore.getState().debugInteractionMode) {
         e.stopPropagation();
         useUiStore.getState().openDebugContextMenu({
           objectId,
@@ -539,7 +543,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       if (!hasPriority) return;
 
       setSelectedCardId(objectId);
-      requestInspect(objectId, undefined, "hover", "cursor", "playerHand");
+      requestInspect(objectId, undefined, "hover", "cursor", "playerHand", pointerType);
     },
     [isMobile, hasPriority, requestInspect, setMobileHandOpen],
   );
@@ -616,9 +620,11 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     draggingIndexMV.set(-1);
   }, [arrowOpacity, arrowRotateRaw, insertionSlotMV, draggingIndexMV]);
   const handleMouseEnter = useCallback((id: number) => {
+    if (useUiStore.getState().retainTouchPreview(hoverOwner(id))) return;
     inspectObject(id, undefined, "hover", "cursor", "playerHand");
   }, [inspectObject]);
-  const handleMouseLeave = useCallback((id: number) => {
+  const handleMouseLeave = useCallback((id: number, relatedTarget: EventTarget | null) => {
+    if (useUiStore.getState().retainTouchPreview(hoverOwner(id), elementInCardPreview(relatedTarget))) return;
     leaveInspect(id);
   }, [leaveInspect]);
 
@@ -989,10 +995,10 @@ interface HandCardProps {
   /** A board choice overlay owns the board. */
   disabled: boolean;
   onDrag: (objectId: number, info: PanInfo) => void;
-  onClick: (objectId: number, e?: React.MouseEvent) => void;
+  onClick: (objectId: number, e: React.MouseEvent, pointerType?: string) => void;
   onDoubleClick: (objectId: number) => void;
   onMouseEnter: (id: number) => void;
-  onMouseLeave: (id: number) => void;
+  onMouseLeave: (id: number, relatedTarget: EventTarget | null) => void;
 }
 
 const HandCard = memo(function HandCard({
@@ -1099,9 +1105,9 @@ const HandCard = memo(function HandCard({
   const backFace = useBackFaceSpellCost(objectId, backFaceManaCost);
 
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
-  const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(() => {
+  const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress((pointerType) => {
     // A deliberate request: it waits out a refusal instead of being dropped.
-    inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId));
+    inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId), pointerType);
   });
 
   // The open chooser's ring replaces the playable glow and selection ring: all
@@ -1120,7 +1126,7 @@ const HandCard = memo(function HandCard({
     const from = isSelected ? -arcOffset - 28 : restingY + arcOffset;
     setSkirt(hoverSkirtPx(card, from - (-arcOffset - 36)));
     onMouseEnter(objectId);
-  }, slimBar ? { release: () => onMouseLeave(objectId), back: () => onMouseEnter(objectId) } : undefined);
+  }, slimBar ? { release: (target) => onMouseLeave(objectId, target), back: () => onMouseEnter(objectId) } : undefined);
   const lifted = slimBar && hover.resting;
 
   // One gesture, owned here: the release decision comes from the pointer, the
@@ -1141,6 +1147,7 @@ const HandCard = memo(function HandCard({
     }
   }, [isDragging, carry.enabled, foilDragX, foilDragY]);
   const gesture = useCardGesture<HTMLDivElement>({
+    objectId,
     source: "hand",
     carry,
     // On mobile the hand surface (drawer / scrub) owns every touch.
@@ -1184,6 +1191,7 @@ const HandCard = memo(function HandCard({
   // any castable wings. `index`/`handSize` remain purely for the reorder system.
 
   const instantHover = !isMobile && !slimBar;
+  const click = useClickPointerType(gesture.surface.onPointerDownCapture);
   const layer = useFanCardLayer(gesture, {
     position: fanIndex, slimBar, expanded, active: isSelected || lifted, instantHover,
   });
@@ -1217,11 +1225,13 @@ const HandCard = memo(function HandCard({
         layout: { duration: 0.15 * carry.speed, delay: 0 },
       } : { duration: 0 }}
       {...gesture.surface}
+      {...click.handlers}
       onClick={isMobile ? undefined : (e) => {
         e.stopPropagation();
+        const pointerType = click.takePointerType(e);
         if (e.detail !== 0 && longPressFired.current) { longPressFired.current = false; return; }
         if (!isPlayable) nudge(nudgeRef.current);
-        onClick(objectId, e);
+        onClick(objectId, e, pointerType);
       }}
       onDoubleClick={isMobile ? undefined : (e) => {
         e.stopPropagation();
@@ -1231,14 +1241,18 @@ const HandCard = memo(function HandCard({
         // A mouse or pen over the slim hand waits for `hover` to see it rest.
         if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
       }}
-      onMouseLeave={isMobile ? undefined : () => { if (!hover.holding.current) onMouseLeave(objectId); }}
+      onMouseLeave={isMobile ? undefined : (event) => {
+        if (!hover.holding.current) onMouseLeave(objectId, event.relatedTarget);
+      }}
       data-hand-held-source={isMobileDragged || undefined}
       aria-hidden={isMobileDragged || undefined}
+      // The class keeps the veil: a layout projection resets an inline
+      // visibility while the fan re-lays out around an exiting card.
       className={`relative leading-[0] select-none ${
         isMobileDragged ? "w-0 overflow-hidden opacity-0" : ""
       } ${
         isMobile ? "" : "cursor-pointer"
-      }`}
+      }${flightHidden ? " invisible" : ""}`}
       style={{
         marginLeft: isMobileDragged ? 0 : marginLeft,
         zIndex: layer.zIndex,
@@ -1347,10 +1361,10 @@ interface ZoneFanCardProps {
   disabled: boolean;
   onDragStart: (objectId: number) => void;
   onDragStop: () => void;
-  onClick: (objectId: number, e?: React.MouseEvent) => void;
+  onClick: (objectId: number, e: React.MouseEvent, pointerType?: string) => void;
   onDoubleClick: (objectId: number) => void;
   onMouseEnter: (id: number) => void;
-  onMouseLeave: (id: number) => void;
+  onMouseLeave: (id: number, relatedTarget: EventTarget | null) => void;
 }
 
 // A castable graveyard/exile card sitting in the hand fan's wing. It mirrors
@@ -1392,11 +1406,11 @@ const ZoneFanCard = memo(function ZoneFanCard({
 }: ZoneFanCardProps) {
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
-  const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(() => {
+  const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress((pointerType) => {
     // A deliberate request: it waits out a refusal instead of being dropped.
-    inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId));
+    inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId), pointerType);
   });
-  const flightHidden = useFlightVeil(objectId);
+  const flightHidden = useFlightVeil(objectId, zone);
   const choosing = useAbilityChoiceRing(objectId);
 
   const effectiveCost = useGameStore((s) => s.spellCosts[String(objectId)]);
@@ -1411,7 +1425,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     const from = isSelected ? -arcOffset - 28 : restingY + arcOffset;
     setSkirt(hoverSkirtPx(card, from - (-arcOffset - 36)));
     onMouseEnter(objectId);
-  }, slimBar ? { release: () => onMouseLeave(objectId), back: () => onMouseEnter(objectId) } : undefined);
+  }, slimBar ? { release: (target) => onMouseLeave(objectId, target), back: () => onMouseEnter(objectId) } : undefined);
   const lifted = slimBar && hover.resting;
   // No reorder branch: a wing card can only be flung up to cast, and a short or
   // sideways drag springs home sending nothing.
@@ -1419,6 +1433,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
   const nudgeRef = useRef<HTMLDivElement>(null);
   const carry = useCardCarry(rotation);
   const gesture = useCardGesture<HTMLDivElement>({
+    objectId,
     source: "wing",
     carry,
     draggable: true,
@@ -1442,6 +1457,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     onCancel: onDragStop,
   });
   const roseEdge = gesture.refusing || (!hasPriority && (gesture.armed || refusalRose));
+  const click = useClickPointerType(gesture.surface.onPointerDownCapture);
   const layer = useFanCardLayer(gesture, {
     position: zIndex, slimBar, expanded, active: isSelected || lifted, instantHover: !slimBar,
   });
@@ -1474,11 +1490,13 @@ const ZoneFanCard = memo(function ZoneFanCard({
       {...layer.hoverHandlers}
       transition={carry.enabled ? { duration: 0.25 * carry.speed, layout: { duration: 0.15 * carry.speed, delay: 0 } } : { duration: 0 }}
       {...gesture.surface}
+      {...click.handlers}
       onClick={(e) => {
         e.stopPropagation();
+        const pointerType = click.takePointerType(e);
         if (e.detail !== 0 && longPressFired.current) { longPressFired.current = false; return; }
         if (!hasPriority) nudge(nudgeRef.current);
-        onClick(objectId, e);
+        onClick(objectId, e, pointerType);
       }}
       onDoubleClick={(e) => {
         e.stopPropagation();
@@ -1488,8 +1506,12 @@ const ZoneFanCard = memo(function ZoneFanCard({
         // A mouse or pen over the slim hand waits for `hover` to see it rest.
         if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
       }}
-      onMouseLeave={() => { if (!hover.holding.current) onMouseLeave(objectId); }}
-      className="relative cursor-grab active:cursor-grabbing leading-[0] select-none"
+      onMouseLeave={(event) => {
+        if (!hover.holding.current) onMouseLeave(objectId, event.relatedTarget);
+      }}
+      // The class keeps the veil: a layout projection resets an inline
+      // visibility while the fan re-lays out around an exiting card.
+      className={`relative cursor-grab active:cursor-grabbing leading-[0] select-none${flightHidden ? " invisible" : ""}`}
       style={{
         marginLeft,
         zIndex: layer.zIndex,

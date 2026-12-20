@@ -5,8 +5,12 @@
 
 import { audioManager } from "../../audio/AudioManager.ts";
 import { cardVfxSpecFor } from "../../components/animation/cardVfx/cardVfxSpecs.ts";
+import { cardFlightSpecFor, COUNTER_RIPPLE_MS, COUNTER_WASH_MS, rippleLookFor } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { drawAnchors, type CardPose } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots } from "../cardDrawFlights.ts";
+import { isBoardFlightEvent, type BoardFlightTiming } from "../boardMotion.ts";
+import { resolvingSourceOf } from "../damageCause.ts";
+import type { GameState, ObjectId } from "../../adapter/types.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
 import { drawCancelled, presentationCancelEpoch } from "../presentationTail.ts";
 import type { DrawPresentation } from "../presenters/types.ts";
@@ -15,12 +19,12 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { libraryBack, objectBack } from "../../services/sleeves.ts";
 import { resolvePileSeat } from "../../viewmodel/gameStateView.ts";
-import { getPlayerId } from "../../hooks/usePlayerId.ts";
 import { visibleAnimationImageSnapshot } from "../../components/animation/ResolvedAnimationImage.tsx";
 import type { AnimationEvent, StepEffect } from "../types.ts";
 import type { Choreography, ChoreographyContext } from "../presenters/types.ts";
 import { showsDamageNumber } from "../lifePop.ts";
 import { stepLandings } from "../stepLandings.ts";
+import { quietRemovalFor } from "../quietRemoval.ts";
 import { presentCardsRevealed } from "./cardsRevealed.ts";
 import { presentDamageDealt } from "./damageDealt.ts";
 import { presentDestruction } from "./destruction.ts";
@@ -28,10 +32,10 @@ import { presentGroupedDamageFlurry } from "./groupedDamageFlurry.ts";
 import { presentLifeChanged } from "./lifeChanged.ts";
 import { presentMelded } from "./melded.ts";
 import { presentPowerToughnessChanged } from "./powerToughnessChanged.ts";
-import { presentSpellCast } from "./spellCast.ts";
+import { presentBoardFlight } from "./spellCast.ts";
 import { presentTokenCreated } from "./tokenCreated.ts";
 import { presentTurnStarted } from "./turnStarted.ts";
-import { presentZoneChanged } from "./zoneChanged.ts";
+import { presentZoneChanged, quietRemovalPlacement } from "./zoneChanged.ts";
 
 const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
   GroupedDamageFlurry: presentGroupedDamageFlurry,
@@ -40,7 +44,6 @@ const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
   PowerToughnessChanged: presentPowerToughnessChanged,
   CreatureDestroyed: presentDestruction,
   PermanentSacrificed: presentDestruction,
-  SpellCast: presentSpellCast,
   TurnStarted: presentTurnStarted,
   ZoneChanged: presentZoneChanged,
   Melded: presentMelded,
@@ -60,6 +63,56 @@ function stepEventsOf(stepEffects: readonly StepEffect[]): AnimationEvent[] {
   return events;
 }
 
+interface CounterClock {
+  snapshotSeq: number;
+  step: readonly StepEffect[];
+  travel: Map<ObjectId, BoardFlightTiming>;
+}
+const counterClocks = new WeakMap<AbortSignal, CounterClock>();
+
+/** The ripple, its victim, and its source can span steps of the same batch.
+ * The first offer owns their absolute clock, regardless of renderer or commit time. */
+function counterTravel(context: ChoreographyContext, pre: GameState | null) {
+  const { presentationLifetime, snapshotSeq, stepEffects, pace } = context;
+  if (!presentationLifetime || presentationLifetime.aborted || !(pace > 0)) return;
+  let clock = counterClocks.get(presentationLifetime);
+  if (!clock || clock.snapshotSeq !== snapshotSeq) {
+    clock = { snapshotSeq, step: [], travel: new Map() };
+    counterClocks.set(presentationLifetime, clock);
+  }
+  if (clock.step !== stepEffects) {
+    clock.step = stepEffects;
+    const now = performance.now();
+    for (const { event } of stepEffects) {
+      if (event.type !== "SpellCountered") continue;
+      const { object_id: victim, countered_by: sourceId } = event.data;
+      const source = resolvingSourceOf(sourceId, pre);
+      const rippleMs = context.cardVfx.available && source ? COUNTER_RIPPLE_MS : 0;
+      const startMs = now + rippleMs * pace;
+      const durationMs = COUNTER_WASH_MS * pace;
+      const leaveAtMs = startMs + durationMs;
+      clock.travel.set(victim, { leaveAtMs, wash: {
+        startMs, durationMs, look: rippleLookFor(source?.source.color ?? pre?.objects[sourceId]?.color ?? []),
+      } });
+      if (source?.origin.zone === "Stack") {
+        const id = source.origin.objectId;
+        const prior = clock.travel.get(id);
+        clock.travel.set(id, { ...prior, leaveAtMs: Math.max(leaveAtMs, prior?.leaveAtMs ?? 0) });
+      }
+    }
+    let earliestStartMs = Infinity;
+    for (const timing of clock.travel.values()) {
+      if (timing.wash) earliestStartMs = Math.min(earliestStartMs, timing.wash.startMs);
+    }
+    if (Number.isFinite(earliestStartMs)) {
+      for (const [id, timing] of clock.travel) {
+        clock.travel.set(id, { ...timing, clockStartMs: earliestStartMs });
+      }
+    }
+  }
+  return clock.travel;
+}
+
 const drawHandsByStep = new WeakMap<readonly StepEffect[], Map<number, ReadonlyMap<number, CardPose>>>();
 
 function drawPresentation(effect: StepEffect, context: ChoreographyContext): DrawPresentation | undefined {
@@ -70,7 +123,7 @@ function drawPresentation(effect: StepEffect, context: ChoreographyContext): Dra
   const post = useAnimationStore.getState().animationNewState;
   const id = event.data.object_id;
   const ownerId = effect.drawFlight?.ownerId ?? drawOwner(post, pre, id);
-  if (ownerId === undefined || ownerId !== getPlayerId()) return;
+  if (ownerId === undefined) return;
   const timing = effect.drawFlight ?? (() => {
     const slot = planCardDrawSlots(context.stepEffects, (object) => drawOwner(post, pre, object)).get(event);
     return slot && cardDrawFlight(slot, 1);
@@ -102,15 +155,70 @@ function drawPresentation(effect: StepEffect, context: ChoreographyContext): Dra
 /** Present one step effect: the card VFX layer's spec, or its Classic
  *  choreography. The layer runs the Classic effect itself when it declines, so
  *  each effect is shown exactly once. Answers whether it was: a draw is not when
- *  no hand on screen can take the card. */
+ *  no hand on screen can take the card, and a quiet departure is not when
+ *  motion is off or no visible surface can anchor it. */
 export function presentEffect(effect: StepEffect, context: ChoreographyContext): boolean {
   const { event } = effect;
   const landings = stepLandings(context.stepEffects);
+  // Combat blows swing the card from its painted pose (damageDealt.ts); they still report through this step's landings.
+  if (event.type === "DamageDealt" && event.data.is_combat) {
+    presentDamageDealt(effect, { ...context, landings, elapsedMs: 0 });
+    return true;
+  }
+  const stackExit = event.type === "ZoneChanged" && event.data.from === "Stack";
+  const counter = stackExit || event.type === "SpellCountered"
+    ? counterTravel(context, useGameStore.getState().gameState) : undefined;
+  const post = useAnimationStore.getState().animationNewState;
+  if (isBoardFlightEvent(event, post)) {
+    const pre = useGameStore.getState().gameState;
+    // Reduced motion zeroes the dispatcher's board pacing so nothing travels; the spec still has to
+    // exist for an arrival's still highlight, which presentBoardFlight is the one to choose.
+    const still = context.reduceMotion || skipsDrawMotion() || context.vfxQuality === "minimal";
+    const boardFlight = cardFlightSpecFor(event, {
+      pre, post,
+      pace: context.pace * (still ? 1 : effect.boardFlightPacing ?? 1),
+      snapshotSeq: context.snapshotSeq,
+      owningStepMs: context.owningStepMs,
+      stepEvents: stepEventsOf(context.stepEffects),
+    });
+    if (!boardFlight) return false;
+    const cue = stackExit ? counter?.get(event.data.object_id) : undefined;
+    const leaveAtMs = Math.max(performance.now() + boardFlight.delayMs, cue?.leaveAtMs ?? 0);
+    return presentBoardFlight(effect, { ...context, landings, boardFlight, boardTiming: { ...cue, leaveAtMs } });
+  }
   const offeredAtMs = performance.now();
   const draw = drawPresentation(effect, context);
   if (isDrawEffect(effect) && !draw) return false;
+  const stepEvents = stepEventsOf(context.stepEffects);
+  const removal = quietRemovalFor(event, stepEvents, effect.quietRemoval);
+  const removalPace = context.pace * (effect.quietRemovalPacing ?? 1);
+  if (removal) {
+    if (context.reduceMotion || skipsDrawMotion() || removalPace <= 0
+      || usePreferencesStore.getState().animationSpeedMultiplier <= 0) return false;
+    if (event.type === "ZoneChanged"
+      && quietRemovalPlacement(event, removal.look, context.classic) === null) return false;
+  }
+  const quietRemoval = removal && { ...removal, pace: removalPace };
+  const quietEnded = removal ? context.trackQuiet?.(effect) : undefined;
+  const quietLanded = removal?.look === "graveyard" ? landings.registerRemoval(effect) : undefined;
+  let quietEndReported = false;
+  const reportQuietEnded = () => {
+    if (quietEndReported) return;
+    quietEndReported = true;
+    quietEnded?.();
+  };
+  const onQuietRemovalLanded = quietLanded || quietEnded
+    ? () => {
+        quietLanded?.();
+        reportQuietEnded();
+      }
+    : undefined;
   const classic = () => {
-    if (context.presentationLifetime?.aborted) return;
+    if (context.presentationLifetime?.aborted) {
+      // The Classic fallback will not run, so the quiet cue has ended here.
+      reportQuietEnded();
+      return;
+    }
     if (draw && (drawCancelled(draw) || skipsDrawMotion() || usePreferencesStore.getState().animationSpeedMultiplier <= 0)) return;
     if (event.type === "DamageDealt" && !landings.isPending(effect)) return;
     const elapsedMs = performance.now() - offeredAtMs;
@@ -129,17 +237,33 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
       });
       return;
     }
-    presentClassicEffect(effect, { ...context, draw, landings, elapsedMs });
+    // An exile departure registers no landing up front: its WebGL dissolve may
+    // commit early. When Classic takes it over (maybe 120 ms into the step),
+    // its box must hold the step open until it is done.
+    const classicLanded = removal && !quietLanded ? landings.registerRemoval(effect) : undefined;
+    const onLanded = classicLanded
+      ? () => {
+          classicLanded();
+          onQuietRemovalLanded?.();
+        }
+      : onQuietRemovalLanded;
+    presentClassicEffect(effect, { ...context, draw, landings, quietRemoval, onQuietRemovalLanded: onLanded, elapsedMs });
   };
   const specFor = ({ event }: StepEffect) => context.cardVfx.available
     ? cardVfxSpecFor(event, {
         pre: useGameStore.getState().gameState,
-        post: useAnimationStore.getState().animationNewState,
+        post,
         pace: context.pace,
         owningStepMs: context.owningStepMs,
         snapshotSeq: context.snapshotSeq,
-        stepEvents: stepEventsOf(context.stepEffects),
+        stepEvents,
         draw,
+        quietRemoval: removal ?? null,
+        reportedBattlefieldExit: effect.reportedBattlefieldExit,
+        quietRemovalPacing: effect.quietRemovalPacing,
+        removalSignal: context.presentationLifetime,
+        removalBounds: removal ? context.classic.presentingBounds() : undefined,
+        onQuietRemovalLanded,
       })
     : null;
   // A pair is one exchange, regardless of which presenter takes its lead hit.

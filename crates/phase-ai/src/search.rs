@@ -421,6 +421,13 @@ fn choose_action_with_session_inner(
         _ => {}
     }
 
+    if let Some(action) =
+        crate::policies::pile_partition::choose_private_library_pile(state, ai_player)
+            .and_then(bind_specialist)
+    {
+        return direct(Some(action));
+    }
+
     if durable_pact_routes {
         retain_live_pact_route(state, ai_player, session);
     }
@@ -2942,9 +2949,10 @@ pub fn fallback_action(
                 pile_a: engine::ai_support::balanced_pile_partition(state, &eligible),
             })
         }
-        WaitingFor::SeparatePilesChoice { .. } => Some(GameAction::ChoosePile {
-            pile: engine::types::game_state::PileSide::A,
-        }),
+        WaitingFor::SeparatePilesChoice { .. } => {
+            crate::policies::pile_partition::choose_private_library_pile(state, contract.semantic_owner)
+                .or(Some(GameAction::ChoosePile { pile: engine::types::game_state::PileSide::A }))
+        }
         WaitingFor::MoveCountersDistribution { .. } => {
             issued(|action| matches!(action, GameAction::ChooseCounterMoveDistribution { .. }))
         }
@@ -3123,6 +3131,18 @@ pub(crate) fn score_candidates_with_session(
     config: &AiConfig,
     session: &Arc<AiSession>,
 ) -> Vec<(GameAction, f64)> {
+    // Both scored and direct decisions evaluate the original public piles.
+    // A determinized library can replace an unindexed reveal with a random face.
+    if let Some(action) =
+        crate::policies::pile_partition::choose_private_library_pile(state, ai_player)
+    {
+        let contract = AiDecisionContract::issue(state, ai_player);
+        return contract
+            .contains_action(state, &action)
+            .then_some((action, 1.0))
+            .into_iter()
+            .collect();
+    }
     // A certified lethal line — its next step at priority, or the mode, X, and
     // target that keep it lethal at its prompts — outranks every candidate
     // scored in isolation. Decided once for the whole ensemble, inside its
@@ -4787,6 +4807,11 @@ pub(crate) fn deterministic_choice(
     actions: &[GameAction],
     context: Option<&AiContext>,
 ) -> Option<GameAction> {
+    if let Some(action) =
+        crate::policies::pile_partition::choose_private_library_pile(state, ai_player)
+    {
+        return Some(action);
+    }
     if let Some(action) = resolving_effect_mana_choice(state, ai_player, actions)
         .or_else(|| evoke_variant_choice(state, ai_player))
         .or_else(|| {
@@ -18536,7 +18561,7 @@ mod tests {
             eligible: eligible.iter().copied().collect(),
             remaining_subjects: engine::im::Vector::new(),
             completed: engine::im::Vector::new(),
-            chooser: PlayerId(1),
+            chooser: engine::types::game_state::PileChooserRole::Seat(PlayerId(1)),
             chosen_pile_effect: Box::new(AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Proliferate,
@@ -18553,6 +18578,94 @@ mod tests {
             }),
             "MVs 5,4,3,2,1 balance as 5+2+1 against 4+3"
         );
+    }
+
+    fn assert_private_library_pile_choice(
+        spell_name: &str,
+        hidden_card: Option<&str>,
+        chooser: PlayerId,
+        expected: engine::types::game_state::PileSide,
+    ) {
+        let mut config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        config.search.determinization_samples = 2;
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let spell = scenario.add_real_card(P0, spell_name, Zone::Hand, db);
+        let pile_a: Vec<_> = hidden_card
+            .map(|name| scenario.add_real_card(P0, name, Zone::Library, db))
+            .into_iter()
+            .collect();
+        for _ in pile_a.len()..4 {
+            scenario.add_real_card(P0, "Island", Zone::Library, db);
+        }
+        scenario.with_mana_pool(
+            P0,
+            [ManaType::Blue, ManaType::Black, ManaType::Colorless]
+                .into_iter()
+                .flat_map(|color| {
+                    (0..4).map(move |_| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                })
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        let cast = runner.cast(spell);
+        if spell_name == "Fortune's Favor" {
+            cast.target_player(P1).resolve();
+        } else {
+            cast.resolve();
+        }
+        runner
+            .act(GameAction::SubmitPilePartition {
+                pile_a: pile_a.clone(),
+            })
+            .unwrap();
+        let state = runner.state();
+        assert!(matches!(
+            &state.waiting_for,
+            WaitingFor::SeparatePilesChoice { player, current, .. }
+                if *player == chooser && current.pile_a.len() == pile_a.len()
+                    && current.pile_b.len() == 4 - pile_a.len()
+        ));
+        let answer = GameAction::ChoosePile { pile: expected };
+        assert_eq!(
+            choose_action(
+                state,
+                chooser,
+                &config,
+                &mut rand::rngs::StdRng::seed_from_u64(42),
+            ),
+            Some(answer.clone()),
+            "{spell_name}, hidden card {hidden_card:?}",
+        );
+        assert_eq!(
+            score_candidates(state, chooser, &config),
+            [(answer, 1.0)],
+            "{spell_name}, hidden card {hidden_card:?}",
+        );
+    }
+
+    #[test]
+    fn private_library_pile_choice_is_independent_of_hidden_cards() {
+        use engine::types::game_state::PileSide;
+
+        for secret in ["Mountain", "Darksteel Colossus"] {
+            assert_private_library_pile_choice("Fortune's Favor", Some(secret), P0, PileSide::B);
+            assert_private_library_pile_choice(
+                "Riddles in the Dark",
+                Some(secret),
+                P1,
+                PileSide::A,
+            );
+        }
+    }
+
+    #[test]
+    fn private_library_pile_choice_with_empty_face_down_pile_respects_recipient() {
+        use engine::types::game_state::PileSide;
+
+        assert_private_library_pile_choice("Riddles in the Dark", None, P1, PileSide::A);
+        assert_private_library_pile_choice("Fortune's Favor", None, P0, PileSide::B);
     }
 
     fn arc_lightning_scenario() -> (GameScenario, ObjectId) {
@@ -20393,6 +20506,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
 
         let config = create_config(AiDifficulty::VeryHard, Platform::Native);
@@ -20671,6 +20785,7 @@ mod tests {
                 second_keep: None,
                 prior_kept: vec![],
                 constraint: None,
+                explore_completion: None,
             }
         });
         push("SurveilChoice", &|state| WaitingFor::SurveilChoice {
@@ -28439,6 +28554,108 @@ one on the bottom of your library.";
                 "the hint does not time {name}: {gap} over the instant's 0.3, got {got}"
             );
         }
+    }
+
+    /// CR 608.2d: "Remove a counter" (printed Thrull Parasite) publishes a
+    /// minimum of one, so the fallback cannot submit an empty removal the
+    /// reducer rejects: it removes one counter. "Remove up to X counters"
+    /// (printed Hex Parasite, X = 1) still offers removing none.
+    #[test]
+    fn counter_removal_fallback_honours_the_published_minimum() {
+        use engine::types::game_state::{CounterRemovalResponse, ShardChoice};
+
+        let fixture = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let parasite = scenario.add_real_card(P0, "Thrull Parasite", Zone::Battlefield, &fixture);
+        let hex = scenario.add_real_card(P0, "Hex Parasite", Zone::Battlefield, &fixture);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(
+                ManaType::Colorless,
+                ObjectId(0),
+                false,
+                vec![],
+            )],
+        );
+        let victim = scenario.add_creature(P1, "Their Bear", 3, 3).id();
+        scenario.with_counter(victim, CounterType::Plus1Plus1, 2);
+        scenario.with_counter(victim, CounterType::Generic("shield".into()), 1);
+        let mut runner = scenario.build();
+        let counters_left = |runner: &GameRunner| -> u32 {
+            runner.state().objects[&victim]
+                .counters(Reader::Outside)
+                .values()
+                .sum()
+        };
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+
+        runner.activate(parasite, 0).target_object(victim).resolve();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::RemoveCountersChoice {
+                player: P0,
+                min_total: 1,
+                max_total: Some(1),
+                ..
+            }
+        ));
+        let contract = AiDecisionContract::issue(runner.state(), P0);
+        let action = fallback_action(runner.state(), &config, &contract)
+            .expect("the fallback answers the removal prompt");
+        let GameAction::ChooseCountersToRemove {
+            response: CounterRemovalResponse::Remove(rows),
+        } = &action
+        else {
+            panic!("expected a removal, got {action:?}");
+        };
+        assert_eq!(rows.iter().map(|row| row.count).sum::<u32>(), 1);
+        runner
+            .act(action)
+            .expect("the reducer accepts the fallback");
+        assert_eq!(counters_left(&runner), 2, "exactly one counter is removed");
+
+        // {X}{B/P}: the colorless mana pays X = 1 and 2 life pays {B/P}.
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: hex,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("activate Hex Parasite");
+        for _ in 0..16 {
+            let action = match &runner.state().waiting_for {
+                WaitingFor::RemoveCountersChoice { .. } => break,
+                WaitingFor::ChooseXValue { .. } => GameAction::ChooseX { value: 1 },
+                WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(victim)),
+                },
+                WaitingFor::PhyrexianPayment { shards, .. } => GameAction::SubmitPhyrexianChoices {
+                    choices: vec![ShardChoice::PayLife; shards.len()],
+                },
+                WaitingFor::ManaPayment { .. } | WaitingFor::Priority { .. } => {
+                    GameAction::PassPriority
+                }
+                other => panic!("unexpected prompt activating Hex Parasite: {other:?}"),
+            };
+            runner.act(action).expect("drive Hex Parasite's activation");
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::RemoveCountersChoice {
+                player: P0,
+                min_total: 0,
+                max_total: Some(1),
+                ..
+            }
+        ));
+        let contract = AiDecisionContract::issue(runner.state(), P0);
+        assert!(contract.candidates.iter().any(|candidate| matches!(
+            &candidate.action,
+            GameAction::ChooseCountersToRemove {
+                response: CounterRemovalResponse::Remove(rows),
+            } if rows.is_empty()
+        )));
     }
 
     /// The AI's answer at a CR 732.2b responder window, decided by its own priority choice at the

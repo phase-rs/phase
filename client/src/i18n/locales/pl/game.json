@@ -5,6 +5,9 @@
     "bottom": "Karta na pozycji 1 trafi na wierzch tej sterty. Ostatnia karta trafi na spód biblioteki swojego właściciela.",
     "mulliganBottom": "Karta na pozycji 1 trafi na wierzch tej sterty. Ostatnia karta trafi na spód twojej biblioteki."
   },
+  "animation": {
+    "hiddenCard": "Ukryta karta"
+  },
   "priorZoneChoices": {
     "heading": "Poprzednie wybory",
     "declined": "Nie wybrano obiektu",
@@ -253,15 +256,13 @@
     "endContinuousEffect": "Zakończ efekt {{source}} —",
     "resolve": "Rozpatrz",
     "resolveTooltip": "Przekaż priorytet, aby górny element na stosie mógł zostać rozpatrzony, jeśli każdy gracz również przekaże priorytet. Skrót: Spacja.",
-    "resolveAll": "Rozpatrz wszystko",
+    "resolveAll": "Rozpatrz stos",
     "resolveAllTooltip": "Przekazuj priorytet, dopóki stos się rozpatruje. Wymagany wybór lub zatrzymanie może to przerwać.",
     "priorityTooltip": "Przekaż priorytet. Jeśli stos jest pusty, spowoduje to przejście przez bieżące okno priorytetu. Skrót: Spacja.",
-    "pass": "Przekaż turę",
-    "stopPassing": "Zatrzymaj przekazywanie",
-    "passHint": "Oddaj priorytet",
-    "spaceKey": "Spacja",
-    "passToEndTooltip": "Automatycznie przekazuj priorytet aż do kroku końcowego, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Skrót: Enter.",
-    "autoPassing": "Automatyczne przekazywanie do kroku końcowego...",
+    "endTurn": "Zakończ turę",
+    "stopPassing": "Nie pasuj",
+    "passToEndTooltip": "Przekazuj priorytet aż do końca tej tury, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Gdy inny gracz rzuci czar lub aktywuje zdolność inną niż zdolność many, otrzymasz priorytet; w trybie „Mniej zatrzymań” tylko wtedy, gdy możesz odpowiedzieć. Skrót: Enter.",
+    "passing": "Pasowanie…",
     "resolvingStack": "Rozpatrywanie stosu..."
   },
   "cardReport": {
@@ -734,6 +735,9 @@
     "exileLower": "wygnanie",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "Brak kart w strefie {{zone}}",
+    "noFilterMatches": "Żadna karta nie pasuje do tego filtra",
+    "organizeGraveyard": "Uporządkuj cmentarz",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} z {{count}})",
     "castFromZone": "Rzuć z {{zone}}: {{name}}",
     "activateFromZone": "Aktywuj z {{zone}}: {{name}}",
     "viewCount": "Zobacz {{count}}",
@@ -1596,6 +1600,8 @@
       "destinationTop": "na wierzchu twojej biblioteki",
       "destinationBattlefield": "na pole bitwy",
       "destinationHand": "do twojej ręki",
+      "titleGraveyardOrder": "Ułóż karty trafiające na twój cmentarz",
+      "hintGraveyardOrder": "Ułóż te karty od dołu do góry.",
       "titleSplit": "Podziel pozostałe karty",
       "subtitleSplit_one": "Ułóż karty: {{count}} trafi na wierzch twojej biblioteki, pozostałe {{remaining}} trafią na spód",
       "subtitleSplit_other": "Ułóż karty: {{count}} trafią na wierzch twojej biblioteki, pozostałe {{remaining}} trafią na spód",
@@ -2212,6 +2218,7 @@
     "additionalCollectEvidence": "+ Zbierz dowody {{amount}}",
     "additionalDiscard": "+ Odrzuć kartę",
     "additionalTapCreatures": "+ Obróć stwory",
+    "additionalUntapCreatures": "+ Odkręć stwory",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2250,12 +2257,37 @@
     "attachments": "Z: {{names}}"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "Zapłacić podbicie {{cost}}?",
+      "multi": "Zapłacić wielokrotne podbicie {{cost}}?",
+      "kick": "Podbij ten czar",
+      "damage_one": "Jeśli czar zostanie rozpatrzony, zada {{count}} obrażenie",
+      "damage_few": "Jeśli czar zostanie rozpatrzony, zada {{count}} obrażenia",
+      "damage_many": "Jeśli czar zostanie rozpatrzony, zada {{count}} obrażeń",
+      "damage_other": "Jeśli czar zostanie rozpatrzony, zada {{count}} obrażeń",
+      "without": "Kontynuuj bez podbicia",
+      "choose": "Wybierz podbicie {{cost}}",
+      "skip": "Pomiń to podbicie",
+      "too": "Wybierz też podbicie {{cost}}",
+      "keep": "Zachowaj tylko podbicie {{cost}}",
+      "once": "Podbij raz",
+      "more_one": "Podbij jeszcze raz (łącznie {{count}})",
+      "more_few": "Podbij jeszcze raz (łącznie {{count}})",
+      "more_many": "Podbij jeszcze raz (łącznie {{count}})",
+      "more_other": "Podbij jeszcze raz (łącznie {{count}})",
+      "stop_one": "Zatrzymaj się na {{count}}",
+      "stop_few": "Zatrzymaj się na {{count}}",
+      "stop_many": "Zatrzymaj się na {{count}}",
+      "stop_other": "Zatrzymaj się na {{count}}"
+    },
     "replicate": {
       "title": "Zapłacić koszt replikacji?",
       "again": "Ponownie zapłacić koszt replikacji? (Zapłacono {{times}} razy)",
       "decline": "Gotowe",
       "tapSubtype": "Przekręć nieprzekręconą istotę typu {{subtype}}, którą kontrolujesz",
+      "untapSubtype": "Odkręć przekręconą istotę typu {{subtype}}, którą kontrolujesz",
       "tapCreature": "Przekręć nieprzekręconą istotę",
+      "untapCreature": "Odkręć przekręconą istotę",
       "payEnergy": "Zapłać {{amount}} energii"
     },
     "gift": {
@@ -2788,6 +2820,13 @@
     "keep": "Zachowaj"
   },
   "separatePiles": {
+    "faceDown": "Zakryty",
+    "faceUp": "Odkryty",
+    "chooseFaceDown": "Wybierz zakryty stos",
+    "chooseFaceUp": "Wybierz odkryty stos",
+    "partitionLibrarySubtitle": "Rozdziel karty na dwa stosy. {{chooser}} wybierze jeden.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "Przeciwnik",
     "chooserName": "Gracz {{number}}",
     "partitionTitle": "Rozdziel na dwa stosy",
     "partitionSubtitle": "Rozdziel swoje stwory na dwa stosy. {{chooser}} wybierze jeden.",
@@ -2869,7 +2908,21 @@
   "advance": {
     "resolve": "Rozpatrz",
     "passPriority": "Przekaż priorytet",
-    "toNextTurn": "Następna tura"
+    "toNextTurn": "Do następnej tury",
+    "goTo": {
+      "Untap": "Do odwracania",
+      "Upkeep": "Do utrzymania",
+      "Draw": "Do dobierania",
+      "PreCombatMain": "Do głównej fazy 1",
+      "BeginCombat": "Do walki",
+      "DeclareAttackers": "Do atakujących",
+      "DeclareBlockers": "Do blokujących",
+      "CombatDamage": "Do obrażeń",
+      "EndCombat": "Do końca walki",
+      "PostCombatMain": "Do głównej fazy 2",
+      "End": "Do kroku końca",
+      "Cleanup": "Do sprzątania"
+    }
   },
   "outsideGame": {
     "fromExile": "Z wygnania",

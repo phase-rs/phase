@@ -28,6 +28,7 @@ import { ACTIVE_QUICK_DRAFT_KEY, DRAFT_RUN_KEY_PREFIX, QUICK_DRAFT_KEY_PREFIX } 
 import { EMPTY_DRAFT_POOL_GROUPS, type DraftCardInstance, type DraftPoolGroups } from "../../adapter/draft-adapter";
 import {
   createDraftWorkspaceState,
+  deliveredGroupsProjection,
   moveWorkspaceInstance,
   rebuildWorkspaceZone,
   resolveWorkspacePickPlacement,
@@ -182,14 +183,16 @@ describe("quick draft persistence coordinator", () => {
         kind: kinds[index], total: 1, cards: [{ card, count: 1, instance_ids: [card.instance_id] }],
       })),
     };
-    const preferences: DraftBoardPreferences = { sort: "color", columnCount: 2, rows: "one", showHeaders: true };
+    const preferences: DraftBoardPreferences = { sort: "color", order: "none", columnCount: 2, rows: "one", showHeaders: true };
     const initial = {
       ...createDraftWorkspaceState(),
       placements: Object.fromEntries(pool.map(({ instance_id }, order) => [
         instance_id, { zone: "deck" as const, row: 0, column: 0, order },
       ])),
     };
-    const sorted = rebuildWorkspaceZone(initial, "deck", pool, poolGroups, preferences);
+    const sorted = rebuildWorkspaceZone(
+      initial, "deck", pool, poolGroups, preferences, deliveredGroupsProjection("color", poolGroups),
+    );
     expect(pool.map(({ instance_id }) => sorted.placements[instance_id].column)).toEqual([0, 1, 1]);
 
     const workspace = moveWorkspaceInstance(

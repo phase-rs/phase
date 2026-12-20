@@ -9612,6 +9612,7 @@ fn springleaf_drum_prompts_for_creature_then_adds_mana() {
                         filter: crate::types::ability::TypedFilter::creature()
                             .controller(crate::types::ability::ControllerRef::You)
                             .into(),
+                        direction: crate::types::ability::TapStateChange::Tap,
                     },
                 ],
             }),
@@ -10120,6 +10121,7 @@ fn holdout_settlement_second_mana_ability_prompts_for_creature_then_adds_mana() 
                         filter: TypedFilter::creature()
                             .controller(ControllerRef::You)
                             .into(),
+                        direction: crate::types::ability::TapStateChange::Tap,
                     },
                 ],
             }),
@@ -10234,6 +10236,7 @@ fn non_mana_activation_tap_creatures_cost_prompts_then_pays() {
                             .with_type(TypeFilter::Subtype("Elf".to_string()))
                             .controller(ControllerRef::You)
                             .into(),
+                        direction: crate::types::ability::TapStateChange::Tap,
                     },
                 ],
             }),
@@ -10342,6 +10345,7 @@ fn non_mana_activation_tap_creatures_cost_rejects_tapped_source_before_prompt() 
                             .with_type(TypeFilter::Subtype("Elf".to_string()))
                             .controller(ControllerRef::You)
                             .into(),
+                        direction: crate::types::ability::TapStateChange::Tap,
                     },
                 ],
             }),
@@ -14038,6 +14042,7 @@ fn elide_middle_repetitions_keeps_the_ends_and_each_departure_between() {
     let step = |count| GameEvent::CardsDrawn {
         player_id: P0,
         count,
+        hand_slot: None,
     };
     let lost = |seat| GameEvent::PlayerLost {
         player_id: PlayerId(seat),

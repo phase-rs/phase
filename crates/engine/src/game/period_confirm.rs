@@ -5250,6 +5250,7 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::ManaSpentToCast { .. }
         | Q::ColorsInCommandersColorIdentity
         | Q::CommanderManaValue { .. }
+        | Q::DieResultCount { .. }
         | Q::VoteCount { .. } => false,
         Q::ObjectCountDistinct { .. }
         | Q::ObjectCountBySharedQuality { .. }
@@ -8497,6 +8498,7 @@ mod tests {
             depth: 0,
             prompt: PromptClass::Other,
             next_object_id: 0,
+            pile_disclosure: None,
         };
         let remembered = |seat| entry(seat, EntryKind::Remembered { asked_by: None });
         let (p0, p1) = (PlayerId(0), PlayerId(1));

@@ -142,32 +142,40 @@ pub fn validated_candidate_actions_for_semantic_owner(
     state: &GameState,
     semantic_owner: PlayerId,
 ) -> Vec<CandidateAction> {
-    let pipeline = FilterPipeline::default_pipeline();
-    let mut actions = pipeline.apply(
-        state,
-        candidates::candidate_actions_for_semantic_owner_with_probe(state, semantic_owner, None),
-    );
-    actions.sort_by(|a, b| a.action.cmp_stable(&b.action));
-    actions
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        let pipeline = FilterPipeline::default_pipeline();
+        let mut actions = pipeline.apply(
+            state,
+            candidates::candidate_actions_for_semantic_owner_with_probe(
+                state,
+                semantic_owner,
+                None,
+            ),
+        );
+        actions.sort_by(|a, b| a.action.cmp_stable(&b.action));
+        actions
+    })
 }
 
 pub fn validated_candidate_actions_with_probe(
     state: &GameState,
     probe: Option<&crate::game::casting::PriorityCastProbe>,
 ) -> Vec<CandidateAction> {
-    let pipeline = FilterPipeline::default_pipeline();
-    let candidates = {
-        let _phase = crate::game::perf_counters::LegalityClonePhaseGuard::enter(
-            crate::game::perf_counters::LegalityClonePhase::Generation,
-        );
-        candidate_actions_with_probe(state, probe)
-    };
-    let mut actions = pipeline.apply_with_probe(state, candidates, probe);
-    // Issue #4878: candidate enumeration must not depend on HashSet/HashMap
-    // iteration order leaking into AI tie-breaking downstream. Ordered via the
-    // allocation-free `GameAction::cmp_stable` total order (not `Debug` strings).
-    actions.sort_by(|a, b| a.action.cmp_stable(&b.action));
-    actions
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        let pipeline = FilterPipeline::default_pipeline();
+        let candidates = {
+            let _phase = crate::game::perf_counters::LegalityClonePhaseGuard::enter(
+                crate::game::perf_counters::LegalityClonePhase::Generation,
+            );
+            candidate_actions_with_probe(state, probe)
+        };
+        let mut actions = pipeline.apply_with_probe(state, candidates, probe);
+        // Issue #4878: candidate enumeration must not depend on HashSet/HashMap
+        // iteration order leaking into AI tie-breaking downstream. Ordered via the
+        // allocation-free `GameAction::cmp_stable` total order (not `Debug` strings).
+        actions.sort_by(|a, b| a.action.cmp_stable(&b.action));
+        actions
+    })
 }
 
 /// CR 701.23a + CR 608.2c: A `SelectCards` answering a library search is legal
@@ -1021,6 +1029,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                        ..
                     },
                 choices,
                 ..
@@ -1041,6 +1050,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX,
+                        ..
                     },
                 choices,
                 count,
@@ -2630,6 +2640,15 @@ fn with_flat_legal_actions<R>(
     state: &GameState,
     finish: fn(&GameState, Vec<GameAction>) -> R,
 ) -> R {
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        with_flat_legal_actions_inner(state, finish)
+    })
+}
+
+fn with_flat_legal_actions_inner<R>(
+    state: &GameState,
+    finish: fn(&GameState, Vec<GameAction>) -> R,
+) -> R {
     // CR 601.2h + CR 608.2c: enumerate against the replayed payment shadow so
     // the live choice remains actionable while canonical resources stay staged.
     let payment_projected;
@@ -3069,7 +3088,14 @@ fn collect_activation_block_reasons_for_object(
 /// hand stays private; graveyard and exile sources can authorize another seat.
 ///
 /// Bounded by [`MAX_ACTIVATION_BLOCK_TOTAL`]. Returns a map, never a `Result`.
+/// Runs in one shared untap-witness search budget/memo scope so a display
+/// refresh cannot repeat the bounded BFS per ability outside the legal-action
+/// snapshot's scope.
 pub fn activation_block_reasons(state: &GameState) -> HashMap<ObjectId, Vec<AbilityBlockEntry>> {
+    crate::game::casting::with_untap_witness_search_scope(|| activation_block_reasons_inner(state))
+}
+
+fn activation_block_reasons_inner(state: &GameState) -> HashMap<ObjectId, Vec<AbilityBlockEntry>> {
     // CR 117.1b: only actionable at priority.
     let WaitingFor::Priority { player } = &state.waiting_for else {
         return HashMap::new();
@@ -5506,6 +5532,7 @@ mod tests {
             player: PlayerId(0),
             kind: PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::VariableX,
+                direction: crate::types::ability::TapStateChange::Tap,
             },
             choices: choices.clone(),
             count: 2,
@@ -5557,6 +5584,7 @@ mod tests {
             player: PlayerId(0),
             kind: PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::Fixed,
+                direction: crate::types::ability::TapStateChange::Tap,
             },
             choices: choices.clone(),
             count: 2,
@@ -5732,14 +5760,16 @@ mod tests {
             "Extracted helper must ignore standalone mana abilities"
         );
 
+        use crate::game::game_object::ObjectIncarnationRefExt;
         use crate::types::ability::KeywordAction;
+        use crate::types::identifiers::ObjectIncarnationRef;
         state.stack.push_back(StackEntry {
             id: ObjectId(100),
             source_id: land,
             controller: PlayerId(0),
             kind: StackEntryKind::KeywordAction {
                 action: KeywordAction::Crew {
-                    vehicle_id: land,
+                    source: ObjectIncarnationRef::from_object(&state.objects[&land]),
                     paid_creature_ids: Vec::new(),
                 },
             },

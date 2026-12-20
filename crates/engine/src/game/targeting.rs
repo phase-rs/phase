@@ -452,7 +452,9 @@ pub fn player_is_legal_target_with_source_name(
 /// half its restriction dropped.
 fn denotes_player_predicate_target(filter: &TargetFilter) -> bool {
     match filter {
-        TargetFilter::PlayerMatching { .. } => true,
+        // CR 115.1: when an instruction declares this filter as a slot,
+        // its opponent is a player target governed by the shared seat matcher.
+        TargetFilter::Opponent | TargetFilter::PlayerMatching { .. } => true,
         TargetFilter::And { filters } => {
             filters.iter().all(TargetFilter::is_player_scope)
                 && filters
@@ -1520,9 +1522,12 @@ pub(crate) enum ReferentRead {
 }
 
 /// The incarnation a trigger `event` itself records for object `id`: the
-/// zone-change authority's arrival, a damage dealer's or tapped object's stamp.
+/// zone-change authority's arrival, a Crew or Saddle source, a damage dealer's or tapped object's stamp.
 /// `None` when the event records nothing for `id`.
 pub(crate) fn event_recorded_pin(event: &GameEvent, id: ObjectId) -> Option<ObjectIncarnationRef> {
+    if let Some(pin) = event.crew_or_saddle_source() {
+        return (pin.object_id == id).then_some(pin);
+    }
     match super::triggers::zone_change_parent_target_pin(event) {
         Some(arrival) if arrival.object_id == id => Some(arrival),
         Some(_) | None => event_context_incarnation(&TargetFilter::TriggeringSource, event, id),
@@ -1554,6 +1559,14 @@ pub(crate) fn event_referent_is_findable(
     event: &GameEvent,
     id: ObjectId,
 ) -> bool {
+    // CR 400.7 + CR 608.2k: no later seed or implicit self binding can
+    // supersede the Vehicle or Mount named by the payment.
+    if event
+        .crew_or_saddle_source()
+        .is_some_and(|pin| pin.object_id == id)
+    {
+        return event.crew_or_saddle_recipient(state) == Some(id);
+    }
     // An id with no object is no new incarnation either; the caller's own
     // existence check decides it, as before.
     let Some(obj) = state.objects.get(&id) else {
@@ -1617,6 +1630,18 @@ pub(crate) fn resolve_event_referent(
         TargetFilter::TriggeringSource | TargetFilter::EventTarget | TargetFilter::ParentTarget
     ) {
         return EventReferentBinding::NotNamed;
+    }
+    // CR 400.7 + CR 608.2k: a missing Vehicle or Mount cannot be replaced
+    // by the paying creature or an attached host.
+    if matches!(
+        filter,
+        TargetFilter::ParentTarget | TargetFilter::TriggeringSource
+    ) && matches!(
+        event,
+        GameEvent::VehicleCrewed { .. } | GameEvent::Saddled { .. }
+    ) && event.crew_or_saddle_recipient(state).is_none()
+    {
+        return EventReferentBinding::Unfindable;
     }
     match resolve_event_context_target_for_event_or_state(
         state,
@@ -1746,6 +1771,17 @@ fn event_referent_objects(
         })
         .filter(|id| seen.insert(*id))
         .collect()
+}
+
+/// CR 400.7 + CR 702.26b: an effect can act on its original permanent
+/// only while that same incarnation is phased in on the battlefield.
+pub(crate) fn phased_in_permanent_for_pin(
+    state: &GameState,
+    pin: ObjectIncarnationRef,
+) -> Option<&crate::game::game_object::GameObject> {
+    state.objects.get(&pin.object_id).filter(|object| {
+        object.is_phased_in_permanent() && ObjectIncarnationRef::from_object(object) == pin
+    })
 }
 
 /// CR 110.1 + CR 702.26b: only a phased-in permanent on the battlefield can be
@@ -3454,14 +3490,10 @@ pub(crate) fn resolve_event_context_target_for_event_or_state(
                     crate::types::events::GameEvent::Stationed { creature_id, .. } => {
                         return Some(TargetRef::Object(*creature_id));
                     }
-                    // CR 702.122: "that Vehicle" on a crews trigger is the crewed
-                    // Vehicle (Tiana, Angelic Mechanic).
-                    crate::types::events::GameEvent::VehicleCrewed { vehicle_id, .. } => {
-                        return Some(TargetRef::Object(*vehicle_id));
-                    }
-                    // CR 702.171: "that Mount" on a saddles trigger is the saddled Mount.
-                    crate::types::events::GameEvent::Saddled { mount_id, .. } => {
-                        return Some(TargetRef::Object(*mount_id));
+                    // CR 608.2k: "that Vehicle" or "that Mount" names only the
+                    // permanent the creature crewed or saddled.
+                    GameEvent::VehicleCrewed { .. } | GameEvent::Saddled { .. } => {
+                        return event.crew_or_saddle_recipient(state).map(TargetRef::Object);
                     }
                     // CR 603.2 + CR 608.2c: "that [creature/permanent]" on a zone-change
                     // trigger (Captain America, Team Leader's "that Hero") is the entering
@@ -4239,6 +4271,7 @@ pub(crate) fn extract_target_object_from_event(
         }
         | GameEvent::GameStarted
         | GameEvent::MulliganStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::TurnStarted { .. }
         | GameEvent::PhaseChanged { .. }
@@ -4263,6 +4296,7 @@ pub(crate) fn extract_target_object_from_event(
         | GameEvent::CreatureExerted { .. }
         | GameEvent::CreatureEnlisted { .. }
         | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Explored { .. }
         | GameEvent::Foretold { .. }
         | GameEvent::BecameForetold { .. }
         | GameEvent::PlayerLost { .. }
@@ -4285,6 +4319,8 @@ pub(crate) fn extract_target_object_from_event(
         | GameEvent::ShortcutRepetition { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
+        // CR 733.1: the undone cast names no trigger-event subject object.
+        | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
         | GameEvent::ObjectIntensified { .. }
@@ -12388,6 +12424,7 @@ mod counter_event_amount_tests {
             GameEvent::CardsDrawn {
                 player_id: PlayerId(0),
                 count: W,
+                hand_slot: None,
             },
             GameEvent::CombatDamageDealtToPlayer {
                 player_id: PlayerId(1),
