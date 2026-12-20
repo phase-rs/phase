@@ -9420,6 +9420,7 @@ mod tests {
         let unrelated = GameEvent::CardsDrawn {
             player_id: PlayerId(0),
             count: 1,
+            hand_slot: None,
         };
         assert!(!match_play_card_without_reader(
             &unrelated,

@@ -5587,7 +5587,8 @@ fn redact_observed_face_down_stack_to_battlefield_event(
 /// CR 121.2 + CR 402.3 + CR 401.3 + CR 400.2: project a draw event for a
 /// viewer without private access to the drawer. Draws happen one card at a
 /// time (CR 121.2), so each `CardDrawn` becomes a single-card
-/// `CardsDrawn { count: 1 }`. Anyone may count the cards in another player's
+/// `CardsDrawn { count: 1 }` that may also carry `hand_slot`, a display index into the hand as it
+/// stands after the batch. Anyone may count the cards in another player's
 /// hand and library (CR 402.3, CR 401.3), but hand and library are hidden
 /// zones (CR 400.2), so the projected event carries no `object_id` and no
 /// `nth_in_turn` / `nth_in_step` ordinals.
@@ -5630,9 +5631,32 @@ fn project_card_drawn_for_viewer(
             } if moved == object_id => Some(*to),
             _ => None,
         });
-    (last_earlier_destination == Some(Zone::Hand)).then_some(GameEvent::CardsDrawn {
+    if last_earlier_destination != Some(Zone::Hand) {
+        return None;
+    }
+    // Display index, not a rules concept: where this card sits in the drawer's hand after the
+    // batch. A card keeps its id across zones, so the viewer cannot tell a card drawn again
+    // (Timetwister) from one it kept by comparing hands. Only the last draw of an object in the
+    // batch reports a slot, and only if the object ended in the hand.
+    let drawn_again = events[index + 1..].iter().any(|later| {
+        matches!(later, GameEvent::CardDrawn { object_id: again, .. } if again == object_id)
+    });
+    let hand_slot = (!drawn_again)
+        .then(|| {
+            state
+                .players
+                .iter()
+                .find(|player| player.id == *player_id)?
+                .hand
+                .iter()
+                .position(|card| card == object_id)
+        })
+        .flatten()
+        .and_then(|slot| u32::try_from(slot).ok());
+    Some(GameEvent::CardsDrawn {
         player_id: *player_id,
         count: 1,
+        hand_slot,
     })
 }
 
@@ -11407,6 +11431,7 @@ mod tests {
             vec![GameEvent::CardsDrawn {
                 player_id: PlayerId(0),
                 count: 1,
+                hand_slot: None,
             }]
         );
         let json = serde_json::to_string(&opponent[0]).expect("projected draw serializes");
@@ -11425,6 +11450,7 @@ mod tests {
             vec![GameEvent::CardsDrawn {
                 player_id: PlayerId(0),
                 count: 1,
+                hand_slot: None,
             }]
         );
     }
@@ -11446,6 +11472,7 @@ mod tests {
                 vec![GameEvent::CardsDrawn {
                     player_id: drawer,
                     count: 1,
+                    hand_slot: None,
                 }],
                 "seat {seat} must receive the identity-free projection"
             );
@@ -11477,6 +11504,7 @@ mod tests {
         let projected = GameEvent::CardsDrawn {
             player_id: drawer,
             count: 1,
+            hand_slot: None,
         };
         assert_eq!(
             filter_events_for_viewer(&events, &state, PlayerId(0)),
@@ -11562,6 +11590,7 @@ mod tests {
             vec![GameEvent::CardsDrawn {
                 player_id: drawer,
                 count: 1,
+                hand_slot: None,
             }]
         );
 
@@ -11596,7 +11625,7 @@ mod tests {
         assert!(
             opponent_returned.iter().any(|event| matches!(
                 event,
-                GameEvent::CardsDrawn { player_id, count }
+                GameEvent::CardsDrawn { player_id, count, .. }
                     if *player_id == drawer && *count == 1
             )),
             "the last earlier move into the hand projects the draw: {opponent_returned:?}"
@@ -11725,6 +11754,7 @@ mod tests {
             vec![GameEvent::CardsDrawn {
                 player_id: drawer,
                 count: 1,
+                hand_slot: None,
             }],
             "an observer without turn-control authority receives only the identity-free draw projection"
         );
