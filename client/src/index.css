@@ -3231,10 +3231,8 @@ html:root :is([data-density="3"], [data-density="4"]) .two-mains-step-slot { mar
   html:root [data-player-bar-slot] { transition: none; }
 }
 
-/* The tightest fit: each mode button's 44px box is mostly empty to the right of its icon (the icon sits against the left edge), and
-   scaled with the row that is 78px of box for a 50px icon, which put the pair's boxes 19px past the strip. Trim the unused part
-   (the target stays 60px wide) so the row fits its frame. */
-html:root [data-density="5"] [data-testid="priority-mode-chips"] > button { width: 34px; }
+/* (The tightest fit used to trim each mode button to 34px. Its neighbour then touched it and the target was 34px wide, under the
+   44px a finger needs; the gathered steps free far more room than the trim bought, so the button keeps its full box.) */
 
 /* iPad held upright (the tightest fit): the current step's name comes back, on two small lines of 10px, in a 60px slot. The room comes
    from the five step tiles, which were 57px wide for a 44px target, and from the gaps between the icons. */

@@ -54,6 +54,9 @@ export function installReach(): void {
     // the end, and reject one that reaches inside. The same area hides a pixel
     // lost to an ancestor's clip, so clipping is read from the boxes instead.
     const past = (x: number, y: number, outside: (other: DOMRect) => boolean) => {
+      // A finger cannot land beyond the screen: a target that runs on to the viewport's edge is reached up to it, and the browser
+      // hit-tests nothing in the last half pixel there.
+      if (x < 0 || y < 0 || x >= innerWidth - 0.5 || y >= innerHeight - 0.5) return true;
       const hit = document.elementFromPoint(x, y);
       return !!hit && (hit.contains(button) || button.contains(hit) || outside(hit.getBoundingClientRect()));
     };
