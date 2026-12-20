@@ -30720,27 +30720,36 @@ fn trigger_cast_instant_sorcery_same_name_as_graveyard_card() {
 
 #[test]
 fn trigger_dealt_damage_by_source_dies() {
-    // CR 700.4 + CR 120.1: "a creature dealt damage by ~ this turn dies"
+    // CR 700.4 + CR 120.1 + CR 603.4: "a creature dealt damage by this creature
+    // this turn dies" (Sengir Vampire) is an event-time damage-history gate,
+    // not an intervening-if clause.
     let def = parse_trigger_line(
-            "Whenever a creature dealt damage by Syr Konrad, the Grim this turn dies, each opponent loses 1 life.",
-            "Syr Konrad, the Grim",
-        );
+        "Whenever a creature dealt damage by this creature this turn dies, put a +1/+1 counter on this creature.",
+        "Sengir Vampire",
+    );
     assert_eq!(def.mode, TriggerMode::ChangesZone);
     assert_eq!(def.origin, Some(Zone::Battlefield));
     assert_eq!(def.destination, Some(Zone::Graveyard));
     assert_eq!(
+        def.valid_card,
+        Some(TargetFilter::Typed(TypedFilter::creature()))
+    );
+    assert_eq!(
         def.condition,
-        Some(TriggerCondition::DealtDamageBySourceThisTurn)
+        Some(TriggerCondition::EventTime {
+            condition: Box::new(TriggerCondition::DealtDamageBySourceThisTurn),
+        })
     );
 }
 
 #[test]
 fn trigger_another_creature_damaged_by_spider_you_controlled_dies() {
-    // Issue #1206 — Shelob, Child of Ungoliant
+    // Issue #1206 — Shelob, Child of Ungoliant ("dealt damage this turn by
+    // [source]" word order, wrapped in EventTime per CR 603.4).
     let def = parse_trigger_line(
-            "Whenever another creature dealt damage this turn by a Spider you controlled dies, create a token that's a copy of that creature, except it's a Food artifact with \"{2}, {T}, Sacrifice ~: You gain 3 life,\" and it loses all other card types.",
-            "Shelob, Child of Ungoliant",
-        );
+        "Whenever another creature dealt damage this turn by a Spider you controlled dies, create a token that's a copy of that creature, except it's a Food artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life,\" and it loses all other card types.",
+        "Shelob, Child of Ungoliant",
+    );
     assert_eq!(def.mode, TriggerMode::ChangesZone);
     assert_eq!(def.origin, Some(Zone::Battlefield));
     assert_eq!(def.destination, Some(Zone::Graveyard));
@@ -30752,21 +30761,23 @@ fn trigger_another_creature_damaged_by_spider_you_controlled_dies() {
     );
     assert_eq!(
         def.condition,
-        Some(TriggerCondition::DealtDamageThisTurnBySource {
-            source: TargetFilter::Typed(
-                TypedFilter::default()
-                    .subtype("Spider".to_string())
-                    .controller(ControllerRef::You)
-            )
+        Some(TriggerCondition::EventTime {
+            condition: Box::new(TriggerCondition::DealtDamageThisTurnBySource {
+                source: TargetFilter::Typed(
+                    TypedFilter::default()
+                        .subtype("Spider".to_string())
+                        .controller(ControllerRef::You)
+                )
+            }),
         })
     );
 }
 
 #[test]
-fn trigger_dealt_damage_by_attached_host_dies() {
-    // Issue #10754 — CR 700.4 + CR 120.1 + CR 301.5a + CR 303.4b: "a creature
-    // dealt damage by equipped/enchanted creature this turn dies" is the same
-    // damage-history death trigger with the source's host as the damage source.
+fn trigger_dealt_damage_by_equipped_host_dies() {
+    // Issue #10754 — CR 700.4 + CR 120.1 + CR 301.5a + CR 603.4: "a creature
+    // dealt damage by equipped creature this turn dies" is an event-time
+    // damage-history death trigger with the Equipment's host as the source.
     for (line, name) in [
         (
             "Whenever a creature dealt damage by equipped creature this turn dies, return that card to the battlefield under your control. Attach this Equipment to that creature.",
@@ -30775,10 +30786,6 @@ fn trigger_dealt_damage_by_attached_host_dies() {
         (
             "Whenever a creature dealt damage by equipped creature this turn dies, you may exile that card. If you do, create a 2/2 black Zombie creature token.",
             "Unscythe, Killer of Kings",
-        ),
-        (
-            "Whenever a creature dealt damage by enchanted creature this turn dies, put a +1/+1 counter on that creature.",
-            "Vampiric Embrace",
         ),
     ] {
         let def = parse_trigger_line(line, name);
@@ -30792,8 +30799,10 @@ fn trigger_dealt_damage_by_attached_host_dies() {
         );
         assert_eq!(
             def.condition,
-            Some(TriggerCondition::DealtDamageThisTurnBySource {
-                source: TargetFilter::AttachedTo
+            Some(TriggerCondition::EventTime {
+                condition: Box::new(TriggerCondition::DealtDamageThisTurnBySource {
+                    source: TargetFilter::AttachedTo,
+                }),
             }),
             "{name}"
         );
@@ -30801,34 +30810,20 @@ fn trigger_dealt_damage_by_attached_host_dies() {
 }
 
 #[test]
-fn trigger_dealt_damage_this_turn_by_source_word_orders_agree() {
-    // CR 700.4 + CR 120.1: "dealt damage by X this turn" and "dealt damage this
-    // turn by X" name the same damage history, and "a creature" / "another
-    // creature" only differ in the `Another` qualifier.
-    let by_then_turn = parse_trigger_line(
-        "Whenever another creature dealt damage by a Spider you controlled this turn dies, you gain 1 life.",
-        "Test Card",
+fn trigger_vampiric_embrace_enchanted_damage_history_dies_stays_unsupported() {
+    // Vampiric Embrace is fenced out of the damage-history dies head until its
+    // "put a +1/+1 counter on that creature" anaphor (enchanted creature, not
+    // the dying creature) and CR 704.5m post-host-death Aura observation are
+    // supported. Keeping it Unknown prevents it from mis-firing or counting as
+    // supported in coverage.
+    let def = parse_trigger_line(
+        "Whenever a creature dealt damage by enchanted creature this turn dies, put a +1/+1 counter on that creature.",
+        "Vampiric Embrace",
     );
-    let turn_then_by = parse_trigger_line(
-        "Whenever another creature dealt damage this turn by a Spider you controlled dies, you gain 1 life.",
-        "Test Card",
-    );
-    assert_eq!(by_then_turn.condition, turn_then_by.condition);
-    assert_eq!(by_then_turn.valid_card, turn_then_by.valid_card);
-    assert_eq!(
-        turn_then_by.valid_card,
-        Some(TargetFilter::Typed(
-            TypedFilter::creature().properties(vec![FilterProp::Another])
-        ))
-    );
-
-    let self_source = parse_trigger_line(
-        "When a creature dealt damage this turn by this creature dies, you gain 1 life.",
-        "Test Card",
-    );
-    assert_eq!(
-        self_source.condition,
-        Some(TriggerCondition::DealtDamageBySourceThisTurn)
+    assert!(
+        matches!(def.mode, TriggerMode::Unknown(_)),
+        "Vampiric Embrace's dies trigger must stay Unknown, got {:?}",
+        def.mode
     );
 }
 

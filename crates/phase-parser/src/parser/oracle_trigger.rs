@@ -10562,6 +10562,12 @@ fn damage_history_trigger_condition(source: TargetFilter) -> TriggerCondition {
 /// the damage source. Both word orders are printed: "dealt damage by
 /// equipped creature this turn" (Scythe of the Wretched) and "dealt damage
 /// this turn by a Spider you controlled" (Shelob, Child of Ungoliant).
+///
+/// The Aura form ("enchanted creature", uniquely Vampiric Embrace) is fenced
+/// out here so it stays unsupported: its body's "put a +1/+1 counter on that
+/// creature" refers to the enchanted creature rather than the dying trigger
+/// subject, and an Aura swept by CR 704.5m in a subsequent SBA check after its
+/// host dies is not in the host's co-departure group.
 fn parse_damage_history_dies_trigger(input: &str) -> OracleResult<'_, (TypedFilter, TargetFilter)> {
     let (rest, _) = alt((tag("whenever "), tag("when "))).parse(input)?;
     let (rest, subject) = alt((
@@ -10572,16 +10578,20 @@ fn parse_damage_history_dies_trigger(input: &str) -> OracleResult<'_, (TypedFilt
         ),
     ))
     .parse(rest)?;
+    let parse_dies_damage_source = |i| {
+        preceded(
+            not(tag("enchanted creature")),
+            parse_damage_history_source_nom,
+        )
+        .parse(i)
+    };
     let (rest, source) = alt((
         delimited(
             tag("dealt damage by "),
-            parse_damage_history_source_nom,
+            parse_dies_damage_source,
             tag(" this turn"),
         ),
-        preceded(
-            tag("dealt damage this turn by "),
-            parse_damage_history_source_nom,
-        ),
+        preceded(tag("dealt damage this turn by "), parse_dies_damage_source),
     ))
     .parse(rest)?;
     let (rest, _) = tag(" dies").parse(rest)?;
@@ -21661,18 +21671,22 @@ fn try_parse_special_trigger_pattern(lower: &str) -> Option<(TriggerMode, Trigge
         return Some(result);
     }
 
-    // CR 700.4 + CR 120.1 + CR 603.10a: "a creature dealt damage by [source]
-    // this turn dies" (Sengir Vampire, Scythe of the Wretched, Vampiric
-    // Embrace) / "another creature dealt damage this turn by [source] dies"
-    // (Shelob, Child of Ungoliant) — a death trigger gated on the dying
-    // creature having been dealt damage this turn by the named source.
+    // CR 700.4 + CR 120.1 + CR 603.10a + CR 603.4: "a creature dealt damage by
+    // [source] this turn dies" (Sengir Vampire, Scythe of the Wretched,
+    // Unscythe, Killer of Kings) / "another creature dealt damage this turn by
+    // [source] dies" (Shelob, Child of Ungoliant) — the damage-history clause
+    // is part of the trigger event, NOT an intervening "if" clause, so wrap it
+    // in `TriggerCondition::EventTime` to prevent resolution-time rechecks
+    // (e.g., Disarm unattaching Scythe while the trigger is on the stack).
     if let Ok((_, (subject, source))) = parse_damage_history_dies_trigger(lower) {
         let mut def = make_base();
         def.mode = TriggerMode::ChangesZone;
         def.origin = Some(Zone::Battlefield);
         def.destination = Some(Zone::Graveyard);
         def.valid_card = Some(TargetFilter::Typed(subject));
-        def.condition = Some(damage_history_trigger_condition(source));
+        def.condition = Some(TriggerCondition::EventTime {
+            condition: Box::new(damage_history_trigger_condition(source)),
+        });
         return Some((TriggerMode::ChangesZone, def));
     }
 
