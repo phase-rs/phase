@@ -53,6 +53,7 @@ import { useRailDragBounds } from "../hooks/useRailDragBounds.ts";
 import { useNudgeYieldsToOpponentRows } from "../hooks/useNudgeYieldsToOpponentRows.ts";
 import { HAND_BAND_FLOOR, useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResolvedGridRows.ts";
 import { useHandBandFloor } from "../hooks/useHandBandFloor.ts";
+import { useBandCentring } from "../hooks/useBandCentring.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
@@ -1189,6 +1190,7 @@ function GamePageContent({
   const focusedGridTemplateRows = useResolvedGridRows(HAND_BAND_FLOOR);
   const splitGridTemplateRows = useResolvedSplitGridRows(HAND_BAND_FLOOR);
   useHandBandFloor(slimBar);
+  useBandCentring(slimBar);
   const gameState = useGameStore((s) => s.gameState);
   const isBestOfThree = gameState?.match_config?.match_type === "Bo3";
   const draftMatchPairing = useMultiplayerDraftStore((s) => s.matchPairing);

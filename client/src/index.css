@@ -3211,3 +3211,17 @@ html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-step
     }
   }
 }
+
+/* The hand's fan and the bar sit on the page's centre, not on the centre of the room between the piles and the
+   rail (useBandCentring publishes the move, limited to the room there is). The move glides when a resize changes it. */
+@media (min-width: 64rem) {
+  html[data-strip="1"] [data-slim-hand-band] [data-flex-zone="playerHandRow"],
+  html[data-strip="1"] [data-player-bar-slot] {
+    translate: var(--band-centre-shift, 0px) 0;
+    transition: translate 220ms cubic-bezier(0.2, 0, 0, 1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-strip="1"] [data-slim-hand-band] [data-flex-zone="playerHandRow"],
+  html[data-strip="1"] [data-player-bar-slot] { transition: none; }
+}
