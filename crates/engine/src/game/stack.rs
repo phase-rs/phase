@@ -113,6 +113,9 @@ pub(super) fn finish_resolving_stack_entry(
     // occurrence, including ones parked across replacement choices.
     state.return_result_frames.clear();
     state.active_return_result_occurrence = None;
+    // CR 706.4 + CR 608.2c: the die results end with the resolution that rolled
+    // them, including one that paused for a replacement or copy choice.
+    state.die_results_this_resolution.clear();
     // CR 701.20a + CR 608.2n: a reveal-caused triggered ability keeps its card
     // revealed until it leaves the stack, which a resolving ability does only
     // as the final part of its resolution — after any pause for a choice, not
@@ -2900,6 +2903,9 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // that stamped it, and never passes through here.
     state.last_effect_count = None;
     state.last_effect_counts_by_player.clear();
+    // CR 706.4 + CR 608.2c: the individual die results a roll instruction
+    // published are this resolution's; no other stack object may read them.
+    state.die_results_this_resolution.clear();
 
     // CR 405.5: When all players pass in succession, the top object on the stack resolves.
     let Some(PoppedStackEntry {

@@ -412,8 +412,8 @@ fn an_ignored_roll_chosen_at_a_tie_prompt_creates_no_treasure() {
 }
 
 /// R8. CR 706.1 + CR 608.2c: an earlier resolution's results never reach a
-/// later roll of zero dice. Proves the depth-0 reset and the zero-dice clear
-/// together.
+/// later roll of zero dice. Proves the resolution-start clear (`resolve_top`)
+/// and the zero-dice clear together.
 #[test]
 fn a_later_zero_dice_roll_reads_no_earlier_results() {
     let seed = find_seed("some even result", |seed| evens(&rolled(seed, 1)) > 0);

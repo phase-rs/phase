@@ -33614,8 +33614,9 @@ mod tests {
         );
     }
 
-    /// CR 706.4: Clown Car's ETB roll fans out one Clown Robot per odd result
-    /// and one +1/+1 counter per even result.
+    /// CR 706.4 + CR 122.6: Clown Car's ETB roll creates all its Clown Robots
+    /// in one creation (one per odd result) and puts its +1/+1 counters in one
+    /// placement (one per even result): no per-result loop.
     #[test]
     fn clown_car_parses_for_each_odd_and_even_result() {
         use crate::types::ability::{DieResultFilter, Parity};
@@ -33624,27 +33625,38 @@ mod tests {
         let roll = parsed.triggers[0].execute.as_deref().expect("trigger body");
         assert!(matches!(&*roll.effect, Effect::RollDie { sides: 6, .. }));
         let robots = roll.sub_ability.as_deref().expect("robot clause");
-        assert!(matches!(&*robots.effect, Effect::Token { name, .. } if name == "Clown Robot"));
-        assert_eq!(
-            robots.repeat_for,
-            Some(die_count(DieResultFilter::Parity(Parity::Odd)))
-        );
+        match &*robots.effect {
+            Effect::Token { name, count, .. } => {
+                assert_eq!(name, "Clown Robot");
+                assert_eq!(*count, die_count(DieResultFilter::Parity(Parity::Odd)));
+            }
+            other => panic!("expected Clown Robot Token, got {other:?}"),
+        }
+        assert_eq!(robots.repeat_for, None);
         let counters = robots.sub_ability.as_deref().expect("counter clause");
-        assert!(matches!(
-            &*counters.effect,
-            Effect::PutCounter { counter_type, .. } if *counter_type == crate::types::counter::CounterType::Plus1Plus1
-        ));
-        assert_eq!(
-            counters.repeat_for,
-            Some(die_count(DieResultFilter::Parity(Parity::Even)))
-        );
+        match &*counters.effect {
+            Effect::PutCounter {
+                counter_type,
+                count,
+                ..
+            } => {
+                assert_eq!(
+                    *counter_type,
+                    crate::types::counter::CounterType::Plus1Plus1
+                );
+                assert_eq!(*count, die_count(DieResultFilter::Parity(Parity::Even)));
+            }
+            other => panic!("expected PutCounter, got {other:?}"),
+        }
+        assert_eq!(counters.repeat_for, None);
     }
 
-    /// CR 706.4: Attempted Murder puts two -1/-1 counters per even result and
-    /// creates a Storm Crow per odd result.
+    /// CR 706.4 + CR 122.6: Attempted Murder puts two -1/-1 counters per even
+    /// result in one placement and creates one Storm Crow per odd result in one
+    /// creation.
     #[test]
     fn attempted_murder_parses_for_each_even_and_odd_result() {
-        use crate::types::ability::{DieResultFilter, Parity};
+        use crate::types::ability::{DieResultFilter, Parity, QuantityExpr};
         let parsed = parse_card(ATTEMPTED_MURDER, "Attempted Murder", &["Sorcery"], &[]);
         assert_fully_parsed_without_swallows(&parsed);
         let roll = parsed.abilities[0]
@@ -33653,20 +33665,36 @@ mod tests {
             .expect("roll clause");
         assert!(matches!(&*roll.effect, Effect::RollDie { sides: 6, .. }));
         let counters = roll.sub_ability.as_deref().expect("counter clause");
-        assert!(matches!(
-            &*counters.effect,
-            Effect::PutCounter { counter_type, .. } if *counter_type == crate::types::counter::CounterType::Minus1Minus1
-        ));
-        assert_eq!(
-            counters.repeat_for,
-            Some(die_count(DieResultFilter::Parity(Parity::Even)))
-        );
+        match &*counters.effect {
+            Effect::PutCounter {
+                counter_type,
+                count,
+                ..
+            } => {
+                assert_eq!(
+                    *counter_type,
+                    crate::types::counter::CounterType::Minus1Minus1
+                );
+                assert_eq!(
+                    *count,
+                    QuantityExpr::Multiply {
+                        factor: 2,
+                        inner: Box::new(die_count(DieResultFilter::Parity(Parity::Even))),
+                    }
+                );
+            }
+            other => panic!("expected PutCounter, got {other:?}"),
+        }
+        assert_eq!(counters.repeat_for, None);
         let crows = counters.sub_ability.as_deref().expect("crow clause");
-        assert!(matches!(&*crows.effect, Effect::Token { name, .. } if name == "Storm Crow"));
-        assert_eq!(
-            crows.repeat_for,
-            Some(die_count(DieResultFilter::Parity(Parity::Odd)))
-        );
+        match &*crows.effect {
+            Effect::Token { name, count, .. } => {
+                assert_eq!(name, "Storm Crow");
+                assert_eq!(*count, die_count(DieResultFilter::Parity(Parity::Odd)));
+            }
+            other => panic!("expected Storm Crow Token, got {other:?}"),
+        }
+        assert_eq!(crows.repeat_for, None);
     }
 
     /// CR 706.2: open-ended upper bound "N+" parses to (min=N, max=u8::MAX) so

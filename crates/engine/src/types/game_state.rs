@@ -38587,9 +38587,11 @@ declare_game_state! {
     /// prevented) and read by `QuantityRef::DieResultCount` ("for each even
     /// result", "if you rolled 6 exactly seven times").
     ///
-    /// Mirrors the `last_vote_ballots` lifecycle: cleared at chain depth 0 in
-    /// `reset_top_level_resolution_state`, so a later resolution never reads
-    /// an earlier roll.
+    /// Lives as long as the resolving stack entry: cleared in
+    /// `stack::resolve_top` before an object begins resolving and in
+    /// `stack::finish_resolving_stack_entry`, so a later resolution never reads
+    /// an earlier roll. A nested depth-0 chain started mid-resolution (a
+    /// token's "enter as a copy" answer) does not clear it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub die_results_this_resolution: Vec<u8>,
 

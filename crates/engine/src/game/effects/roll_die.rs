@@ -344,8 +344,9 @@ pub(crate) fn resolve_step(
         publish_die_result(state, Some(0));
         // CR 706.1: no dice were rolled, so no individual result exists for a
         // "for each even result" reader. Defense in depth alongside the
-        // depth-0 reset: no printed reader reads the ledger without a preceding
-        // completed roll in its own resolution.
+        // resolution-start clear in `stack::resolve_top`: no printed reader
+        // reads the ledger without a preceding completed roll in its own
+        // resolution.
         state.die_results_this_resolution.clear();
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::RollDie,
