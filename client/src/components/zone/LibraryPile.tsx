@@ -14,7 +14,7 @@ import { objectImageProps } from "../../services/cardImageLookup.ts";
 import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { CASTABLE_AFFORDANCE_IDLE } from "../../viewmodel/castableAffordance.ts";
+import { LIBRARY_TOP_PLAYABLE, LIBRARY_TOP_REST, TARGET_MARK_GLIDE } from "../../viewmodel/boardAffordance.ts";
 import {
   isPlayOrCastAction,
   resolveSingleActionDispatch,
@@ -215,9 +215,9 @@ export function LibraryPile({ playerId, size, onView, phoneHitArea = false }: Li
         data-library-top-cast={canPlay ? "true" : "false"}
         data-grouped-ids={isPeeking && topObjectId != null ? String(topObjectId) : undefined}
         {...topHoverProps}
-        className={`${phoneHitArea ? "phone-hit touch-phone:overflow-visible " : ""}relative block h-full w-full overflow-hidden rounded-lg border shadow-md ${
+        className={`${phoneHitArea ? "phone-hit touch-phone:overflow-visible " : ""}relative block h-full w-full overflow-hidden rounded-lg border ${TARGET_MARK_GLIDE} ${canPlay ? LIBRARY_TOP_PLAYABLE : LIBRARY_TOP_REST} ${
           canPlay
-            ? `border-amber-400 ${CASTABLE_AFFORDANCE_IDLE} cursor-pointer`
+            ? "cursor-pointer"
             : isRevealed
               ? `border-amber-500 ${canView ? "cursor-pointer" : "cursor-default"}`
               : isPeeking

@@ -2,10 +2,21 @@ import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { GameAction } from "../../../adapter/types.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildPlayers, buildPriorityWaitingFor } from "../../../test/factories/gameStateFactory.ts";
+import {
+  buildGameState,
+  buildManaPaymentWaitingFor,
+  buildPendingCast,
+  buildPlayers,
+  buildPriorityWaitingFor,
+  buildTargetSelectionProgress,
+  buildTargetSelectionSlot,
+  buildTargetSelectionWaitingFor,
+} from "../../../test/factories/gameStateFactory.ts";
+import { TARGET_MARK, TARGET_MARK_GLIDE, TARGET_MARK_REST } from "../../../viewmodel/boardAffordance.ts";
 import { GraveyardPile } from "../GraveyardPile.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -42,6 +53,70 @@ afterEach(() => {
   cleanup();
   useAnimationStore.getState().clearQueue();
   useGameStore.setState({ gameState: null, waitingFor: null, legalActionsByObject: {} });
+});
+
+/** Raise Dead's prompt: "Return target creature card from your graveyard to your hand." */
+function targetPrompt(...ids: number[]) {
+  const legal = ids.map((id) => ({ Object: id }));
+  return buildTargetSelectionWaitingFor({
+    data: {
+      player: 0,
+      pending_cast: buildPendingCast(),
+      target_slots: [buildTargetSelectionSlot({ legal_targets: legal })],
+      selection: buildTargetSelectionProgress({ current_legal_targets: legal }),
+    },
+  });
+}
+
+const classes = (value: string) => value.split(" ");
+const AMBER_DELVE = ["ring-2", "ring-amber-400/60", "shadow-[0_0_12px_3px_rgba(201,176,55,0.8)]"];
+
+describe("GraveyardPile target mark", () => {
+  it("rings the pile in the battlefield's lime while it holds a legal target, and glides", () => {
+    setGraveyard([FIRST, TOP]);
+    act(() => useGameStore.setState({ waitingFor: targetPrompt(TOP) }));
+
+    const pile = renderPile()!;
+
+    expect(pile).toHaveClass(...classes(TARGET_MARK), ...classes(TARGET_MARK_GLIDE));
+    expect(pile).not.toHaveClass("ring-amber-400/60");
+  });
+
+  it("rests in the same ring made transparent, so lighting fades in rather than snapping", () => {
+    setGraveyard([FIRST, TOP]);
+
+    const pile = renderPile()!;
+
+    expect(pile).toHaveClass(...classes(TARGET_MARK_REST), ...classes(TARGET_MARK_GLIDE));
+    expect(pile).not.toHaveClass("ring-lime-300");
+    expect(pile).not.toHaveClass("outline-black/80");
+    // No outline at rest: a focused pile keeps the browser's focus ring.
+    expect(pile).not.toHaveClass("outline");
+  });
+
+  it("stays at rest when the prompt's legal targets are elsewhere", () => {
+    setGraveyard([FIRST, TOP]);
+    act(() => useGameStore.setState({ waitingFor: targetPrompt(999) }));
+
+    const pile = renderPile()!;
+
+    expect(pile).toHaveClass(...classes(TARGET_MARK_REST));
+    expect(pile).not.toHaveClass("ring-lime-300");
+  });
+
+  it("keeps main's amber glow for a Delve payment (CR 702.66), not the target ring", () => {
+    setGraveyard([FIRST, TOP]);
+    const delve: GameAction = { type: "TapForConvoke", data: { object_id: TOP, mana_type: "Colorless" } };
+    act(() => useGameStore.setState({
+      waitingFor: buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: "Delve" } }),
+      legalActionsByObject: { [String(TOP)]: [delve] },
+    }));
+
+    const pile = renderPile()!;
+
+    expect(pile).toHaveClass(...AMBER_DELVE);
+    expect(pile).not.toHaveClass("ring-lime-300");
+  });
 });
 
 describe("GraveyardPile flight veil", () => {

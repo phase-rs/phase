@@ -15,6 +15,7 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers, buildPriorityWaitingFor } from "../../../test/factories/gameStateFactory.ts";
+import { LIBRARY_TOP_PLAYABLE, LIBRARY_TOP_REST, TARGET_MARK_GLIDE } from "../../../viewmodel/boardAffordance.ts";
 import { LibraryPile } from "../LibraryPile.tsx";
 
 vi.mock("../../../hooks/useCardImage", () => ({
@@ -630,3 +631,33 @@ it("clears the foil on the revealed top when the projection conceals it", () => 
     mock.mockImplementation(previous);
   }
 });
+
+describe("LibraryPile playable-top ring", () => {
+  const classes = (value: string) => value.split(" ");
+  const top = (container: HTMLElement) => container.querySelector<HTMLElement>("[data-library-top-cast]")!;
+
+  afterEach(() => {
+    cleanup();
+    dispatchMock.mockClear();
+  });
+
+  it("rings a top that may be played now in the battlefield's lime, and glides (Future Sight)", () => {
+    setStore({ canPeek: true, actions: [castAction(42)] });
+    const { container } = render(<LibraryPile playerId={0} />);
+
+    expect(top(container)).toHaveAttribute("data-library-top-cast", "true");
+    expect(top(container)).toHaveClass(...classes(LIBRARY_TOP_PLAYABLE), ...classes(TARGET_MARK_GLIDE));
+    expect(top(container)).not.toHaveClass("border-amber-400");
+  });
+
+  it("rests in the same ring made transparent, keeping the drop shadow, so lighting fades in", () => {
+    setStore({ canPeek: true, actions: [] });
+    const { container } = render(<LibraryPile playerId={0} />);
+
+    expect(top(container)).toHaveAttribute("data-library-top-cast", "false");
+    expect(top(container)).toHaveClass(...classes(LIBRARY_TOP_REST), ...classes(TARGET_MARK_GLIDE), "border-cyan-600");
+    expect(top(container)).not.toHaveClass("ring-lime-300");
+    expect(top(container)).not.toHaveClass("border-lime-300");
+  });
+});
+
