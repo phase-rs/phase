@@ -11,12 +11,13 @@ import {
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 
-import type { Phase, PlayerId } from "../../adapter/types.ts";
+import type { ManaUnit, Phase, PlayerId } from "../../adapter/types.ts";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { usePlayerAvatarImage } from "../../hooks/usePlayerAvatarImage.ts";
 import type { PlayerAvatarIdentity } from "../../services/playerAvatars.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
+import { groupManaPoolUnits } from "../../viewmodel/manaPoolGroups.ts";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import { PhaseBarTiles, PhaseCurrentTile, PHASE_TILE_ORDER } from "../controls/PhaseStopBar.tsx";
 import { TwoMainsTrack, useStepLabel } from "../controls/TwoMainsTrack.tsx";
@@ -35,6 +36,7 @@ const BADGE_CAPS = [Infinity, 3, 2, 1, 0] as const;
 
 /** Scratch strip mock-ups: the densest step of the fit ladder (five step groups). */
 const STRIP_MAX_DENSITY = 5;
+const NO_MANA: ManaUnit[] = [];
 /** From this level the steps are five group tiles; level 5 only shrinks the mana pips and badges further. */
 const STRIP_GROUPED_DENSITY = 4;
 
@@ -244,12 +246,17 @@ export function PlayerBar({
   const stripMode = typeof document !== "undefined" && document.documentElement.dataset.strip === "1";
   const [density, setDensity] = useState(0);
   const manaTotal = useGameStore((s) => s.gameState?.players[playerId]?.mana_pool.mana.length ?? 0);
+  // How many pips the pool shows (units of one kind share a pip).
+  const pipGroups = useGameStore((s) => groupManaPoolUnits(s.gameState?.players[playerId]?.mana_pool.mana ?? NO_MANA).length);
+  // At the tightest level the pips stack in rows; two or more would wrap onto a second row, so they sit behind one count chip
+  // (a tap opens them). A single pip stays a pip.
+  const stripCountChip = stripMode && density >= STRIP_MAX_DENSITY && pipGroups >= 2;
   // The previous commit's arrangement and inline trailing-content width. A
   // content shrink (mana spent, a badge lost) is a width decrease at an
   // unchanged arrangement; re-entering `full` then finds the widest fit again.
   // The arrangement includes what is folded: folding narrows the row too, and
   // reading that as a shrink would unfold and fold it for ever.
-  const arrangement = `${layout}:${capStep}:${fold}:${density}`;
+  const arrangement = `${layout}:${capStep}:${fold}:${density}:${stripCountChip ? 1 : 0}`;
   const prevArrangementRef = useRef(arrangement);
   // The closed steps the player opened in place.
   // A render counter, not a value the layout reads: the slot-resize handler
@@ -576,7 +583,7 @@ export function PlayerBar({
             className={`flex shrink-0 items-center gap-1.5 empty:hidden ${onClick ? "cursor-pointer" : ""}`}
           >
             <span aria-hidden className="two-mains-div" />
-            {fold > 0 && manaTotal > 0 ? (
+            {(fold > 0 || stripCountChip) && manaTotal > 0 ? (
               <PopoverMenu
                 ariaLabel={t("playerBar.detailsTitle")}
                 variant="dialog"
