@@ -27056,17 +27056,26 @@ impl GameState {
                 found |= walk(self, ability);
             });
         }
-        // CR 601.2c + CR 601.2h: a cast suspended at mana payment (or any
-        // post-target cost step) carries its resolved ability on a pending-cast
-        // owner instead of on the stack. Check it only once target declaration
-        // is past: Proposal prompts (including target selection) still precede
-        // target declaration, so a save stopped at target selection must keep
-        // loading.
-        if !found && self.pending_cast_stage() == Some(PendingCastStage::Costs) {
-            found = PendingCastOwner::ALL.into_iter().any(|owner| {
-                self.pending_cast_at(owner)
-                    .is_some_and(|pending| walk(self, &pending.ability))
-            });
+        // CR 601.2c + CR 601.2h: a cast suspended after target declaration —
+        // at mana payment or a post-target optional/additional cost prompt —
+        // carries its resolved ability on a pending-cast owner instead of on
+        // the stack. Check each owner only once targets are declared: skip
+        // target selection itself, mode/splice prompts that precede targets, and
+        // any flow whose `deferred_target_selection` still owes target choice.
+        if !found {
+            let target_selection_still_pending = matches!(
+                &self.waiting_for,
+                WaitingFor::TargetSelection { .. }
+                    | WaitingFor::ModeChoice { .. }
+                    | WaitingFor::SpliceOffer { .. }
+            );
+            if !target_selection_still_pending {
+                found = PendingCastOwner::ALL.into_iter().any(|owner| {
+                    self.pending_cast_at(owner).is_some_and(|pending| {
+                        !pending.deferred_target_selection && walk(self, &pending.ability)
+                    })
+                });
+            }
         }
         if !found {
             found = self.resolution_stack.iter().any(|frame| match frame {

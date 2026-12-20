@@ -17,6 +17,7 @@ use engine::types::game_state::{
     CastPaymentMode, PersistedGameState, PersistedRestoreError, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -35,6 +36,8 @@ const ORACLE_BREAK_OPEN: &str = "Turn target face-down creature an opponent cont
 const ORACLE_SKIRK_ALARMIST: &str = "Haste\n{T}: Turn target face-down creature you control face up. At the beginning of the next end step, sacrifice it.";
 const ORACLE_BUSTLE: &str = "Creatures you control get +2/+2 and gain trample until end of turn. You may turn a creature you control face up.";
 const ORACLE_VEDALKEN_ORRERY: &str = "You may cast spells as though they had flash.";
+const ORACLE_FIST_OF_SUNS: &str =
+    "You may pay {W}{U}{B}{R}{G} rather than pay the mana cost for spells you cast.";
 const ORACLE_ZIMONE: &str = "Landfall — Whenever a land you control enters, manifest dread if this is the first time this ability has resolved this turn. Otherwise, you may turn a permanent you control face up. (To manifest dread, look at the top two cards of your library. Put one onto the battlefield face down as a 2/2 creature and the other into your graveyard. Turn it face up any time for its mana cost if it's a creature card.)";
 const ORACLE_YARUS: &str = "Other creatures you control have haste.\nWhenever one or more face-down creatures you control deal combat damage to a player, draw a card.\nWhenever a face-down creature you control dies, return it to the battlefield face down under its owner's control if it's a permanent card, then turn it face up.";
 const ORACLE_MURDER: &str = "Destroy target creature.";
@@ -1629,6 +1632,174 @@ fn break_open_pending_cast_during_manual_payment_refuses_legacy_targetless_save(
             "targeted TurnFaceUp stack object is missing its recorded target"
         )
     );
+}
+
+/// CR 601.2c + CR 601.2h + persisted restore: Fist of Suns offers its printed
+/// alternative cost after Break Open's target declaration. A current save at
+/// that post-target optional-cost prompt restores and finishes the turn-up; a
+/// released v0.147.1 save paused there without a recorded target is refused.
+#[test]
+fn break_open_post_target_optional_cost_choice_refuses_legacy_targetless_save() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_artifact_from_oracle(P0, "Fist of Suns", ORACLE_FIST_OF_SUNS)
+        .id();
+    let break_open = break_open_spell(&mut scenario);
+    let mut mana = mana_units(ManaType::Red, 2);
+    for color in [
+        ManaType::White,
+        ManaType::Blue,
+        ManaType::Black,
+        ManaType::Green,
+    ] {
+        mana.extend(mana_units(color, 1));
+    }
+    scenario.with_mana_pool(P0, mana);
+    let sagu = scenario
+        .add_creature_to_hand_from_oracle(P1, "Sagu Archer", 2, 5, ORACLE_SAGU_ARCHER)
+        .id();
+    let mut runner = scenario.build();
+    stage_face_down_preexisting(&mut runner, P1, sagu);
+
+    let card_id = runner.state().objects[&break_open].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: break_open,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Fist of Suns offers its alternative cost after target declaration");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalCostChoice { .. }
+        ),
+        "reach-guard: post-target Fist of Suns prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    let WaitingFor::OptionalCostChoice { pending_cast, .. } = &runner.state().waiting_for else {
+        unreachable!()
+    };
+    assert!(
+        !pending_cast.deferred_target_selection,
+        "reach-guard: the Fist of Suns offer comes after target declaration"
+    );
+    assert!(ability_contains_targeted_turn_face_up(
+        &pending_cast.ability
+    ));
+    assert!(
+        !pending_cast.ability.targets.is_empty(),
+        "reach-guard: this build recorded Break Open's target before the prompt"
+    );
+
+    let current_save = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+        .expect("post-target optional-cost save serializes");
+    let restored = serde_json::from_str::<PersistedGameState>(&current_save)
+        .expect("post-target optional-cost save decodes")
+        .into_game_state()
+        .expect("a current save at a post-target optional-cost prompt must load");
+    let mut resumed = GameRunner::from_state(restored);
+    resumed
+        .act(GameAction::DecideOptionalCost { index: 1 })
+        .expect("decline Fist of Suns' alternative cost");
+    resolve_stack_until_prompt(&mut resumed);
+    assert!(
+        !resumed.state().objects[&sagu].face_down,
+        "the restored Break Open resolved and turned the chosen target face up"
+    );
+    assert_clean_priority(&resumed);
+
+    let mut legacy = runner.state().clone();
+    let WaitingFor::OptionalCostChoice { pending_cast, .. } = &mut legacy.waiting_for else {
+        panic!("expected post-target OptionalCostChoice");
+    };
+    pending_cast.ability.targets.clear();
+    pending_cast.ability.target_pins.clear();
+    let legacy_save = serde_json::to_string(&PersistedGameState::capture(legacy))
+        .expect("legacy save serializes");
+    let error = serde_json::from_str::<PersistedGameState>(&legacy_save)
+        .expect("legacy save decodes")
+        .into_game_state()
+        .expect_err(
+            "a legacy save paused at a post-target optional-cost prompt without a target must be refused",
+        );
+    assert_eq!(
+        error,
+        PersistedRestoreError::UnsupportedStackObject(
+            "targeted TurnFaceUp stack object is missing its recorded target"
+        )
+    );
+}
+
+/// CR 601.2b + CR 601.2c + persisted restore: a pre-target optional cost
+/// (Offering) pauses before Break Open's targets are declared. A current save at
+/// that prompt still loads and resumes into target declaration, payment, and a
+/// successful turn-up.
+#[test]
+fn break_open_pre_target_cost_prompt_save_loads_and_resumes() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let break_open = scenario
+        .add_spell_to_hand_from_oracle(P0, "Break Open", true, ORACLE_BREAK_OPEN)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Red],
+        })
+        .with_keyword(Keyword::Offering("Spirit".into()))
+        .id();
+    scenario.with_mana_pool(P0, mana_units(ManaType::Red, 2));
+    scenario
+        .add_creature(P0, "Spirit Fodder", 2, 2)
+        .with_subtypes(vec!["Spirit"])
+        .id();
+    let sagu = scenario
+        .add_creature_to_hand_from_oracle(P1, "Sagu Archer", 2, 5, ORACLE_SAGU_ARCHER)
+        .id();
+    let mut runner = scenario.build();
+    stage_face_down_preexisting(&mut runner, P1, sagu);
+
+    let card_id = runner.state().objects[&break_open].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: break_open,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast reaches the pre-target Offering prompt");
+    let WaitingFor::OptionalCostChoice { pending_cast, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected pre-target OptionalCostChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(
+        pending_cast.deferred_target_selection,
+        "reach-guard: Offering precedes Break Open's target declaration"
+    );
+    assert!(
+        pending_cast.ability.targets.is_empty(),
+        "reach-guard: targets have not been declared at the pre-target prompt"
+    );
+
+    let current_save = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+        .expect("pre-target cost save serializes");
+    let restored = serde_json::from_str::<PersistedGameState>(&current_save)
+        .expect("pre-target cost save decodes")
+        .into_game_state()
+        .expect("a current save at a pre-target cost prompt must load");
+    let mut resumed = GameRunner::from_state(restored);
+    resumed
+        .act(GameAction::DecideOptionalCost { index: 1 })
+        .expect("decline the Offering sacrifice");
+    resolve_stack_until_prompt(&mut resumed);
+    assert!(
+        !resumed.state().objects[&sagu].face_down,
+        "the restored pre-target cast declared its target and turned it face up"
+    );
+    assert_clean_priority(&resumed);
 }
 
 /// CR 701.40g + CR 608.2d + CR 708.7: Zimone's landfall manifests Murder as a
