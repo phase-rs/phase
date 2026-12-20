@@ -125,8 +125,8 @@ pub struct SwarmWitnessCounters {
 /// declaration that leaves the defending player alive.
 ///
 /// The witness is intentionally narrower than combat itself: two individual
-/// players, player-only attack targets, no trample, no extra-block capacity,
-/// no triggered/replacement continuation, and no trample, as-though-unblocked,
+/// players, player-only attack targets, no extra-block capacity, no
+/// triggered/replacement continuation, and no trample, as-though-unblocked,
 /// banding-division, or first-strike-step-division damage assignment.
 /// Those exclusions are soundness boundaries, not heuristic shortcuts.
 pub fn adversarial_swarm_witness(
@@ -587,9 +587,11 @@ fn has_applicable_combat_damage_replacement(state: &GameState) -> bool {
 ///
 /// CR 510.1c: a blocked creature assigns its combat damage only to its blockers,
 /// divided as its controller chooses, so none of it reaches the defending player.
-/// CR 510.2: in the last combat damage step all damage is dealt simultaneously, so
-/// the division cannot change the defending player's life, and any legal division
-/// is exact.
+/// CR 510.2: in the last combat damage step all damage is dealt simultaneously and
+/// no later step follows, so the division cannot change the defending player's life
+/// before state-based actions check it (CR 117.5, CR 704.5a). An ability the damage
+/// triggers, such as Wall of Essence's "Whenever this creature is dealt combat
+/// damage, you gain that much life.", waits on the stack, where the witness abstains.
 fn attacker_damage_division(state: &GameState, attacking_player: PlayerId) -> Option<GameAction> {
     // CR 702.19b: trample lets damage reach the player, so it stays a choice.
     let WaitingFor::AssignCombatDamage {
