@@ -48,8 +48,8 @@ use crate::types::ability::{
     effect_stack_target_declaration_matching, payer_is_declared_target, AbilityCondition,
     AbilityDefinition, AbilityKind, AbilityUseTally, AdditionalCostOrigin, AttachCardinality,
     AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, CoinFlipResult,
-    Comparator, ControllerRef, CostCategory, CountScope, DamageChannel, DigSource, Duration,
-    Effect, EffectOutcomeSignal, FilterProp, GuessOutcome, LibraryPosition, ObjectScope,
+    Comparator, ControllerRef, CostCategory, CountScope, DamageChannel, DieResultFilter, DigSource,
+    Duration, Effect, EffectOutcomeSignal, FilterProp, GuessOutcome, LibraryPosition, ObjectScope,
     ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr, QuantityRef, SharedQuality,
     SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter, TargetSelectionMode, TypeFilter,
     TypedFilter,
@@ -11064,6 +11064,33 @@ fn parse_objects_share_quality_reference<'a>(
 }
 
 fn parse_die_result_condition(lower: &str) -> Option<AbilityCondition> {
+    // CR 706.4: "If you rolled N exactly K times" (Luck Bobblehead) counts the
+    // individual results of the roll instruction this ability just resolved
+    // that equal N, and gates on that count being exactly K. First, because
+    // "you rolled " is shared with the "or higher" arm below.
+    if let Ok((_, (face, times))) = all_consuming((
+        preceded(
+            tag::<_, _, OracleError<'_>>("you rolled "),
+            map_opt(nom_primitives::parse_number, |n| u8::try_from(n).ok()),
+        ),
+        delimited(
+            tag(" exactly "),
+            map_opt(nom_primitives::parse_number, |n| i32::try_from(n).ok()),
+            tag(" times"),
+        ),
+    ))
+    .parse(lower)
+    {
+        return Some(AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::DieResultCount {
+                    filter: DieResultFilter::Exact(vec![face]),
+                },
+            },
+            comparator: Comparator::EQ,
+            rhs: QuantityExpr::Fixed { value: times },
+        });
+    }
     // CR 706.2 + CR 608.2c: "the roll" a die-roll ability's body names is the
     // roll it is resolving for — the triggering DieRolled event's result, which
     // EventContextAmount reads (extract_amount_from_event); "If the roll was N
@@ -20640,6 +20667,37 @@ mod tests {
         );
         assert!(parse_die_result_condition("you rolled 6 or higher").is_some());
         assert_eq!(parse_die_result_condition("you rolled 6"), None);
+        // CR 706.4: "you rolled N exactly K times" counts matching results.
+        let six_exactly_seven = Some(AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::DieResultCount {
+                    filter: crate::types::ability::DieResultFilter::Exact(vec![6]),
+                },
+            },
+            comparator: Comparator::EQ,
+            rhs: QuantityExpr::Fixed { value: 7 },
+        });
+        assert_eq!(
+            parse_die_result_condition("you rolled 6 exactly seven times"),
+            six_exactly_seven
+        );
+        assert_eq!(
+            parse_die_result_condition("you rolled 6 exactly 7 times"),
+            six_exactly_seven
+        );
+        assert_eq!(
+            parse_die_result_condition("you rolled 6 exactly seven"),
+            None
+        );
+        assert_eq!(parse_die_result_condition("you rolled 6 seven times"), None);
+        assert_eq!(
+            try_nom_condition_as_ability_condition(
+                "you rolled 6 exactly seven times",
+                &mut ParseContext::default()
+            ),
+            six_exactly_seven,
+            "the production dispatcher reaches the exactly-K-times arm"
+        );
         assert_eq!(parse_die_result_condition("the roll was 4"), None);
         assert_eq!(
             parse_die_result_condition("the roll was 4 or higher than"),

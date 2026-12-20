@@ -151,6 +151,43 @@ fn authority_matrix() -> Value {
                 "crates/engine/src/types/game_state.rs:51621:_gamestate_partition_is_total:destructure"
             ]
         }));
+    // The compressed P0 snapshot also predates the die-result ledger. The roll
+    // writes it and the stack-entry boundaries clear it; later clauses of the
+    // same resolution read it ("for each even result", "if you rolled 6 exactly
+    // seven times").
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "die_results_this_resolution",
+            "classification": "proposed_authority",
+            "reason": "Later clauses of the same stack resolution read the surviving die results. The roll writes them, and the start and end of a stack-entry resolution clear them.",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/ledger.rs",
+            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit",
+            "command_family": "Ledgers and once-per-* facts",
+            "command_scopes": [{
+                "family": "Ledgers and once-per-* facts",
+                "scope": "surviving post-modifier die results of the latest roll, scoped to the resolving stack entry."
+            }],
+            "composition_policy": "Each roll replaces the results; a prevented or zero-dice roll and the stack-entry boundaries clear them. Nested depth-0 chains inside the resolution leave them intact.",
+            "census_site_count": 8,
+            "reachable_site_count": 6,
+            "reroute_site_ids": [
+                "crates/engine/src/game/effects/roll_die.rs:350:resolve_step:mut_method:clear",
+                "crates/engine/src/game/effects/roll_die.rs:501:execute_roll:mut_method:clear",
+                "crates/engine/src/game/effects/roll_die.rs:1087:resume_after_ignore:assign",
+                "crates/engine/src/game/stack.rs:118:finish_resolving_stack_entry:mut_method:clear",
+                "crates/engine/src/game/stack.rs:2908:resolve_top:mut_method:clear"
+            ],
+            "excluded_clone_site_ids": [
+                "crates/engine/src/analysis/repetition_delta.rs:883:compare:destructure"
+            ],
+            "excluded_non_gamestate_site_ids": [
+                "crates/engine/src/types/game_state.rs:54595:_loop_incarnation_carriers_are_classified:destructure",
+                "crates/engine/src/types/game_state.rs:56045:_gamestate_partition_is_total:destructure"
+            ]
+        }));
     // The compressed P0 snapshot also predates the reaction-aware Pass turn
     // record. Its writers are the direct auto-pass install (a player's own
     // action) and the scrubs that end the request with it (cancel, finish, turn

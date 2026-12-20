@@ -16,7 +16,6 @@ export const COMBAT_COLOR: RGB = { r: 255, g: 180, b: 60 };
 export const DAMAGE_COLOR: RGB = { r: 255, g: 70, b: 50 };
 export const HEAL_COLOR: RGB = { r: 80, g: 230, b: 160 };
 export const WHITE: RGB = { r: 255, g: 255, b: 255 };
-export const SPELL_COLOR: RGB = { r: 80, g: 170, b: 255 };
 export const BLOCK_COLOR: RGB = { r: 100, g: 170, b: 255 };
 
 // ─── Easing ───
@@ -263,50 +262,6 @@ export function emitImpact(system: ParticleSystem, x: number, y: number, color: 
       const ringAlpha = (1 - t) * 0.8;
       const ringSize = 8 + easeOutQuart(t) * 55;
       system.drawGlowRing(ctx, x, y, ringSize, color, ringAlpha, 2.5, 12);
-    },
-  });
-}
-
-// ─── Effect: Spell Impact (spell resolves) ───
-
-export function emitSpellImpact(system: ParticleSystem, x: number, y: number, color: RGB = SPELL_COLOR) {
-  const now = performance.now();
-
-  system.emit([
-    ...radialBurst(x, y, color, { count: 22, speedRange: [80, 220], lifeRange: [0.35, 0.65], sizeRange: [2.5, 6], glow: 12 }),
-    ...coreSparkles(x, y, 8, [30, 80], { glow: 16, sizeRange: [4, 8] }),
-    ...emberDebris(x, y, color, 6),
-  ]);
-
-  // Triple shockwave rings
-  system.addEffect({
-    startTime: now,
-    duration: 800,
-    update() {},
-    draw(t, ctx) {
-      const flashAlpha = (1 - easeOutCubic(t)) * 0.75;
-      const flashSize = 15 + easeOutCubic(t) * 55;
-      system.drawGlowCircle(ctx, x, y, flashSize, color, flashAlpha, 25);
-      system.drawGlowCircle(ctx, x, y, flashSize * 0.4, WHITE, flashAlpha, 15);
-
-      const r1t = Math.min(t * 1.4, 1);
-      const r1size = 10 + easeOutQuart(r1t) * 70;
-      const r1alpha = (1 - r1t) * 0.9;
-      system.drawGlowRing(ctx, x, y, r1size, color, r1alpha, 3.5 - r1t * 3, 16);
-
-      const r2t = Math.max(0, Math.min((t - 0.08) * 1.3, 1));
-      if (r2t > 0) {
-        const r2size = 8 + easeOutQuart(r2t) * 90;
-        const r2alpha = (1 - r2t) * 0.65;
-        system.drawGlowRing(ctx, x, y, r2size, lerpColor(color, WHITE, 0.3), r2alpha, 2.5 - r2t * 2, 12);
-      }
-
-      const r3t = Math.max(0, Math.min((t - 0.18) * 1.15, 1));
-      if (r3t > 0) {
-        const r3size = 6 + easeOutQuart(r3t) * 110;
-        const r3alpha = (1 - r3t) * 0.45;
-        system.drawGlowRing(ctx, x, y, r3size, color, r3alpha, 1.5 - r3t, 8);
-      }
     },
   });
 }

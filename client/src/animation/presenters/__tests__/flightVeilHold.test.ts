@@ -9,6 +9,8 @@ import { releaseQuietRemovalVeil, veilQuietRemoval } from "../quietRemovalVeil.t
 const OBJECT = 7;
 const SEQ = 100;
 const isVeiled = () => useAnimationStore.getState().flightVeiledObjectIds.has(OBJECT);
+const coversHand = () => flightVeilCovers(useAnimationStore.getState(), OBJECT, "Hand");
+const coversStack = () => flightVeilCovers(useAnimationStore.getState(), OBJECT, "Stack");
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -27,6 +29,57 @@ function destination() {
   pile.setAttribute("data-grouped-ids", `${OBJECT} 8`);
   document.body.append(pile);
 }
+
+describe("holdFlightVeil scope", () => {
+  afterEach(() => {
+    useAnimationStore.getState().clearQueue();
+  });
+
+  it("holds a stack-exempt veil without setting the full flight veil", () => {
+    const release = holdFlightVeil(OBJECT, "except-Stack");
+    expect(useAnimationStore.getState().flightVeilScopes.get(OBJECT)?.has("all")).toBe(false);
+    expect(useAnimationStore.getState().flightVeilScopes.get(OBJECT)?.has("except-Stack")).toBe(true);
+    expect(coversHand()).toBe(true);
+    expect(coversStack()).toBe(false);
+    release();
+    expect(coversHand()).toBe(false);
+    expect(coversStack()).toBe(false);
+  });
+
+  it("keeps the stack hidden while any full hold lives and narrows when it releases", () => {
+    const releaseFull = holdFlightVeil(OBJECT);
+    const releaseExceptStack = holdFlightVeil(OBJECT, "except-Stack");
+    expect(coversHand()).toBe(true);
+    expect(coversStack()).toBe(true);
+
+    releaseFull();
+    expect(coversHand()).toBe(true);
+    expect(coversStack()).toBe(false);
+
+    const releaseSecondFull = holdFlightVeil(OBJECT);
+    expect(coversStack()).toBe(true);
+    releaseExceptStack();
+    expect(coversHand()).toBe(true);
+    expect(coversStack()).toBe(true);
+    expect(useAnimationStore.getState().flightVeilScopes.get(OBJECT)?.has("except-Stack")).toBe(false);
+    releaseSecondFull();
+    expect(coversHand()).toBe(false);
+    expect(coversStack()).toBe(false);
+  });
+
+  it("keeps another holder's scope when an older hold is released", () => {
+    const releaseOld = holdFlightVeil(OBJECT);
+    const releaseNew = holdFlightVeil(OBJECT, "except-Stack");
+    releaseOld();
+    expect(coversHand()).toBe(true);
+    expect(coversStack()).toBe(false);
+    releaseOld();
+    expect(coversHand()).toBe(true);
+    releaseNew();
+    expect(coversHand()).toBe(false);
+    expect(coversStack()).toBe(false);
+  });
+});
 
 describe("quiet removal veils", () => {
   it("keeps the old permanent hidden until the committed pile mounts and the old node exits", () => {

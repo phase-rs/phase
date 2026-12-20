@@ -32,6 +32,7 @@ import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore
 import { attackLungeBand } from "../../animation/attackLunge.ts";
 import { attackSlidePx, attackRoomPx, attackStepPx, seatNow, shapeLunge, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
 import { ownCombatMotion } from "../animation/CardSlamAnimation.tsx";
+import { takeCardLanding } from "../../animation/cardLanding.ts";
 import {
   forgetEndedAttacks,
   lungeRecord,
@@ -541,23 +542,20 @@ export const PermanentCard = memo(function PermanentCard({
   const hasActivatableAbility = activatableObjectIds.has(objectId);
   const canTapForMana = manaTappableObjectIds.has(objectId);
   const isActivatable = hasActivatableAbility || canTapForMana;
-  const tapCreatureCostChoice = useGameStore((s) =>
-    s.waitingFor?.type === "PayCost"
-    && s.waitingFor.data.kind.type === "TapCreatures"
-    && s.waitingFor.data.player === playerId
-      ? s.waitingFor.data
-      : null,
-  );
   const waitingFor = useGameStore((s) => s.waitingFor);
   const boardChoice = useMemo(() => {
     const choice = getBoardChoiceView(waitingFor, gameObjects);
     return canActForWaitingState ? choice : null;
   }, [canActForWaitingState, gameObjects, waitingFor]);
-  const equipTargetChoice = useGameStore((s) =>
-    s.waitingFor?.type === "EquipTarget" && s.waitingFor.data.player === playerId
-      ? s.waitingFor.data
-      : null,
-  );
+  // The prompt authority may authorize a different viewer from its named seat.
+  const tapCreatureCostChoice = canActForWaitingState
+    && waitingFor?.type === "PayCost"
+    && waitingFor.data.kind.type === "TapCreatures"
+    ? waitingFor.data
+    : null;
+  const equipTargetChoice = canActForWaitingState && waitingFor?.type === "EquipTarget"
+    ? waitingFor.data
+    : null;
   const isSelectableForManaCost = selectableManaCostCreatureIds.has(objectId);
   const isSelectedForManaCost = isSelectableForManaCost && selectedCardIds.includes(objectId);
   const isSelectableForBoardChoice = boardChoiceObjectIds.has(objectId) && boardChoice != null;
@@ -699,6 +697,8 @@ export const PermanentCard = memo(function PermanentCard({
   const sessionGeneration = useGameStore((s) => s.gameSessionGeneration);
   const rewindCount = useGameStore((s) => s.rewindCount);
   const effectPace = usePreferencesStore((s) => s.animationSpeedMultiplier * s.pacingMultipliers.effects);
+  // A landing is owed at any speed above zero; the effects pacing slider does not decide it.
+  const landingSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
   const tapped = obj?.tapped === true;
   const restingRotate = tapped ? tapAngle : 0;
   const incarnation = obj?.incarnation;
@@ -995,6 +995,12 @@ export const PermanentCard = memo(function PermanentCard({
     setLunge({ ...shaped, elapsedMs: left.elapsedMs });
   }, [lunge, attackRoom, attackHalf, isCompactHeight, objectId, attackingMember, sessionGeneration]);
 
+  const landingSeq = useGameStore((s) => s.lastCommittedSeq);
+  useLayoutEffect(() => {
+    if (cardRef.current && landingSpeed > 0) {
+      takeCardLanding(objectId, incarnation ?? 0, sessionGeneration, landingSeq, cardRef.current);
+    }
+  }, [objectId, incarnation, sessionGeneration, landingSeq, landingSpeed]);
   if (!obj) return null;
 
   const isLand = obj.card_types.core_types.includes("Land");
@@ -1351,8 +1357,11 @@ export const PermanentCard = memo(function PermanentCard({
         return member ? `${id}:${member.incarnation ?? 0}` : null;
       }).filter((token) => token !== null).join(" ") || undefined}
       data-card-hover
-      layoutId={`permanent-${objectId}`}
-      className="relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none"
+      // Reduced motion has no layout projection, so a newly arrived permanent paints at full size.
+      layoutId={reduceMotion ? undefined : `permanent-${objectId}`}
+      // The class keeps the veil: a shared-layout projection resets an inline
+      // visibility, and a landing veils the card just after it mounts.
+      className={`relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none${isVeiledByAnimation || flightHidden ? " invisible" : ""}`}
       style={{
         // A small tilt's corners reach into the row beside it, and that row's layer (z-10) would take their clicks.
         zIndex: attachmentsLifted ? HOVERED_ATTACHMENT_HOST_Z_INDEX : isHovered ? HOVERED_CARD_Z_INDEX : isAttacking ? 50 : isRotatedFull && tapAngle <= 45 ? TILTED_CARD_Z_INDEX : undefined,

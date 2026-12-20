@@ -431,6 +431,24 @@ describe("hand card surface", () => {
     ));
   });
 
+  it("does not reorder while another seat's cast leaves a card out of the fan", async () => {
+    dragDouble.reducedMotion = true;
+    const { hand, cards } = setupFan();
+    const waiting = {
+      type: "TargetSelection", data: { player: 1, pending_cast: { object_id: cards[2] } },
+    } as never;
+    act(() => useGameStore.setState((s) => ({ waitingFor: waiting, gameState: { ...s.gameState!, waiting_for: waiting } })));
+    const card = hand.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${cards[0]}"]`)!;
+    await waitFor(() => expect(hand.querySelector(`[data-hand-card][data-object-id="${cards[2]}"]`)).toBeNull());
+    const sample = pan({ x: -370, y: 0 });
+    const handlers = handlersFor(card);
+    act(() => handlers.onDragStart(pointer("pointerdown"), sample));
+    act(() => handlers.onDrag(pointer("pointermove"), sample));
+    act(() => handlers.onDragEnd(new PointerEvent("pointerup", { pointerId: 1, clientX: 390, clientY: 500 }), sample));
+    await settle();
+    expect(adapter.submitAction).not.toHaveBeenCalled();
+  });
+
   it("clears the hand's dragging layer if the lifted card leaves the fan", async () => {
     const { hand, card, cards, state } = setupFan();
     act(() => handlersFor(card).onDragStart(pointer("pointerdown"), pan({ x: 0, y: 0 })));
