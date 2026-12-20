@@ -7518,12 +7518,11 @@ struct StackGroupKey {
     description: Option<String>,
     selected_mode_labels: Vec<String>,
     targets: Vec<TargetRef>,
-    /// CR 400.7 + CR 608.2b: the ordered per-target announcement currency of
-    /// `derived_views::stack_entry_target_currency`, the same positional
-    /// announcement-pin projection `stack_entry_targets` publishes. Two
-    /// otherwise-equal entries where only one still names the announced
-    /// incarnation must not coalesce, because the drawn representative is the
-    /// only row whose targets the display reads.
+    /// CR 400.7 + CR 608.2b: the ordered target currency from
+    /// `derived_views::stack_entry_target_currency`, as published by
+    /// `stack_entry_targets`. Two otherwise-equal entries where only one still
+    /// names the pinned incarnation must not coalesce, because the drawn
+    /// representative is the only row whose targets the display reads.
     target_currency: Vec<bool>,
     paid: Option<StackPaidSnapshot>,
     is_pending: bool,

@@ -21,7 +21,7 @@ use std::num::NonZeroUsize;
 
 use crate::analysis::resource::ResourceAxis;
 use crate::database::card_db::CardDbHandle;
-use crate::game::ability_utils::{declared_target_entries_in_chain, flatten_targets_in_chain};
+use crate::game::ability_utils::{declared_target_entries_in_chain, map_targets_in_chain};
 use crate::game::casting::activated_ability_definitions;
 use crate::game::combat::{active_attack_target, AttackTarget, TrampleKind};
 use crate::game::combat_damage::{
@@ -42,10 +42,10 @@ use crate::game::token_presets::known_token_preset_by_id;
 use crate::game::topology::{self, Side};
 use crate::game::turn_control::DecisionBinding;
 use crate::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, AbilityProvenance, AbilityTag,
-    ActivationRestriction, CharacteristicSetRef, ContinuousModification, CounterCostSelection,
-    Duration, Effect, GameRestriction, KeywordAction, ProhibitedActivity, RestrictionPlayerScope,
-    TargetFilter, TargetRef,
+    keyed_target_pin_is_current, AbilityCost, AbilityDefinition, AbilityKind, AbilityProvenance,
+    AbilityTag, ActivationRestriction, CharacteristicSetRef, ContinuousModification,
+    CounterCostSelection, Duration, Effect, GameRestriction, KeywordAction, ProhibitedActivity,
+    RestrictionPlayerScope, TargetFilter, TargetRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::attribution::EffectRef;
@@ -96,11 +96,10 @@ pub struct CommanderDamageView {
 pub struct StackTargetDisplay {
     pub target: TargetRef,
     pub label: String,
-    /// CR 400.7 + CR 608.2b: whether this slot still names the announced
-    /// object. False only when the announced object pin is stale — the
-    /// positional announcement pin, as `stack_entry_counted_targets` uses; not
-    /// a resolution-legality check. Player targets, unpinned targets and the
-    /// flatten fallback stay current.
+    /// CR 400.7 + CR 608.2b: whether this slot still names the pinned object.
+    /// Uses the positional announcement pin for a declared target, or the
+    /// keyed referent pin for an undeclared one. This is not a resolution-legality
+    /// check. Player and unpinned targets stay current.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub current: bool,
 }
@@ -5055,9 +5054,10 @@ fn combat_damage_label(sub_step: CombatDamageSubStep) -> String {
 /// while that function also drops a player who left the game. Neither is a
 /// resolution-legality check. Equip's chosen creature carries its pin on the
 /// keyword-action payload; Crew, Saddle and Station declare no target. An
-/// ordinary entry that declared no target falls back to the targets it holds,
-/// all marked current. Shared by `stack_entry_targets` and the stack grouping
-/// key so the two surfaces cannot disagree on target currency.
+/// ordinary entry that declared no target falls back to the referents it holds,
+/// checking each against the keyed pins on the node that holds it. Shared by
+/// `stack_entry_targets` and the stack grouping key so the two surfaces cannot
+/// disagree on target currency.
 pub(crate) fn stack_entry_target_currency(
     state: &GameState,
     entry: &StackEntry,
@@ -5073,11 +5073,15 @@ pub(crate) fn stack_entry_target_currency(
             };
             let declared = declared_target_entries_in_chain(ability);
             if declared.is_empty() {
-                // An entry that declared no target shows what it holds.
-                return flatten_targets_in_chain(ability)
-                    .into_iter()
-                    .map(|target| (target, true))
-                    .collect();
+                return map_targets_in_chain(ability, |node, target| {
+                    let current = match target {
+                        TargetRef::Object(id) => {
+                            keyed_target_pin_is_current(&node.target_incarnations, *id, state)
+                        }
+                        TargetRef::Player(_) => true,
+                    };
+                    (target.clone(), current)
+                });
             }
             declared
         }
