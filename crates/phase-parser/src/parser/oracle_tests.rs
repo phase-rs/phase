@@ -19771,6 +19771,125 @@ fn spell_x_cant_be_zero_annotation_sets_min_x_value() {
     ));
 }
 
+/// Thieving Skydiver — verbatim MTGJSON Oracle text.
+const THIEVING_SKYDIVER: &str = "Kicker {X}. X can't be 0. (You may pay an additional {X} as you cast this spell.)\nFlying\nWhen this creature enters, if it was kicked, gain control of target artifact with mana value X or less. If that artifact is an Equipment, attach it to this creature.";
+
+/// The kicker line exactly as the per-line loop of `parse_normalized_oracle_ir`
+/// sees it once the reminder text and the "X can't be 0." annotation are stripped.
+fn skydiver_kicker_dispatch_line() -> String {
+    let first = THIEVING_SKYDIVER.lines().next().unwrap();
+    strip_x_cant_be_zero_suffix(&strip_reminder_text(first))
+}
+
+/// CR 601.2b + CR 107.3a: "Kicker {X}. X can't be 0." floors the X announced for
+/// the kicker. A permanent spell has no spell ability to carry the floor, so it
+/// rides the object as `CastingRestriction::MinimumX`. MTGJSON-keyword route
+/// (priority 1b) — the production card-data route.
+#[test]
+fn kicker_x_cant_be_zero_floors_the_object_on_the_keyword_route() {
+    // Reach guard: priority 1b's gate holds for this line, so 1b consumes it.
+    let line = skydiver_kicker_dispatch_line();
+    assert_eq!(line, "Kicker {X}.");
+    assert!(!is_ability_activate_cost_static(&line.to_lowercase()));
+    assert!(parse_router_keyword_list(&line, &["flying".into(), "kicker".into()]).is_some());
+
+    let r = parse(
+        THIEVING_SKYDIVER,
+        "Thieving Skydiver",
+        &[Keyword::Flying, Keyword::Kicker(ManaCost::zero())],
+        &["Creature"],
+        &["Merfolk", "Rogue"],
+    );
+    assert_eq!(
+        r.casting_restrictions,
+        vec![CastingRestriction::MinimumX { value: 1 }]
+    );
+}
+
+/// CR 601.2b + CR 107.3a: the same floor on the keyword-less route (priority 8f).
+#[test]
+fn kicker_x_cant_be_zero_floors_the_object_on_the_keywordless_route() {
+    // Reach guard: priority 1b declines this configuration and 8f's gate holds.
+    let line = skydiver_kicker_dispatch_line();
+    let lower = line.to_lowercase();
+    assert!(parse_router_keyword_list(&line, &[]).is_none());
+    assert!(is_kicker_family_line(&lower));
+    assert!(parse_kicker_additional_cost_line(&line, &lower).is_some());
+
+    let r = parse(
+        THIEVING_SKYDIVER,
+        "Thieving Skydiver",
+        &[],
+        &["Creature"],
+        &["Merfolk", "Rogue"],
+    );
+    assert_eq!(
+        r.casting_restrictions,
+        vec![CastingRestriction::MinimumX { value: 1 }]
+    );
+}
+
+/// CR 601.2b + CR 107.3a: Verdeloth the Ancient prints "Kicker {X}" with no
+/// "X can't be 0.", so the caster may announce any X — no floor is emitted.
+#[test]
+fn kicker_x_without_annotation_carries_no_floor() {
+    let r = parse(
+        "Kicker {X} (You may pay an additional {X} as you cast this spell.)\nSaproling creatures and other Treefolk creatures get +1/+1.\nWhen Verdeloth enters, if it was kicked, create X 1/1 green Saproling creature tokens.",
+        "Verdeloth the Ancient",
+        &[Keyword::Kicker(ManaCost::zero())],
+        &["Creature"],
+        &["Treefolk"],
+    );
+    assert!(
+        matches!(r.additional_cost, Some(AdditionalCost::Kicker { .. })),
+        "reach guard: the kicker line must be consumed as a kicker cost, got {:?}",
+        r.additional_cost
+    );
+    assert!(
+        !r.casting_restrictions
+            .iter()
+            .any(|c| matches!(c, CastingRestriction::MinimumX { .. })),
+        "no printed floor, no MinimumX: {:?}",
+        r.casting_restrictions
+    );
+}
+
+/// CR 107.3d + CR 116.2f: Detritivore's "Suspend X—{X}{3}{R}. X can't be 0."
+/// bounds the X of the suspend special action, which is not a cast. The card's
+/// mana cost `{2}{R}{R}` has no {X}, so a later cast has no X to announce. So no cast floor
+/// (`MinimumX`) may come from a Suspend line.
+#[test]
+fn suspend_x_annotation_is_not_a_cast_floor() {
+    const DETRITIVORE: &str = "Detritivore's power and toughness are each equal to the number of nonbasic land cards in your opponents' graveyards.\nSuspend X—{X}{3}{R}. X can't be 0. (Rather than cast this card from your hand, you may pay {X}{3}{R} and exile it with X time counters on it. At the beginning of your upkeep, remove a time counter. When the last is removed, you may cast it without paying its mana cost. It has haste.)\nWhenever a time counter is removed from this card while it's exiled, destroy target nonbasic land.";
+    // Reach guard: the floor reaches the per-line loop, and no kicker consumer can
+    // take the line.
+    let suspend_line = DETRITIVORE.lines().nth(1).unwrap();
+    let raw = strip_reminder_text(suspend_line);
+    assert_eq!(x_annotation_min_value(&raw), 1);
+    let line = strip_x_cant_be_zero_suffix(&raw);
+    let lower = line.to_lowercase();
+    assert!(!is_kicker_family_line(&lower));
+    assert!(parse_kicker_additional_cost_line(&line, &lower).is_none());
+
+    let r = parse(
+        DETRITIVORE,
+        "Detritivore",
+        &[Keyword::Suspend {
+            count: 0,
+            cost: ManaCost::zero(),
+        }],
+        &["Creature"],
+        &["Lhurgoyf"],
+    );
+    assert!(
+        !r.casting_restrictions
+            .iter()
+            .any(|c| matches!(c, CastingRestriction::MinimumX { .. })),
+        "a Suspend X annotation is not a cast floor: {:?}",
+        r.casting_restrictions
+    );
+}
+
 #[test]
 fn channel_with_em_dash_variant() {
     // Test both em-dash (—) and double-hyphen (--) parsing

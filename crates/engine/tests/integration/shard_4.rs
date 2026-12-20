@@ -533,6 +533,7 @@ mod oblivions_hunger_conditional_draw;
 mod off_zone_keyword_instances;
 mod offer_side_auto_payment;
 mod officious_interrogation_bare_strive_surcharge;
+mod ogre_geargrabber_lose_control_unattach;
 mod old_growth_troll_return_as_aura;
 mod omenpath_journey_random_exiled_with;
 mod omniscience_free_cast_chalice_x;
