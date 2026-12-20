@@ -94,26 +94,27 @@ const PAINTED_DATA = /^data-(tap-through|battlefield-row|tap-angle|card-foil|foi
 export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, enabled: boolean, seatIds: string, quietAt = ""): void {
   const relaxRef = useRef<() => void>(() => {});
   const idsRef = useRef(seatIds);
-  const activationsRef = useRef<SeatActivationTracker | null>(null);
+  const guardRef = useRef<{ content: HTMLElement; activations: SeatActivationTracker } | null>(null);
 
   // The guard belongs to the mounted content, not to a fitting trial: switching
-  // fitting off must not cancel a press the player is still holding.
+  // fitting off must not cancel a press the player is still holding. The content
+  // can mount after the hook (a seat that renders nothing yet), so look each commit.
   useLayoutEffect(() => {
     const content = contentRef.current;
-    if (!content) return;
-    const activations = trackSeatActivations(content);
-    activationsRef.current = activations;
-    return () => {
-      activations.dispose();
-      if (activationsRef.current === activations) activationsRef.current = null;
-    };
-  }, [contentRef]);
+    if (guardRef.current?.content === content) return;
+    guardRef.current?.activations.dispose();
+    guardRef.current = content ? { content, activations: trackSeatActivations(content) } : null;
+  });
+  useLayoutEffect(() => () => {
+    guardRef.current?.activations.dispose();
+    guardRef.current = null;
+  }, []);
 
   useLayoutEffect(() => {
     const content = contentRef.current;
-    const activations = activationsRef.current;
-    if (!content || !activations) return;
-    if (!enabled) return;
+    const guard = guardRef.current;
+    if (!content || guard?.content !== content || !enabled) return;
+    const { activations } = guard;
     // The zoom is also published as --seat-zoom, so a control that must keep its size (the compact command launcher) can undo it.
     const setZoom = (zoom: string) => {
       content.style.zoom = zoom;

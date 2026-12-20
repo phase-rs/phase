@@ -21,9 +21,11 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
  * The fit's scheduling, on a stand-in seat. The test DOM lays nothing out, so each element reports the rectangle in its
  * `data-rect` ("x,y,width,height"), and a card placed past its row's right edge is a seat that does not fit.
  */
-function Seat({ strayLand, enabled = true }: { strayLand: boolean; enabled?: boolean }) {
+function Seat({ strayLand, enabled = true, mounted = true }: { strayLand: boolean; enabled?: boolean; mounted?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useFitSeatZoom(ref, enabled, "1,2");
+  // A seat with no game yet renders nothing under the hook.
+  if (!mounted) return null;
   return (
     <div data-play-surface="0" data-rect="0,0,200,200">
       <div ref={ref} data-testid="content">
@@ -96,6 +98,22 @@ describe("useFitSeatZoom", () => {
     button.dispatchEvent(click);
     expect(seen).toEqual(["click:false"]);
     expect(click.defaultPrevented).toBe(false);
+  });
+
+  // As PlayerArea mounts it: fitting turns on in the commit that first renders the content.
+  it("guards and fits content that mounts after the hook", async () => {
+    const { getByTestId, rerender, unmount } = render(<Seat strayLand enabled={false} mounted={false} />);
+    rerender(<Seat strayLand />);
+    await pass(5000);
+    const content = getByTestId("content");
+    expect(content.style.zoom).not.toBe("");
+    const button = content.querySelector("button")!;
+    const cancelled = vi.fn();
+    button.addEventListener("pointercancel", cancelled);
+    button.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 47, bubbles: true, cancelable: true }));
+    unmount();
+    expect(cancelled).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 47 }));
   });
 
   it("cancels a held press when the content unmounts with fitting off", () => {
