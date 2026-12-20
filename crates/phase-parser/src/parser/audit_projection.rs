@@ -81,6 +81,7 @@ const TRIGGER_KEYS: &[&str] = &[
     "expend_threshold",
     "attack_target_filter",
     "attack_declaration_ordinal",
+    "zone_change_occurrence",
     "player_actions",
     "scry_bottom_count",
     "damage_amount",

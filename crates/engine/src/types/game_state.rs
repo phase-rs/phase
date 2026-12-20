@@ -22257,6 +22257,62 @@ fn serialized_zone_changed_record_mut(
     data.get_mut("record")
 }
 
+/// CR 400.7 + CR 603.10: a first-event trigger can enter after the card
+/// moved. Its history needs the exact graveyard object or that object's
+/// departure, even when the ability is still outside the saved game.
+/// Library moves use their own card snapshot in zone_change_clause_matches.
+fn validate_restored_graveyard_history(state: &GameState) -> Result<(), String> {
+    const INCOMPATIBLE: &str = "incompatible graveyard history: missing zone-change identity";
+    for row in &state.zone_changes_this_turn {
+        if row.to_zone != Zone::Graveyard
+            || row.from_zone == Some(Zone::Library)
+            || !row.departure.is_moved()
+        {
+            continue;
+        }
+        // CR 108.2 + CR 730.2d: a later merged permanent can mask the
+        // physical card. A ceased token or spell copy has no card to track.
+        let Some(card) = state
+            .objects
+            .get(&row.object_id)
+            .filter(|obj| obj.component_is_represented_by_a_card())
+        else {
+            continue;
+        };
+        let pin = match (row.from_zone, row.entered_incarnation) {
+            (None, Some(entered)) => {
+                let pin = ObjectIncarnationRef::of(row.object_id, entered);
+                if row.trigger_source_context().map(|ctx| ctx.identity)
+                    != Some(ObjectIdentityBinding::new(pin, Zone::Graveyard))
+                {
+                    return Err(INCOMPATIBLE.into());
+                }
+                pin
+            }
+            _ => row.recorded_zone_change_successor().ok_or(INCOMPATIBLE)?,
+        };
+        let current = ObjectIncarnationRef::from_object(card);
+        if current == pin && card.zone == Zone::Graveyard {
+            continue;
+        }
+        if current.incarnation <= pin.incarnation
+            || current.incarnation == super::identifiers::LEGACY_INCARNATION
+            || !state
+                .incarnation_departure_record(pin)
+                .is_some_and(|departure| {
+                    departure.from_zone == Some(Zone::Graveyard)
+                        && departure.turn_zone_change_index > row.turn_zone_change_index
+                        && departure
+                            .trigger_source_context()
+                            .is_some_and(|ctx| ctx.identity.expected_zone == Zone::Graveyard)
+                })
+        {
+            return Err(INCOMPATIBLE.into());
+        }
+    }
+    Ok(())
+}
+
 fn validate_restored_zone_change_replay_keys(state: &GameState) -> Result<(), String> {
     for (_, recorded_turn, index) in &state.batched_zone_change_trigger_fired {
         if *recorded_turn != state.turn_number {
@@ -36670,8 +36726,7 @@ pub const ABILITY_ONSET_RECORD_FIELD: &str = "ability_onset_record";
 
 /// Test support: declares a committed game-state capture written before onsets were recorded
 /// (CR 611.2e) as onset-recorded, and drops its legacy table-wide `spells_cast_last_turn` total,
-/// for a test whose subject depends on neither. The capture then decodes exactly as it did before
-/// `admit_entry_onset_record` existed: every unrecorded node keeps the `WhenFollowed` default.
+/// for a test whose subject depends on neither. Every unrecorded node keeps the `WhenFollowed` default.
 /// Never call it on a payload whose onsets the test observes, and never outside tests; production
 /// admission refuses the same bytes (`a_frozen_v78_mode_choice_keeps_its_announcement_fold`).
 ///
@@ -36698,6 +36753,99 @@ pub fn record_captured_onsets(document: &mut serde_json::Value) {
         mark_onsets_recorded(root);
         root.remove("spells_cast_last_turn");
     });
+}
+
+/// A test board with the same executable state in the payment recovery checkpoint.
+#[cfg(any(test, feature = "test-support"))]
+pub fn with_recovered_payment_board(mut state: GameState) -> GameState {
+    state.set_waiting_for(WaitingFor::Priority {
+        player: PlayerId(0),
+    });
+    let checkpoint = state.clone();
+    state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
+        wire_version: 1,
+        owner: PlayerId(0),
+        root: PaymentTransactionRoot::Resolution(Box::new(ResolvedAbility::new(
+            crate::types::ability::Effect::NoOp,
+            vec![],
+            ObjectId(1),
+            PlayerId(0),
+        ))),
+        transcript: vec![],
+        base_waiting_for: state.waiting_for.clone(),
+        resolving_trigger_context: None,
+        recovered: Some(Box::new(PaymentRecoveryCheckpoint {
+            state: Box::new(checkpoint),
+            events: vec![],
+            log_entries: vec![],
+            consumed: 0,
+        })),
+    }));
+    state
+}
+
+/// Test scenario for the Dellian emblem loop and its board projections. Only these
+/// tests omit the unrelated graveyard triggers of Sand Scout and Crawling Sensation.
+/// Compatibility tests use the original capture.
+#[cfg(any(test, feature = "test-support"))]
+pub fn dellian_loop_test_scenario() -> Value {
+    let dump = include_bytes!("../../tests/fixtures/dellian_emblem_conqueror_4p.json.gz");
+    let mut envelope: Value =
+        serde_json::from_reader(flate2::read::GzDecoder::new(&dump[..])).unwrap();
+    record_captured_onsets(&mut envelope);
+    let board = &mut envelope["gameState"];
+    for (name, zone) in [
+        ("Sand Scout", "Battlefield"),
+        ("Crawling Sensation", "Library"),
+    ] {
+        let mut objects = board["objects"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+            .filter(|object| object["name"] == name);
+        let object = objects.next().unwrap_or_else(|| panic!("missing {name}"));
+        assert!(objects.next().is_none(), "multiple copies of {name}");
+        assert_eq!(object["zone"], zone);
+        let owner = object["owner"].as_u64().unwrap();
+        let base = object["base_trigger_definitions"].as_array_mut().unwrap();
+        assert_eq!(base.len(), 2);
+        let graveyard = base.pop().unwrap();
+        assert_eq!(graveyard["mode"], "ChangesZoneAll");
+        assert_eq!(graveyard["destination"], "Graveyard");
+        assert_eq!(
+            graveyard["valid_card"]["type_filters"],
+            serde_json::json!(["Land"])
+        );
+        assert_eq!(graveyard["valid_card"]["controller"], "You");
+        assert!(contains_legacy_graveyard_trigger_limit(&graveyard));
+        let live = object["trigger_definitions"].as_array_mut().unwrap();
+        assert_eq!(live.len(), 2);
+        assert_eq!(live.pop().unwrap()["definition"], graveyard);
+
+        let mut pools = board["deck_pools"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .filter(|pool| pool["player"] == owner);
+        let pool = pools.next().expect("owner has a deck pool");
+        assert!(pools.next().is_none());
+        for section in ["current_main", "registered_main"] {
+            let mut entries = pool[section]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .filter(|entry| entry["card"]["name"] == name);
+            let entry = entries
+                .next()
+                .unwrap_or_else(|| panic!("{section} lacks {name}"));
+            assert!(entries.next().is_none());
+            assert_eq!(entry["count"], 1);
+            let slots = entry["card"]["triggers"].as_array_mut().unwrap();
+            assert_eq!(slots.len(), 2);
+            assert_eq!(slots.pop().unwrap(), graveyard);
+        }
+    }
+    envelope
 }
 
 /// [`record_captured_onsets`] that keeps the capture's legacy table-wide `spells_cast_last_turn`
@@ -39278,8 +39426,9 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_chosen_damage_source: Option<ChosenDamageSource>,
 
-    /// All creature subtypes seen across loaded cards. Used by Changeling CDA
-    /// to grant every creature type at runtime.
+    /// CR 205.3m: every creature type, from the committed vocabulary and loaded
+    /// cards. Used by Changeling CDA to grant every creature type at runtime and
+    /// by `ChoiceType::CreatureType` as the types to choose from.
     #[serde(default)]
     pub all_creature_types: Vec<String>,
 
@@ -39474,6 +39623,22 @@ declare_game_state! {
     /// in `resolve_ability_chain` so cross-resolution leakage is impossible.
     #[serde(default)]
     pub last_vote_ballots: im::Vector<(PlayerId, u32)>,
+
+    /// CR 706.4 + CR 706.6 + CR 608.2c: Individual results of the most recent
+    /// completed `Effect::RollDie` instruction within the current top-level
+    /// resolution — post-modifier results (CR 706.2) of the dice that were not
+    /// ignored (CR 706.6), in roll order. Written by `roll_die` when the
+    /// instruction completes (emptied when it rolls zero dice or the roll is
+    /// prevented) and read by `QuantityRef::DieResultCount` ("for each even
+    /// result", "if you rolled 6 exactly seven times").
+    ///
+    /// Lives as long as the resolving stack entry: cleared in
+    /// `stack::resolve_top` before an object begins resolving and in
+    /// `stack::finish_resolving_stack_entry`, so a later resolution never reads
+    /// an earlier roll. A nested depth-0 chain started mid-resolution (a
+    /// token's "enter as a copy" answer) does not clear it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub die_results_this_resolution: Vec<u8>,
 
     /// CR 608.2c + CR 109.5: Player actions performed during the current
     /// top-level ability resolution. Distinct from turn-level trackers like
@@ -40506,6 +40671,75 @@ pub(crate) fn contains_ambiguous_serialized_exploited_trigger_definition(
         | serde_json::Value::Bool(_)
         | serde_json::Value::Number(_)
         | serde_json::Value::String(_) => false,
+    }
+}
+
+/// Reject obsolete firing limits in any persisted card carrier before its
+/// typed decode, including deck pools stored outside the game state.
+pub fn admit_graveyard_trigger_limits(value: &Value) -> Result<(), String> {
+    if contains_legacy_graveyard_trigger_limit(value) {
+        return Err(
+            "incompatible graveyard trigger limit: legacy once-per-turn firing ledger".into(),
+        );
+    }
+    Ok(())
+}
+
+/// The old encoding shared one firing limit with first-event qualifiers.
+/// Reject that ambiguity even if the description or subject was omitted.
+/// Walk nested grants and copy observations even inside current definitions.
+fn contains_legacy_graveyard_trigger_limit(value: &Value) -> bool {
+    use super::ability::{TriggerConstraint, TriggerLimitSpend};
+    use crate::game::filter::filter_requires_card;
+    use crate::parser::oracle_trigger::{
+        explicit_trigger_constraint, has_grouped_graveyard_card_head,
+    };
+
+    match value {
+        Value::Array(values) => values.iter().any(contains_legacy_graveyard_trigger_limit),
+        Value::Object(object) => {
+            let legacy = Some(TriggerConstraint::OncePerTurn {
+                spent_by: TriggerLimitSpend::Triggering,
+            });
+            (object.contains_key("mode")
+                && object.contains_key("constraint")
+                && <TriggerDefinition as Deserialize>::deserialize(value).is_ok_and(|def| {
+                    if def.constraint != legacy {
+                        return false;
+                    }
+                    let group = crate::game::trigger_matchers::grouped_graveyard_trigger(&def);
+                    if group
+                        .as_ref()
+                        .is_some_and(|arrival| arrival.origin.is_any())
+                    {
+                        return def.zone_change_occurrence.is_none();
+                    }
+                    let Some(description) = def.description.as_deref() else {
+                        return false;
+                    };
+                    let lower = description.to_lowercase();
+                    let explicit = explicit_trigger_constraint(&lower) == legacy;
+                    // Older parsers kept the entire unrecognized event head, without
+                    // a destination or card filter. Require that head on this ability.
+                    if let crate::types::triggers::TriggerMode::Unknown(head) = &def.mode {
+                        return explicit
+                            && has_grouped_graveyard_card_head(&head.to_lowercase())
+                            && has_grouped_graveyard_card_head(&lower);
+                    }
+                    let Some(group) = group else {
+                        return false;
+                    };
+                    if group.filter.is_some_and(filter_requires_card) {
+                        explicit
+                    } else {
+                        // A missing Card is incompatible for either kind of limit.
+                        // Confirm the card noun on this head to exclude deaths.
+                        has_grouped_graveyard_card_head(&lower)
+                    }
+                }))
+                || object.values().any(contains_legacy_graveyard_trigger_limit)
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
     }
 }
 
@@ -43056,6 +43290,11 @@ impl GameStateDecode {
         if !value.is_object() {
             return Err("persisted game state must be a JSON object".to_string());
         }
+        if let Err(error) = admit_graveyard_trigger_limits(&value) {
+            // Preserve the existing diagnostic when both ledgers are incompatible.
+            reject_legacy_spells_cast_last_turn(&value)?;
+            return Err(error);
+        }
         // Collected before any part of the value is split off or consumed:
         // `ResolutionStateWire` removes `resolution_frames` before the state
         // materializes, and a frame can carry a state-arena handle.
@@ -43121,6 +43360,7 @@ impl GameStateDecode {
         state.validate_restored_life_setup()?;
         validate_restored_attack_authority(&state, attack_map_present, &departure_targets_present)?;
         validate_restored_zone_change_replay_keys(&state)?;
+        validate_restored_graveyard_history(&state)?;
         validate_restored_entry_hold(&state)?;
         withhold_unestablished_entry_completion(&mut state);
         normalize_delayed_trigger_allocators(&mut state)?;
@@ -50883,6 +51123,7 @@ impl GameState {
             last_put_at_library_position_arrived: false,
             exile_rider_countered_ids: Vec::new(),
             last_vote_ballots: im::Vector::new(),
+            die_results_this_resolution: Vec::new(),
             player_actions_this_way: HashSet::new(),
             settled_discards_this_way: None,
             last_effect_amount: None,
@@ -55607,6 +55848,7 @@ impl GameState {
             last_put_at_library_position_arrived: _,
             exile_rider_countered_ids: _,
             last_vote_ballots: _,
+            die_results_this_resolution: _,
             player_actions_this_way: _,
             settled_discards_this_way: _,
             last_effect_amount: _,
@@ -57060,6 +57302,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         last_put_at_library_position_arrived: _,
         exile_rider_countered_ids: _,
         last_vote_ballots: _,
+        die_results_this_resolution: _,
         player_actions_this_way: _,
         settled_discards_this_way: _,
         last_effect_amount: _,
@@ -57831,6 +58074,7 @@ impl PartialEq for GameState {
             && self.last_zone_changed_ids == other.last_zone_changed_ids
             && self.exile_rider_countered_ids == other.exile_rider_countered_ids
             && self.last_vote_ballots == other.last_vote_ballots
+            && self.die_results_this_resolution == other.die_results_this_resolution
             && self.player_actions_this_way == other.player_actions_this_way
             && self.settled_discards_this_way == other.settled_discards_this_way
             && self.last_effect_count == other.last_effect_count
@@ -75514,6 +75758,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         next_index: 1,
                         running_total: 1,
                         rolled_any: true,
+                        rolled_results: vec![1],
                         forced_ignored: vec![],
                         chain_root_targets: vec![],
                         trigger_context: Some(context),
@@ -77011,33 +77256,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(legacy.starting_life_total(PlayerId(0)), 31);
         assert_ne!(fresh, legacy);
         assert!(!loop_states_equal(&fresh, &legacy));
-    }
-
-    fn with_recovered_payment_board(mut state: GameState) -> GameState {
-        state.waiting_for = WaitingFor::Priority {
-            player: PlayerId(0),
-        };
-        let checkpoint = state.clone();
-        state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
-            wire_version: 1,
-            owner: PlayerId(0),
-            root: PaymentTransactionRoot::Resolution(Box::new(ResolvedAbility::new(
-                Effect::NoOp,
-                vec![],
-                ObjectId(1),
-                PlayerId(0),
-            ))),
-            transcript: vec![],
-            base_waiting_for: state.waiting_for.clone(),
-            resolving_trigger_context: None,
-            recovered: Some(Box::new(PaymentRecoveryCheckpoint {
-                state: Box::new(checkpoint),
-                events: vec![],
-                log_entries: vec![],
-                consumed: 0,
-            })),
-        }));
-        state
     }
 
     #[test]

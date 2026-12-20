@@ -7984,6 +7984,14 @@ fn settle_entries_at_boundary(
         instruction_completed = crate::game::triggers::record_boundary_mark(state, ledger_len)
             .expect("a mark at the zone ledger's length past the last mark is always recordable");
     }
+    if instruction_completed {
+        crate::game::triggers::collect_completed_discard_arrivals(
+            state,
+            events,
+            None,
+            completed_through,
+        );
+    }
     if entry_observation_deferred(state, next, completed) {
         return;
     }
@@ -14159,6 +14167,7 @@ fn trigger_matchers_read_filter_population(
         expend_threshold: _,
         attack_target_filter: _,
         attack_declaration_ordinal: _,
+        zone_change_occurrence: _,
         // CR 509.3e: the blocker-count filter is a matcher like `valid_target`.
         blocker_count,
         player_actions: _,
@@ -31677,6 +31686,13 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
     // alongside `last_zone_changed_ids` so cross-resolution leakage is
     // impossible.
     state.last_vote_ballots = crate::im::Vector::new();
+    // NOTE: `state.die_results_this_resolution` is intentionally NOT cleared
+    // here: a nested depth-0 chain started mid-resolution (a token's "enter as
+    // a copy" answer, `engine_replacement::complete_token_entry_after_copy`)
+    // would wipe the results a later instruction of the rolling resolution
+    // still reads (Clown Car). Its lifetime is the resolving stack entry's:
+    // cleared in `stack::resolve_top` before an object begins resolving and in
+    // `stack::finish_resolving_stack_entry` (CR 608.2c, CR 706.4).
     // CR 101.4 + CR 608.2d: Per-resolution secret-number ledger. A per-player
     // `Effect::Choose { NumberRange }` fan-out records each answer as
     // `ChosenAttribute::Number` on the chooser (`bind_named_choice`), and
@@ -33586,6 +33602,16 @@ fn resolve_chain_body(
                 }
             }
             if let Some(mut after_scope) = after_scope {
+                if is_discard_effect(&scoped_template.effect)
+                    && scoped_template.context.discard_cause == DiscardCause::Effect
+                {
+                    crate::game::triggers::collect_completed_discard_arrivals(
+                        state,
+                        events,
+                        Some(scoped_events_before),
+                        0,
+                    );
+                }
                 bind_resolution_exile_batch_paths(&mut after_scope, &batches.linked_exile);
                 progress = resolve_after_scope_with_created_seats(
                     state,
@@ -83388,6 +83414,7 @@ mod entry_observation_settlement_tests {
                     next_index: 0,
                     running_total: 0,
                     rolled_any: false,
+                    rolled_results: Vec::new(),
                     forced_ignored: Vec::new(),
                     chain_root_targets: Vec::new(),
                     trigger_context: None,

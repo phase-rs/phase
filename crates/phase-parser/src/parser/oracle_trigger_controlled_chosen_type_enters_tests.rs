@@ -52,7 +52,7 @@ fn permanent_you_control_of_chosen_type_enters_bare() {
 #[test]
 fn dispatch_routes_chosen_type_enters_before_bare_subtype_parser() {
     let input = "whenever a permanent you control of the chosen type enters the battlefield";
-    let result = try_parse_special_trigger_pattern(input);
+    let result = try_parse_special_trigger_pattern(input, &mut None);
     assert!(result.is_some(), "dispatch should parse: {input}");
     let (mode, def) = result.unwrap();
     assert_eq!(mode, TriggerMode::ChangesZone);
