@@ -323,7 +323,12 @@ export function PlayerBar({
       setCapStep(capStep + 1);
       return;
     }
-    // The strip never folds mana or the turn owner into a popover: its fit levels are the only answer to overflow.
+    // The strip's fit levels answer overflow first. Only when the tightest level still overflows, the pips give way to
+    // one count chip (a tap opens them), so the row keeps its spacing and its 44px targets.
+    if (stripMode && overflowing && density >= STRIP_MAX_DENSITY && fold === 0 && manaTotal > 0) {
+      setFold(1);
+      return;
+    }
     if (overflowing && layout === "compact" && !stripMode && fold < 2) {
       setFold(fold === 0 && manaTotal > 0 ? 1 : 2);
       return;
