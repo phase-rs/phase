@@ -11043,13 +11043,17 @@ fn initialize_tournament_match_runtime(
 
 #[derive(Clone, Copy)]
 enum TournamentSpawnSource {
+    /// An accepted round or deck action: every ready pairing's first table.
     AcceptedAction,
+    /// The background worker: pairings still waiting for a first table, and
+    /// those whose table ended with no result.
     PendingRehost,
+    /// An entrant with no table claiming their seat: only their own pairing.
+    Claim(lobby_broker::tournament::PairingId),
 }
 
-/// Serve ready pairings following an accepted round/deck action, or serve
-/// only the pairings queued for the background worker: those whose table was
-/// retired without a result, and those still waiting for a first one.
+/// Serve ready pairings following an accepted round/deck action, the pairings
+/// queued for the background worker, or a claimant's own pairing.
 ///
 /// Lock order is **lobby → tournament_hosting → game registry**: both the lobby
 /// and hosting guards are taken (owned) up front so the synchronous creation
@@ -11109,12 +11113,15 @@ async fn maybe_spawn_tournament_matches(
 const TOURNAMENT_SPAWN_BATCH: usize = 4;
 
 /// Create one batch of tables. `Break` when no untried pairing or no table slot
-/// is left. Every selected pairing is queued first, so one that gets no table,
-/// because the server filled up or its game failed, is retried by the
-/// background worker. A pairing with unplayable decks is dropped. A reclaimed
-/// one is not queued: once reopened, it gets a table only from the event's
-/// reopen allowance ([`server_core::TournamentHostingManager::reopen_allowance`]),
-/// and its table waits [`server_core::REOPENED_TABLE_TTL`] for an entrant.
+/// is left. A pairing's first table takes any free slot; every one selected is
+/// queued first, so one that gets no table, because the server filled up or
+/// its game failed, is retried by the background worker. A pairing with
+/// unplayable decks is dropped. A later table, the worker's re-host after a
+/// result-less end or a claim reopening a reclaimed pairing, is admitted only
+/// by the event's reopen allowance
+/// ([`server_core::TournamentHostingManager::reopen_allowance`]) and waits
+/// [`server_core::REOPENED_TABLE_TTL`] for an entrant. A later table that is
+/// not admitted is left as it was.
 #[allow(clippy::too_many_arguments)]
 async fn spawn_tournament_batch(
     code: &str,
@@ -11139,30 +11146,58 @@ async fn spawn_tournament_batch(
 
     // Keep the readiness snapshot stable through admission and bind. A
     // worker tick may only select queued IDs.
-    let ready = match source {
+    let (first, later, later_opening) = match source {
         TournamentSpawnSource::AcceptedAction => {
-            hosting_guard.unserved_ready_matches(code, lobby_guard.tournaments())
+            let ready = hosting_guard.unserved_ready_matches(code, lobby_guard.tournaments());
+            (
+                hosting_guard.first_tables(code, ready),
+                Vec::new(),
+                server_core::TableOpening::Rehost,
+            )
         }
         TournamentSpawnSource::PendingRehost => {
-            hosting_guard.pending_rehost_matches(code, lobby_guard.tournaments())
+            let (waiting, rehosts) =
+                hosting_guard.pending_rehost_matches(code, lobby_guard.tournaments());
+            (waiting, rehosts, server_core::TableOpening::Rehost)
+        }
+        TournamentSpawnSource::Claim(pairing_id) => {
+            let own: Vec<_> = hosting_guard
+                .unserved_ready_matches(code, lobby_guard.tournaments())
+                .into_iter()
+                .filter(|pairing| pairing.pairing_id == pairing_id)
+                .collect();
+            if hosting_guard.reopens(code, pairing_id) {
+                (Vec::new(), own, server_core::TableOpening::Claim)
+            } else {
+                (own, Vec::new(), server_core::TableOpening::Claim)
+            }
         }
     };
-    let ready: Vec<_> = ready
-        .into_iter()
-        .filter(|pairing| !attempted.contains(&pairing.pairing_id))
-        .collect();
-    // A reclaimed pairing hosted again is served only from what the reopen
-    // allowance admits; the rest are queued as waiting.
-    let (mut ready, reopening) = hosting_guard.sort_for_hosting(code, ready);
+    let untried = |pairings: Vec<lobby_broker::tournament::HostablePairing>| -> Vec<_> {
+        pairings
+            .into_iter()
+            .filter(|pairing| !attempted.contains(&pairing.pairing_id))
+            .collect()
+    };
+    let (mut first, later) = (untried(first), untried(later));
+    hosting_guard.queue_waiting(code, first.iter().map(|pairing| pairing.pairing_id));
     // Ordinary rooms may still take these before the registry is ours again;
     // `spawn_ready_matches` holds the real ceiling.
     let free_games = max_games.saturating_sub(game_state.lock().await.game_count());
     let slots = hosting_guard.open_table_slots(max_games).min(free_games);
-    ready.truncate(TOURNAMENT_SPAWN_BATCH.min(slots));
-    let reopen = hosting_guard
-        .reopen_allowance(code, slots - ready.len())
-        .min(TOURNAMENT_SPAWN_BATCH - ready.len());
-    ready.extend(reopening.into_iter().take(reopen));
+    first.truncate(TOURNAMENT_SPAWN_BATCH.min(slots));
+    let admitted = hosting_guard
+        .reopen_allowance(code, later_opening, slots - first.len())
+        .min(TOURNAMENT_SPAWN_BATCH - first.len());
+    let mut openings: HashMap<_, _> = first
+        .iter()
+        .map(|pairing| (pairing.pairing_id, server_core::TableOpening::First))
+        .collect();
+    let mut ready = first;
+    for pairing in later.into_iter().take(admitted) {
+        openings.insert(pairing.pairing_id, later_opening);
+        ready.push(pairing);
+    }
     if ready.is_empty() {
         return ControlFlow::Break(());
     }
@@ -11211,7 +11246,17 @@ async fn spawn_tournament_batch(
                     &SysEnv,
                 ) {
                     Ok(_generation) => {
-                        hosting_guard.bind(&spawn.code, spawn.pairing_id, key, spawn.seats);
+                        let opening = openings
+                            .get(&spawn.pairing_id)
+                            .copied()
+                            .unwrap_or(server_core::TableOpening::First);
+                        hosting_guard.bind_opened(
+                            &spawn.code,
+                            spawn.pairing_id,
+                            key,
+                            spawn.seats,
+                            opening,
+                        );
                         count += 1;
                     }
                     Err(error) => {
@@ -27614,19 +27659,16 @@ async fn handle_client_message(
             if let Some((claim, seat)) = hosted_seat_claim {
                 let seat = match (mode, context.hosted_match_spawning, seat, claim.pairing_id) {
                     // A claimant with no table may be the entrant a reclaimed
-                    // pairing was waiting for: host it again, if the event's
-                    // reopen allowance admits it, and seat them. Otherwise the
-                    // claim is refused and may be repeated. The spawn waits for
-                    // one already under way, so an opponent claiming at the
-                    // same moment finds the same new table.
+                    // pairing was waiting for: host their own pairing, if the
+                    // event's reopen allowance admits it, and seat them.
+                    // Otherwise the claim is refused, changes nothing, and may
+                    // be repeated. The spawn waits for one already under way,
+                    // so an opponent claiming at the same moment finds the
+                    // same new table.
                     (ServerMode::Full, true, None, Some(pairing_id)) => {
-                        tournament_hosting
-                            .lock()
-                            .await
-                            .reopen_reclaimed(&claim.code, pairing_id);
                         maybe_spawn_tournament_matches(
                             &claim.code,
-                            TournamentSpawnSource::PendingRehost,
+                            TournamentSpawnSource::Claim(pairing_id),
                             lobby,
                             lobby_subscribers,
                             state,
@@ -47557,21 +47599,28 @@ mod game_submission_tests {
         event: &HostedPairing,
         key: &str,
     ) -> TournamentTestSocket {
-        let game_code = hosted_game_code(app, code, event.pairing_id)
+        claim_and_attach_seat(app, url, code, event.pairing_id, &event.seeded.tokens[key]).await
+    }
+
+    /// Claim the seat `token` holds in `pairing_id`'s live table on a new
+    /// socket and attach to it, as a client does.
+    async fn claim_and_attach_seat(
+        app: &AppState,
+        url: &str,
+        code: &str,
+        pairing_id: lobby_broker::tournament::PairingId,
+        token: &str,
+    ) -> TournamentTestSocket {
+        let game_code = hosted_game_code(app, code, pairing_id)
             .await
             .expect("a live table");
         let mut socket = connect_and_hello(url.to_string()).await;
-        send_test_message(
-            &mut socket,
-            &claim_frame(code, &event.seeded.tokens[key], 50),
-            false,
-        )
-        .await;
+        send_test_message(&mut socket, &claim_frame(code, token, 50), false).await;
         let (full_key, player_token, your_player) = expect_grant(
             recv_server_message(&mut socket).await,
             50,
             code,
-            event.pairing_id,
+            pairing_id,
             &game_code,
         );
         send_test_message(
@@ -49965,6 +50014,259 @@ mod game_submission_tests {
         result.expect("claims alone must not hold the hosted share");
     }
 
+    /// The worker's hosting of a pairing again, once its entrants sat at its
+    /// table and left it with no result, is a later table: it waits only the
+    /// short window, the event gets one at a time while nobody attaches, and
+    /// a re-hosted table nobody came to is reclaimed and not hosted again by
+    /// the worker. Entrants who attach and leave cannot buy their event a
+    /// stream of tables nobody sits at.
+    #[tokio::test]
+    async fn a_deserted_table_is_hosted_again_only_as_a_gated_later_table() {
+        let (db, deck) = hosted_tournament_deck_fixture();
+        let (url, server, _temp_dir, app) = spawn_full_mode_server_with_db(db).await;
+        let code = "TOURNEY";
+        let result = tokio::time::timeout(Duration::from_secs(40), async {
+            let event = seed_event_awaiting_last_deck(&app, code, &deck, 4).await;
+            let mut actor = connect_and_hello(url.clone()).await;
+            acked_view(
+                &mut actor,
+                ClientMessage::SubmitTournamentDeck {
+                    code: code.to_string(),
+                    player_token: event.tokens[&event.last].clone(),
+                    deck: deck.clone(),
+                    request_id: Some(TournamentRequestId(1)),
+                },
+                TournamentRequestId(1),
+            )
+            .await;
+            let tables = || {
+                let app = app.clone();
+                async move { app.tournament_hosting.lock().await.tables() }
+            };
+            let rehost = || {
+                let app = app.clone();
+                async move {
+                    maybe_spawn_tournament_matches(
+                        code,
+                        TournamentSpawnSource::PendingRehost,
+                        &app.lobby,
+                        &app.lobby_subscribers,
+                        &app.sessions,
+                        &app.db,
+                        &app.combos,
+                        &app.tournament_hosting,
+                        &app.context.game_executor,
+                        &app.game_db,
+                        app.context.limits.max_games,
+                    )
+                    .await;
+                }
+            };
+            assert_eq!(tables().await.len(), 2, "reach: both pairings hosted");
+
+            // Every entrant sits down, and every one leaves: no result.
+            for pairing_id in event.round_one.clone() {
+                let game = hosted_game_code(&app, code, pairing_id)
+                    .await
+                    .expect("hosted");
+                let players = pairing_players(&app, code, pairing_id).await;
+                let mut sockets = Vec::new();
+                for player in &players {
+                    sockets.push(
+                        claim_and_attach_seat(&app, &url, code, pairing_id, &event.tokens[player])
+                            .await,
+                    );
+                }
+                for (seat, (socket, left_ago)) in sockets.into_iter().zip([300, 200]).enumerate() {
+                    let player = PlayerId(seat as u8);
+                    leave_table(&app, &game, socket, player).await;
+                    backdate_absence(
+                        &app,
+                        &game,
+                        player,
+                        Duration::from_secs(left_ago),
+                        Duration::from_secs(120),
+                    )
+                    .await;
+                }
+            }
+            while !tables().await.is_empty() {
+                sweep_tables_at(&app, Instant::now()).await;
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(
+                app.tournament_hosting
+                    .lock()
+                    .await
+                    .pending_rehost_tournaments(),
+                [code],
+                "reach: both pairings are to be hosted again"
+            );
+
+            // The worker hosts one again, on the short window, and no other
+            // while nobody attaches to it.
+            rehost().await;
+            rehost().await;
+            let hosted = tables().await;
+            assert_eq!(hosted.len(), 1, "one later table at a time");
+            assert!(
+                hosted[0].unclaimed_at <= Instant::now() + server_core::REOPENED_TABLE_TTL,
+                "a later table waits only the short window"
+            );
+
+            // Nobody came: it is reclaimed, the worker leaves it be, and hosts
+            // the other pairing again.
+            let short = Instant::now() + server_core::REOPENED_TABLE_TTL + Duration::from_secs(1);
+            while tables()
+                .await
+                .iter()
+                .any(|table| table.key == hosted[0].key)
+            {
+                sweep_tables_at(&app, short).await;
+                tokio::task::yield_now().await;
+            }
+            rehost().await;
+            let next = tables().await;
+            assert_eq!(next.len(), 1);
+            assert_ne!(next[0].key.game_code, hosted[0].key.game_code);
+
+            let short = Instant::now() + server_core::REOPENED_TABLE_TTL + Duration::from_secs(1);
+            while !tables().await.is_empty() {
+                sweep_tables_at(&app, short).await;
+                tokio::task::yield_now().await;
+            }
+            rehost().await;
+            assert!(
+                tables().await.is_empty(),
+                "a reclaimed pairing is reopened only by a claim"
+            );
+            assert!(app
+                .tournament_hosting
+                .lock()
+                .await
+                .pending_rehost_tournaments()
+                .is_empty());
+        })
+        .await;
+        server.abort();
+        result.expect("a deserted table must be hosted again only as a gated later table");
+    }
+
+    /// On a server whose hosted share is one table, a claim reopening a
+    /// reclaimed pairing yields the free slot to another event's pairing
+    /// waiting for its first table, and the refused claim leaves nothing
+    /// queued.
+    #[tokio::test]
+    async fn a_claim_yields_the_last_hosted_slot_to_another_events_first_table() {
+        let (db, deck) = hosted_tournament_deck_fixture();
+        let mut context = ServerContext {
+            hosted_match_spawning: true,
+            ..ServerContext::default()
+        };
+        context.limits.max_games = 2;
+        let (url, server, _temp_dir, app) = crate::issue_4548_full_create_tests::spawn_server(
+            ServerMode::Full,
+            draft_pools::DraftPools::default(),
+            Arc::new(db),
+            context,
+        )
+        .await;
+        let (idle, waiting) = ("IDLE", "WAITING");
+        let result = tokio::time::timeout(Duration::from_secs(40), async {
+            let idle_event = seed_event_awaiting_last_deck(&app, idle, &deck, 2).await;
+            let waiting_event = seed_event_awaiting_last_deck(&app, waiting, &deck, 2).await;
+            let mut actor = connect_and_hello(url.clone()).await;
+            for (id, (code, event)) in [(idle, &idle_event), (waiting, &waiting_event)]
+                .into_iter()
+                .enumerate()
+            {
+                let request_id = TournamentRequestId(id as u64 + 1);
+                acked_view(
+                    &mut actor,
+                    ClientMessage::SubmitTournamentDeck {
+                        code: code.to_string(),
+                        player_token: event.tokens[&event.last].clone(),
+                        deck: deck.clone(),
+                        request_id: Some(request_id),
+                    },
+                    request_id,
+                )
+                .await;
+            }
+            let tables = |code: &'static str| {
+                let app = app.clone();
+                async move {
+                    app.tournament_hosting
+                        .lock()
+                        .await
+                        .tables()
+                        .into_iter()
+                        .filter(|table| table.code == code)
+                        .count()
+                }
+            };
+            assert_eq!(
+                tables(idle).await,
+                1,
+                "reach: the idle event took the share"
+            );
+            assert_eq!(tables(waiting).await, 0, "reach: the other event waits");
+
+            let long = Instant::now() + server_core::UNCLAIMED_TABLE_TTL + Duration::from_secs(1);
+            while tables(idle).await > 0 {
+                sweep_tables_at(&app, long).await;
+                tokio::task::yield_now().await;
+            }
+
+            let pairing_id = idle_event.round_one[0];
+            let entrant = &pairing_players(&app, idle, pairing_id).await[0];
+            let mut claimant = connect_and_hello(url.clone()).await;
+            send_test_message(
+                &mut claimant,
+                &claim_frame(idle, &idle_event.tokens[entrant], 10),
+                false,
+            )
+            .await;
+            match recv_server_message(&mut claimant).await {
+                ServerMessage::HostedSeatRefused { .. } => {}
+                other => panic!("the claim must yield the slot: {other:?}"),
+            }
+            assert_eq!(tables(idle).await, 0);
+            let hosting = app.tournament_hosting.lock().await;
+            assert!(
+                hosting.reopens(idle, pairing_id),
+                "a refused claim leaves the pairing reclaimed"
+            );
+            assert!(
+                !hosting
+                    .pending_rehost_tournaments()
+                    .iter()
+                    .any(|code| code == idle),
+                "a refused claim queues nothing"
+            );
+            drop(hosting);
+
+            maybe_spawn_tournament_matches(
+                waiting,
+                TournamentSpawnSource::PendingRehost,
+                &app.lobby,
+                &app.lobby_subscribers,
+                &app.sessions,
+                &app.db,
+                &app.combos,
+                &app.tournament_hosting,
+                &app.context.game_executor,
+                &app.game_db,
+                app.context.limits.max_games,
+            )
+            .await;
+            assert_eq!(tables(waiting).await, 1, "the waiting event is hosted");
+        })
+        .await;
+        server.abort();
+        result.expect("a claim must yield the last slot to another event");
+    }
+
     /// Once an entrant sits at an event's reopened table and the hosted sweep
     /// sees them there, the event may reopen its next reclaimed pairing: the
     /// allowance holds back only a reopened table nobody has attached to.
@@ -50044,7 +50346,16 @@ mod game_submission_tests {
                 recv_server_message(&mut seat).await,
                 ServerMessage::GameStarted { .. }
             ));
-            sweep_tables_at(&app, Instant::now()).await;
+            // The sweep leaves a table whose session is held to a later tick.
+            while app.tournament_hosting.lock().await.reopen_allowance(
+                code,
+                server_core::TableOpening::Claim,
+                4,
+            ) == 0
+            {
+                sweep_tables_at(&app, Instant::now()).await;
+                tokio::task::yield_now().await;
+            }
 
             send_test_message(
                 &mut other,

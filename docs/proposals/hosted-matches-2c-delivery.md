@@ -132,13 +132,14 @@ The sweep waits five seconds past a grace before acting on it, because a return 
 
 "Never attached" needs no stored bit: a seat that leaves always has a disconnect record, so a disconnected seat without one was never held.
 
-**Reclaimed pairings (D3 as built).** A reclaimed pairing is held back from the background re-host. An accepted tournament action or either entrant's `ClaimHostedSeat` reopens it, and a claim is answered with the grant for the new table. A reopened pairing gets a table only through the event's reopen allowance (`reopen_allowance`), so an event whose tables nobody sits at cannot take the hosted share back through claims alone:
+**Reclaimed pairings (D3 as built).** Only a pairing's first table opens automatically and waits the full `UNCLAIMED_TABLE_TTL`. Every later table goes through the event's reopen allowance (`reopen_allowance`) and waits only `REOPENED_TABLE_TTL` (2 minutes), so entrants who never sit, or who sit and leave with no result, cannot keep their event on the hosted share:
 
-- An event holds at most one reopened table that no entrant has attached to. The hosted sweep records attendance on each tick, so the next reopen waits until an entrant of the first has sat down (or its table is reclaimed).
-- A reopened table only takes a slot no other event's waiting pairing needs.
-- A reopened table that nobody attaches to is reclaimed after `REOPENED_TABLE_TTL` (2 minutes) rather than the full 10.
+- A table that ended with no result after an entrant had sat at it is hosted again by the background worker as a later table. The worker holds at most one such table per event that no entrant has attached to.
+- A reclaimed pairing (nobody ever attached) is not hosted again by the worker or by an accepted tournament action. Only either entrant's `ClaimHostedSeat` reopens it, and the claim is answered with the grant for the new table. A claim is held back only by the event's own unattended claimed table, so the worker's re-hosts never starve a claimant.
+- The hosted sweep records attendance on each tick, so a held-back table waits until an entrant of the first has sat down, or that table is reclaimed.
+- A later table takes only a slot that no other event's first table is waiting for.
 
-A claim the allowance does not admit is refused and may be repeated. The planned timed backoff is not built: `begin_hosting` refreshes the event's inactivity clock, so a timed retry would keep an abandoned event from ever expiring.
+A claim the allowance does not admit is refused, changes nothing, and may be repeated. The planned timed backoff is not built: `begin_hosting` refreshes the event's inactivity clock, so a timed retry would keep an abandoned event from ever expiring.
 
 **Live views.** Subscribers get a `TournamentUpdate` when a table appears (with its `game_code`), when one closes without a result, and when the server records a hosted result, as they do for a player's own report.
 
@@ -154,5 +155,6 @@ A claim the allowance does not admit is refused and may be repeated. The planned
 - A table stands for as long as either entrant stays connected, even if nobody plays, until a drop settles the pairing or the event expires. Each entrant can drop out with their own token.
 - The web client has no screen that submits a tournament deck or claims a seat, so no pairing made through it becomes hostable until that UI ships.
 - A pairing that finds no free table slot waits for the background worker, which hosts it when one opens. It stays manually reportable meanwhile. From the moment the table appears, only the server reports the match, so a pair who started playing elsewhere can no longer report their own result. They play the hosted table or one of them concedes or drops. Settle this before the web UI ships, for example by hosting a waiting pairing only when one of its entrants claims it.
-- Waiting pairings have no other priority. One event's waiting pairing can take a freed slot ahead of another event's that has waited longer; only a reopened pairing yields to other events.
+- Waiting pairings have no other priority. One event's first table can take a freed slot ahead of another event's that has waited longer; only a later table yields to other events.
+- The allowance is per event, not per connection: one connection holding several events' tokens can hold one unattended later table in each of them.
 - Tournaments and hosting bindings live in memory, so a restart ends the event, and each of its tables ends with no result ("Tournament ended"), as above. Ordinary games are restored as before.
