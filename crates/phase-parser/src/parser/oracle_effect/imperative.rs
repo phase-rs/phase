@@ -57,6 +57,7 @@ use crate::parser::oracle_static::{
     parse_quoted_ability_modifications,
 };
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::{filter_grammar_any, CardTypeSetSource, FilterGrammarNode};
 use crate::types::ability::{
     is_oneshot_target_source_prevent_shape, AbilityCondition, AbilityCost, AbilityDefinition,
     AbilityKind, AttachCardinality, AttachSelection, AttachmentReferent, BounceSelection,
@@ -7536,6 +7537,11 @@ pub(super) fn parse_for_each_player_choose_from_zone(
 /// `Effect::unimplemented`. The trailing "that player controls" relative-control
 /// clause is required (it is what distinguishes the battlefield-control form from
 /// the zone-noun form).
+///
+/// A superlative head ("a creature with the greatest power among creatures that
+/// player controls" — Highcliff Felidar) is accepted only when every population
+/// it ranks against is the iterated player's (`ControllerRef::ScopedPlayer`);
+/// any other "among" form is declined.
 fn parse_controlled_battlefield_body(
     after_verb: &str,
     ctx: &mut ParseContext,
@@ -7562,24 +7568,51 @@ fn parse_controlled_battlefield_body(
         return None;
     }
 
-    let (control_clause_start, _) = nom_primitives::scan_split_at_phrase(after_other, |i| {
-        controller_phrase_among(&[ControllerPhrase::THAT_PLAYER_CONTROLS]).parse(i)
-    })?;
+    let (control_clause_start, at_phrase) =
+        nom_primitives::scan_split_at_phrase(after_other, |i| {
+            controller_phrase_among(&[ControllerPhrase::THAT_PLAYER_CONTROLS]).parse(i)
+        })?;
     let type_phrase = control_clause_start.trim_end();
     if type_phrase.is_empty() {
         return None;
     }
-    // CR 608.2c: when the head noun carries an "among <noun>" superlative ("a
-    // creature with the greatest power among creatures that player controls" —
-    // Highcliff Felidar), the "that player controls" clause restricts the
-    // embedded noun, not the head. The comparison population is per iterated
-    // player, which the search filter cannot express, so decline rather than
-    // compare against every creature in the game.
-    if nom_primitives::scan_contains(type_phrase, "among ") {
-        return None;
-    }
 
-    let mut filter = super::search::parse_search_filter(type_phrase, ctx);
+    let superlative = nom_primitives::scan_at_word_boundaries(type_phrase, |i| {
+        (
+            nom_filter::parse_superlative_property_head,
+            tag::<_, _, E>(" among "),
+        )
+            .parse(i)
+            .map(|(rest, _)| (rest, ()))
+    });
+    let mut filter = if superlative.is_some() {
+        // CR 608.2c: in "<head> with the <superlative> <property> among
+        // <population> that player controls" (Highcliff Felidar) the controller
+        // clause closes the ranked population, not the head: the population is
+        // the iterated player's permanents ("that player" =
+        // ControllerRef::ScopedPlayer), and the head is already limited to that
+        // player's permanents by the per-player pool. A superlative whose every
+        // ranked population does not come out scoped that way is declined rather
+        // than ranked against other players' permanents.
+        let (after_clause, ()) = controller_phrase_among(&[ControllerPhrase::THAT_PLAYER_CONTROLS])
+            .parse(at_phrase)
+            .ok()?;
+        let span = after_other[..after_other.len() - after_clause.len()].trim_end();
+        let filter = ctx.with_player_antecedents(|scoped| {
+            scoped.declared_player_scope = Some(ControllerRef::ScopedPlayer);
+            super::search::parse_search_filter(span, scoped)
+        });
+        if !superlative_population_is_iterated_player(&filter) {
+            return None;
+        }
+        filter
+    } else if nom_primitives::scan_contains(type_phrase, "among ") {
+        // Any other "among <noun>" form restricts an embedded noun this body
+        // cannot scope per iterated player; decline.
+        return None;
+    } else {
+        super::search::parse_search_filter(type_phrase, ctx)
+    };
     if matches!(filter, TargetFilter::Any) {
         return None;
     }
@@ -7587,6 +7620,51 @@ fn parse_controlled_battlefield_body(
         filter = add_filter_prop(filter, FilterProp::Another);
     }
     Some((up_to, filter))
+}
+
+/// CR 109.2: the ranked population of a superlative property qualifier ("with
+/// the greatest power among creatures …"), if `prop` is one.
+fn superlative_population(prop: &FilterProp) -> Option<&TargetFilter> {
+    match prop {
+        FilterProp::PtComparison {
+            value:
+                QuantityExpr::Ref {
+                    qty: QuantityRef::PropertyAggregate(aggregate),
+                },
+            ..
+        }
+        | FilterProp::Cmc {
+            value:
+                QuantityExpr::Ref {
+                    qty: QuantityRef::PropertyAggregate(aggregate),
+                },
+            ..
+        } => match aggregate.source() {
+            CardTypeSetSource::Objects { filter } => Some(filter),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// CR 608.2c: `filter` ranks against at least one population, and every ranked
+/// population names the iterated player ("that player" =
+/// `ControllerRef::ScopedPlayer`) on each of its typed legs.
+fn superlative_population_is_iterated_player(filter: &TargetFilter) -> bool {
+    let ranks = filter_grammar_any(
+        filter,
+        &|node| matches!(node, FilterGrammarNode::Prop(prop) if superlative_population(prop).is_some()),
+    );
+    let ranks_elsewhere = filter_grammar_any(filter, &|node| {
+        matches!(node, FilterGrammarNode::Prop(prop)
+        if superlative_population(prop).is_some_and(|population| {
+            filter_grammar_any(population, &|leg| {
+                matches!(leg, FilterGrammarNode::Filter(TargetFilter::Typed(typed))
+                    if typed.controller != Some(ControllerRef::ScopedPlayer))
+            })
+        }))
+    });
+    ranks && !ranks_elsewhere
 }
 
 /// CR 406.2 + CR 608.2c + CR 608.2d: Parse the per-player exile-pool body
@@ -8252,7 +8330,9 @@ pub(super) fn parse_local_choice(
 /// matching `<type-phrase>` that THAT opponent controls. The choice is made on
 /// resolution and is not a target (CR 115.10a). Each pick accumulates into the
 /// chain's tracked set, which a following instruction ("Destroy the chosen
-/// permanents") acts on as a whole.
+/// permanents") acts on as a whole. The type phrase may rank against that
+/// opponent's own permanents (Highcliff Felidar: "choose a creature with the
+/// greatest power among creatures that player controls").
 ///
 /// Only the opponent population is accepted here. "For each player, choose …
 /// that player controls" stays out for the payload reasons recorded in
@@ -22636,6 +22716,237 @@ mod tests {
         for declined in NOT_THAT_PLAYER_CONTROLS {
             assert!(parse(declined).is_none(), "{declined:?}");
         }
+    }
+
+    /// The ranked population of every superlative in `filter`, as
+    /// `(function, property, population)`.
+    fn superlatives(
+        filter: &TargetFilter,
+    ) -> Vec<(
+        crate::types::ability::AggregateFunction,
+        crate::types::ability::ObjectProperty,
+        TargetFilter,
+    )> {
+        let found = std::cell::RefCell::new(Vec::new());
+        filter_grammar_any(filter, &|node| {
+            if let FilterGrammarNode::Prop(
+                FilterProp::PtComparison {
+                    comparator: crate::types::ability::Comparator::EQ,
+                    value:
+                        QuantityExpr::Ref {
+                            qty: QuantityRef::PropertyAggregate(aggregate),
+                        },
+                    ..
+                }
+                | FilterProp::Cmc {
+                    comparator: crate::types::ability::Comparator::EQ,
+                    value:
+                        QuantityExpr::Ref {
+                            qty: QuantityRef::PropertyAggregate(aggregate),
+                        },
+                },
+            ) = node
+            {
+                if let CardTypeSetSource::Objects { filter } = aggregate.source() {
+                    found.borrow_mut().push((
+                        aggregate.function(),
+                        aggregate.property(),
+                        filter.clone(),
+                    ));
+                }
+            }
+            false
+        });
+        found.into_inner()
+    }
+
+    /// The `Typed` legs of a filter, through `Or`/`And`, without descending into
+    /// properties.
+    fn typed_legs(filter: &TargetFilter) -> Vec<&TypedFilter> {
+        match filter {
+            TargetFilter::Typed(typed) => vec![typed],
+            TargetFilter::Or { filters } | TargetFilter::And { filters } => {
+                filters.iter().flat_map(typed_legs).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// CR 608.2c: a superlative whose ranked population is "that player's"
+    /// permanents is scoped to the iterated player (`ScopedPlayer`) — across
+    /// the superlative/property range of `parse_superlative_property_head` and
+    /// a multi-type population. (a) is Highcliff Felidar's clause. SHAPE rows
+    /// (b)–(d) exercise the building block's range; no printed card has these
+    /// clauses in the per-player choose seam (Felidar is the only member).
+    /// Nearest printed cards: (b) Witch-king, Bringer of Ruin ("defending player
+    /// sacrifices a creature with the least power among creatures they
+    /// control"); (c) Crackling Doom ("Each opponent sacrifices a creature with
+    /// the greatest power among creatures that player controls"); (d) Soul
+    /// Shatter ("Each opponent sacrifices a creature or planeswalker with the
+    /// greatest mana value among creatures and planeswalkers they control").
+    #[test]
+    fn controlled_battlefield_body_scopes_superlative_population_to_the_iterated_player() {
+        use crate::types::ability::{AggregateFunction, ObjectProperty};
+        for (text, function, property, population_legs) in [
+            (
+                "a creature with the greatest power among creatures that player controls",
+                AggregateFunction::Max,
+                ObjectProperty::Power,
+                1,
+            ),
+            (
+                "a creature with the least power among creatures that player controls",
+                AggregateFunction::Min,
+                ObjectProperty::Power,
+                1,
+            ),
+            (
+                "a creature with the greatest toughness among creatures that player controls",
+                AggregateFunction::Max,
+                ObjectProperty::Toughness,
+                1,
+            ),
+            (
+                "a creature or planeswalker with the greatest mana value among creatures and planeswalkers that player controls",
+                AggregateFunction::Max,
+                ObjectProperty::ManaValue,
+                2,
+            ),
+        ] {
+            let (up_to, filter) =
+                parse_controlled_battlefield_body(text, &mut ParseContext::default())
+                    .unwrap_or_else(|| panic!("superlative body: {text}"));
+            assert!(!up_to, "{text}");
+            assert!(superlative_population_is_iterated_player(&filter), "{text}: {filter:?}");
+            let ranked = superlatives(&filter);
+            assert!(!ranked.is_empty(), "{text}: {filter:?}");
+            for (found_function, found_property, population) in ranked {
+                assert_eq!(
+                    (found_function, found_property),
+                    (function, property),
+                    "{text}"
+                );
+                let legs = typed_legs(&population);
+                assert_eq!(legs.len(), population_legs, "{text}: {population:?}");
+                assert!(
+                    legs.iter()
+                        .all(|leg| leg.controller == Some(ControllerRef::ScopedPlayer)),
+                    "{text}: {population:?}"
+                );
+            }
+            assert!(
+                typed_legs(&filter).iter().all(|head| head.controller.is_none()),
+                "{text}: the head is limited by the per-player pool, not a controller: {filter:?}"
+            );
+        }
+    }
+
+    /// A superlative not ranked against the iterated player's permanents, a
+    /// printed target, and an "among" without a superlative are all declined.
+    #[test]
+    fn controlled_battlefield_body_declines_unscoped_or_targeted_superlatives() {
+        let parse =
+            |text: &str| parse_controlled_battlefield_body(text, &mut ParseContext::default());
+        // Reach guard: the scoped form is accepted.
+        assert!(
+            parse("a creature with the greatest power among creatures that player controls")
+                .is_some()
+        );
+        for declined in [
+            "a creature with the greatest power among creatures you control",
+            "target creature with the greatest power among creatures that player controls",
+            "a creature among creatures that player controls",
+            "a creature with the greatest power among creatures you control that player controls",
+        ] {
+            assert_eq!(parse(declined), None, "{declined:?}");
+        }
+    }
+
+    /// The guard's verdicts on hand-built filters: every ranked population must
+    /// name the iterated player on each typed leg, and there must be one.
+    #[test]
+    fn superlative_population_guard_requires_every_population_to_name_the_iterated_player() {
+        use crate::parser::oracle_target::superlative_property_filter_prop;
+        use crate::types::ability::{AggregateFunction, ObjectProperty};
+        let head_ranked_against = |population: TargetFilter| {
+            TargetFilter::Typed(TypedFilter::creature().properties(vec![
+                superlative_property_filter_prop(
+                    AggregateFunction::Max,
+                    ObjectProperty::Power,
+                    population,
+                ),
+            ]))
+        };
+        let creatures = |controller: ControllerRef| {
+            TargetFilter::Typed(TypedFilter::creature().controller(controller))
+        };
+        let planeswalkers = |controller: ControllerRef| {
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Planeswalker).controller(controller))
+        };
+        for (population, expected) in [
+            (creatures(ControllerRef::ScopedPlayer), true),
+            (
+                TargetFilter::Or {
+                    filters: vec![
+                        creatures(ControllerRef::ScopedPlayer),
+                        planeswalkers(ControllerRef::ScopedPlayer),
+                    ],
+                },
+                true,
+            ),
+            (creatures(ControllerRef::You), false),
+            (
+                TargetFilter::Or {
+                    filters: vec![
+                        creatures(ControllerRef::ScopedPlayer),
+                        planeswalkers(ControllerRef::You),
+                    ],
+                },
+                false,
+            ),
+        ] {
+            let filter = head_ranked_against(population);
+            assert_eq!(
+                superlative_population_is_iterated_player(&filter),
+                expected,
+                "{filter:?}"
+            );
+        }
+        assert!(!superlative_population_is_iterated_player(
+            &TargetFilter::Typed(TypedFilter::creature())
+        ));
+    }
+
+    /// CR 102.2 + CR 608.2c: Highcliff Felidar's clause is a per-opponent
+    /// battlefield choice; a trailing instruction is refused, not dropped.
+    #[test]
+    fn for_each_opponent_choose_superlative_among_that_players_creatures() {
+        const FELIDAR_CLAUSE: &str = "for each opponent, choose a creature with the greatest power among creatures that player controls.";
+        let clause =
+            parse_for_each_opponent_choose_controlled(FELIDAR_CLAUSE, &mut ParseContext::default())
+                .expect("per-opponent superlative choice");
+        assert!(
+            matches!(
+                clause.effect,
+                Effect::ChooseFromZone {
+                    zone: Zone::Battlefield,
+                    zone_owner: ZoneOwner::Each(PerPlayerScope::Opponents),
+                    chooser: ZoneChoiceChooser::Controller,
+                    candidate_source: ZoneChoiceCandidateSource::Legacy,
+                    up_to: false,
+                    ..
+                }
+            ),
+            "{:?}",
+            clause.effect
+        );
+        assert!(is_for_each_opponent_choose_controlled(FELIDAR_CLAUSE));
+        let trailing = format!("{} at random.", FELIDAR_CLAUSE.trim_end_matches('.'));
+        assert!(
+            parse_for_each_opponent_choose_controlled(&trailing, &mut ParseContext::default())
+                .is_none(),
+            "{trailing}"
+        );
     }
 
     /// CR 608.2c + CR 608.2d: "for each opponent, choose <type> that player owns
