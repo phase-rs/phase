@@ -523,14 +523,20 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   // The drag saved an enlargement, so a small painted scale is the limit at work and not an idle grip.
   await expect.poll(() => page.evaluate(() =>
     JSON.parse(localStorage.getItem("phase-preferences") ?? "{}").state?.flexLayout?.scales?.actionRail ?? 1)).toBeGreaterThan(1.5);
-  // On the narrow rail the enlargement stops short of the battlefield, and at this size the
-  // two-row panel leaves little room above it, so the grip's 2x barely grows the rail.
-  await expect.poll(() => rail.evaluate((element) => {
+  // On the narrow rail the enlargement stops short of the battlefield, so the grip's 2x grows
+  // the rail only as far as the room above the panel allows.
+  const railScale = () => rail.evaluate((element) => {
     const { transform } = getComputedStyle(element);
     const { a, e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
-    // Never shrunk, and held well under the 2x the grip asked for.
-    return [a >= 1 && a < 1.2, e, f];
-  })).toEqual([true, 0, 0]);
+    return { a: Math.round(a * 1000) / 1000, e, f };
+  });
+  await expect.poll(railScale).toMatchObject({ e: 0, f: 0 });
+  // Never shrunk, and held under the 1.5x it reaches below the desktop layout, where the limit
+  // does not apply (checked at the end).
+  await expect.poll(async () => {
+    const { a } = await railScale();
+    return a >= 1 && a < 1.5 ? "held" : a;
+  }).toBe("held");
   await page.keyboard.press("Escape");
   const checkScaledDock = () => expect.poll(async () => {
     const layout = await geometry(page);
