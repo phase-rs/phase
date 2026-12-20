@@ -177,6 +177,7 @@ const mockHostAdapterQueue: Array<ReturnType<typeof freshHostAdapter>> = [];
 
 vi.mock("../../adapter/draftPodHostAdapter", () => ({
   UnreadableSavedDraftError: class UnreadableSavedDraftError extends Error {},
+  preflightDraftPodHostRecovery: async () => ({ type: "admitted" }),
   // `function`, not an arrow: `hostDraft` calls `new DraftPodHostAdapter()`.
   DraftPodHostAdapter: vi.fn().mockImplementation(function () {
     return mockHostAdapterQueue.shift() ?? mockHostAdapter;
@@ -277,6 +278,7 @@ vi.mock("../../network/connection", () => ({
       // Parking here is what gives a cancel a window to land IN — without it
       // the signalling round-trip is instantaneous and unobservable.
       await new Promise((_resolve, reject) => {
+        hold(() => reject(new DOMException("Aborted", "AbortError")));
         (signal as AbortSignal | undefined)?.addEventListener(
           "abort",
           () => reject(new DOMException("Aborted", "AbortError")),
@@ -454,8 +456,21 @@ const artCatalog: PrintingEntry[] = ["aaa", "bbb", "ccc"].map((set, index) => ({
 // The client's configured Promise library predates Promise.withResolvers.
 function held<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
+  const promise = new Promise<T>((done) => { resolve = hold(done); });
   return { promise, resolve };
+}
+
+/** Every release a case still owes; the suite opens them all when the case ends. */
+const openHolds = new Set<() => void>();
+
+/** Registers a hold's release, which stays safe to call again after the hold ends. */
+function hold<Args extends unknown[]>(release: (...args: Args) => void): (...args: Args) => void {
+  const once = (...args: Args) => {
+    openHolds.delete(once as () => void);
+    release(...args);
+  };
+  openHolds.add(once as () => void);
+  return once;
 }
 
 function hostArtPreferences() {
@@ -568,7 +583,7 @@ function seatDecksFor(view: DraftPlayerView, localSeat = 0): CommanderSeatDecks 
  * then publishes a completed Commander pod over it.
  */
 async function installCompletedPod(view: DraftPlayerView, localSeat = 0, signal?: AbortSignal) {
-  await useMultiplayerDraftStore.getState().hostDraft({
+  const opened = await useMultiplayerDraftStore.getState().hostDraft({
     poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
     kind: "CommanderDraft",
     podSize: view.seats.length,
@@ -577,6 +592,9 @@ async function installCompletedPod(view: DraftPlayerView, localSeat = 0, signal?
     podPolicy: "Competitive",
     signal,
   });
+  // The pod below is published over an installed host, so the open has to have
+  // succeeded; forcing state after a failed open would hide that failure.
+  if (opened.status !== "opened") throw new Error(`pod did not open: ${opened.status}`);
   useMultiplayerDraftStore.setState({
     phase: "complete",
     role: "host",
@@ -586,6 +604,27 @@ async function installCompletedPod(view: DraftPlayerView, localSeat = 0, signal?
     error: null,
   });
   commanderSeatDecks.mockResolvedValue(seatDecksFor(view, localSeat));
+}
+
+/**
+ * Resumes a saved pod through the recovery entry point, the way a saved-draft
+ * list does, against the mocked host adapter. Nothing is forced into the store:
+ * whatever the store shows afterwards is what the recovery published.
+ */
+function resumeSavedPod(persistenceId: string) {
+  return useMultiplayerDraftStore.getState().resumeHostedDraft({
+    config: {
+      poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+      kind: "CommanderDraft",
+      podSize: 2,
+      hostDisplayName: "Host",
+      tournamentFormat: "Swiss",
+      podPolicy: "Competitive",
+      persistenceId,
+      recovery: { session: { persistenceId } },
+    },
+    isCurrent: () => true,
+  } as unknown as Parameters<ReturnType<typeof useMultiplayerDraftStore.getState>["resumeHostedDraft"]>[0]);
 }
 
 /**
@@ -725,6 +764,9 @@ describe("multiplayerDraftStore Commander launch", () => {
     transport.hostRoomOptions.length = 0;
     transport.hostRoomSignals.length = 0;
     transport.applySeatMutation.mockClear();
+    // A one-shot implementation a case never reached must not answer the next case.
+    transport.startPregameGame.mockReset().mockResolvedValue({ log_entries: [] });
+    transport.terminateGame.mockReset().mockResolvedValue(undefined);
     transport.instances.length = 0;
     transport.joinRoomCalls.length = 0;
     transport.guestInstances.length = 0;
@@ -738,6 +780,8 @@ describe("multiplayerDraftStore Commander launch", () => {
   });
 
   afterEach(async () => {
+    // A hold the case left shut would park the next case behind it.
+    for (const release of [...openHolds]) release();
     // Unpark any launch still waiting on `roomFull`. The store's in-flight
     // handle is module-local and cleared only by its own `finally`, so a case
     // that deliberately leaves a launch parked (there are two — no guest can
@@ -1082,7 +1126,7 @@ describe("multiplayerDraftStore Commander launch", () => {
 
     let openGate!: () => void;
     transport.control.joinRoomGate = new Promise<void>((resolve) => {
-      openGate = resolve;
+      openGate = hold(resolve);
     });
     const parked = useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
 
@@ -1249,7 +1293,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     await installJoinedPod(commanderView(4, { humanSeats: [1, 2, 3] }));
     capturedDraftGuestListener?.({ type: "commanderLaunch", launch: commanderLaunchFor(2) });
     let openGate!: () => void;
-    transport.control.joinRoomGate = new Promise<void>((resolve) => { openGate = resolve; });
+    transport.control.joinRoomGate = new Promise<void>((resolve) => { openGate = hold(resolve); });
 
     const store = useMultiplayerDraftStore.getState();
     const first = store.joinCommanderGame(navigate);
@@ -1344,7 +1388,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     await installCompletedPod(commanderView(4));
     let releasePool!: (pool: string[] | null) => void;
     boosterPackPoolForGame.mockImplementationOnce(
-      () => new Promise<string[] | null>((resolve) => { releasePool = resolve; }),
+      () => new Promise<string[] | null>((resolve) => { releasePool = hold(resolve); }),
     );
 
     const launching = useMultiplayerDraftStore.getState().launchCommanderGame(navigate);
@@ -1409,7 +1453,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     await installCompletedPod(commanderView(4));
     let releasePregame!: (result: { log_entries: [] }) => void;
     transport.startPregameGame.mockImplementationOnce(
-      () => new Promise((resolve) => { releasePregame = resolve; }),
+      () => new Promise((resolve) => { releasePregame = hold(resolve); }),
     );
 
     const launching = useMultiplayerDraftStore.getState().launchCommanderGame(navigate);
@@ -1491,7 +1535,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     transport.terminateGame.mockImplementationOnce(
       () =>
         new Promise<void>((resolve) => {
-          releaseTerminate = resolve;
+          releaseTerminate = hold(resolve);
         }),
     );
 
@@ -1529,7 +1573,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     transport.terminateGame.mockImplementationOnce(
       () =>
         new Promise<void>((resolve) => {
-          releaseTerminate = resolve;
+          releaseTerminate = hold(resolve);
         }),
     );
     const bAdapter = freshHostAdapter();
@@ -1580,7 +1624,7 @@ describe("multiplayerDraftStore Commander launch", () => {
   it("does not strand a session opened while the leaving session's own pod adapter is disposing", async () => {
     let releaseXDispose!: () => void;
     const xDisposeGate = new Promise<void>((resolve) => {
-      releaseXDispose = resolve;
+      releaseXDispose = hold(resolve);
     });
     const xAdapter = freshHostAdapter({
       dispose: (options) => (options.preserveSession ? Promise.resolve() : xDisposeGate),
@@ -1636,7 +1680,7 @@ describe("multiplayerDraftStore Commander launch", () => {
   it("disposes the leaving session's own live match runtime when a newer pod opens while leave is parked on its pod adapter dispose", async () => {
     let releaseXDispose!: () => void;
     const xDisposeGate = new Promise<void>((resolve) => {
-      releaseXDispose = resolve;
+      releaseXDispose = hold(resolve);
     });
     const xAdapter = freshHostAdapter({
       dispose: (options) => (options.preserveSession ? Promise.resolve() : xDisposeGate),
@@ -1731,7 +1775,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     transport.terminateGame.mockImplementationOnce(
       () =>
         new Promise<void>((resolve) => {
-          releaseTerminate = resolve;
+          releaseTerminate = hold(resolve);
         }),
     );
 
@@ -1764,7 +1808,7 @@ describe("multiplayerDraftStore Commander launch", () => {
   it("an aborted launch whose tail resumes after leave's abandon installs no runtime", async () => {
     let releaseStart!: () => void;
     const startGate = new Promise<void>((resolve) => {
-      releaseStart = resolve;
+      releaseStart = hold(resolve);
     });
     transport.startPregameGame.mockImplementationOnce(async () => {
       await startGate;
@@ -1774,7 +1818,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     transport.terminateGame.mockImplementationOnce(
       () =>
         new Promise<void>((resolve) => {
-          releaseTerminate = resolve;
+          releaseTerminate = hold(resolve);
         }),
     );
 
@@ -1825,7 +1869,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     capturedDraftGuestListener?.({ type: "commanderLaunch", launch: commanderLaunchFor(2) });
     let openGate!: () => void;
     transport.control.joinRoomGate = new Promise<void>((resolve) => {
-      openGate = resolve;
+      openGate = hold(resolve);
     });
 
     const parked = useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
@@ -1866,7 +1910,7 @@ describe("multiplayerDraftStore Commander launch", () => {
 
     let openGate!: () => void;
     transport.control.guestSnapshotGate = new Promise<void>((resolve) => {
-      openGate = resolve;
+      openGate = hold(resolve);
     });
 
     const parked = useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
@@ -1898,7 +1942,7 @@ describe("multiplayerDraftStore Commander launch", () => {
   it("a launch parked in its snapshot fetch leaves a newer pod's launched runtime running when the fetch settles", async () => {
     const controllers = distinctControllers();
     let open!: () => void;
-    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const gate = new Promise<void>((resolve) => { open = hold(resolve); });
     const make = vi.mocked(P2PHostAdapter).getMockImplementation()!;
     vi.mocked(P2PHostAdapter).mockImplementationOnce(function (this: unknown, ...args: unknown[]) {
       const adapter = (make as (...a: unknown[]) => Record<string, unknown>).apply(this, args);
@@ -1934,7 +1978,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     await installJoinedPod(commanderView(4, { humanSeats: [2] }));
     useMultiplayerDraftStore.setState({ commanderLaunch: commanderLaunchFor(2, "game-1") });
     let open!: () => void;
-    transport.control.guestSnapshotGate = new Promise<void>((resolve) => { open = resolve; });
+    transport.control.guestSnapshotGate = new Promise<void>((resolve) => { open = hold(resolve); });
     const first = useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
     try {
       await vi.waitFor(() => expect(vi.mocked(P2PGuestAdapter).mock.results[0]?.value.getSnapshot).toHaveBeenCalledOnce());
@@ -1960,7 +2004,7 @@ describe("multiplayerDraftStore Commander launch", () => {
   it("a new pod's Launch proceeds while the replaced pod's launch is parked in startPregameGame", async () => {
     await installCompletedPod(commanderView(2));
     let releasePregame!: (result: { log_entries: [] }) => void;
-    transport.startPregameGame.mockImplementationOnce(() => new Promise((resolve) => { releasePregame = resolve; }));
+    transport.startPregameGame.mockImplementationOnce(() => new Promise((resolve) => { releasePregame = hold(resolve); }));
     const first = useMultiplayerDraftStore.getState().launchCommanderGame(navigate);
     try {
       await vi.waitFor(() => expect(transport.startPregameGame).toHaveBeenCalledOnce());
@@ -1980,7 +2024,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     await installJoinedPod(commanderView(4, { humanSeats: [2] }));
     useMultiplayerDraftStore.setState({ commanderLaunch: commanderLaunchFor(2, "game-1") });
     let attach!: () => void;
-    const guest = parkNextGuest({ initialize: new Promise<void>((resolve) => { attach = resolve; }), initializeGame: Promise.resolve() });
+    const guest = parkNextGuest({ initialize: new Promise<void>((resolve) => { attach = hold(resolve); }), initializeGame: Promise.resolve() });
     const first = useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
     try {
       await vi.waitFor(() => expect(guest.initialize).toHaveBeenCalledOnce());
@@ -2015,7 +2059,7 @@ describe("multiplayerDraftStore Commander launch", () => {
 
     let releaseGuestLeave!: () => void;
     transport.control.guestLeaveGate = new Promise<void>((resolve) => {
-      releaseGuestLeave = resolve;
+      releaseGuestLeave = hold(resolve);
     });
 
     const leaving = useMultiplayerDraftStore.getState().leave(false);
@@ -2052,7 +2096,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     await installJoinedPod(commanderView(4, { humanSeats: [2] }));
     useMultiplayerDraftStore.setState({ commanderLaunch: commanderLaunchFor(2, "game-1") });
     let refuse!: (reason: Error) => void;
-    const guest = parkNextGuest({ initializeGame: new Promise<void>((_resolve, reject) => { refuse = reject; }) });
+    const guest = parkNextGuest({ initializeGame: new Promise<void>((_resolve, reject) => { refuse = hold(reject); }) });
     const joined = useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
     await vi.waitFor(() => expect(guest.initializeGame).toHaveBeenCalledOnce());
     refuse(new Error("Host left the game"));
@@ -2069,7 +2113,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     await installJoinedPod(commanderView(4, { humanSeats: [2] }));
     capturedDraftGuestListener!({ type: "commanderLaunch", launch: commanderLaunchFor(2, "game-1") });
     let rejectPark!: (reason: unknown) => void;
-    transport.control.joinRoomGate = new Promise<void>((_resolve, reject) => { rejectPark = reject; });
+    transport.control.joinRoomGate = new Promise<void>((_resolve, reject) => { rejectPark = hold(reject); });
     const first = useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
     try {
       await vi.waitFor(() => expect(transport.joinRoomCalls).toHaveLength(1));
@@ -2099,7 +2143,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     await installJoinedPod(commanderView(4, { humanSeats: [2] }));
     capturedDraftGuestListener!({ type: "commanderLaunch", launch: commanderLaunchFor(2, "game-1") });
     let open!: () => void;
-    transport.control.joinRoomGate = new Promise<void>((resolve) => { open = resolve; });
+    transport.control.joinRoomGate = new Promise<void>((resolve) => { open = hold(resolve); });
     const first = useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
     try {
       await vi.waitFor(() => expect(transport.joinRoomCalls).toHaveLength(1));
@@ -2135,7 +2179,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       await installJoinedPod(commanderView(4, { humanSeats: [2] }));
       useMultiplayerDraftStore.setState({ commanderLaunch: commanderLaunchFor(2, "game-1") });
       let rejectPark!: (reason: unknown) => void;
-      transport.control.joinRoomGate = new Promise<void>((_resolve, reject) => { rejectPark = reject; });
+      transport.control.joinRoomGate = new Promise<void>((_resolve, reject) => { rejectPark = hold(reject); });
       const first = useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
       await vi.waitFor(() => expect(transport.joinRoomCalls).toHaveLength(1));
       const firstSignal = transport.joinRoomCalls[0].signal as AbortSignal;
@@ -2193,7 +2237,7 @@ describe("multiplayerDraftStore Commander launch", () => {
         await installJoinedPod(commanderView(4, { humanSeats: [2] }));
         useMultiplayerDraftStore.setState({ commanderLaunch: commanderLaunchFor(2, "game-1") });
         let reply!: () => void;
-        const guest = parkNextGuest({ initializeGame: new Promise<void>((resolve) => { reply = resolve; }) });
+        const guest = parkNextGuest({ initializeGame: new Promise<void>((resolve) => { reply = hold(resolve); }) });
         const first = useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
         try {
           await vi.waitFor(() => expect(guest.initializeGame).toHaveBeenCalledOnce());
@@ -2220,8 +2264,8 @@ describe("multiplayerDraftStore Commander launch", () => {
       let attach!: () => void;
       let reply!: () => void;
       const guest = parkNextGuest({
-        initialize: new Promise<void>((resolve) => { attach = resolve; }),
-        initializeGame: new Promise<void>((resolve) => { reply = resolve; }),
+        initialize: new Promise<void>((resolve) => { attach = hold(resolve); }),
+        initializeGame: new Promise<void>((resolve) => { reply = hold(resolve); }),
       });
       const first = useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
       try {
@@ -2237,6 +2281,7 @@ describe("multiplayerDraftStore Commander launch", () => {
         expect(transport.guestDispose).toHaveBeenCalledOnce();
         expect(useMultiplayerDraftStore.getState().commanderJoinPending).toBe(false);
       } finally {
+        attach();
         reply();
         await first;
       }
@@ -2247,7 +2292,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       useMultiplayerDraftStore.setState({ commanderLaunch: commanderLaunchFor(2, "game-1") });
       useGameStore.setState({ gameId: null });
       let openTeardown!: () => void;
-      const teardown = new Promise<"disposed">((resolve) => { openTeardown = () => resolve("disposed"); });
+      const teardown = new Promise<"disposed">((resolve) => { openTeardown = hold(() => resolve("disposed")); });
       const podTeardown = vi.spyOn(DraftPodGuestAdapter.prototype, "dispose").mockImplementationOnce(() => teardown);
       const route = new AbortController();
       mockHostAdapterQueue.push(freshHostAdapter());
@@ -2282,7 +2327,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       vi.mocked(P2PDraftGuest).mockImplementationOnce(function (this: unknown, ...args: unknown[]) {
         return { ...(make as (...a: unknown[]) => object).apply(this, args), initialize: async () => {
           capturedDraftGuestListener!({ type: "commanderLaunch", launch: commanderLaunchFor(2, "game-1") });
-          await new Promise<void>((_resolve, reject) => { fail = () => reject(new Error("host gone")); });
+          await new Promise<void>((_resolve, reject) => { fail = hold(() => reject(new Error("host gone"))); });
         } } as never;
       });
       useGameStore.setState({ gameId: null });
@@ -2292,7 +2337,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       transport.joinRoomCalls.length = 0;
       let openPark!: () => void;
       let rejectPark!: (reason: unknown) => void;
-      transport.control.joinRoomGate = new Promise<void>((resolve, reject) => { openPark = resolve; rejectPark = reject; });
+      transport.control.joinRoomGate = new Promise<void>((resolve, reject) => { openPark = hold(resolve); rejectPark = reject; });
       const joining = useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
       let signal: AbortSignal | undefined;
       try {
@@ -2313,31 +2358,36 @@ describe("multiplayerDraftStore Commander launch", () => {
       expect(signal?.aborted).toBe(true);
     });
 
-    it("a Launch pressed while a resumed pod's open fails online opens no room", async () => {
+    it("a Launch pressed while a resumed pod's open is in flight opens no room", async () => {
       let fail!: () => void;
-      const pod = freshHostAdapter();
-      const view = commanderView(2);
-      pod.initialize.mockImplementationOnce(async () => {
-        useMultiplayerDraftStore.setState({ phase: "complete", role: "host", seatIndex: 0, roomCode: "ABCDE", view, error: null });
-        await new Promise<void>((_resolve, reject) => { fail = () => reject(new Error("persist failed")); });
+      let entered = false;
+      const installed = freshHostAdapter();
+      const resumed = freshHostAdapter();
+      resumed.initialize.mockImplementationOnce(async (_config, installation) => {
+        const release = await installation.enter();
+        entered = true;
+        try {
+          await new Promise<void>((_resolve, reject) => { fail = hold(() => reject(new Error("persist failed"))); });
+        } finally {
+          release();
+        }
       });
-      mockHostAdapterQueue.push(pod);
-      commanderSeatDecks.mockResolvedValue(seatDecksFor(view, 0));
+      mockHostAdapterQueue.push(installed, resumed);
+      await installCompletedPod(commanderView(2, { humanSeats: [1] }));
       transport.control.parkHostRoom = true;
-      const opening = useMultiplayerDraftStore.getState().hostDraft({
-        poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
-        kind: "CommanderDraft", podSize: 2, hostDisplayName: "Host", tournamentFormat: "Swiss", podPolicy: "Competitive",
-      });
-      await vi.waitFor(() => expect(useMultiplayerDraftStore.getState().view).not.toBeNull());
-      const launching = useMultiplayerDraftStore.getState().launchCommanderGame(navigate);
+      const resuming = resumeSavedPod("saved-pod");
+      let launching: Promise<unknown> | undefined;
       try {
-        await launching;
+        await vi.waitFor(() => expect(entered).toBe(true));
+        launching = useMultiplayerDraftStore.getState().launchCommanderGame(navigate);
+        await new Promise((resolve) => setTimeout(resolve, 20));
         expect(transport.hostRoomSignals).toHaveLength(0);
         fail();
-        await expect(opening).resolves.toMatchObject({ status: "failed" });
-        await useMultiplayerDraftStore.getState().launchCommanderGame(navigate);
-        expect(transport.hostRoomSignals).toHaveLength(0);
+        expect(await resuming).toBe("initializationFailure");
       } finally {
+        fail?.();
+        for (const instance of transport.instances) instance.finish();
+        await Promise.race([launching, new Promise((resolve) => setTimeout(resolve, 50))]);
         useMultiplayerDraftStore.getState().reset();
       }
     });
@@ -2348,7 +2398,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       vi.mocked(P2PDraftGuest).mockImplementationOnce(function (this: unknown, ...args: unknown[]) {
         return { ...(make as (...a: unknown[]) => object).apply(this, args), initialize: async () => {
           capturedDraftGuestListener!({ type: "commanderLaunch", launch: commanderLaunchFor(2, "game-1") });
-          await new Promise<void>((_resolve, reject) => { fail = () => reject(new Error("host gone")); });
+          await new Promise<void>((_resolve, reject) => { fail = hold(() => reject(new Error("host gone"))); });
         } } as never;
       });
       useGameStore.setState({ gameId: null });
@@ -2372,9 +2422,9 @@ describe("multiplayerDraftStore Commander launch", () => {
       useMultiplayerDraftStore.setState({ commanderLaunch: commanderLaunchFor(2, "game-1") });
       useGameStore.setState({ gameId: null });
       let reply!: () => void;
-      const guest = parkNextGuest({ initializeGame: new Promise<void>((resolve) => { reply = resolve; }) });
+      const guest = parkNextGuest({ initializeGame: new Promise<void>((resolve) => { reply = hold(resolve); }) });
       let ack!: () => void;
-      transport.control.guestLeaveGate = new Promise<void>((resolve) => { ack = resolve; });
+      transport.control.guestLeaveGate = new Promise<void>((resolve) => { ack = hold(resolve); });
       const leaving = useMultiplayerDraftStore.getState().leave(false);
       await vi.waitFor(() => expect(capturedDraftGuestLeave).toHaveBeenCalledOnce());
       const joining = useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
@@ -2391,7 +2441,7 @@ describe("multiplayerDraftStore Commander launch", () => {
 
     it("a Launch pressed while leave waits on the pod teardown ends with the pod", async () => {
       let openTeardown!: () => void;
-      const teardown = new Promise<void>((resolve) => { openTeardown = resolve; });
+      const teardown = new Promise<void>((resolve) => { openTeardown = hold(resolve); });
       const pod = freshHostAdapter({ dispose: () => teardown });
       mockHostAdapterQueue.push(pod);
       await installCompletedPod(commanderView(2, { humanSeats: [1] }));
@@ -2410,15 +2460,15 @@ describe("multiplayerDraftStore Commander launch", () => {
       await installCompletedPod(commanderView(4));
       let releasePregame!: (result: { log_entries: [] }) => void;
       let failPregame!: (err: Error) => void;
-      transport.startPregameGame.mockImplementationOnce(() => new Promise((resolve, reject) => { releasePregame = resolve; failPregame = reject; }));
+      transport.startPregameGame.mockImplementationOnce(() => new Promise((resolve, reject) => { releasePregame = hold(resolve); failPregame = reject; }));
       const launching = useMultiplayerDraftStore.getState().launchCommanderGame(navigate);
       await vi.waitFor(() => expect(transport.startPregameGame).toHaveBeenCalledOnce());
+      let finishTerminate: () => void = () => {};
       try {
         if (end === "reset") useMultiplayerDraftStore.getState().reset();
         else if (end === "leave") await useMultiplayerDraftStore.getState().leave(false);
         else {
-          let finishTerminate!: () => void;
-          transport.terminateGame.mockImplementationOnce(() => new Promise<void>((resolve) => { finishTerminate = resolve; }));
+          transport.terminateGame.mockImplementationOnce(() => new Promise<void>((resolve) => { finishTerminate = hold(resolve); }));
           failPregame(new Error("boom"));
           await vi.waitFor(() => expect(transport.terminateGame).toHaveBeenCalledOnce());
           const leaving = useMultiplayerDraftStore.getState().leave(false);
@@ -2427,6 +2477,7 @@ describe("multiplayerDraftStore Commander launch", () => {
         }
         expect(transport.terminateGame).toHaveBeenCalledOnce();
       } finally {
+        finishTerminate();
         releasePregame({ log_entries: [] });
         await launching;
       }
@@ -2506,7 +2557,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     it("leave() while hostRoom is parked aborts it and publishes nothing", async () => {
       await podInMatch();
       let open!: () => void;
-      transport.control.hostRoomGate = new Promise<void>((r) => { open = r; });
+      transport.control.hostRoomGate = new Promise<void>((r) => { open = hold(r); });
       const started = useMultiplayerDraftStore.getState().startMatch();
       await vi.waitFor(() => expect(transport.hostRoomSignals).toHaveLength(1));
       await useMultiplayerDraftStore.getState().leave();
@@ -2546,7 +2597,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       const onUnhandled = (reason: unknown) => unhandled.push(reason);
       process.on("unhandledRejection", onUnhandled);
       let open!: () => void;
-      const gate = new Promise<void>((resolve) => { open = resolve; });
+      const gate = new Promise<void>((resolve) => { open = hold(resolve); });
       const make = vi.mocked(P2PHostAdapter).getMockImplementation()!;
       vi.mocked(P2PHostAdapter).mockImplementationOnce(function (this: unknown, ...args: unknown[]) {
         const adapter = (make as (...a: unknown[]) => { initialize: () => Promise<void> }).apply(this, args);
@@ -2578,7 +2629,7 @@ describe("multiplayerDraftStore Commander launch", () => {
         },
       });
       let open!: () => void;
-      transport.control.joinRoomGate = new Promise<void>((r) => { open = r; });
+      transport.control.joinRoomGate = new Promise<void>((r) => { open = hold(r); });
       const started = useMultiplayerDraftStore.getState().startMatch();
       await vi.waitFor(() => expect(transport.joinRoomCalls).toHaveLength(1));
       await useMultiplayerDraftStore.getState().leave();
@@ -2655,7 +2706,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       await guestPodInMatch();
       useGameStore.setState({ gameId: null });
       let reply!: () => void;
-      const guest = parkNextGuest({ initializeGame: new Promise<void>((resolve) => { reply = resolve; }) });
+      const guest = parkNextGuest({ initializeGame: new Promise<void>((resolve) => { reply = hold(resolve); }) });
       const first = useMultiplayerDraftStore.getState().startMatch();
       try {
         await vi.waitFor(() => expect(guest.initializeGame).toHaveBeenCalledOnce());
@@ -2689,7 +2740,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     it("guest arm: a matchStart repeating the pairing leaves its parked start running", async () => {
       await guestPodInMatch();
       let reply!: () => void;
-      const guest = parkNextGuest({ initializeGame: new Promise<void>((resolve) => { reply = resolve; }) });
+      const guest = parkNextGuest({ initializeGame: new Promise<void>((resolve) => { reply = hold(resolve); }) });
       const first = useMultiplayerDraftStore.getState().startMatch();
       try {
         await vi.waitFor(() => expect(guest.initializeGame).toHaveBeenCalledOnce());
@@ -2705,7 +2756,7 @@ describe("multiplayerDraftStore Commander launch", () => {
 
     it("leave() parked on its pod's teardown ends a start parked before it and one pressed during it", async () => {
       let openTeardown!: () => void;
-      const teardown = new Promise<void>((resolve) => { openTeardown = resolve; });
+      const teardown = new Promise<void>((resolve) => { openTeardown = hold(resolve); });
       const pod = freshHostAdapter({ dispose: () => teardown });
       mockHostAdapterQueue.push(pod);
       await podInMatch();
@@ -2757,7 +2808,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       "an abandoned host terminates once while parked in %s and a new pod can start", async (park) => {
       let open!: () => void;
       await podInMatch();
-      parkHostOn(park, new Promise<void>((resolve) => { open = resolve; }));
+      parkHostOn(park, new Promise<void>((resolve) => { open = hold(resolve); }));
       const first = useMultiplayerDraftStore.getState().startMatch();
       try {
         await reachPark(park);
@@ -2789,7 +2840,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       let open!: () => void;
       try {
         await podInMatch();
-        parkHostOn("getSnapshot", new Promise<void>((resolve) => { open = resolve; }));
+        parkHostOn("getSnapshot", new Promise<void>((resolve) => { open = hold(resolve); }));
         const first = useMultiplayerDraftStore.getState().startMatch();
         await reachPark("getSnapshot");
         capturedHostEventHandler!({ type: "roundAdvanced" });
@@ -2815,7 +2866,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     it.each([["hostDraft", "opens"], ["joinDraft", "opens"], ["hostDraft", "is route-aborted"], ["joinDraft", "is route-aborted"]] as const)(
       "a start pressed while %s waits on the replaced pod's teardown opens no room when the call %s", async (opener, end) => {
       let openTeardown!: () => void;
-      const teardown = new Promise<void>((resolve) => { openTeardown = resolve; });
+      const teardown = new Promise<void>((resolve) => { openTeardown = hold(resolve); });
       const pod = freshHostAdapter({ dispose: () => teardown });
       mockHostAdapterQueue.push(pod, freshHostAdapter());
       await podInMatch();
@@ -2840,7 +2891,7 @@ describe("multiplayerDraftStore Commander launch", () => {
 
     it.each(["hostDraft", "joinDraft"] as const)("a %s route-aborted during the replaced pod's teardown leaves no session behind", async (opener) => {
       let openTeardown!: () => void;
-      const teardown = new Promise<void>((resolve) => { openTeardown = resolve; });
+      const teardown = new Promise<void>((resolve) => { openTeardown = hold(resolve); });
       const pod = freshHostAdapter({ dispose: () => teardown });
       mockHostAdapterQueue.push(pod);
       await podInMatch();
@@ -2860,7 +2911,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     it.each([["hostDraft", "joinDraft"], ["joinDraft", "hostDraft"]] as const)(
       "a %s route-aborted during the replaced pod's teardown keeps a newer %s's session", async (aborted, newer) => {
       let openTeardown!: () => void;
-      const teardown = new Promise<void>((resolve) => { openTeardown = resolve; });
+      const teardown = new Promise<void>((resolve) => { openTeardown = hold(resolve); });
       const pod = freshHostAdapter({ dispose: () => teardown });
       mockHostAdapterQueue.push(pod, freshHostAdapter());
       await podInMatch();
@@ -2879,13 +2930,13 @@ describe("multiplayerDraftStore Commander launch", () => {
 
     it("a second start in a route-aborted replacement's teardown window opens no room while the replaced pod's start is parked", async () => {
       let openTeardown!: () => void;
-      const teardown = new Promise<void>((resolve) => { openTeardown = resolve; });
+      const teardown = new Promise<void>((resolve) => { openTeardown = hold(resolve); });
       const pod = freshHostAdapter({ dispose: () => teardown });
       mockHostAdapterQueue.push(pod, freshHostAdapter());
       await podInMatch();
       useGameStore.setState({ gameId: null });
       let openFirst!: () => void;
-      parkHostOn("initialize", new Promise<void>((resolve) => { openFirst = resolve; }));
+      parkHostOn("initialize", new Promise<void>((resolve) => { openFirst = hold(resolve); }));
       const first = useMultiplayerDraftStore.getState().startMatch();
       const route = new AbortController();
       try {
@@ -2910,7 +2961,7 @@ describe("multiplayerDraftStore Commander launch", () => {
 
     it("a start pressed before a new pod opens ends before the replaced pod's teardown settles", async () => {
       let openTeardown!: () => void;
-      const teardown = new Promise<void>((resolve) => { openTeardown = resolve; });
+      const teardown = new Promise<void>((resolve) => { openTeardown = hold(resolve); });
       const pod = freshHostAdapter({ dispose: () => teardown });
       mockHostAdapterQueue.push(pod, freshHostAdapter());
       await podInMatch();
@@ -2931,42 +2982,47 @@ describe("multiplayerDraftStore Commander launch", () => {
       pod.initialize.mockImplementationOnce(async () => {
         initEntered = true;
         capturedHostEventHandler!({ type: "matchStart", launch });
-        await new Promise<void>((_resolve, reject) => { fail = () => reject(new Error("persist failed")); });
+        await new Promise<void>((_resolve, reject) => { fail = hold(() => reject(new Error("persist failed"))); });
       });
       mockHostAdapterQueue.push(pod);
       useGameStore.setState({ gameId: null });
-      const opening = installCompletedPod(commanderView(2));
-      await vi.waitFor(() => expect(initEntered).toBe(true));
-      // Provisional host events stay buffered until commit, so matchStart is never published.
-      expect(useMultiplayerDraftStore.getState().matchPairing).toBeNull();
-      const started = useMultiplayerDraftStore.getState().startMatch();
-      useConnectivityStore.setState({ forcedOffline: connectivity === "offline" });
-      fail();
-      await opening;
-      for (const instance of transport.instances) instance.finish();
-      const settled = await settle(started);
+      const opening = resumeSavedPod("saved-pod");
+      try {
+        await vi.waitFor(() => expect(initEntered).toBe(true));
+        // Provisional host events stay buffered until commit, so matchStart is never published.
+        expect(useMultiplayerDraftStore.getState().matchPairing).toBeNull();
+        useConnectivityStore.setState({ forcedOffline: connectivity === "offline" });
+        const started = useMultiplayerDraftStore.getState().startMatch();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(transport.hostRoomSignals).toHaveLength(0);
+        fail();
+        expect(await opening).toBe(connectivity === "offline" ? "offline" : "initializationFailure");
+        for (const instance of transport.instances) instance.finish();
+        expect(await settle(started)).toBe("resolved:null");
+      } finally {
+        fail?.();
+        for (const instance of transport.instances) instance.finish();
+      }
       expect(useGameStore.getState().gameId).not.toBe("draft-match-m1");
       expect(useMultiplayerDraftStore.getState().matchAdapter).toBeNull();
-      expect(settled).toBe("resolved:null");
+      expect(useMultiplayerDraftStore.getState().matchPairing).toBeNull();
       expect(transport.hostRoomSignals).toHaveLength(0);
     });
 
     it("a start pressed after a resumed pod's open fails online opens no room", async () => {
-      let fail!: () => void;
       let initEntered = false;
       const pod = freshHostAdapter();
       pod.initialize.mockImplementationOnce(async () => {
         initEntered = true;
         capturedHostEventHandler!({ type: "matchStart", launch });
-        await new Promise<void>((_resolve, reject) => { fail = () => reject(new Error("persist failed")); });
+        throw new Error("persist failed");
       });
       mockHostAdapterQueue.push(pod);
       useGameStore.setState({ gameId: null });
-      const opening = installCompletedPod(commanderView(2));
-      await vi.waitFor(() => expect(initEntered).toBe(true));
-      fail();
-      await opening;
-      expect(useMultiplayerDraftStore.getState().matchPairing).toBeNull();
+      expect(await resumeSavedPod("saved-pod")).toBe("initializationFailure");
+      expect(initEntered).toBe(true);
+      // Nothing was forced: the failed open published nothing of its own.
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, view: null, matchPairing: null });
       const started = useMultiplayerDraftStore.getState().startMatch();
       await new Promise((resolve) => setTimeout(resolve, 20));
       for (const instance of transport.instances) instance.finish();
@@ -2983,7 +3039,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       vi.mocked(P2PDraftGuest).mockImplementationOnce(function (this: unknown, ...args: unknown[]) {
         return { ...(make as (...a: unknown[]) => object).apply(this, args), initialize: async () => {
           capturedDraftGuestListener!({ type: "matchStart", launch: guestLaunch("m1") });
-          await new Promise<void>((_resolve, reject) => { fail = () => reject(new Error("host gone")); });
+          await new Promise<void>((_resolve, reject) => { fail = hold(() => reject(new Error("host gone"))); });
         } } as never;
       });
       useGameStore.setState({ gameId: null });
@@ -2991,7 +3047,7 @@ describe("multiplayerDraftStore Commander launch", () => {
         .joinDraft({ kind: "reconnect", roomCode: "ABCDE", displayName: "Guest", hostPeerId: "host-peer-id", draftToken: "token" });
       await vi.waitFor(() => expect(useMultiplayerDraftStore.getState().matchPairing).not.toBeNull());
       let reply!: () => void;
-      const guest = parkNextGuest({ initializeGame: new Promise<void>((resolve) => { reply = resolve; }) });
+      const guest = parkNextGuest({ initializeGame: new Promise<void>((resolve) => { reply = hold(resolve); }) });
       const started = useMultiplayerDraftStore.getState().startMatch();
       await vi.waitFor(() => expect(guest.initializeGame).toHaveBeenCalledOnce());
       useConnectivityStore.setState({ forcedOffline: connectivity === "offline" });
@@ -3011,7 +3067,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       vi.mocked(P2PDraftGuest).mockImplementationOnce(function (this: unknown, ...args: unknown[]) {
         return { ...(make as (...a: unknown[]) => object).apply(this, args), initialize: async () => {
           capturedDraftGuestListener!({ type: "matchStart", launch: guestLaunch("m1") });
-          await new Promise<void>((_resolve, reject) => { fail = () => reject(new Error("host gone")); });
+          await new Promise<void>((_resolve, reject) => { fail = hold(() => reject(new Error("host gone"))); });
         } } as never;
       });
       useGameStore.setState({ gameId: null });
@@ -3041,7 +3097,7 @@ describe("multiplayerDraftStore Commander launch", () => {
         });
         useMultiplayerDraftStore.setState({ matchPairing: guestPairing("MATCH-m1") });
         let reply!: () => void;
-        const guest = parkNextGuest({ initializeGame: new Promise<void>((resolve) => { reply = resolve; }) });
+        const guest = parkNextGuest({ initializeGame: new Promise<void>((resolve) => { reply = hold(resolve); }) });
         const first = useMultiplayerDraftStore.getState().startMatch();
         try {
           await vi.waitFor(() => expect(guest.initializeGame).toHaveBeenCalledOnce());
@@ -3074,7 +3130,7 @@ describe("multiplayerDraftStore Commander launch", () => {
         },
       });
       let refuse!: (reason: Error) => void;
-      const guest = parkNextGuest({ initializeGame: new Promise<void>((_resolve, reject) => { refuse = reject; }) });
+      const guest = parkNextGuest({ initializeGame: new Promise<void>((_resolve, reject) => { refuse = hold(reject); }) });
       const started = useMultiplayerDraftStore.getState().startMatch();
       await vi.waitFor(() => expect(guest.initializeGame).toHaveBeenCalledOnce());
       refuse(new Error("Host left the game"));
@@ -3093,7 +3149,7 @@ describe("multiplayerDraftStore Commander launch", () => {
         },
       });
       let open!: () => void;
-      transport.control.guestSnapshotGate = new Promise<void>((resolve) => { open = resolve; });
+      transport.control.guestSnapshotGate = new Promise<void>((resolve) => { open = hold(resolve); });
       const started = useMultiplayerDraftStore.getState().startMatch();
       await vi.waitFor(() => expect(transport.guestInstances).toHaveLength(1));
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -3115,7 +3171,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       await podInMatch();
       useGameStore.setState({ gameMode: null });
       let open!: () => void;
-      const gate = new Promise<void>((resolve) => { open = resolve; });
+      const gate = new Promise<void>((resolve) => { open = hold(resolve); });
       transport.startPregameGame.mockImplementationOnce(async () => { await gate; return { log_entries: [] }; });
       const started = useMultiplayerDraftStore.getState().startMatch();
       await vi.waitFor(() => expect(transport.instances).toHaveLength(1));
@@ -3130,7 +3186,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     it("reset() while hostRoom is parked aborts it", async () => {
       await podInMatch();
       let open!: () => void;
-      transport.control.hostRoomGate = new Promise<void>((resolve) => { open = resolve; });
+      transport.control.hostRoomGate = new Promise<void>((resolve) => { open = hold(resolve); });
       const started = useMultiplayerDraftStore.getState().startMatch();
       await vi.waitFor(() => expect(transport.hostRoomSignals).toHaveLength(1));
       useMultiplayerDraftStore.getState().reset();
@@ -3293,7 +3349,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     commanderSeatDecks.mockImplementation(async (v, localSeat) => seatDecksFor(v, localSeat));
     let openRoom!: () => void;
     transport.control.hostRoomGate = new Promise<void>((resolve) => {
-      openRoom = resolve;
+      openRoom = hold(resolve);
     });
 
     void useMultiplayerDraftStore.getState().launchCommanderGame(navigate);
