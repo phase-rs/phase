@@ -1039,6 +1039,32 @@ describe("WasmAdapter", () => {
     });
   });
 
+  it.each(["worker", "main thread"])("retains kicker answers and viewer filtering on %s", async (path) => {
+    const { kickerActions, kickerCases, kickerProjection } = await import("./kickerFixture");
+    if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+    await adapter.initialize();
+    for (const name of kickerCases) {
+      const { deriveChoice, expectChoice, chooser } = kickerProjection(name);
+      const envelope = { state: buildGameState(), derived: deriveChoice(0) };
+      const transition = { state: { state: buildGameState(), derived: deriveChoice(1) },
+        actions: [], autoPassRecommended: false, events: [] };
+      if (path === "worker") {
+        mockWorkerClient.getState.mockResolvedValueOnce(envelope);
+        mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce(transition);
+      } else {
+        getGameStateJs.mockReturnValueOnce(envelope);
+        getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
+      }
+      expectChoice(await adapter.getState(), chooser === 0);
+      expectChoice((await adapter.getViewerTransitionSnapshot(1, [])).state, chooser === 1);
+    }
+    for (const action of kickerActions) {
+      if (path !== "worker") submitActionJs.mockReturnValueOnce({ status: "applied", result: { events: [], log_entries: [] } });
+      await adapter.submitAction(action, 0);
+      expect(path === "worker" ? mockWorkerClient.submitAction : submitActionJs).toHaveBeenLastCalledWith(0, action);
+    }
+  });
+
   describe("getState", () => {
     it.each(["worker", "main thread"])("retains activation preview text through %s envelopes", async (path) => {
       const text = {

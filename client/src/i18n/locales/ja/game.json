@@ -771,6 +771,9 @@
     "exileLower": "追放領域",
     "zoneTitle": "{{zone}}（{{count}}）",
     "noCardsIn": "{{zone}}にカードはありません",
+    "noFilterMatches": "条件に一致するカードはありません",
+    "organizeGraveyard": "墓地を整理",
+    "zoneTitleFiltered": "{{zone}}（{{count}}枚中{{shown}}枚）",
     "castFromZone": "{{zone}}から唱える: {{name}}",
     "activateFromZone": "{{zone}}から起動する: {{name}}",
     "viewCount": "{{count}}枚を表示",
@@ -2295,6 +2298,25 @@
     "attachments": "{{names}}がついている"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "キッカー {{cost}} を支払いますか？",
+      "multi": "多重キッカー {{cost}} を支払いますか？",
+      "kick": "この呪文をキッカーする",
+      "without": "キッカーせずに続ける",
+      "choose": "{{cost}} のキッカーを選ぶ",
+      "skip": "このキッカーを見送る",
+      "too": "{{cost}} のキッカーも選ぶ",
+      "keep": "{{cost}} のキッカーのみ残す",
+      "once": "１回キッカーする",
+      "more_one": "もう１回キッカーする（合計{{count}}回）",
+      "more_few": "もう１回キッカーする（合計{{count}}回）",
+      "more_many": "もう１回キッカーする（合計{{count}}回）",
+      "more_other": "もう１回キッカーする（合計{{count}}回）",
+      "stop_one": "{{count}}回で止める",
+      "stop_few": "{{count}}回で止める",
+      "stop_many": "{{count}}回で止める",
+      "stop_other": "{{count}}回で止める"
+    },
     "replicate": {
       "title": "複製コストを支払いますか？",
       "again": "複製コストをもう一度支払いますか？（支払い済み：{{times}}回）",

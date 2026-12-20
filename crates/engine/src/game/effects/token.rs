@@ -2145,6 +2145,7 @@ fn apply_create_token_batch(
                     counter_type: counter_type.clone(),
                     count: *count,
                     cause: CounterCause::ReplacementOrPrevention,
+                    ability_tag: None,
                 })
                 .collect();
             let remaining_count = final_count.saturating_sub(index + 1);
@@ -3506,6 +3507,7 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
                             // CR 614.16: entering-with-counters placements are
                             // replacement-driven entry modifications.
                             cause: CounterCause::ReplacementOrPrevention,
+                            ability_tag: None,
                         })
                         .collect();
                     let mut post_actions = vec![finalization];
@@ -3599,6 +3601,7 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
                 counter_type: counter_type.clone(),
                 count: *count,
                 cause: CounterCause::ReplacementOrPrevention,
+                ability_tag: None,
             })
             .collect();
         let mut post_actions = vec![finalization];

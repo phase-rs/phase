@@ -348,7 +348,7 @@ export function PopoverMenu({
         <button
           ref={triggerRef}
           type="button"
-          aria-haspopup="menu"
+          aria-haspopup={variant}
           aria-expanded={open}
           aria-label={ariaLabel}
           onClick={toggle}
