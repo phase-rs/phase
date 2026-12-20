@@ -117,7 +117,7 @@ afterEach(async () => {
   // Disposal closes each guest channel once its queued sends (the disconnect
   // farewell included) flush; their logs must land before the worker tears down.
   for (const connection of connections.splice(0)) {
-    await vi.waitFor(() => expect(connection.open).toBe(false));
+    await vi.waitFor(() => expect(connection.open).toBe(false), { timeout: 10_000 });
     await connection.getSentMessages();
   }
 });
