@@ -29227,7 +29227,7 @@ pub enum Effect {
     /// follow-up ("if it's a creature card, put it onto the battlefield …")
     /// chains as a sub-ability.
     ///
-    /// CR 115.10a: only an object identified by the literal word "target" is a target;
+    /// CR 115.10a: this turn-face-up instruction declares a target when it says "target";
     /// an untargeted described form ("turn a creature you control face up") chooses
     /// its object while the effect is applied (CR 608.2d). CR 608.2b: a targeted
     /// form is checked for target legality as it resolves.

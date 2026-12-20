@@ -459,7 +459,7 @@ fn bustle_described_choice_turns_up_chosen_creature_only() {
     stage_face_down_preexisting(&mut runner, P0, sagu);
     stage_face_down_preexisting(&mut runner, P1, opponent_witness);
 
-    // CR 115.1a: Bustle's described form is Resolution-timed, so commit
+    // CR 115.10a + CR 608.2d: Bustle's described form is Resolution-timed, so commit
     // reaches the stack without a TargetSelection prompt.
     let outcome = runner.cast(bustle).commit().stop_at_optional().resolve();
     assert!(
