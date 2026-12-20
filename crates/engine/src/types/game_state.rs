@@ -28030,16 +28030,16 @@ pub enum PersistedRestoreError {
     /// CR 118.3 + CR 608.2d: the saved menu offers an option that cannot be paid.
     #[error("RESTORE_INCOMPATIBLE_OPTIONAL_PAYMENT_CHOICE: This saved game's optional payment menu is no longer valid. Load a save from before the payment choice or start a new game.")]
     LegacyOptionalPaymentChoiceNotRestorable,
-    /// CR 601.2b + CR 107.3a: a cast saved by an earlier writer, which recorded
-    /// no printed X floor, announced (or can only announce) an X below the floor
-    /// the card prints, or was offered a kicker payable only at such an X, so the
-    /// cast cannot be continued.
     /// CR 400.7 + CR 603.10a: a paused payment kept a destroy or sacrifice
     /// report from a writer that did not stamp the incarnation that left, and
     /// the object's departure cannot be singled out on the restored board
     /// (`GameState::restore_legacy_departure_report_incarnations`).
     #[error("RESTORE_INCOMPATIBLE_DEPARTURE_REPORT: This saved game was paused while paying a cost, and it was made by an earlier version of the game that did not record which permanent with id {object_id:?} the payment destroyed or sacrificed. Abilities that look back at that permanent cannot tell it apart from an earlier one with the same id, so the payment cannot be continued. Load a save from before the payment or start a new game.")]
     LegacyDepartureReportNotRestorable { object_id: ObjectId },
+    /// CR 601.2b + CR 107.3a: a cast saved by an earlier writer, which recorded
+    /// no printed X floor, announced (or can only announce) an X below the floor
+    /// the card prints, or was offered a kicker payable only at such an X, so the
+    /// cast cannot be continued.
     #[error("RESTORE_INCOMPATIBLE_X_ANNOUNCEMENT: This saved game was paused while casting a spell whose X an earlier version of the game allowed below this card's minimum. The cast cannot be continued. Load a save from before the cast or start a new game.")]
     LegacyXAnnouncementBelowFloor,
     /// CR 701.44c + CR 400.7: a writer that predates keyed explore pins parked
