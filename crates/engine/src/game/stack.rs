@@ -7518,6 +7518,12 @@ struct StackGroupKey {
     description: Option<String>,
     selected_mode_labels: Vec<String>,
     targets: Vec<TargetRef>,
+    /// CR 400.7 + CR 608.2b: the ordered target currency from
+    /// `derived_views::stack_entry_target_currency`, as published by
+    /// `stack_entry_targets`. Two otherwise-equal entries where only one still
+    /// names the pinned incarnation must not coalesce, because the drawn
+    /// representative is the only row whose targets the display reads.
+    target_currency: Vec<bool>,
     paid: Option<StackPaidSnapshot>,
     is_pending: bool,
     provenance: Option<crate::types::game_state::SyntheticTriggerProvenance>,
@@ -7556,6 +7562,10 @@ fn group_key(
         .ability
         .map(flatten_targets_in_chain)
         .unwrap_or_default();
+    let target_currency = crate::game::derived_views::stack_entry_target_currency(state, entry)
+        .into_iter()
+        .map(|(_, current)| current)
+        .collect();
     let selected_mode_labels = effective_ability
         .ability
         .map(|ability| ability.selected_mode_labels.clone())
@@ -7576,6 +7586,7 @@ fn group_key(
         description: description.map(str::to_owned),
         selected_mode_labels,
         targets,
+        target_currency,
         paid,
         is_pending: effective_ability.is_pending,
         provenance,
@@ -11587,6 +11598,73 @@ mod tests {
             "chained targets must participate in stack grouping; got {:?}",
             groups
         );
+    }
+
+    /// CR 400.7 + CR 608.2b: two same-source activations naming the same
+    /// storage id coalesce only when the announced incarnation is equally
+    /// current. A stale announcement and a current one sharing a target id
+    /// stay separate so the drawn representative carries the current arrow;
+    /// two current ones (or two stale ones) still coalesce.
+    #[test]
+    fn stack_display_groups_distinguish_target_currency() {
+        use crate::types::ability::{Effect, ResolvedAbility};
+        use crate::types::identifiers::{CardId, ObjectId};
+
+        let mut state = GameState::new_two_player(42);
+        let sid = crate::game::zones::create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Pinger".to_string(),
+            Zone::Battlefield,
+        );
+        let target = crate::game::zones::create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let mk_entry = |state: &GameState, id: u64| {
+            let mut ability = ResolvedAbility::new(
+                Effect::NoOp,
+                vec![TargetRef::Object(target)],
+                sid,
+                PlayerId(0),
+            );
+            ability.announce_target_pins(state);
+            StackEntry {
+                id: ObjectId(id),
+                source_id: sid,
+                controller: PlayerId(0),
+                kind: StackEntryKind::ActivatedAbility {
+                    source_id: sid,
+                    ability: Box::new(ability),
+                },
+            }
+        };
+
+        let stale = mk_entry(&state, 10_001);
+        state.objects.get_mut(&target).unwrap().bump_incarnation();
+        let current_a = mk_entry(&state, 10_002);
+        let current_b = mk_entry(&state, 10_003);
+        state.stack.push_back(stale);
+        state.stack.push_back(current_a);
+        state.stack.push_back(current_b);
+
+        let groups = stack_display_groups(&state);
+        assert_eq!(
+            groups.len(),
+            2,
+            "mixed target currency must not coalesce; got {groups:?}"
+        );
+        assert_eq!(groups[0].member_ids, vec![ObjectId(10_001)]);
+        assert_eq!(
+            groups[1].member_ids,
+            vec![ObjectId(10_002), ObjectId(10_003)],
+            "equal target currency still coalesces"
+        );
+        assert_eq!(groups[1].count, 2);
     }
 
     /// KeywordAction entries (Equip/Crew/etc.) carry their targets inside

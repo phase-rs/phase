@@ -178,8 +178,10 @@ export const GameBoard = memo(function GameBoard({
       }
     }
 
-    for (const objectId of getWaitingForObjectChoiceIds(waitingFor)) {
-      validTargetObjectIds.add(objectId);
+    if (canActForWaitingState) {
+      for (const objectId of getWaitingForObjectChoiceIds(waitingFor)) {
+        validTargetObjectIds.add(objectId);
+      }
     }
 
     const sacrificeChoice = getBattlefieldSacrificeChoice(waitingFor);
@@ -196,13 +198,13 @@ export const GameBoard = memo(function GameBoard({
       }
     }
 
-    if (waitingFor?.type === "EquipTarget") {
+    if (canActForWaitingState && waitingFor?.type === "EquipTarget") {
       for (const objectId of waitingFor.data.valid_targets) {
         validTargetObjectIds.add(objectId);
       }
     }
 
-    if (waitingFor?.type === "PayCost" && waitingFor.data.kind.type === "TapCreatures") {
+    if (canActForWaitingState && waitingFor?.type === "PayCost" && waitingFor.data.kind.type === "TapCreatures") {
       for (const objectId of waitingFor.data.choices) {
         selectableManaCostCreatureIds.add(objectId);
       }

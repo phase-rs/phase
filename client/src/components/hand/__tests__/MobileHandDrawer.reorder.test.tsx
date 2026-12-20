@@ -6,12 +6,14 @@ import { trackFlight } from "../../../animation/presentationTail.ts";
 import type { AnimationStep } from "../../../animation/types.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
-import { drawAnchors, resolveDrawAim } from "../../animation/cardVfx/cardAnchors.ts";
+import { drawAnchors, measureDrawHand, resolveDrawAim } from "../../animation/cardVfx/cardAnchors.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { isCardGestureHeld, useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
-import { gameStateFactory, playerFactory } from "../../../test/factories/gameStateFactory.ts";
+import {
+  buildPendingCast, buildStackEntry, gameStateFactory, manaPaymentWaitingForFactory, playerFactory,
+} from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { MobileHandDrawer } from "../MobileHandDrawer.tsx";
 
@@ -223,6 +225,90 @@ describe("mobile hand drawer reorder", () => {
     expect(useUiStore.getState().mobileHandOpen).toBe(true);
   });
 
+  it("leaves the targeted card out of the drawer when motion is off, where no held copy stands for it", () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    useGameStore.setState({
+      waitingFor: { type: "TargetSelection", data: { pending_cast: { object_id: 7 } } } as never,
+    });
+    render(<MobileHandDrawer />);
+    expect(document.querySelector('[data-drawer-slot="7"]')).toBeNull();
+    expect(document.querySelector('[data-drawer-slot="9"]')).not.toBeNull();
+  });
+
+  const targeting = (pending: { object_id: number; activation_ability_index?: number }, caster: number) => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const waiting = { type: "TargetSelection", data: { player: caster, pending_cast: pending } } as never;
+    const activation = pending.activation_ability_index != null;
+    const entry = buildStackEntry({
+      id: pending.object_id,
+      source_id: pending.object_id,
+      controller: caster,
+      ...(activation
+        ? { kind: { type: "ActivatedAbility" as const, data: { source_id: pending.object_id, ability: { targets: [] } } } }
+        : {}),
+    });
+    useGameStore.setState((s) => ({
+      waitingFor: waiting,
+      gameState: {
+        ...s.gameState!,
+        waiting_for: waiting,
+        stack: [entry],
+        derived: {
+          stack_entry_details: {
+            [String(pending.object_id)]: {
+              source_name: "Lightning Bolt",
+              kind_label: activation ? "Activated Ability" : "Spell",
+              is_pending: true,
+            },
+          },
+        },
+      },
+    }));
+    render(<MobileHandDrawer />);
+    // The prompt closes the drawer on mount; the player opens it again.
+    act(() => useUiStore.getState().setMobileHandOpen(true));
+    expect(useUiStore.getState().mobileHandOpen).toBe(true);
+  };
+
+  /** How many children each projected drawer slot has: the card, plus the reorder strip. */
+  const projectedSlotSizes = () => {
+    useAnimationStore.setState({
+      animationNewState: useGameStore.getState().gameState, animationLegalActionsByObject: {},
+    });
+    const sizes = new Set<number>();
+    // happy-dom lays nothing out, and keeps the drawer's slide as a percentage that DOMMatrix rejects.
+    for (let node = document.querySelector<HTMLElement>("[data-draw-drawer-hand]"); node; node = node.parentElement) {
+      node.style.transform = "none";
+    }
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(170);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(238);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const slot = this.parentElement;
+      if (slot?.className === "min-w-0" && !slot.hasAttribute("data-drawer-slot")) sizes.add(slot.childElementCount);
+      return new DOMRect(0, 0, 170, 238);
+    });
+    measureDrawHand(0);
+    useAnimationStore.setState(useAnimationStore.getInitialState());
+    return [...sizes];
+  };
+
+  // Another seat casting a card out of this hand does not take this seat's own cast lock.
+  it("offers no reorder while a card is left out, whoever is casting it", () => {
+    targeting({ object_id: 7 }, 1);
+    expect(document.querySelector('[data-drawer-slot="7"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: "Drag Second to reorder" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Move Second later" })).not.toBeInTheDocument();
+    // The draw's landing pose is measured against the same, strip-less slots.
+    expect(projectedSlotSizes()).toEqual([1]);
+  });
+
+  it("keeps an activation's source in the drawer when motion is off", () => {
+    targeting({ object_id: 7, activation_ability_index: 0 }, 0);
+    expect(document.querySelector('[data-drawer-slot="7"]')).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Drag First to reorder" })).toBeInTheDocument();
+    expect(projectedSlotSizes()).toEqual([2]);
+  });
+
   it("uses the handle and drops on the release target rather than the sampled slot", () => {
     render(<MobileHandDrawer />);
     const second = document.querySelector('[data-drawer-slot="9"]');
@@ -251,13 +337,53 @@ describe("mobile hand drawer reorder", () => {
     expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
   });
 
-  it.each(["sorted", "filtered", "pending cast"])("does not reorder a %s hand", (mode) => {
+  it.each([
+    { seat: 0, owner: 0, locked: true },
+    { seat: 1, owner: 1, locked: false },
+    { seat: 2, owner: 2, locked: false },
+    { seat: 0, owner: 1, locked: true },
+  ])("locks sort and drag for seat 0 only when seat 0 is casting (caster $seat, owner $owner)", ({ seat, owner, locked }) => {
+    const state = useGameStore.getState().gameState!;
+    const spell = gameObjectFactory.creature().withId(21).named("Spell").params({
+      zone: "Stack", owner, controller: seat,
+    }).build();
+    setGameStoreForTest({
+      gameState: {
+        ...state,
+        players: [...state.players, playerFactory.withId(2).build()],
+        objects: { ...state.objects, [spell.id]: spell },
+        stack: [buildStackEntry({ id: spell.id, source_id: spell.id, controller: seat })],
+        has_pending_cast: true,
+        pending_cast: buildPendingCast({ object_id: spell.id }),
+        derived: {
+          stack_entry_details: {
+            [String(spell.id)]: { source_name: "Lightning Bolt", kind_label: "Spell", is_pending: true },
+          },
+        },
+        // Another seat answers the prompt: the stack entry's controller still names the caster.
+        waiting_for: manaPaymentWaitingForFactory.forPlayer((seat + 1) % 3).build(),
+      },
+    });
+    render(<MobileHandDrawer />);
+    const sort = screen.getAllByRole("combobox")[0];
+    const handle = screen.queryByRole("button", { name: "Drag First to reorder" });
+    if (locked) {
+      expect(sort).toBeDisabled();
+      expect(handle).not.toBeInTheDocument();
+      return;
+    }
+    expect(sort).not.toBeDisabled();
+    const second = document.querySelector('[data-drawer-slot="9"]');
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(second);
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Drag First to reorder" }), contact);
+    fireEvent.pointerMove(window, { ...contact, clientX: 200 });
+    fireEvent.pointerUp(window, { ...contact, clientX: 200 });
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "ReorderHand", data: { order: [9, 7, 11] } }, 0);
+  });
+
+  it.each(["sorted", "filtered"])("does not reorder a %s hand", (mode) => {
     if (mode === "sorted") usePreferencesStore.setState({ handSort: "name" });
     if (mode === "filtered") useUiStore.setState({ handFilter: "creatures" });
-    if (mode === "pending cast") {
-      const { gameState } = useGameStore.getState();
-      useGameStore.setState({ gameState: { ...gameState!, has_pending_cast: true } });
-    }
     render(<MobileHandDrawer />);
     expect(screen.queryByRole("button", { name: "Move First later" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Drag First to reorder" })).not.toBeInTheDocument();

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { StackEntry } from "../StackEntry.tsx";
+import { StackPanelLeavingContext } from "../stackPanelLeaving.ts";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -1430,6 +1431,24 @@ describe("StackEntry", () => {
       act(() => useAnimationStore.getState().unveilFlight(ENTRY_ID));
 
       // Still mounted: the exit animation is running.
+      expect(entryNode()).not.toBeNull();
+      expect(entryNode()!.style.visibility).toBe("hidden");
+    });
+
+    it("stays hidden through a departing panel's exit after the flight unveils", () => {
+      function Host({ leaving }: { leaving: boolean }) {
+        return (
+          <StackPanelLeavingContext.Provider value={leaving}>
+            <StackEntry key={ENTRY_ID} entry={entry} index={0} isTop cardSize={cardSize} />
+          </StackPanelLeavingContext.Provider>
+        );
+      }
+      useAnimationStore.getState().veilFlight(ENTRY_ID);
+      const { rerender } = render(<Host leaving={false} />);
+
+      rerender(<Host leaving />);
+      act(() => useAnimationStore.getState().unveilFlight(ENTRY_ID));
+
       expect(entryNode()).not.toBeNull();
       expect(entryNode()!.style.visibility).toBe("hidden");
     });

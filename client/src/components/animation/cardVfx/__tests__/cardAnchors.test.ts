@@ -326,7 +326,7 @@ describe("zone-scoped anchors", () => {
     expect(measureDrawHandCard(card).pose).toEqual({ x: 180, y: 284, w: 120, h: 168, angleDeg: 0 });
   });
 
-  it("predicts an empty hand's draw slot from the grown hand row, not the collapsed container", () => {
+  it.each([false, true])("predicts an empty fan's grown draw slot on the board (opening drawer: %s)", (openingDrawer) => {
     const CARD_H = 227.36;
     const CONTAINER_TOP = 700;
     const EMPTY_H = 113.68;
@@ -337,7 +337,10 @@ describe("zone-scoped anchors", () => {
       players: buildPlayers([{ id: 0, hand: [50] }, { id: 1 }]),
     }));
     usePreferencesStore.setState({ handSort: "none" });
-    useUiStore.setState({ handFilter: "none" });
+    useUiStore.setState({ handFilter: "none", mobileHandOpen: openingDrawer });
+    if (openingDrawer) {
+      mount({ "data-draw-drawer-hand": "0" }, { left: 0, top: window.innerHeight, width: 400, height: 300 });
+    }
 
     // An empty hand whose container is still collapsed to its min-height.
     const container = document.createElement("div");
@@ -374,7 +377,9 @@ describe("zone-scoped anchors", () => {
     const pose = measureDrawHand(0).get(50);
 
     expect(pose).toBeDefined();
-    expect(pose!.y).toBeCloseTo(CONTAINER_TOP + PADDING + 48 + CARD_H / 2, 2);
+    const anchors = drawAnchors({ from: "Library", to: "Hand", ownerId: 0 }, 50, pose!);
+    expect(anchors.layer).toBe("board");
+    expect(anchors.to.y).toBeCloseTo(CONTAINER_TOP + PADDING + 48 + CARD_H / 2, 2);
   });
 
   it("predicts an opponent's next hand slot in the fan, one pose per card and the new card last", () => {
@@ -438,6 +443,11 @@ describe("zone-scoped anchors", () => {
     expect(anchors(1).opponentRow).toBe(true);
     expect(anchors(2).opponentRow).toBeUndefined();
     expect(anchors(3).opponentRow).toBeUndefined();
+
+    useGameStore.setState({ gameState: buildGameState({ active_player: 2, turn_decision_controller: 0 }) });
+    useUiStore.setState({ mobileHandOpen: true });
+    expect(anchors(1)).toMatchObject({ layer: "board", opponentRow: true });
+    expect(anchors(2)).toMatchObject({ layer: "board", to: pose });
   });
 
   it("predicts no poses or board layer for a simultaneous-mulligan redraw whose review row is not on screen yet", () => {
