@@ -3165,3 +3165,30 @@ html[data-strip="1"] .two-mains-step-slot { text-align: center; }
    so the slot keeps that same room as a right margin (fixed width, so nothing reflows). */
 html[data-strip="1"] .two-mains-step-slot { margin-right: calc(16px * var(--k)); }
 html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-step-slot { margin-right: calc(12px * var(--k)); }
+
+/* Cards behind the bar. The strip's own surface is translucent, but the hand band ended at the strip's top edge and
+   clipped there, so nothing of the cards ever sat behind it. Let each resting card run on down to the strip's bottom
+   edge, lighten the surface a little and blur what it sits on. The blur is drawn by the row's own span (the strip's
+   surface carries a mask for its faded ends, which would switch a backdrop filter off). A coarse pointer, reduced
+   transparency and a browser without backdrop-filter keep the cut at the strip's top and the surface as it was. */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  @media (min-width: 64rem) and (pointer: fine) and (not (prefers-reduced-transparency: reduce)) {
+    html[data-strip="1"] [data-slim-hand-band] {
+      clip-path: inset(-100vh -100vw calc(-1 * var(--strip-clip)) -100vw);
+    }
+    html[data-strip="1"] [data-player-bar-slot]::before {
+      background:
+        linear-gradient(180deg, color-mix(in srgb, var(--strip-who) calc(var(--strip-tint) * 100%), transparent), transparent 90%),
+        linear-gradient(180deg, rgb(16 24 42 / 0.3), rgb(6 10 20 / 0.4));
+    }
+    html[data-strip="1"] .two-mains-fade {
+      display: block;
+      inset: 0 -480px 0;
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+      -webkit-backdrop-filter: blur(calc(9px * var(--k)));
+              backdrop-filter: blur(calc(9px * var(--k)));
+    }
+  }
+}
