@@ -81569,6 +81569,7 @@ mod tests {
         state.current_trigger_event = Some(GameEvent::CardsDrawn {
             player_id: PlayerId(0),
             count: 7,
+            hand_slot: None,
         });
         for player in players {
             for card in 0..7 {

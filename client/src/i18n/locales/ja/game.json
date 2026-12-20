@@ -5,6 +5,9 @@
     "bottom": "1番目のカードがこの束の一番上になり、最後のカードがオーナーのライブラリーの一番下になります。",
     "mulliganBottom": "1番目のカードがこの束の一番上になり、最後のカードがライブラリーの一番下になります。"
   },
+  "animation": {
+    "hiddenCard": "非公開のカード"
+  },
   "priorZoneChoices": {
     "heading": "これまでの選択",
     "declined": "選択しなかった",
@@ -2295,6 +2298,25 @@
     "attachments": "{{names}}がついている"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "キッカー {{cost}} を支払いますか？",
+      "multi": "多重キッカー {{cost}} を支払いますか？",
+      "kick": "この呪文をキッカーする",
+      "without": "キッカーせずに続ける",
+      "choose": "{{cost}} のキッカーを選ぶ",
+      "skip": "このキッカーを見送る",
+      "too": "{{cost}} のキッカーも選ぶ",
+      "keep": "{{cost}} のキッカーのみ残す",
+      "once": "１回キッカーする",
+      "more_one": "もう１回キッカーする（合計{{count}}回）",
+      "more_few": "もう１回キッカーする（合計{{count}}回）",
+      "more_many": "もう１回キッカーする（合計{{count}}回）",
+      "more_other": "もう１回キッカーする（合計{{count}}回）",
+      "stop_one": "{{count}}回で止める",
+      "stop_few": "{{count}}回で止める",
+      "stop_many": "{{count}}回で止める",
+      "stop_other": "{{count}}回で止める"
+    },
     "replicate": {
       "title": "複製コストを支払いますか？",
       "again": "複製コストをもう一度支払いますか？（支払い済み：{{times}}回）",

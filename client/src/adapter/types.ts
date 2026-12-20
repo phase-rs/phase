@@ -2738,13 +2738,19 @@ export type PlayerRef = { type: "You" } | { type: "Player"; id: PlayerId };
 type EntryTapState = "Tapped" | "Untapped" | "Unspecified" | null;
 type LifeEntry = { type: "PayLifeForEntry"; amount: number; entry: EntryTapState };
 type DiscardEntry = { type: "DiscardLandForEntry"; destination: Zone | null };
+export type KickerFamily =
+  | { type: "Single" }
+  | { type: "Independent"; position: "First" | "Second"; retained: ManaCost | null }
+  | { type: "Repeatable"; declared: number; next_total: number };
 export type ChoiceQuestion =
+  | { type: "PayKicker"; cost: ManaCost; family: KickerFamily }
   | LifeEntry | DiscardEntry
   | { type: "ShuffleLibrary"; library: PlayerRef }
   | { type: "DrawCards"; player: PlayerRef; count: number }
   | { type: "Generic"; description: string | null };
 
 export type ChoiceOutcomeLabel =
+  | { type: "Kick" | "DeclineKicker"; family: KickerFamily }
   | (LifeEntry & { life: { before: number; after: number } | null })
   | DiscardEntry
   | { type: "ShuffleLibrary" | "AlwaysShuffleLibrary"; library: PlayerRef }
@@ -4367,7 +4373,7 @@ export type GameEvent =
   | { type: "PermanentTapped"; data: { object_id: ObjectId } }
   | { type: "PlayerLost"; data: { player_id: PlayerId; reasons: LossReason[] } }
   | { type: "MulliganStarted" }
-  | { type: "CardsDrawn"; data: { player_id: PlayerId; count: number } }
+  | { type: "CardsDrawn"; data: { player_id: PlayerId; count: number; hand_slot?: number } }
   | { type: "CardDrawn"; data: { player_id: PlayerId; object_id: ObjectId; nth_in_turn: number; nth_in_step: number } }
   | { type: "PermanentUntapped"; data: { object_id: ObjectId } }
   | { type: "LandPlayed"; data: { object_id: ObjectId; player_id: PlayerId; from_zone: Zone } }

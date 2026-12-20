@@ -491,6 +491,39 @@ describe("GameLogPanel", () => {
     expect(useUiStore.getState().logPanelOpen).toBe(false);
   });
 
+  it("keeps a log opened on a narrow screen while the game was still loading", () => {
+    setViewportWidth(900);
+    useGameStore.setState({ gameState: null });
+    useUiStore.setState({ logPanelOpen: false });
+    render(<GameLogPanel />);
+
+    act(() => useUiStore.getState().setLogPanelOpenByUser(true));
+    // The loaded game installs its state and its session together.
+    act(() => {
+      useGameStore.setState({
+        gameState: buildGameState({ waiting_for: buildPriorityWaitingFor() }),
+        gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1,
+      });
+    });
+
+    expect(screen.getByRole("region", { name: "Game log panel" })).toBeInTheDocument();
+  });
+
+  it("re-applies the remembered choice when a finished game is cleared for the next one", () => {
+    setViewportWidth(900);
+    render(<GameLogPanel />);
+    act(() => useUiStore.getState().setLogPanelOpen(true));
+
+    act(() => {
+      useGameStore.setState({
+        gameState: null,
+        gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1,
+      });
+    });
+
+    expect(useUiStore.getState().logPanelOpen).toBe(false);
+  });
+
   it("does not remember the game-over reveal as a user choice", () => {
     usePreferencesStore.setState({ logPanelLastChoice: "closed" });
     useUiStore.setState({ logPanelOpen: false });

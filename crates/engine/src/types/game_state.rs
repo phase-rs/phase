@@ -27508,6 +27508,12 @@ pub enum PersistedRestoreError {
     /// CR 118.3 + CR 608.2d: the saved menu offers an option that cannot be paid.
     #[error("RESTORE_INCOMPATIBLE_OPTIONAL_PAYMENT_CHOICE: This saved game's optional payment menu is no longer valid. Load a save from before the payment choice or start a new game.")]
     LegacyOptionalPaymentChoiceNotRestorable,
+    /// CR 601.2b + CR 107.3a: a cast saved by an earlier writer, which recorded
+    /// no printed X floor, announced (or can only announce) an X below the floor
+    /// the card prints, or was offered a kicker payable only at such an X, so the
+    /// cast cannot be continued.
+    #[error("RESTORE_INCOMPATIBLE_X_ANNOUNCEMENT: This saved game was paused while casting a spell whose X an earlier version of the game allowed below this card's minimum. The cast cannot be continued. Load a save from before the cast or start a new game.")]
+    LegacyXAnnouncementBelowFloor,
     /// CR 701.44c + CR 400.7: a writer that predates keyed explore pins parked
     /// a replacement chain's explore (Twists and Turns' "then that creature
     /// explores" behind its scry) naming its explorer by object id only, and
@@ -27733,6 +27739,86 @@ impl GameState {
             Err(PersistedRestoreError::LegacyOptionalPaymentChoiceNotRestorable)
         }
     }
+
+    /// CR 601.2b + CR 107.3a: re-read a parked cast's X announcement against the
+    /// announcement authority (`casting::announced_x_floor`) once the host has
+    /// rehydrated printed faces. An earlier writer recorded no printed floor
+    /// (`CastingRestriction::MinimumX`), so it stored an open X prompt's `min`
+    /// from the ability floor alone, and could accept an X below the printed
+    /// floor; the `ChooseX` reducer validates against the stored `min`.
+    ///
+    /// - An X already announced below the floor, on any carrier of a pending
+    ///   cast (an inline prompt's, or `GameState::pending_cast` behind
+    ///   `ManaPayment` / `ManaSourceSelection` / `PhyrexianPayment`), cannot be
+    ///   continued from a legal state: refused.
+    /// - An open `ChooseXValue` prompt is raised to the floor, or refused when
+    ///   the floor exceeds the saved maximum (no legal X remains).
+    ///
+    /// A spell already on the stack is out of scope: its announcement completed
+    /// under the writer that accepted it (CR 601.2i). The cost-pause resumes
+    /// (`PendingCostMoveResume`, `DeferredLifeCostResume`,
+    /// `PendingDiscardForCostResume`) hold a cast only while a non-mana cost
+    /// waits on a replacement choice; the only `MinimumX` carrier (a printed
+    /// "Kicker {X}. X can't be 0.") has no such cost, so they are not read here.
+    fn revalidate_restored_x_announcement(&mut self) -> Result<(), PersistedRestoreError> {
+        // CR 601.2b + CR 107.3a: an X an earlier writer let the caster announce
+        // below the floor the rehydrated face prints cannot be continued.
+        let announced_below_floor = self
+            .waiting_for
+            .pending_cast_ref()
+            .into_iter()
+            .chain(self.pending_cast.as_deref())
+            .any(|pending| {
+                pending
+                    .ability
+                    .chosen_x
+                    .is_some_and(|x| x < crate::game::casting::announced_x_floor(self, pending))
+            });
+        if announced_below_floor {
+            return Err(PersistedRestoreError::LegacyXAnnouncementBelowFloor);
+        }
+        let WaitingFor::ChooseXValue { pending_cast, .. } = &self.waiting_for else {
+            return Ok(());
+        };
+        let floor = crate::game::casting::announced_x_floor(self, pending_cast);
+        let WaitingFor::ChooseXValue { min, max, .. } = &self.waiting_for else {
+            return Ok(());
+        };
+        if floor > *max {
+            return Err(PersistedRestoreError::LegacyXAnnouncementBelowFloor);
+        }
+        if floor > *min {
+            // The prompt's one writer, as `migrate_restored_replacement_choice_kind` uses at
+            // this same restore boundary.
+            self.edit_waiting_for(|prompt| {
+                if let WaitingFor::ChooseXValue {
+                    min,
+                    x_cost_previews,
+                    ..
+                } = prompt
+                {
+                    *min = floor;
+                    x_cost_previews.retain(|(x, _)| *x >= floor);
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// CR 601.2h + CR 107.3a: an open kicker prompt (`OptionalCostChoice`)
+    /// whose X is still unannounced is refused when the live offer authority no
+    /// longer offers its kicker (`casting_costs::restored_kicker_offer_stands`):
+    /// an earlier writer, which recorded no printed X floor, priced that X at 0
+    /// when it offered the kicker. The preview prices mana abilities and cost
+    /// statics, so it runs only after the layers are applied to the rehydrated
+    /// faces (CR 613.1).
+    fn validate_restored_kicker_offer(&mut self) -> Result<(), PersistedRestoreError> {
+        if crate::game::casting_costs::restored_kicker_offer_stands(self) {
+            Ok(())
+        } else {
+            Err(PersistedRestoreError::LegacyXAnnouncementBelowFloor)
+        }
+    }
 }
 
 impl PreparedPersistedGameState {
@@ -27761,6 +27847,19 @@ impl PreparedPersistedGameState {
     ) -> Result<GameState, PersistedRestoreError> {
         let mut state = self.state;
         rehydrate(&mut state).map_err(PersistedRestoreError::RehydrationFailed)?;
+        // CR 601.2b + CR 107.3a: the rehydrated faces carry the printed X floor,
+        // so a parked X announcement is re-read against it on both boards. No
+        // released writer parks a recovery checkpoint at a pending X
+        // announcement; the checkpoint call mirrors the live board's so either
+        // board that becomes authoritative is judged the same way.
+        state.revalidate_restored_x_announcement()?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
+        {
+            checkpoint.state.revalidate_restored_x_announcement()?;
+        }
         // CR 400.7 + CR 603.4: an id-keyed tap count the saved facts do not
         // attribute is refused only when the scan finds a possible first-tap
         // reader (which may never read it this turn), and the callback can
@@ -27826,6 +27925,16 @@ impl PreparedPersistedGameState {
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
         crate::game::engine::finalize_persisted_restore(&mut state, self.recovered_terminal_rest)?;
         state.validate_restored_optional_payment_choice()?;
+        // CR 601.2h + CR 107.3a: both boards have their layers applied (the
+        // live one by `finalize_persisted_restore`, the checkpoint above).
+        state.validate_restored_kicker_offer()?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
+        {
+            checkpoint.state.validate_restored_kicker_offer()?;
+        }
         // Check after rehydration and layer reconciliation, so only functioning
         // hand-size sources compete. The recovery checkpoint is restored state
         // too; its layer pass above supplies the same live-definition view.

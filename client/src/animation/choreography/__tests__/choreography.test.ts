@@ -9,6 +9,7 @@ import type { CardVfxLayerHandle } from "../../../components/animation/cardVfx/C
 import type { CardVfxSpec } from "../../../components/animation/cardVfx/cardVfxSpecs.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { type AnimationEvent, type StepEffect } from "../../types.ts";
@@ -64,7 +65,7 @@ const TOKEN = 9;
 function boardObject(id: number, zone: GameObject["zone"] = "Battlefield"): GameObject {
   return buildGameObject({
     id,
-    name: `Card ${id}`,
+    name: "Llanowar Elves",
     zone,
     display_visible_to_viewer: true,
   });
@@ -95,6 +96,9 @@ function recordingClassic(
     spawnReveal: () => calls.push("reveal"),
     spawnCastArc: (_from, _to, _snapshot, mode) => calls.push(`castArc:${mode}`),
     spawnHandDraw: () => calls.push("handDraw"),
+    spawnQuietRemoval: (box) => calls.push(`quietRemoval:${box.look}:${box.cardName ?? "hidden"}`),
+    quietRemovalPosition: () => rect(),
+    presentingBounds: () => ({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }),
     measureDrawHand: () => new Map(),
     spawnMillReveal: () => calls.push("millReveal"),
     spawnRippleReveal: () => calls.push("rippleReveal"),
@@ -439,44 +443,64 @@ it("reuses the measured destination and public back when WebGL declines the view
   }));
 });
 
-it("flies only the viewer's own draw, not an opponent's disclosed draw", () => {
-  useGameStore.setState({ gameMode: "local" });
-  const ownCard = buildGameObject({
-    id: X, name: "Llanowar Elves", owner: 0, zone: "Library", display_visible_to_viewer: true,
-  });
-  const opponentCard = buildGameObject({
-    id: Y, name: "Grizzly Bears", owner: 1, zone: "Library", display_visible_to_viewer: true,
-  });
-  seed(
-    gameState(ownCard, opponentCard),
-    gameState({ ...ownCard, zone: "Hand" }, { ...opponentCard, zone: "Hand" }),
-  );
-  const to = { x: 300, y: 40, w: 52, h: 73, angleDeg: 0 };
-  const measureDrawHand = vi.fn(() => new Map([[X, to], [Y, to]]));
-  const spawnHandDraw = vi.fn();
-  const layer = layerFor("decline");
-  const classic = { ...recordingClassic([]), measureDrawHand, spawnHandDraw };
-  const contextFor = (stepEffects: StepEffect[]): ChoreographyContext => ({
-    stepEffects, owningStepMs: 450, snapshotSeq: 8, pace: 1, vfxQuality: "full", reduceMotion: false,
-    classic,
-    cardVfx: createCardVfxPresenter(() => layer.handle),
-  });
-  const ownMove = { ...effectFor({ type: "ZoneChanged", data: { object_id: X, from: "Library", to: "Hand" } }), drawSound: true as const };
-  const ownMarker = effectFor({ type: "CardDrawn", data: { object_id: X, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } });
-  const opponentMove = { ...effectFor({ type: "ZoneChanged", data: { object_id: Y, from: "Library", to: "Hand" } }), drawSound: true as const };
-  const opponentMarker = effectFor({ type: "CardDrawn", data: { object_id: Y, player_id: 1, nth_in_turn: 1, nth_in_step: 1 } });
+describe("an opponent's counted draw", () => {
+  // CR 121.2: the opponent's draw reaches this viewer as a count, "CardsDrawn { count: 1 }", and
+  // the card's move is a face-down library-to-hand move with no card identity.
+  const to = { x: 300, y: 40, w: 52, h: 73, angleDeg: -2 };
 
-  const opponentEffects = [opponentMove, opponentMarker];
-  expect(presentEffect(opponentMove, contextFor(opponentEffects))).toBe(false);
-  expect(measureDrawHand).not.toHaveBeenCalled();
-  expect(spawnHandDraw).not.toHaveBeenCalled();
-  expect(layer.specs).toHaveLength(0);
+  function setup() {
+    useGameStore.setState({ gameMode: "local" });
+    const own = buildGameObject({
+      id: X, name: "Llanowar Elves", owner: 0, zone: "Library", display_visible_to_viewer: true,
+    });
+    const hidden = buildGameObject({
+      id: Y, name: "Hidden Card", owner: 1, zone: "Library", display_visible_to_viewer: false,
+    });
+    seed(gameState(own, hidden), gameState({ ...own, zone: "Hand" }, { ...hidden, zone: "Hand" }));
+    const measureDrawHand = vi.fn((owner: number) => new Map(owner === 1 ? [[Y, to]] : [[X, to]]));
+    const spawnHandDraw = vi.fn();
+    const layer = layerFor("decline");
+    const classic = { ...recordingClassic([]), measureDrawHand, spawnHandDraw };
+    const contextFor = (stepEffects: StepEffect[], over: Partial<ChoreographyContext> = {}): ChoreographyContext => ({
+      stepEffects, owningStepMs: 450, snapshotSeq: 8, pace: 1, vfxQuality: "full", reduceMotion: false,
+      classic,
+      cardVfx: createCardVfxPresenter(() => layer.handle),
+      ...over,
+    });
+    const move = { ...effectFor({ type: "ZoneChanged", data: { object_id: Y, from: "Library", to: "Hand" } }), drawSound: true as const };
+    const marker = effectFor({ type: "CardsDrawn", data: { player_id: 1, count: 1 } });
+    return { measureDrawHand, spawnHandDraw, layer, contextFor, move, marker };
+  }
 
-  const ownEffects = [ownMove, ownMarker];
-  expect(presentEffect(ownMove, contextFor(ownEffects))).toBe(true);
-  expect(measureDrawHand).toHaveBeenCalledExactlyOnceWith(0);
-  expect(spawnHandDraw).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ objectId: X, ownerId: 0 }));
-  expect(layer.specs).toHaveLength(1);
+  it("flies a face-down card from their library to their hand", () => {
+    const { measureDrawHand, spawnHandDraw, contextFor, move, marker } = setup();
+    expect(presentEffect(move, contextFor([move, marker]))).toBe(true);
+    expect(measureDrawHand).toHaveBeenCalledExactlyOnceWith(1);
+    expect(spawnHandDraw).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      objectId: Y, ownerId: 1, to, snapshot: null, delayMs: 0,
+    }));
+  });
+
+  it("flies nothing under reduced motion or at animation speed zero", () => {
+    const { measureDrawHand, spawnHandDraw, contextFor, move, marker } = setup();
+    expect(presentEffect(move, contextFor([move, marker], { reduceMotion: true }))).toBe(false);
+    const speed = usePreferencesStore.getState().animationSpeedMultiplier;
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    try {
+      expect(presentEffect(move, contextFor([move, marker]))).toBe(false);
+    } finally {
+      usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+    }
+    expect(measureDrawHand).not.toHaveBeenCalled();
+    expect(spawnHandDraw).not.toHaveBeenCalled();
+  });
+
+  it("flies nothing when the opponent's hand is not on screen to land in", () => {
+    const { spawnHandDraw, contextFor, move, marker, measureDrawHand } = setup();
+    measureDrawHand.mockReturnValue(new Map());
+    expect(presentEffect(move, contextFor([move, marker]))).toBe(false);
+    expect(spawnHandDraw).not.toHaveBeenCalled();
+  });
 });
 
 it("flies Opt's drawn card but not Demonic Tutor's library-to-hand search", () => {
@@ -1103,6 +1127,77 @@ describe("classic spell flights", () => {
 
     expect(arcs).toEqual([{ from: { x: 321, y: 123 }, to: { x: 50, y: 60 } }]);
   });
+});
+
+describe("quiet removal presentation", () => {
+  it.each([
+    [40, 1, false, 800], [80, 1, false, 800], [40, 0.5, false, 400], [80, 2, false, 1600], [40, 1, true, null],
+  ] as const)("times the last of %i exiles at pace %s (reduced motion %s)", (count, pace, reduceMotion, lastDelay) => {
+    const ids = Array.from({ length: count }, (_, index) => 300 + index);
+    seed(gameState(...ids.map((id) => boardObject(id))), gameState(...ids.map((id) => boardObject(id, "Exile"))));
+    const [step] = normalizeEvents(ids.map((id): GameEvent => ({
+      type: "ZoneChanged", data: { object_id: id, from: "Battlefield", to: "Exile" },
+    })), { quietRemovalPresentation: "classic" });
+    const delays: number[] = [];
+    const classic: ClassicPresenter = { ...recordingClassic([]), spawnQuietRemoval: (box) => delays.push(box.delayMs) };
+    for (const effect of step.effects) {
+      presentEffect(effect, {
+        stepEffects: step.effects, owningStepMs: step.duration, snapshotSeq: 1, pace,
+        vfxQuality: "full", reduceMotion, classic,
+        cardVfx: createCardVfxPresenter(() => layerFor("decline").handle),
+      });
+    }
+    if (lastDelay === null) expect(delays).toEqual([]);
+    else {
+      expect(delays).toHaveLength(count);
+      expect(Math.max(...delays)).toBeCloseTo(lastDelay);
+    }
+  });
+
+  it("offers the presenter's board bounds with a quiet removal's veil lifetime", () => {
+    const move = effectFor({ type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } });
+    seed(gameState(boardObject(X)), gameState(boardObject(X, "Exile")));
+    const layer = layerFor("accept");
+    const bounds = { left: 16, top: 24, right: 1000, bottom: 720 };
+    const classic: ClassicPresenter = { ...recordingClassic([]), presentingBounds: () => bounds };
+
+    presentEffect(move, {
+      stepEffects: [move],
+      owningStepMs: 500,
+      snapshotSeq: 1,
+      pace: 1,
+      vfxQuality: "full",
+      reduceMotion: false,
+      classic,
+      cardVfx: createCardVfxPresenter(() => layer.handle),
+    });
+
+    expect(layer.specs).toHaveLength(1);
+    expect(layer.specs[0]).toMatchObject({ kind: "dissolve", removal: { bounds } });
+  });
+
+  it.each([["Battlefield", "quietRemoval:exile:"], ["Hand", undefined]] as const)(
+    "with the card shown in the %s, presents its exile from the battlefield as %s",
+    (shownIn, cue) => {
+      const move = effectFor({ type: "ZoneChanged", data: { object_id: X, from: "Battlefield", to: "Exile" } });
+      seed(gameState(boardObject(X, shownIn)), gameState(boardObject(X, "Exile")));
+      const calls: string[] = [];
+      presentEffect(move, {
+        stepEffects: [move],
+        owningStepMs: 500,
+        snapshotSeq: 1,
+        pace: 1,
+        vfxQuality: "full",
+        reduceMotion: false,
+        classic: recordingClassic(calls),
+        cardVfx: createCardVfxPresenter(() => layerFor("decline").handle),
+      });
+      const boxes = calls.filter((call) => call.startsWith("quietRemoval:"));
+      expect(boxes).toHaveLength(cue ? 1 : 0);
+      if (cue) expect(boxes[0]).toContain(cue);
+      expect(boxes.join()).not.toContain("hidden");
+    },
+  );
 });
 
 describe("a step's mill batch", () => {

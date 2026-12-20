@@ -10,16 +10,20 @@ import { buildGameState, buildPlayers } from "../../../../test/factories/gameSta
 import { objectAnchorSelector } from "../../../../utils/objectAnchorSelector.ts";
 import {
   drawAnchors,
+  drawHandSurface,
   faceImages,
   faceImagesSettled,
+  isDrawerHandCard,
   measureCardPose,
   measureDrawHand,
   measureDrawHandCard,
+  measureQuietRemovalCardPose,
   measureSurface,
   ownNode,
   provisionalNode,
   resolveAim,
   sourceElement,
+  zoneSurface,
 } from "../cardAnchors.ts";
 import type { CardFlightRoute } from "../cardFlightSpecs.ts";
 
@@ -55,11 +59,50 @@ function mount(attributes: Record<string, string>, box: Box | null = { left: 0, 
 afterEach(() => {
   useGameStore.setState({ gameState: null });
   useAnimationStore.getState().setAnimationNewState(null);
+  useUiStore.setState({ mobileHandOpen: false });
   document.body.replaceChildren();
   vi.restoreAllMocks();
 });
 
 describe("zone-scoped anchors", () => {
+  it("resolves a Hand surface to the visible drawer card while the drawer is open, else the fan card", () => {
+    const fan = mount({ "data-hand-card": "", "data-object-id": String(X) });
+    const drawer = mount({ "data-draw-drawer-hand": "0" }, { left: 0, top: 400, width: 400, height: 300 });
+    const drawerCard = mount(
+      { "data-draw-hand-card": String(X), "data-object-id": String(X) },
+      { left: 40, top: 440, width: 63, height: 88 },
+      drawer,
+    );
+
+    useUiStore.setState({ mobileHandOpen: false });
+    expect(zoneSurface("Hand", X, 0)).toBe(fan);
+    expect(sourceElement(CAST, X)).toBe(fan);
+    expect(isDrawerHandCard(fan)).toBe(false);
+
+    useUiStore.setState({ mobileHandOpen: true });
+    expect(zoneSurface("Hand", X, 0)).toBe(drawerCard);
+    expect(sourceElement(CAST, X)).toBe(drawerCard);
+    expect(isDrawerHandCard(drawerCard)).toBe(true);
+  });
+
+  it("F3: clips a drawer card's quiet-removal anchor to the drawer grid", () => {
+    const drawer = mount({ "data-draw-drawer-hand": "0" }, { left: 0, top: 400, width: 400, height: 300 });
+    const card = mount(
+      { "data-draw-hand-card": String(X), "data-object-id": String(X) },
+      { left: 40, top: 322, width: 63, height: 88 },
+      drawer,
+    );
+    useUiStore.setState({ mobileHandOpen: true });
+    // Fully on screen, but only its bottom 10 px shows inside the drawer grid.
+    expect(measureQuietRemovalCardPose(card, ORIGIN, "Hand", ORIGIN)).toBeNull();
+
+    // 48 px of the card (54%) shows inside the grid: enough to depart from it.
+    layOut(card, { left: 40, top: 360, width: 63, height: 88 });
+    expect(measureQuietRemovalCardPose(card, ORIGIN, "Hand", ORIGIN)).toEqual({
+      x: 40 + 63 / 2, y: 360 + 88 / 2, w: 63, h: 88, angleDeg: 0,
+    });
+  });
+
   it("V3-5a: one id in four zones resolves to each route's own zone node", () => {
     const hand = mount({ "data-hand-card": "", "data-object-id": String(X) });
     const stack = mount({ "data-stack-entry": String(X), "data-object-id": String(X) });
@@ -332,6 +375,69 @@ describe("zone-scoped anchors", () => {
 
     expect(pose).toBeDefined();
     expect(pose!.y).toBeCloseTo(CONTAINER_TOP + PADDING + 48 + CARD_H / 2, 2);
+  });
+
+  it("predicts an opponent's next hand slot in the fan, one pose per card and the new card last", () => {
+    // Seat 1's hand holds two cards and the engine's committed hand adds a third.
+    const ids = [201, 202, 203];
+    useAnimationStore.getState().setAnimationNewState(buildGameState({
+      objects: buildObjectMap(...ids.map((id) => buildGameObject({ id, owner: 1, zone: "Hand" }))),
+      players: buildPlayers([{ id: 0 }, { id: 1, hand: ids }]),
+    }));
+    const container = document.createElement("div");
+    container.setAttribute("data-opponent-hand", "1");
+    Object.defineProperty(container, "offsetWidth", { configurable: true, value: 1000 });
+    container.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 120);
+    const live = ids.slice(0, 2).map((id) => {
+      const card = document.createElement("div");
+      card.setAttribute("data-opponent-hand-card", String(id));
+      Object.defineProperty(card, "offsetWidth", { configurable: true, value: 60 });
+      card.getBoundingClientRect = () => new DOMRect(0, 0, 60, 84);
+      container.append(card);
+      return card;
+    });
+    document.body.append(container);
+    // Lay each slot of the inert prediction row out one card-width right of the last.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const row = this.parentElement;
+      if (row?.style.position === "absolute" && row.parentElement === container) {
+        const index = [...row.children].indexOf(this);
+        Object.defineProperty(this, "offsetWidth", { configurable: true, value: 60 });
+        Object.defineProperty(this, "offsetHeight", { configurable: true, value: 84 });
+        return new DOMRect(100 + index * 40, 10, 60, 84);
+      }
+      return new DOMRect(0, 0, 1000, 120);
+    });
+
+    const poses = measureDrawHand(1);
+
+    expect([...poses.keys()]).toEqual(ids);
+    expect(poses.get(203)!.x).toBeGreaterThan(poses.get(202)!.x);
+    // The probe row is gone and the live cards are untouched.
+    expect([...container.children]).toEqual(live);
+    // The landing node is the opponent's rendered card, not the local fan's.
+    expect(drawHandSurface(201, 1)).toBe(live[0]);
+    expect(drawHandSurface(203, 1)).toBeNull();
+    expect(drawHandSurface(201, 0)).toBeNull();
+  });
+
+  it("marks a draw into an opponent's row by what the board shows, not by which seat the viewer is", () => {
+    const row = (attribute: string, seat: number) => {
+      const el = document.createElement("div");
+      el.setAttribute(attribute, String(seat));
+      Object.defineProperty(el, "offsetWidth", { configurable: true, value: 1000 });
+      el.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 120);
+      document.body.append(el);
+    };
+    row("data-opponent-hand", 1);
+    // Seat 2's hand is the one at the bottom: a spectator's seat 0, or a controlled turn's player.
+    row("data-draw-hand", 2);
+    const pose = { x: 300, y: 200, w: 120, h: 168, angleDeg: 0 };
+    const anchors = (ownerId: number) => drawAnchors({ from: "Library", to: "Hand", ownerId }, 101, pose);
+
+    expect(anchors(1).opponentRow).toBe(true);
+    expect(anchors(2).opponentRow).toBeUndefined();
+    expect(anchors(3).opponentRow).toBeUndefined();
   });
 
   it("predicts no poses or board layer for a simultaneous-mulligan redraw whose review row is not on screen yet", () => {

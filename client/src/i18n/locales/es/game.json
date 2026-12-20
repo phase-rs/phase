@@ -5,6 +5,9 @@
     "bottom": "La posición 1 queda encima de este montón. La última carta queda en el fondo de la biblioteca de su propietario.",
     "mulliganBottom": "La posición 1 queda encima de este montón. La última carta queda en el fondo de tu biblioteca."
   },
+  "animation": {
+    "hiddenCard": "Carta oculta"
+  },
   "priorZoneChoices": {
     "heading": "Elecciones anteriores",
     "declined": "No eligió ninguno",
@@ -2254,6 +2257,25 @@
     "attachments": "Con {{names}}"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "¿Pagar el estímulo {{cost}}?",
+      "multi": "¿Pagar el multiestímulo {{cost}}?",
+      "kick": "Estimular este hechizo",
+      "without": "Continuar sin estimular",
+      "choose": "Elegir el estímulo {{cost}}",
+      "skip": "Omitir este estímulo",
+      "too": "Elegir también el estímulo {{cost}}",
+      "keep": "Mantener solo el estímulo {{cost}}",
+      "once": "Estimular una vez",
+      "more_one": "Estimular una vez más ({{count}} en total)",
+      "more_few": "Estimular una vez más ({{count}} en total)",
+      "more_many": "Estimular una vez más ({{count}} en total)",
+      "more_other": "Estimular una vez más ({{count}} en total)",
+      "stop_one": "Parar en {{count}}",
+      "stop_few": "Parar en {{count}}",
+      "stop_many": "Parar en {{count}}",
+      "stop_other": "Parar en {{count}}"
+    },
     "replicate": {
       "title": "¿Pagar el coste de reproducir?",
       "again": "¿Volver a pagar el coste de reproducir? (Pagado {{times}} veces)",
