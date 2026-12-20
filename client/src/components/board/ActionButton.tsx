@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
@@ -18,6 +18,8 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { blockerAssignmentPairs, useUiStore } from "../../stores/uiStore.ts";
 import { buildAttacks, hasMultipleAttackTargets, getValidAttackTargets, getValidAttackTargetsByAttacker } from "../../utils/combat.ts";
+import { controlMotionMs } from "../../animation/controlMotion.ts";
+import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useCornerMotion } from "./useCornerMotion.ts";
 import { useCornerPressGuard } from "./useCornerPressGuard.ts";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
@@ -93,8 +95,9 @@ const SETTLE_HOLD_MS = 150;
 
 /**
  * The panel's rows, or the last settled ones through the first SETTLE_HOLD_MS of a pending spell (`pending`: a press on
- * its way, or nothing to decide while another player holds priority). The held rows take no input. Read from refs during
- * render so the very commit that starts the spell already draws the settled rows: the panel never commits the brief state.
+ * its way, or nothing to decide while another player holds priority). The held rows take no press, by pointer or keyboard
+ * (the panel drops their clicks). Read from refs during render so the very commit that starts the spell already draws the
+ * settled rows: the panel never commits the brief state.
  */
 function useSettledRows(rows: ReactNode, pending: boolean): { rows: ReactNode; holding: boolean } {
   const settled = useRef<ReactNode>(null);
@@ -121,6 +124,7 @@ export function ActionButton() {
   const panelRef = useRef<HTMLDivElement>(null);
   useCornerMotion(panelRef);
   const pressGuard = useCornerPressGuard();
+  const pace = usePresentationPace();
   const priorityTooltipId = useId();
   const resolveTooltipId = useId();
   const resolveAllTooltipId = useId();
@@ -650,12 +654,29 @@ export function ActionButton() {
   );
   // A press, then the opponent's moment of priority, often last a few frames before the next decision comes: the
   // panel keeps showing the settled buttons through that (up to SETTLE_HOLD_MS) and moves once, from them to the
-  // next ones, instead of twice. A pending spell that lasts longer shows as it always did.
-  const held = useSettledRows(panelRows, actionBlocked || showIdle);
+  // next ones, instead of twice. A pending spell that lasts longer shows as it always did, and with motion off (speed 0,
+  // reduced motion) nothing is held: there is no movement to draw twice.
+  const held = useSettledRows(panelRows, (actionBlocked || showIdle) && controlMotionMs(pace) > 0);
+  // While held, a click on a settled button (a pointer, or a focused one's native Enter or Space activation) does nothing: the buttons'
+  // actions are on their way or not theirs to take. A pointer press that began on a held row does nothing either,
+  // even when it ends after the hold (main's buttons were disabled when it began). Otherwise the press guard decides.
+  const pressBeganHeld = useRef(false);
+  const onPanelPointerDownCapture = (event: PointerEvent) => {
+    pressBeganHeld.current = held.holding;
+    pressGuard.onPointerDownCapture(event);
+  };
+  const onPanelClickCapture = (event: MouseEvent) => {
+    // Only the pointer's own click ends its press: a keyboard click in between leaves the record alone.
+    const beganHeld = event.detail > 0 && pressBeganHeld.current;
+    if (event.detail > 0) pressBeganHeld.current = false;
+    if (!held.holding && !beganHeld) return pressGuard.onClickCapture(event);
+    event.preventDefault();
+    event.stopPropagation();
+  };
 
   return (
     <>
-      <div ref={panelRef} className="corner-action-panel rounded-[9px] border border-white/10 bg-slate-950/92 shadow-[0_12px_32px_rgba(15,23,42,0.45)]" data-action-button-panel {...pressGuard} data-corner-held={held.holding ? "" : undefined} style={held.holding ? { pointerEvents: "none" } : undefined}>
+      <div ref={panelRef} className="corner-action-panel rounded-[9px] border border-white/10 bg-slate-950/92 shadow-[0_12px_32px_rgba(15,23,42,0.45)]" data-action-button-panel onPointerDownCapture={onPanelPointerDownCapture} onClickCapture={onPanelClickCapture} data-corner-held={held.holding ? "" : undefined}>
         {held.rows}
       </div>
 

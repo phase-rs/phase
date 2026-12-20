@@ -51,7 +51,7 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
       data-tap-through
       // Compact chips keep their natural width (`shrink-0`): a line that cannot
       // hold a chip wraps it upward rather than squeezing it.
-      className={`hidden flex-row items-center gap-1.5 max-lg:landscape:flex lg:flex lg:flex-wrap lg:justify-end ${compact ? "flex-wrap-reverse justify-end [&>*]:shrink-0" : ""}`}
+      className={`hidden flex-row items-center gap-1.5 max-lg:landscape:flex lg:flex tight-rail:flex-wrap tight-rail:justify-end slim-corner:lg:flex-wrap slim-corner:lg:justify-end ${compact ? "flex-wrap-reverse justify-end [&>*]:shrink-0" : ""}`}
       style={maxWidth === undefined ? undefined : { maxWidth }}
     >
       {/* <lg only: desktop conveys phase via the PhaseDot strips in

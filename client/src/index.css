@@ -12,6 +12,12 @@
   }
 }
 
+/* The corner column beside the slim bar (GamePage marks it): its action panel is sized by
+   the screen. */
+@custom-variant slim-corner {
+  [data-slim-corner] & { @slot; }
+}
+
 /* A touch screen too small for `touch-tablet`: a phone, in either orientation
    (either side at 699px or less). The two variants never both apply, because
    this one stops at 699px and `touch-tablet` starts at 700px. They are not
@@ -49,7 +55,8 @@
 }
 
 /* On tall desktop boards the rail already has an explicit width: 344px
-   normally, 200px on tight-rail. Query that width instead of duplicating
+   normally, 200px on tight-rail, and the panel's own width beside the slim bar
+   (--corner-panel-width, 160px to 200px). Query that width instead of duplicating
    the game's log/rail breakpoints or keying on seat count. */
 @media (min-width: 64rem) and (min-height: 900px) {
   [data-mobile-action-right] {
@@ -128,25 +135,35 @@
     --corner-offer-height: 44px;
     --corner-target-width: 44px;
   }
-  /* From 1024px up the panel is sized by the screen (--corner-panel-width): 160px wide up
-     to 1366px, 200px at 1920px, and the corner zoom grows it past 1080p. The rows follow
-     the screen's height: a 34px main button and 24px second row at 768px tall, 40px and
-     28px from 1080px. The main button's label is the larger one. */
-  @media (min-width: 64rem) {
-    width: var(--corner-panel-width);
+  /* The 200px tight rail gives its buttons 48px, as main does. */
+  @variant tight-rail {
+    /* Tighter padding, so the two 48px rows leave the hand badge clear of the battlefield at 1024x768. */
     --corner-pad: 4px;
-    --corner-gap: 4px;
-    --corner-primary-height: clamp(34px, calc(34px + (100vh - 768px) * 0.01923), 40px);
-    --corner-secondary-height: clamp(24px, calc(24px + (100vh - 768px) * 0.01282), 28px);
-    --corner-offer-height: clamp(28px, calc(28px + (100vh - 768px) * 0.01282), 32px);
-    --corner-font: clamp(11px, calc(11px + (100vw - 1366px) * 0.0018), 12px);
-    --corner-primary-font: clamp(13px, calc(13px + (100vw - 1366px) * 0.00451), 15.5px);
+    --corner-primary-height: 48px;
+    --corner-secondary-height: 48px;
+    --corner-offer-height: 48px;
   }
-  /* A finger keeps 44px rows and targets on the smaller panel too. */
-  @media (min-width: 64rem) and (pointer: coarse) {
-    --corner-primary-height: 44px;
-    --corner-secondary-height: 44px;
-    --corner-offer-height: 44px;
+  /* Beside the slim bar, from 1024px up, the panel is sized by the screen
+     (--corner-panel-width): 160px wide up to 1366px, 200px at 1920px, and the corner zoom
+     grows it past 1080p. The rows follow the screen's height: a 34px main button and 24px
+     second row at 768px tall, 40px and 28px from 1080px. A finger keeps 44px rows. */
+  @variant slim-corner {
+    @media (min-width: 64rem) {
+      width: var(--corner-panel-width);
+      --corner-pad: 4px;
+      --corner-gap: 4px;
+      --corner-primary-height: clamp(34px, calc(34px + (100vh - 768px) * 0.01923), 40px);
+      --corner-secondary-height: clamp(24px, calc(24px + (100vh - 768px) * 0.01282), 28px);
+      --corner-offer-height: clamp(28px, calc(28px + (100vh - 768px) * 0.01282), 32px);
+      /* Labels keep main's 12px floor; the main button's label is the larger one. */
+      --corner-font: 12px;
+      --corner-primary-font: clamp(13px, calc(13px + (100vw - 1366px) * 0.00451), 15.5px);
+    }
+    @media (min-width: 64rem) and (pointer: coarse) {
+      --corner-primary-height: 44px;
+      --corner-secondary-height: 44px;
+      --corner-offer-height: 44px;
+    }
   }
   @media (width < 64rem) and (orientation: portrait) {
     width: 100%;

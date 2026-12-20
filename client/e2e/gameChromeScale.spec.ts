@@ -2857,24 +2857,27 @@ type CornerView = {
   /** The 152px portrait rail stacks the secondary buttons in one column. */
   portrait?: boolean;
 };
+// Beside the slim bar (1024px wide and up, above the compact height) the panel is sized by the screen: 160px wide up
+// to 1366px and 200px at 1920px, with 34/24px rows at 768px tall and 40/28px from 1080px, 44px on touch. The other
+// views keep main's panel.
 const cornerViews: CornerView[] = [
-  { name: "1920x1080", width: 1920, height: 1080, touch: false, log: "closed", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6, deep: true },
-  { name: "1920x1080", width: 1920, height: 1080, touch: false, log: "open", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6 },
-  { name: "3840x2160", width: 3840, height: 2160, touch: false, log: "closed", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6, grow: 1.6 },
-  { name: "1366x768", width: 1366, height: 768, touch: false, log: "closed", panel: [270, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 4 },
-  { name: "1366x768", width: 1366, height: 768, touch: false, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4, deep: true },
+  { name: "1920x1080", width: 1920, height: 1080, touch: false, log: "closed", panel: [200, 82], primary: 40, secondary: 28, offer: 32, gap: 4, offerRows: 6, deep: true },
+  { name: "1920x1080", width: 1920, height: 1080, touch: false, log: "open", panel: [200, 82], primary: 40, secondary: 28, offer: 32, gap: 4, offerRows: 6 },
+  { name: "3840x2160", width: 3840, height: 2160, touch: false, log: "closed", panel: [200, 82], primary: 40, secondary: 28, offer: 32, gap: 4, offerRows: 6, grow: 1.6 },
+  { name: "1366x768", width: 1366, height: 768, touch: false, log: "closed", panel: [160, 72], primary: 34, secondary: 24, offer: 28, gap: 4, offerRows: 4 },
+  { name: "1366x768", width: 1366, height: 768, touch: false, log: "open", panel: [160, 72], primary: 34, secondary: 24, offer: 28, gap: 4, offerRows: 4, deep: true },
   { name: "1280x480", width: 1280, height: 480, touch: false, log: "closed", panel: [240, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 3, deep: true },
   { name: "1280x480", width: 1280, height: 480, touch: false, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 3, deep: true },
   { name: "900x740", width: 900, height: 740, touch: false, log: "closed", panel: [270, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 4 },
-  { name: "1180x820", width: 1180, height: 820, touch: true, log: "closed", panel: [270, 106], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 4 },
-  { name: "1180x820", width: 1180, height: 820, touch: true, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4 },
-  { name: "1024x768", width: 1024, height: 768, touch: true, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4, deep: true },
-  { name: "1024x768", width: 1024, height: 768, touch: true, log: "closed", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4 },
+  { name: "1180x820", width: 1180, height: 820, touch: true, log: "closed", panel: [160, 102], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 4 },
+  { name: "1180x820", width: 1180, height: 820, touch: true, log: "open", panel: [160, 102], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 4 },
+  { name: "1024x768", width: 1024, height: 768, touch: true, log: "open", panel: [160, 102], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 4, deep: true },
+  { name: "1024x768", width: 1024, height: 768, touch: true, log: "closed", panel: [160, 102], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 4 },
   // iPad Pro 12.9", both ways up: 1024px wide is not below the 64rem portrait query, so it keeps the side rail.
-  { name: "1366x1024", width: 1366, height: 1024, touch: true, log: "closed", panel: [270, 106.5], primary: 44, secondary: 44, offer: 44, gap: 4.5, offerRows: 6, deep: true },
-  { name: "1366x1024", width: 1366, height: 1024, touch: true, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 6 },
-  { name: "1024x1366", width: 1024, height: 1366, touch: true, log: "closed", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 6, deep: true },
-  { name: "1024x1366", width: 1024, height: 1366, touch: true, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 6 },
+  { name: "1366x1024", width: 1366, height: 1024, touch: true, log: "closed", panel: [160, 102], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 6, deep: true },
+  { name: "1366x1024", width: 1366, height: 1024, touch: true, log: "open", panel: [160, 102], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 6 },
+  { name: "1024x1366", width: 1024, height: 1366, touch: true, log: "closed", panel: [160, 102], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 6, deep: true },
+  { name: "1024x1366", width: 1024, height: 1366, touch: true, log: "open", panel: [160, 102], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 6 },
   { name: "768x1024", width: 768, height: 1024, touch: true, log: "closed", panel: [152, 106], primary: 44, secondary: 44, offer: 56, gap: 4, offerRows: 6, portrait: true },
   { name: "820x1180", width: 820, height: 1180, touch: true, log: "closed", panel: [152, 106], primary: 44, secondary: 44, offer: 56, gap: 4, offerRows: 6, deep: true, portrait: true },
 ];
@@ -3094,9 +3097,9 @@ test("a wider font keeps the spell window's panel and controls the same size", a
     controls: await controls.evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height)),
   });
   const before = await measure();
-  // The full two-row panel on this board: the 44px primary over 36px secondaries.
-  expect(before.panel).toBeCloseTo(98.5, 0);
-  expect(before.controls).toEqual([44, 36, 36]);
+  // The full two-row panel on this board, beside the slim bar: the 40px primary over 28px secondaries.
+  expect(before.panel).toBeCloseTo(82, 0);
+  expect(before.controls).toEqual([40, 28, 28]);
   await page.addStyleTag({ content: "[data-action-button-panel] button { letter-spacing: 0.12em; }" });
   expect(await measure()).toEqual(before);
   expectCleanPanel(await measureCornerPanel(page), { touch: false });
@@ -4090,7 +4093,8 @@ async function measureDock(page: Page): Promise<DockMeasure> {
         return r.width > 0 && r.height > 0 && style.visibility !== "hidden" && style.display !== "none"
           && r.left < d.right && r.right > d.left && r.top < d.bottom && r.bottom > d.top;
       }).map(describe) : [];
-    const label = dock ? Array.from(dock.querySelectorAll("span, div")).find((el) => el.textContent?.trim() === "Commander") : null;
+    // What rises above the card: the badge on its top edge (the tax; the Commander tag holds the bottom edge), else the card.
+    const label = card ? (card.closest("button") ?? card).querySelector(".-top-1") ?? card : null;
     const cardRect = card?.getBoundingClientRect();
     const hit = cardRect ? document.elementFromPoint(cardRect.left + cardRect.width / 2, cardRect.top + cardRect.height / 2) : null;
     return {
@@ -4167,15 +4171,16 @@ for (const { width, height, cardSize, casts, commander, symbols, seats = 6 } of 
       && r.top < other.bottom - 0.5 && r.bottom > other.top + 0.5;
     const covered = (other: DOMRect) => boxes.filter((r) => overlaps(r, other)).length;
     const name = holder.querySelector('[data-testid="card-art-fallback"] [role="img"]')!.getBoundingClientRect();
-    const tax = holder.querySelector(".-bottom-1")?.getBoundingClientRect();
+    // The Commander tag holds the card's bottom edge and the tax its top one.
+    const tax = holder.querySelector(".-top-1")?.getBoundingClientRect();
     return {
       pips: pips.length,
       wrap: getComputedStyle(node.parentElement!).flexWrap,
-      backingUnderRibbon: overlaps(node.getBoundingClientRect(), holder.querySelector(".-top-1")!.getBoundingClientRect()),
+      backingUnderRibbon: overlaps(node.getBoundingClientRect(), holder.querySelector(".-bottom-1")!.getBoundingClientRect()),
       backingOverName: overlaps(node.getBoundingClientRect(), name),
       outside: boxes.filter((r) => r.left < card.left - 1 || r.right > card.right + 1
         || r.top < card.top - 1 || r.bottom > card.bottom + 1).length,
-      underRibbon: covered(holder.querySelector(".-top-1")!.getBoundingClientRect()),
+      underRibbon: covered(holder.querySelector(".-bottom-1")!.getBoundingClientRect()),
       overName: covered(name),
       underTax: tax ? covered(tax) : 0,
       tax: tax ? (overlaps(name, tax) ? "over the name" : "clear") : "none",
@@ -4208,6 +4213,36 @@ test("opponent command dock leaves a four-symbol commander cost in one row at th
       onCard: box.left >= card.left - 1 && box.right <= card.right + 1,
     };
   })).toEqual({ pips: 4, wrap: "nowrap", atTop: true, onCard: true });
+});
+
+// With a tax, the badge holds the card's top edge, so the one-row cost starts below it.
+test("opponent command dock keeps a taxed four-symbol commander cost in one row clear of the tax badge", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 520 });
+  const state = boardState(6, false, "commanders");
+  for (let seat = 1; seat < 6; seat++) state.objects[160 + seat] = boardObject("atraxa, praetors' voice", 160 + seat, seat, "Command", { is_commander: true });
+  Object.assign(state, { commander_cast_count: Object.fromEntries([161, 162, 163, 164, 165].map((id) => [id, 1])) });
+  await loadBoard(page, {
+    seats: 6, layout: "focused", ...dockScenes, logPanelLastChoice: "open",
+    dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
+  });
+  const backdrop = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] [data-mana-cost-backdrop]');
+  await expect(backdrop).toBeVisible();
+  expect(await backdrop.evaluate((node) => {
+    const holder = node.closest("[data-object-id]")!;
+    const card = holder.getBoundingClientRect();
+    const row = node.parentElement!;
+    const tax = holder.querySelector(".-top-1")!.getBoundingClientRect();
+    const tag = holder.querySelector(".-bottom-1")!.getBoundingClientRect();
+    const meets = (a: DOMRect, b: DOMRect) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+    const pips = Array.from(row.children).filter((child) => child !== node).map((pip) => pip.getBoundingClientRect());
+    return {
+      pips: pips.length,
+      wrap: getComputedStyle(row).flexWrap,
+      underTax: pips.filter((pip) => meets(pip, tax)).length,
+      underTag: pips.filter((pip) => meets(pip, tag)).length,
+      onCard: pips.every((pip) => pip.left >= card.left - 1 && pip.right <= card.right + 1 && pip.bottom <= card.bottom + 1),
+    };
+  })).toEqual({ pips: 4, wrap: "nowrap", underTax: 0, underTag: 0, onCard: true });
 });
 
 // What the scrolling dock hides is not on screen, so the first-run Flow hint does not yield to it.
@@ -4523,9 +4558,9 @@ for (const { width, height, touch } of [
         const dock = m.dock!, card = m.card!, pileRow = m.pileRow!, piles = m.piles!;
         expect(m.inOpponentArea, "the dock is drawn by the page under the piles, not in the opponent's middle row").toBe(false);
         expect(card.w, "commander card width").toBeCloseTo(m.cardWidthAt.inline, 0);
-        // Under the piles and right-aligned with them; the label that rises above the card stays clear of the piles.
+        // Under the piles and right-aligned with them; the badge that rises above the card stays clear of the piles.
         expect(dock.y, "dock starts below the pile row").toBeGreaterThanOrEqual(pileRow.y + pileRow.h);
-        expect(m.labelTop! - m.pilePaintBottom!, "a gutter between the pile row's badges and the Commander label").toBeGreaterThanOrEqual(4);
+        expect(m.labelTop! - m.pilePaintBottom!, "a gutter between the pile row's badges and the dock card's top edge").toBeGreaterThanOrEqual(4);
         expect(dock.x + dock.w, "dock is right-aligned with the piles").toBeLessThanOrEqual(piles.x + piles.w + 1);
         expect(dock.x + dock.w, "dock is right-aligned with the piles").toBeGreaterThanOrEqual(piles.x + piles.w - 8);
         // On screen, nothing under it, and a tap reaches the card.
@@ -4600,6 +4635,9 @@ for (const { width, height, touch } of [
           shown: !!outline,
           clearOfHalf: !outline || outline.left >= half.right || outline.right <= half.left || outline.top >= half.bottom - 0.5,
           onCard: onCard.length,
+          commanders: document.querySelectorAll("[data-commander-home] [data-command-card]").length,
+          costsShown: Array.from(document.querySelectorAll("[data-commander-home] [data-commander-cost-above]"))
+            .filter((holder) => holder.querySelector("[data-mana-cost-backdrop]") !== null).length,
           pipsInside: onCard.every((pips) => {
             const card = pips.closest("[data-commander-cast-frame]")!.getBoundingClientRect();
             return inside(pips.getBoundingClientRect(), card) && !!outline && inside(pips.getBoundingClientRect(), outline);
@@ -4609,8 +4647,11 @@ for (const { width, height, touch } of [
       expect(home.clearOfHalf, "the commander's home stays out of the opponent's half").toBe(true);
       if (height <= 520) {
         expect(home.shown, "on a short screen the commander's outline is drawn").toBe(true);
-        expect(home.onCard, "on a short screen the cost sits on the card").toBeGreaterThan(0);
-        expect(home.pipsInside, "the cost on the card stays inside the card and its outline").toBe(true);
+        // The cost goes above the card where that keeps the home out of the opponent's half (the
+        // small action panel leaves room for it at 1024x520), and onto the card only where it does not.
+        expect(home.commanders, "both partners are in the home").toBe(2);
+        expect(home.costsShown, "each commander's cost is shown, above its card or on it").toBe(home.commanders);
+        expect(home.pipsInside, "a cost on the card stays inside the card and its outline").toBe(true);
       }
       if (width < 1280) {
         // The seat tabs give up the dock's width, so the badges are no wider than the card needs
@@ -4816,8 +4857,9 @@ for (const paired of [false, true]) test(`opponent command dock keeps the comple
   let previousTaxRight: number | undefined;
   for (const id of paired ? [161, 162] : [161]) {
     const card = page.locator(`[data-flex-zone="opponentPiles"] [data-command-card="${id}"]`);
-    const title = card.locator(".-top-1");
-    const tax = card.locator(".-bottom-1");
+    // The Commander tag holds the card's bottom edge and the tax its top one.
+    const title = card.locator(".-bottom-1");
+    const tax = card.locator(".-top-1");
     await expect(title).toHaveText("Comandante");
     await expect(tax).toHaveText("Impuesto: +10");
     const face = (await card.boundingBox())!;
@@ -4856,7 +4898,8 @@ test(`opponent command dock keeps the ${signature ? "Polish signature spell" : "
   } else {
     await loadBoard(page, { seats: 8, layout: "focused", ...dockScenes, cardSize: "small" });
   }
-  const ribbon = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] .-top-1').first();
+  // The ribbon holds the card's bottom edge.
+  const ribbon = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] .-bottom-1').first();
   const follow = page.locator("[data-opponent-strip] button[aria-pressed]").last();
   await expect(ribbon).toBeVisible();
   await expect(follow).toBeVisible();

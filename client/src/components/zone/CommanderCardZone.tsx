@@ -469,8 +469,10 @@ function CommanderCard({
           <CardArtFallback
             name={displayName}
             variant="artCrop"
-            // A wrapped cost takes the card's upper part, so the name sits at the bottom, on one line.
-            className={`h-full w-full ${wrapCost ? `[&>div]:justify-end [&_[role=img]]:truncate ${tax > 0 ? (tightCost ? "[&>div]:pb-1.5" : "[&>div]:pb-2") : ""} ${tightCost ? "[&_[role=img]]:leading-[10px]" : ""}` : ""}`}
+            // A wrapped cost, or one lowered under the tax badge, takes the card's upper part, so the name sits at the
+            // bottom, on one line, above the badge on the bottom edge (the Commander tag, or the tax where a split pane
+            // leaves the tag out).
+            className={`h-full w-full ${wrapCost || (tax > 0 && !splitOverview) ? `[&>div]:justify-end [&_[role=img]]:truncate ${!splitOverview || tax > 0 ? (tightCost ? "[&>div]:pb-1.5" : "[&>div]:pb-2") : ""} ${tightCost ? "[&_[role=img]]:leading-[10px]" : ""}` : ""}`}
           />
         )}
 
@@ -486,9 +488,10 @@ function CommanderCard({
       </motion.div>
 
       {/* Commander badge — omitted in split panes where it would blanket the
-          card and hide the cost pips. */}
+          card and hide the cost pips. It holds the card's bottom edge, in every
+          seat as in the rail's home, so the cost pips keep the top one. */}
       {!splitOverview && (
-        <div className={`game-scaled-chrome absolute ${railHome ? "-bottom-1" : "-top-1"} left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm ${ribbon} py-px text-[8px] font-bold shadow ${theme.badge}`}>
+        <div className={`game-scaled-chrome absolute -bottom-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm ${ribbon} py-px text-[8px] font-bold shadow ${theme.badge}`}>
           {isSignatureSpell ? t("zone.signatureSpell") : t("zone.commander")}
         </div>
       )}
@@ -503,8 +506,9 @@ function CommanderCard({
           into two lines; centered overhang beats a wrapped pill. */}
       {tax > 0 && (
         <div
-          // In the rail's home the tag holds the bottom edge, so the tax takes the top one.
-          className={`game-scaled-chrome absolute ${railHome ? "-top-1" : "-bottom-1"} left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm py-px font-bold shadow ${theme.tax} ${
+          // The tag holds the bottom edge, so the tax takes the top one; a split pane, which leaves the tag out,
+          // keeps the tax at the bottom, clear of the cost pips.
+          className={`game-scaled-chrome absolute ${splitOverview && !railHome ? "-bottom-1" : "-top-1"} left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm py-px font-bold shadow ${theme.tax} ${
             splitOverview ? "px-1 text-[7px]" : `${ribbon} text-[8px]`
           }`}
         >
@@ -537,7 +541,7 @@ function CommanderCard({
           cost={displayCost}
           isReduced={false}
           size={splitOverview || isCompactHeight || tightCost ? "2xs" : "xs"}
-          className={`game-scaled-chrome absolute right-[4%] ${wrapCost ? `top-[10px] [&>div]:flex-wrap [&>div]:justify-end [&_[data-mana-cost-backdrop]]:rounded-lg ${tightCost ? "[&_[data-mana-cost-backdrop]]:bottom-0" : ""}` : "top-[2%]"}`}
+          className={`game-scaled-chrome absolute right-[4%] ${wrapCost ? `top-[10px] [&>div]:flex-wrap [&>div]:justify-end [&_[data-mana-cost-backdrop]]:rounded-lg ${tightCost ? "[&_[data-mana-cost-backdrop]]:bottom-0" : ""}` : tax > 0 && !splitOverview ? "top-[10px]" : "top-[2%]"}`}
         />
       )}
       </CardCarrySurface>
