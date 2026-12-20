@@ -9,7 +9,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import initDraft from "@wasm/draft";
 import initEngine, {
   clear_game_state, export_game_state_json, get_legal_actions_js, submit_action, initialize_draft_match_game, initialize_game, load_card_database as loadEngineCards,
-  search_cards_js,
+  get_card_face_data, search_cards_js,
 } from "@wasm/engine";
 
 const { hostRoom, saveDraftHostSession } = vi.hoisted(() => ({
@@ -48,6 +48,8 @@ import type { CardPrinting, DeckPrinting, GameAction, GameState, ManaType } from
 import type { AcceptedLimitedRegistrations } from "../engine-worker-client";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 
+import { getSharedAdapter } from "../wasm-adapter";
+import { CardInspector } from "../../components/draft/workspace/CardInspector";
 import { LimitedDeckBuilder } from "../../components/draft/LimitedDeckBuilder";
 import { createDraftWorkspaceState } from "../../components/draft/workspace/workspacePlacement";
 import type { DraftWorkspaceState } from "../../components/draft/workspace/types";
@@ -80,7 +82,7 @@ const GYRUDA = "Gyruda, Doom of Depths";
 /** Bala Ged Recovery // Bala Ged Sanctuary, by either face's name. */
 const BALA_GED = ["Bala Ged Recovery", "Bala Ged Sanctuary"] as const;
 /** Real printed records every card export in this file carries beside the synthetic cards. */
-const PRINTED_RECORDS = fixtureCardRecords([...BALA_GED, GYRUDA]);
+const PRINTED_RECORDS = fixtureCardRecords([...BALA_GED, GYRUDA, "Fire", "Ice", "Counterspell"]);
 
 function cardData(): string {
   return JSON.stringify({ ...syntheticCardRecords(), ...Object.fromEntries(PRINTED_RECORDS) });
@@ -163,11 +165,11 @@ async function draftTwenty(
  * A two-seat legacy cube pod made by the P2P constructor, the one route that
  * still makes a legacy cube session now that a public cube start is local FIFO.
  */
-function createLegacyCubePod(adapter: DraftAdapter, cubeName: string, seed: number): Promise<DraftPlayerView> {
+function createLegacyCubePod(adapter: DraftAdapter, cubeName: string, seed: number, list = cubeList): Promise<DraftPlayerView> {
   return adapter.createMultiplayerDraft(
     {
       type: "Cube",
-      data: { cube_list_text: cubeList, cube_name: cubeName, cube_draft_settings: settings(20) },
+      data: { cube_list_text: list, cube_name: cubeName, cube_draft_settings: settings(20) },
     },
     [
       { type: "Human", player_id: 0, display_name: "Host" },
@@ -207,6 +209,28 @@ describe("custom Cube submission to real Limited game", () => {
     expect(await adapter.loadCardDatabase(data)).toBeGreaterThan(0);
     loadEngineCards(data);
   }, 300_000);
+
+  it("shows both halves of a drafted Fire // Ice in Inspector", async () => {
+    const { view } = await draftTwenty(new DraftAdapter(), 20, "40 Fire // Ice");
+    // Use the database loaded above in place of the shared worker's database.
+    const lookup = vi.spyOn(getSharedAdapter(), "getCardFaceData")
+      .mockImplementation(async (name) => get_card_face_data(name));
+    try {
+      const { container } = render(createElement(CardInspector, {
+        card: { name: view.pool[0].name }, emptyLabel: "",
+      }));
+      const caption = container.querySelector("figcaption")!;
+      for (const [, record] of fixtureCardRecords(["Fire", "Ice"])) {
+        const face = record as { name: string; oracle_text: string };
+        await waitFor(() => expect(caption.textContent).toContain(face.oracle_text));
+        expect(screen.getByRole("heading", { name: face.name })).toBeInTheDocument();
+      }
+      expect(screen.getAllByText("Instant")).toHaveLength(2);
+    } finally {
+      cleanup();
+      lookup.mockRestore();
+    }
+  });
 
   it("resumes a mixed Cube workspace before clearing and restoring exact copies", async () => {
     const draft = useDraftStore.getState;
@@ -477,13 +501,119 @@ describe("custom Cube submission to real Limited game", () => {
     return { owner: started.owner, view };
   }
 
+  function mockHostRoom() {
+    hostRoom.mockImplementation(async (_signal: AbortSignal | undefined, options: { preferredRoomCode?: string } = {}) => {
+      const roomCode = options.preferredRoomCode ?? "ABCDE";
+      return {
+        roomCode,
+        peerId: `host-${roomCode}`,
+        peer: { destroy: vi.fn() } as never,
+        onGuestConnected: vi.fn(() => vi.fn()),
+        destroy: vi.fn(),
+      };
+    });
+  }
+
+  it("restores an accepted back-face copy and its exact sideboard in an older Cube pod", async () => {
+    const adapter = new DraftAdapter();
+    const [front, back] = BALA_GED;
+    const list = `40 ${back}`;
+    const cubeName = "Back faces";
+    await createLegacyCubePod(adapter, cubeName, 291, list);
+    for (let pick = 0; pick < 20; pick++) {
+      for (const seat of [0, 1]) {
+        const { current_pack } = await adapter.getViewForSeat(seat);
+        await adapter.submitPickForSeat(seat, [current_pack![0].instance_id]);
+      }
+    }
+    const { pool } = await adapter.getViewForSeat(0);
+    expect(pool[0].name).toBe(front);
+    const id = pool[0].instance_id;
+    const mainDeck = [front, ...Array<string>(19).fill("Forest")];
+    const copySelection = [id, ...Array<null>(19).fill(null)];
+    const { accepted_deck: accepted } = await adapter.submitDeckForSeat(0, mainDeck, [], null, copySelection);
+    const sideboardCopyIds = pool.slice(1).map((card) => card.instance_id);
+    expect(accepted?.sideboardCopyIds).toEqual(expect.arrayContaining(sideboardCopyIds));
+
+    // Older imports stored the listed face throughout the session and owner record.
+    const draftSessionJson = JSON.stringify(JSON.parse(await adapter.exportSession()), (_, value) =>
+      value?.instance_id && value.name === front
+        ? { ...value, name: back, type_line: "Land", cmc: 0, colors: [] }
+        : value === front ? back : value);
+    const savedMain = [back, ...mainDeck.slice(1)];
+    const session: PersistedDraftHostSession = {
+      persistenceId: "back-face", roomCode: "BBBBB", kind: "Premier", podSize: 2,
+      hostDisplayName: "Host", tournamentFormat: "Swiss", podPolicy: "Casual",
+      seatTokens: { 0: "host" }, seatNames: { 0: "Host" }, kickedTokens: [],
+      draftStarted: true, draftCode: "cube-proof", draftSessionJson,
+      poolInput: { type: "Cube", data: { cube_list_text: list, cube_name: cubeName, cube_draft_settings: settings(20) } },
+      acceptedDeckOwners: [{ ...accepted!, seat: 0, revision: 1, mainDeck: savedMain }],
+    };
+    mockHostRoom();
+    const store = useMultiplayerDraftStore.getState;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(cardData())));
+    try {
+      expect(await store().resumeHostedDraft({
+        config: { ...session, preferredRoomCode: session.roomCode, recovery: { session } },
+        isCurrent: () => true, routeSignal: new AbortController().signal,
+      })).toBe("resumed");
+      expect(store().mainDeck).toEqual([back]);
+      expect(store().landCounts).toEqual({ Forest: 19 });
+      const placements = store().workspaceState!.placements;
+      expect(placements[id].zone).toBe("deck");
+      for (const sideId of sideboardCopyIds) expect(placements[sideId].zone).toBe("sideboard");
+      expect((await adapter.getViewForSeat(0)).pool[0]).toMatchObject({ name: back, cmc: 3, type_line: "Sorcery" });
+    } finally {
+      await store().leave(true);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("restores old single-face Cube copies with the fresh import's groups and filters", async () => {
+    const adapter = new DraftAdapter();
+    const { owner, view } = await draftPicking(adapter, "40 Fire", ["Fire"]);
+    const json = await withDraftEngineOperation((lease) => lease.exportLocalFifoSession(owner));
+    const singleFaceSave = (snapshot: string) => JSON.stringify(JSON.parse(snapshot), (_, value) =>
+      value?.name === "Fire" && value.instance_id ? { ...value, cmc: 2, colors: ["R"] } : value);
+    const legacy = singleFaceSave(json);
+    expect(JSON.parse(legacy).pools[0][0]).toMatchObject({ name: "Fire", cmc: 2, colors: ["R"] });
+    const restored = await withDraftEngineOperation((lease) => lease.importLocalFifoSession(legacy, 0));
+    const listing = (pool: DraftPlayerView["pool"]) => adapter.projectPoolListing(pool, {
+      grouping: "color", order: "mana_value",
+      filter: { query: "", colors: ["multicolor"], types: [], rarities: [], mana_value: { min: 4, max: 4 } },
+    });
+    const result = await listing(restored.view.pool);
+    expect(result.matching).toBe(20);
+    expect(result).toEqual(await listing(view.pool));
+
+    const pod = await createLegacyCubePod(adapter, "Split cards", 291, "40 Fire");
+    const savedPod = singleFaceSave(await adapter.exportSession());
+    const resumed = await adapter.importSession(savedPod, 0);
+    expect(resumed.current_pack).toEqual(pod.current_pack);
+    expect((await listing(resumed.current_pack ?? [])).matching).toBeGreaterThan(0);
+  });
+
+  it("reports blue for both drafted and added Counterspell rows", async () => {
+    const { view } = await draftPicking(new DraftAdapter(), "40 Counterspell", ["Counterspell"]);
+    for (const physical of [true, false]) {
+      const analysis = await analyzeWorkspaceDeck({
+        physical_deck: physical ? [view.pool[0]] : [],
+        virtual_deck: physical ? [] : [{ instance_id: "added", name: "Counterspell", zone: "deck" }],
+        authorized_addition_names: ["Counterspell"],
+      });
+      expect(analysis.sections.flatMap((section) => section.rows)).toMatchObject([
+        { name: "Counterspell", colors: ["U"] },
+      ]);
+    }
+  });
+
   // CR 712.8a: "While a double-faced card is outside the game or in a zone
   // other than the battlefield or stack, it has only the characteristics of its
   // front face." CR 702.139a: a companion's condition must be "fulfilled by
-  // your starting deck". A Cube records the name it was given, so a copy of Bala
-  // Ged Recovery // Bala Ged Sanctuary (front a {2}{G} sorcery, "Return target
-  // card from your graveyard to your hand."; back a land) may carry either
-  // face's name. Drafted beside Gyruda, Doom of Depths ("Your starting deck
+  // your starting deck". The Cube records Bala Ged Recovery (a {2}{G} sorcery,
+  // "Return target card from your graveyard to your hand.") for a copy imported
+  // as either Bala Ged Recovery or Bala Ged Sanctuary (its land back face).
+  // Drafted beside Gyruda, Doom of Depths ("Your starting deck
   // contains only cards with even mana values."), either spelling plus Forests
   // shows the same Deck statistics -- one mana-value-3 sorcery -- and the public
   // submit action refuses Gyruda for it, while an all-Forest deck (mana value 0,
@@ -491,8 +621,8 @@ describe("custom Cube submission to real Limited game", () => {
   it("refuses Gyruda for a Bala Ged deck under either face's name, with identical statistics", async () => {
     const statistics = [];
     for (const name of BALA_GED) {
-      const { owner, view } = await draftPicking(new DraftAdapter(), `20 ${name}\n20 ${GYRUDA}`, [name, GYRUDA]);
-      const copy = view.pool.find((card) => card.name === name);
+      const { owner, view } = await draftPicking(new DraftAdapter(), `20 ${name}\n20 ${GYRUDA}`, [BALA_GED[0], GYRUDA]);
+      const copy = view.pool.find((card) => card.name === BALA_GED[0]);
       if (!copy) throw new Error(`${name} was not drafted`);
       expect(view.pool.some((card) => card.name === GYRUDA), "Gyruda is drafted, outside the deck").toBe(true);
 
@@ -505,7 +635,7 @@ describe("custom Cube submission to real Limited game", () => {
       });
       statistics.push(analysis.statistics);
 
-      const deck = [name, ...Array<string>(19).fill("Forest")];
+      const deck = [copy.name, ...Array<string>(19).fill("Forest")];
       await expect(submitLocalDeck(owner, deck, GYRUDA))
         .rejects.toThrow(`companion '${GYRUDA}' is not a legal companion for this starting deck`);
       expect((await withDraftEngineOperation((lease) => lease.localFifoView(owner)))
@@ -593,16 +723,7 @@ describe("custom Cube submission to real Limited game", () => {
     const savedUnder = (persistenceId: string) => saveDraftHostSession.mock.calls
       .filter((call) => (call as unknown[])[0] === persistenceId)
       .map((call) => ((call as unknown[])[1] as PersistedDraftHostSession).draftSessionJson);
-    hostRoom.mockImplementation(async (_signal: AbortSignal | undefined, options: { preferredRoomCode?: string } = {}) => {
-      const roomCode = options.preferredRoomCode ?? "ABCDE";
-      return {
-        roomCode,
-        peerId: `host-${roomCode}`,
-        peer: { destroy: vi.fn() } as never,
-        onGuestConnected: vi.fn(() => vi.fn()),
-        destroy: vi.fn(),
-      };
-    });
+    mockHostRoom();
     const poolInput = { type: "Set" as const, data: { pools: [{ code: "TST" }], sequence: ["TST"] } };
     const started = vi.spyOn(P2PDraftHost.prototype, "initialize");
     const realImport = DraftAdapter.prototype.importSession;

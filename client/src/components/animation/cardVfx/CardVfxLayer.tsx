@@ -454,8 +454,9 @@ class CardVfxController {
       spec.removal.onLanded?.();
       return;
     }
-    // Classic owns clipped opponent rows and modal hands above the canvas.
-    if (spec.draw && (!spec.draw.anchors.from || spec.draw.anchors.layer !== "board")) {
+    // Classic owns clipped opponent rows and modal hands above the canvas; an opponent's row
+    // passes under the life plate there, which the canvas above the board cannot do.
+    if (spec.draw && (!spec.draw.anchors.from || spec.draw.anchors.layer !== "board" || spec.draw.anchors.opponentRow)) {
       presentClassic();
       return;
     }

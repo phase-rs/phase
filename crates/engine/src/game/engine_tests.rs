@@ -14042,6 +14042,7 @@ fn elide_middle_repetitions_keeps_the_ends_and_each_departure_between() {
     let step = |count| GameEvent::CardsDrawn {
         player_id: P0,
         count,
+        hand_slot: None,
     };
     let lost = |seat| GameEvent::PlayerLost {
         player_id: PlayerId(seat),

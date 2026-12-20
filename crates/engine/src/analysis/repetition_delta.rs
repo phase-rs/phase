@@ -6944,6 +6944,7 @@ impl AdvanceOperands for GameEvent {
             Self::CardsDrawn {
                 player_id: _,
                 count,
+                hand_slot: _,
             } => {
                 reading(f, ReadingSubject::Reports, ReadingRef::U32(count));
             }
