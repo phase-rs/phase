@@ -3482,6 +3482,33 @@ describe("PermanentCard", () => {
 
       expect(permanentNode()!.style.visibility).toBe("hidden");
     });
+
+    it("keeps a collapsed group's shared tile visible while another covered id is unveiled", () => {
+      const ids = [101, 102, 103, 104, 105, 106];
+      const soldiers = ids.map((id) =>
+        gameObjectFactory.creature(1, 1).onBattlefield().named("Soldier").withId(id).colored("White").params({
+          is_token: true,
+          display_source: "Token" as const,
+          card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Soldier"] },
+        }).build(),
+      );
+      const gameState = buildGameState({
+        objects: buildObjectMap(...soldiers),
+        battlefield: ids,
+        waiting_for: buildPriorityWaitingFor(),
+      });
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      const { container } = render(<PermanentCard objectId={ids[0]} coveredIds={ids} />);
+      const tile = container.querySelector<HTMLElement>(`[data-permanent-card="${ids[0]}"]`)!;
+
+      act(() => useAnimationStore.getState().veilFlight(ids[0], "Battlefield"));
+      expect(tile.style.visibility).not.toBe("hidden");
+
+      act(() => {
+        for (const id of ids) useAnimationStore.getState().veilFlight(id, "Battlefield");
+      });
+      expect(tile.style.visibility).toBe("hidden");
+    });
   });
 
   describe("optional activation confirmation", () => {

@@ -17,8 +17,8 @@ import {
 } from "../../hand/handFanPresentation.ts";
 import { organizeCards } from "../../modal/cardChoice/gridSelection.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { hasUnclippedAnchor, hasVisibleCardAnchor, type PresentingBounds, visibleRect } from "../../../utils/visibleRect.ts";
 import { playerStruckSelectors } from "../../../utils/objectAnchorSelector.ts";
-import { visibleRect } from "../../../utils/visibleRect.ts";
 import { resolvePileSeat } from "../../../viewmodel/gameStateView.ts";
 import type { CardFlightRoute, FlightDestination } from "./cardFlightSpecs.ts";
 
@@ -84,6 +84,62 @@ export function measureSurface(
   el: HTMLElement,
   origin: DOMRectReadOnly,
 ): { pose: CardPose; opacity: number } {
+  return measureCardSurface(el, origin, { kind: "any" });
+}
+
+export function measureUnclippedCardPose(
+  el: HTMLElement,
+  origin: DOMRectReadOnly,
+  bounds: PresentingBounds = origin,
+): CardPose | null {
+  return measureCardSurface(el, origin, { kind: "unclipped", bounds })?.pose ?? null;
+}
+
+/** The clip a quiet-removal hand card must show through: the viewport, and for
+ *  a card in the mobile hand drawer, also the drawer's scroll grid it lies in. */
+function quietRemovalHandClip(el: HTMLElement): PresentingBounds {
+  const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  const grid = isDrawerHandCard(el) ? el.closest<HTMLElement>("[data-draw-drawer-hand]") : null;
+  if (!grid) return viewport;
+  const box = grid.getBoundingClientRect();
+  return {
+    left: Math.max(viewport.left, box.left),
+    top: Math.max(viewport.top, box.top),
+    right: Math.min(viewport.right, box.right),
+    bottom: Math.min(viewport.bottom, box.bottom),
+  };
+}
+
+/** A quiet removal's departure pose: a hand card is clipped by the viewport
+ *  (and, inside the mobile drawer, by its grid) and needs enough of itself
+ *  visible; every other zone must fit wholly inside `bounds`. */
+export function measureQuietRemovalCardPose(
+  el: HTMLElement,
+  origin: DOMRectReadOnly,
+  from: Zone,
+  bounds: PresentingBounds,
+): CardPose | null {
+  return from === "Hand"
+    ? measureCardSurface(el, origin, { kind: "visible", clip: quietRemovalHandClip(el) })?.pose ?? null
+    : measureUnclippedCardPose(el, origin, bounds);
+}
+
+type MeasuredSurface = { pose: CardPose; opacity: number };
+
+type CardAnchorRule =
+  | { kind: "any" }
+  | { kind: "unclipped"; bounds: PresentingBounds }
+  | { kind: "visible"; clip: PresentingBounds };
+
+function measureCardSurface(el: HTMLElement, origin: DOMRectReadOnly, anchor: { kind: "any" }): MeasuredSurface;
+function measureCardSurface(
+  el: HTMLElement, origin: DOMRectReadOnly, anchor: Exclude<CardAnchorRule, { kind: "any" }>,
+): MeasuredSurface | null;
+function measureCardSurface(
+  el: HTMLElement,
+  origin: DOMRectReadOnly,
+  anchor: CardAnchorRule,
+): MeasuredSurface | null {
   // Register and veil the slot, but measure the child that actually carries the
   // face of a hand or wing card. Its transform already includes the fan angle.
   const carried = el.matches("[data-hand-card], [data-zone-fan-card]") ? carryFace(el) : null;
@@ -92,6 +148,8 @@ export function measureSurface(
   let rect = face?.getBoundingClientRect();
   if (face && rect?.width && rect.height) el = face;
   else rect = el.getBoundingClientRect();
+  if (anchor.kind === "unclipped" && !hasUnclippedAnchor(el, anchor.bounds, rect)) return null;
+  if (anchor.kind === "visible" && !hasVisibleCardAnchor(rect, anchor.clip)) return null;
   // Accumulated 2D linear map [[a c], [b d]]; an ancestor applies after its descendant.
   let a = 1;
   let b = 0;
@@ -350,6 +408,10 @@ const PROVISIONAL_SURFACES: Record<FlightDestination, (ownerId: PlayerId) => HTM
 /** Object `id`'s laid-out surface in `zone`: its veil-aware card, or the
  *  owner's pile standing in for it. */
 export function zoneSurface(zone: Zone, id: ObjectId, ownerId: PlayerId): HTMLElement | null {
+  if (zone === "Hand") {
+    const card = drawerHandCard(id, ownerId);
+    if (card) return card;
+  }
   return firstRenderedOf(ZONE_SURFACES[zone](id, ownerId));
 }
 
@@ -383,6 +445,12 @@ const reviewHandSelector = (ownerId: PlayerId) =>
   `[data-mulligan-panel="open"] [data-draw-review-hand="${ownerId}"]`;
 const drawerHandSelector = (ownerId: PlayerId) => `[data-draw-drawer-hand="${ownerId}"]`;
 
+/** Whether `el` is a card in the mobile hand drawer, which paints above the
+ *  board's overlays. */
+export function isDrawerHandCard(el: HTMLElement): boolean {
+  return el.closest("[data-draw-drawer-hand]") !== null;
+}
+
 function mulliganPhase(post: GameState | null | undefined, ownerId: PlayerId) {
   const waiting = post?.waiting_for;
   if (waiting?.type !== "MulliganDecision") return undefined;
@@ -402,6 +470,13 @@ function drawerHand(ownerId: PlayerId): HTMLElement | null {
   return grid && onScreen(grid) ? grid : null;
 }
 
+function drawerHandCard(id: ObjectId, ownerId: PlayerId): HTMLElement | null {
+  const drawer = drawerHand(ownerId);
+  if (!drawer) return null;
+  const card = firstRendered(`${drawerHandSelector(ownerId)} [data-draw-hand-card="${id}"]`);
+  return card && onScreen(card) && inDrawerViewport(card, drawer) ? card : null;
+}
+
 function inDrawerViewport(card: HTMLElement, grid: HTMLElement): boolean {
   const box = card.getBoundingClientRect();
   const clip = grid.getBoundingClientRect();
@@ -412,11 +487,7 @@ export function drawHandSurface(id: ObjectId, ownerId: PlayerId): HTMLElement | 
   const selector = `[data-draw-hand-card="${id}"]`;
   const review = firstRendered(`${reviewHandSelector(ownerId)} ${selector}`);
   if (review && onScreen(review)) return review;
-  const drawer = drawerHand(ownerId);
-  if (drawer) {
-    const card = firstRendered(`${drawerHandSelector(ownerId)} ${selector}`);
-    return card && onScreen(card) && inDrawerViewport(card, drawer) ? card : null;
-  }
+  if (drawerHand(ownerId)) return drawerHandCard(id, ownerId);
   const fan = firstRendered(`[data-draw-hand="${ownerId}"] ${selector}`);
   return fan && onScreen(fan) && !fan.closest("[data-hand-held-source]") ? fan : null;
 }
