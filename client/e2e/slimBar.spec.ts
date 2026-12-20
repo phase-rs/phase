@@ -498,7 +498,9 @@ test.describe("beside the plate on a portrait touch tablet", () => {
 
 test("a card dragged from the lifted hand is drawn over the bar", async ({ page }) => {
   await load(page, 1280, 800, "closed");
-  const liftTop = () => page.locator("[data-hand-lift]").evaluate((node) => node.getBoundingClientRect().top);
+  // On the docked bar the lift wrapper never moves (so the cards' own layers can interleave with the bar): the raise lives on
+  // each card, so it is a card's top that is read.
+  const liftTop = () => page.locator("[data-hand-card]").nth(3).evaluate((node) => node.getBoundingClientRect().top);
   const resting = await liftTop();
   await page.locator("[data-player-hand]").dispatchEvent("click");
   // The lift has finished once the cards stop moving.
@@ -516,11 +518,12 @@ test("a card dragged from the lifted hand is drawn over the bar", async ({ page 
   // One read for both: a hand that has dropped back would win the hit-test
   // whether or not a lifted one does.
   await expect.poll(() => page.evaluate(
-    ([x, y, lifted]) => ({
+    ([x, y]) => ({
       card: document.elementFromPoint(x, y)?.closest("[data-hand-card]") != null,
-      lifted: Math.abs(document.querySelector("[data-hand-lift]")!.getBoundingClientRect().top - lifted) < 2,
+      // The docked hand's lift is the hand's own mark (each card carries the raise, the wrapper never moves).
+      lifted: document.querySelector("[data-hand-raised]") != null,
     }),
-    [x, y, lifted],
+    [x, y],
   )).toEqual({ card: true, lifted: true });
   await page.mouse.up();
 });
