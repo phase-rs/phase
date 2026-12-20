@@ -24,7 +24,7 @@ import type { VfxQuality } from "../../../animation/types.ts";
 import { DRAW_FLIGHT_MS, DRAW_LANDING_MS } from "../../../animation/cardFlightTiming.ts";
 import { CARD_ASPECT } from "../../../constants/ui.ts";
 import type { Aim, CardPose } from "./cardAnchors.ts";
-import type { CardFlightRoute, FlightDestination, RippleLook } from "./cardFlightSpecs.ts";
+import type { CardFlightRoute, FlightDestination, QuietFlightDrain, RippleLook } from "./cardFlightSpecs.ts";
 import type { EffectHost, SceneEffect, SceneEffectKind } from "./cardVfxScene.ts";
 import { ROUNDED_BOX_GLSL } from "./glslChunks.ts";
 
@@ -244,6 +244,7 @@ const cardVert = /* glsl */ `
 const cardFrag = /* glsl */ `
   uniform sampler2D uFront, uBack; uniform vec2 uSize; uniform float uRadius, uAlpha, uWash, uWashTime;
   uniform vec3 uWashTint;
+  uniform float uDrain;
   uniform vec2 uFrontCrop, uBackCrop;
   varying vec2 vUv; varying vec3 vN;
   ${ROUNDED_BOX_GLSL}
@@ -260,6 +261,7 @@ const cardFrag = /* glsl */ `
     vec3 col = gl_FrontFacing ? texture2D(uFront, frontUv).rgb : texture2D(uBack, backUv).rgb;
     float luma = dot(col, vec3(0.299, 0.587, 0.114));
     col = mix(col, mix(vec3(luma), uWashTint, 0.55) * 0.5 + uWashTint * 0.45, uWash * 0.8);
+    col = mix(col, vec3(luma * 0.8), uDrain);
     vec3 L = normalize(vec3(-0.35, 0.55, 0.76));
     vec3 H = normalize(L + vec3(0.0, 0.0, 1.0));
     float shade = 1.0 + 0.55 * (dot(n, L) - L.z);
@@ -302,6 +304,7 @@ function createCardMesh(front: Texture, back: Texture, alpha: number): Mesh<Plan
         uAlpha: { value: alpha },
         uWash: { value: 0 },
         uWashTime: { value: 0 },
+        uDrain: { value: 0 },
         uWashTint: { value: new Vector3() },
       },
     }),
@@ -395,6 +398,8 @@ export interface CardFlightParams {
   delayMs: number;
   /** A countered spell's wash; `null` for any other flight. */
   wash: FlightWash | null;
+  drain?: QuietFlightDrain;
+  cancelled?: () => boolean;
   /** The board surface of the permanent it leaves, owned by the flight: the
    *  card rests as that copy until it leaves. `null` rests as the card. */
   rest: BoardSurface | null;
@@ -442,6 +447,7 @@ class CardFlightEffect implements CardFlight {
   readonly objectId: ObjectId;
   private readonly card: Mesh<PlaneGeometry, ShaderMaterial>;
   private rest: Mesh<PlaneGeometry, ShaderMaterial> | null = null;
+  private restPose: CardPose | null = null;
   private readonly shadow: Mesh<PlaneGeometry, ShaderMaterial> | null;
   private readonly profile: FlightProfile;
   private readonly targetFlip: number;
@@ -449,6 +455,7 @@ class CardFlightEffect implements CardFlight {
   private state: FlightState;
   private phase: FlightPhase = { kind: "flying" };
   private flightStartMs: number | null = null;
+  private drainStartMs: number | null = null;
   private leg: Leg | null = null;
   private reachedMidpoint = false;
   private readonly startBack: FlightBackImage | undefined;
@@ -496,6 +503,7 @@ class CardFlightEffect implements CardFlight {
     rest.material.uniforms.uRadius.value = radius;
     this.host.scene.add(rest);
     this.rest = rest;
+    this.restPose = pose;
     this.card.visible = false;
   }
 
@@ -506,6 +514,7 @@ class CardFlightEffect implements CardFlight {
     rest.material.dispose();
     this.params.rest?.surface.dispose();
     this.rest = null;
+    this.restPose = null;
     this.card.visible = true;
   }
 
@@ -548,12 +557,19 @@ class CardFlightEffect implements CardFlight {
   }
 
   update(nowMs: number): boolean {
-    if (this.params.draw?.cancelled()) return false;
+    if (this.params.draw?.cancelled() || this.params.cancelled?.()) return false;
     if (this.params.front && this.params.draw?.faceWithdrawn?.()) {
       this.params.front.dispose();
       this.params.front = null;
     }
     this.flightStartMs ??= nowMs + this.params.delayMs;
+    const { drain } = this.params;
+    if (drain) {
+      this.drainStartMs ??= nowMs + drain.delayMs;
+      const amount = clamp01((nowMs - this.drainStartMs) / drain.durationMs);
+      this.card.material.uniforms.uDrain.value = amount;
+      if (this.rest) this.rest.material.uniforms.uDrain.value = amount;
+    }
     this.applyWash(nowMs);
     this.updateBack();
     const { pace } = this.params;
@@ -561,7 +577,7 @@ class CardFlightEffect implements CardFlight {
       case "revealing":
         return this.reveal(nowMs, this.phase);
       case "fading": {
-        const alpha = 1 - (nowMs - this.phase.startMs) / this.phase.durationMs;
+        const alpha = this.phase.durationMs > 0 ? 1 - (nowMs - this.phase.startMs) / this.phase.durationMs : 0;
         if (alpha <= 0) return false;
         this.draw(this.phase.frame, 1, alpha);
         return true;
@@ -582,7 +598,17 @@ class CardFlightEffect implements CardFlight {
           return this.fly(nowMs, this.flightStartMs);
         }
         // Staggered flights and flights waiting for sleeve art rest on their source.
-        if (!this.rest) this.draw(flightPose(this.profile.curve, 0, this.state, this.state, this.state.flip), 1, 1);
+        if (this.rest && this.restPose && drain) {
+          const pose = this.restPose;
+          const lift = this.liftAt(nowMs);
+          const scale = 1 + drain.grow * lift;
+          this.rest.position.y = -pose.y + drain.risePx * lift;
+          this.rest.scale.set(pose.w * scale, pose.h * scale, 1);
+          this.rest.material.uniforms.uSize.value.set(pose.w * scale, pose.h * scale);
+        } else if (!this.rest) {
+          const resting = flightPose(this.profile.curve, 0, this.state, this.state, this.state.flip);
+          this.draw(this.lifted(resting, nowMs, 0), 1, 1);
+        }
         return true;
       }
     }
@@ -594,6 +620,20 @@ class CardFlightEffect implements CardFlight {
     const uniforms = this.card.material.uniforms;
     uniforms.uWash.value = smooth(0, 1, (nowMs - wash.startMs) / wash.durationMs);
     uniforms.uWashTime.value = nowMs / 1000;
+  }
+
+  private liftAt(nowMs: number): number {
+    const { drain } = this.params;
+    if (!drain || this.drainStartMs === null) return 0;
+    return Math.sin(clamp01((nowMs - this.drainStartMs) / drain.riseMs) * Math.PI / 2);
+  }
+
+  private lifted(frame: FlightFrame, nowMs: number, progress: number): FlightFrame {
+    const { drain } = this.params;
+    if (!drain) return frame;
+    const lift = this.liftAt(nowMs) * (1 - progress);
+    const scale = 1 + drain.grow * lift;
+    return { ...frame, y: frame.y - drain.risePx * lift, w: frame.w * scale, h: frame.h * scale };
   }
 
   private fly(nowMs: number, flightStartMs: number): boolean {
@@ -615,18 +655,26 @@ class CardFlightEffect implements CardFlight {
       this.reachedMidpoint = true;
       this.updateBack();
     }
-    const frame = flightPose(this.profile.curve, t, this.leg.start, target, this.targetFlip);
+    const frame = this.lifted(flightPose(this.profile.curve, t, this.leg.start, target, this.targetFlip), nowMs, t);
     this.state = frame;
     this.draw(frame, 1, 1);
 
     const previous = this.previousAim;
     this.previousAim =
       aim.kind === "hold" ? null : { key, pose: aim.pose, opacity: aim.kind === "own" ? aim.opacity : null };
+    // The graveyard pile (or its seat's stand-in) is the landing for this
+    // departure. Waiting for the new card node here would deadlock commit.
+    if (this.params.drain && t >= 1) {
+      this.release(aim.kind === "hold" ? "abandon" : "land", {
+        kind: "fading", startMs: nowMs, durationMs: 0, frame,
+      });
+      return true;
+    }
 
     // The queue never waits: once the engine has committed, a destination that
     // still has no own node is abandoned, and so is any flight past its bound.
     const committed = this.params.committed();
-    this.absentAfterCommit = committed && aim.kind !== "own" ? this.absentAfterCommit + 1 : 0;
+    this.absentAfterCommit = !this.params.drain && committed && aim.kind !== "own" ? this.absentAfterCommit + 1 : 0;
     if (
       this.absentAfterCommit >= ABSENT_FRAMES_AFTER_COMMIT ||
       (!draw && nowMs - flightStartMs >= CARD_FLIGHT_MAX_AWAIT_MS * pace)

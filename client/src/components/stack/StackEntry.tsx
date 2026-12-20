@@ -166,7 +166,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   // A spell's stack entry id is its object id, so a card flight veils the
   // entry by that id.
-  const flightHidden = useFlightVeil(entry.id);
+  const flightHidden = useFlightVeil(entry.id, "Stack");
 
   // Live while the entry is on the stack. It is not once it has left (its own exit plays under
   // the pointer, beside entries still there) or once the stack has emptied (it leaves with the

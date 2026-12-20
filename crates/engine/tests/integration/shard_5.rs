@@ -152,6 +152,7 @@ mod sensei_golden_tail_5950;
 mod sentinel_sliver_vigilance_grant;
 mod sephiroth_super_nova_transform_emblem_4359;
 mod septic_rats_defending_player_poisoned;
+mod sepulchral_primordial_11616;
 mod serpent_society_ward_poison_cost;
 mod serras_emissary_chosen_card_type_protection;
 mod sewer_nemesis_chosen_caster;

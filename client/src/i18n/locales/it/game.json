@@ -5,6 +5,9 @@
     "bottom": "La posizione 1 finisce in cima a questa pila. L’ultima carta finisce in fondo al grimorio del suo proprietario.",
     "mulliganBottom": "La posizione 1 finisce in cima a questa pila. L’ultima carta finisce in fondo al tuo grimorio."
   },
+  "animation": {
+    "hiddenCard": "Carta nascosta"
+  },
   "priorZoneChoices": {
     "heading": "Scelte precedenti",
     "declined": "Ha rinunciato",
@@ -2254,6 +2257,25 @@
     "attachments": "Con {{names}}"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "Pagare il potenziamento {{cost}}?",
+      "multi": "Pagare il multipotenziamento {{cost}}?",
+      "kick": "Potenzia questa magia",
+      "without": "Continua senza potenziare",
+      "choose": "Scegli il potenziamento {{cost}}",
+      "skip": "Salta questo potenziamento",
+      "too": "Scegli anche il potenziamento {{cost}}",
+      "keep": "Mantieni solo il potenziamento {{cost}}",
+      "once": "Potenzia una volta",
+      "more_one": "Potenzia ancora una volta ({{count}} in totale)",
+      "more_few": "Potenzia ancora una volta ({{count}} in totale)",
+      "more_many": "Potenzia ancora una volta ({{count}} in totale)",
+      "more_other": "Potenzia ancora una volta ({{count}} in totale)",
+      "stop_one": "Fermati a {{count}}",
+      "stop_few": "Fermati a {{count}}",
+      "stop_many": "Fermati a {{count}}",
+      "stop_other": "Fermati a {{count}}"
+    },
     "replicate": {
       "title": "Pagare il costo di replicare?",
       "again": "Pagare di nuovo il costo di replicare? (Pagato {{times}} volte)",

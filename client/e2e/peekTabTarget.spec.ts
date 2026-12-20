@@ -994,7 +994,7 @@ function modalCast(key: string, name: string, color: string[], lands: Array<"Pla
       }).toPass({ timeout: 30_000 });
       if (!card.modal) {
         await mode.click();
-        await expect(page.getByRole("button", { name: /kick it/i })).toBeVisible();
+        await expect(page.getByRole("button", { name: "Kick this spell", exact: true })).toBeVisible();
       }
       await page.setViewportSize(size);
     },
@@ -1005,9 +1005,9 @@ const abradeModes = modalCast("abrade", "Abrade", ["Red"], ["Mountain", "Mountai
 
 test.describe("coarse Peek beside a stacked choice", () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
-  test("the right edge of Kick it pays the kicker instead of peeking", async ({ page }) => {
+  test("the right edge of Kick this spell pays the kicker instead of peeking", async ({ page }) => {
     const panics = await load(page, modalCast("burst lightning", "Burst Lightning", ["Red"], Array(5).fill("Mountain")));
-    const kick = page.getByRole("button", { name: /kick it/i });
+    const kick = page.getByRole("button", { name: "Kick this spell", exact: true });
     const box = (await kick.boundingBox())!;
     const peek = await probe(page, PEEK);
     expect(peek.reach.w).toBeGreaterThanOrEqual(43);
