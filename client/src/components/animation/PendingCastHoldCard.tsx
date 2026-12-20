@@ -6,6 +6,7 @@ import { usePendingCastSlotRect } from "../../hooks/usePendingCastSlotRect.ts";
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useSeatColor } from "../../hooks/useSeatColor.ts";
 import { objectBack } from "../../services/sleeves.ts";
+import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getPlayerDisplayName, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { pendingCastObjectId } from "../../viewmodel/pendingCast.ts";
@@ -82,6 +83,11 @@ export function PendingCastHoldCard({ motionEnabled, flyingIds }: {
     veilRelease.current?.();
     veilRelease.current = null;
   }, []);
+  const holdShown = object !== undefined && id !== null && visibleId !== undefined
+    && slot !== null && slot.mode !== "none" && !flyingIds.has(id);
+  useLayoutEffect(() => {
+    if (holdShown) useAnimationStore.getState().notePendingCastHoldShown();
+  }, [holdShown]);
 
   if (!object || id === null) return null;
   if (slot === null || slot.mode === "none") {

@@ -1,13 +1,37 @@
+import { useState } from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { StackEntry, StackEntryDisplay } from "../../../adapter/types.ts";
+import { PendingCastHoldCard } from "../../animation/PendingCastHoldCard.tsx";
 import { holdFlightVeil } from "../../../animation/presenters/flightVeilHold.ts";
+import { useAnimationStore } from "../../../stores/animationStore.ts";
+import { useGameStore } from "../../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
+import {
+  buildGameState,
+  buildManaPaymentWaitingFor,
+  buildPendingCast,
+  buildStackEntry,
+} from "../../../test/factories/gameStateFactory.ts";
+import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { StackPanelLeavingContext } from "../stackPanelLeaving.ts";
 import { StackTargetArcs } from "../StackTargetArcs.tsx";
 
+vi.mock("../../animation/ResolvedAnimationImage.tsx", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../animation/ResolvedAnimationImage.tsx")>();
+  const { createElement } = await import("react");
+  return { ...actual, ResolvedAnimationImage: () => createElement("span", { "data-animation-face": "" }) };
+});
+vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardImage: () => ({ src: "/test-card.png", isLoading: false, advanceFailedSource: () => {} }),
+  useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
+}));
+
 const stack = [{ id: 7 } as unknown as StackEntry];
-const details = { "7": { targets: [{ target: { Object: 42 } }] } } as unknown as Record<string, StackEntryDisplay>;
+const details = {
+  "7": { source_name: "Lightning Bolt", targets: [{ target: { Object: 42 } }] },
+} as unknown as Record<string, StackEntryDisplay>;
 const representatives = new Map();
 
 function anchor(attribute: string, value: string, x: number): HTMLElement {
@@ -37,6 +61,9 @@ describe("StackTargetArcs", () => {
     cleanup();
     vi.useRealTimers();
     document.body.innerHTML = "";
+    useGameStore.getState().reset();
+    useMultiplayerStore.setState({ activePlayerId: null, playerNames: new Map() });
+    useAnimationStore.setState({ flightVeiledObjectIds: new Set(), flightVeilScopes: new Map() });
   });
 
   it("suppresses the arrow while its stack source is veiled and restores it on reveal", () => {
@@ -55,6 +82,93 @@ describe("StackTargetArcs", () => {
       act(() => release?.());
     }
     expect(path()).toBe(resting);
+  });
+
+  it("redraws the arrow on a pending-cast hold once landing reveals it without a veil update", () => {
+    const panel = document.createElement("div");
+    panel.setAttribute("data-testid", "stack-panel");
+    panel.getBoundingClientRect = () => new DOMRect(0, 0, 800, 700);
+    document.body.appendChild(panel);
+    const entry = document.createElement("div");
+    entry.setAttribute("data-stack-entry", "7");
+    entry.getBoundingClientRect = () => new DOMRect(320, 100, 100, 140);
+    panel.appendChild(entry);
+    anchor("data-player-hud", "1", 100);
+
+    const bolt = gameObjectFactory.withId(7).named("Lightning Bolt").instant().inHand().build();
+    useGameStore.setState({
+      gameState: buildGameState({
+        objects: buildObjectMap(bolt),
+        stack: [buildStackEntry({ id: 7, source_id: 7 })],
+        waiting_for: buildManaPaymentWaitingFor(),
+        has_pending_cast: true,
+        pending_cast: buildPendingCast({ object_id: 7 }),
+      }),
+    });
+    useMultiplayerStore.setState({ activePlayerId: 0, playerNames: new Map() });
+    const boltDetails = {
+      "7": { source_name: "Lightning Bolt", targets: [{ target: { Player: 1 } }] },
+    } as unknown as Record<string, StackEntryDisplay>;
+
+    let setFlying: ((next: ReadonlySet<number>) => void) | undefined;
+    function HoldHost() {
+      const [flying, set] = useState<ReadonlySet<number>>(() => new Set([7]));
+      setFlying = set;
+      return <PendingCastHoldCard motionEnabled flyingIds={flying} />;
+    }
+
+    let releaseFlight: (() => void) | undefined;
+    try {
+      render(
+        <>
+          <HoldHost />
+          <StackTargetArcs stack={stack} activeEntryId={7} isCollapsed={false}
+            detailsByEntry={boltDetails} stackEntryRepresentatives={representatives} />
+        </>,
+      );
+      // The hold owns its own "all" veil; the announcement flight holds the
+      // same scope alongside it.
+      act(() => { releaseFlight = holdFlightVeil(7); });
+      act(() => { vi.advanceTimersByTime(400); });
+      const hold = document.querySelector<HTMLElement>('[data-pending-cast-hold="7"]');
+      expect(hold).not.toBeNull();
+      expect(hold!.style.visibility).toBe("hidden");
+      expect(path()).toBeUndefined();
+
+      // Landing releases the flight's veil (the hold keeps the scope, so no
+      // veil store change) and hides the flight, revealing the hold.
+      act(() => {
+        releaseFlight?.();
+        releaseFlight = undefined;
+        setFlying?.(new Set());
+      });
+      act(() => { vi.advanceTimersByTime(400); });
+      expect(path()).toBeTruthy();
+    } finally {
+      act(() => releaseFlight?.());
+    }
+  });
+
+  it("keeps the arrow hidden through a departing panel's exit after its veil is released", () => {
+    anchor("data-stack-entry", "7", 500);
+    anchor("data-object-id", "42", 100);
+    const bear = gameObjectFactory.withId(42).named("Grizzly Bears").creature(2, 2).onBattlefield().build();
+    useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(bear) }) });
+    const view = render(arcs(false));
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(path()).toBeTruthy();
+
+    let release: (() => void) | undefined;
+    try {
+      act(() => { release = holdFlightVeil(7); });
+      expect(path()).toBeUndefined();
+      // Lightning Bolt's row veil is latched as the panel leaves for Grizzly Bears.
+      view.rerender(arcs(true));
+      act(() => release?.());
+      expect(path()).toBeUndefined();
+    } finally {
+      act(() => release?.());
+    }
   });
 
   it("keeps the arrow visible for a stack-exempt veil", () => {

@@ -76,6 +76,10 @@ interface AnimationStoreState {
   /** Whether the card VFX layer is mounted and initialised, so it presents
    *  steps as GL effects (the New style); Classic presents them otherwise. */
   cardVfxReady: boolean;
+  /** Bumped whenever a pending-cast hold becomes visible. A hold can reveal
+   *  itself (after its cast flight lands) without changing any veil it shares
+   *  with the flight, so surfaces anchored to the hold re-read it on this tick. */
+  pendingCastHoldShownAt: number;
   /**
    * The pace the Director last applied (speed preference × stack pressure), or
    * null when no run has been paced. Presentation reads this through
@@ -147,6 +151,8 @@ interface AnimationStoreActions {
   /** Release a flight veil (one scope, or all scopes when none is given). */
   unveilFlight: (objectId: number, scope?: FlightVeilScope) => void;
   setCardVfxReady: (ready: boolean) => void;
+  /** Announce that a pending-cast hold is now drawn, so its anchors refresh. */
+  notePendingCastHoldShown: () => void;
   /** Record that no snapshot handed to the presentation so far will commit. */
   abandonPendingSnapshotCommits: () => void;
   /** Drop every step. `keepFlightVeils` leaves the veils to their owners, for a
@@ -174,6 +180,7 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
   flightVeiledObjectIds: NO_VEILED_OBJECTS,
   flightVeilScopes: NO_FLIGHT_VEIL_SCOPES,
   cardVfxReady: false,
+  pendingCastHoldShownAt: 0,
   pace: null,
   presentationSnapshotSeq: 0,
   abandonedSnapshotSeq: 0,
@@ -331,6 +338,10 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
   },
 
   setCardVfxReady: (ready) => set({ cardVfxReady: ready }),
+
+  notePendingCastHoldShown: () => set((state) => ({
+    pendingCastHoldShownAt: state.pendingCastHoldShownAt + 1,
+  })),
 
   abandonPendingSnapshotCommits: () => set((state) => ({
     abandonedSnapshotSeq: Math.max(state.abandonedSnapshotSeq, state.presentationSnapshotSeq),

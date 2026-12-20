@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
@@ -87,8 +87,13 @@ export function StackTargetArcs({
   const veiledIds = useAnimationStore((s) => s.flightVeiledObjectIds);
   const flightVeilScopes = useAnimationStore((s) => s.flightVeilScopes);
   const postObjects = useAnimationStore((s) => s.animationNewState?.objects);
+  // A hold reveals itself when its cast flight lands without changing the veil
+  // it already holds in common with the flight, so re-read the hold on the
+  // hold's own reveal tick rather than waiting for an unrelated render.
+  useAnimationStore((s) => s.pendingCastHoldShownAt);
   const targetMarks = useRef(new Map<string, TargetMark>());
   const isMinimal = vfxQuality === "minimal";
+  const panelLeaving = useContext(StackPanelLeavingContext);
 
   const uid = useId();
   const glowId = `stack-arc-glow-${uid}`;
@@ -158,6 +163,22 @@ export function StackTargetArcs({
     }
   }, [arcData, liveObjects]);
 
+  // A row leaving with a departing panel stays hidden for its whole exit once
+  // veiled (useFlightVeil). Its arrow follows the same latch: remember which
+  // entries were veiled during the exit so a landing does not redraw the arrow
+  // from a row that stays invisible until the panel is gone.
+  const exitVeiledEntries = useRef<Set<ObjectId>>(new Set());
+  useLayoutEffect(() => {
+    if (!panelLeaving) {
+      if (exitVeiledEntries.current.size > 0) exitVeiledEntries.current = new Set();
+      return;
+    }
+    const veilState = { flightVeiledObjectIds: veiledIds, flightVeilScopes };
+    for (const arc of arcData) {
+      if (flightVeilCovers(veilState, arc.stackEntryId, "Stack")) exitVeiledEntries.current.add(arc.stackEntryId);
+    }
+  }, [arcData, flightVeilScopes, panelLeaving, veiledIds]);
+
   // Every commit and veil asks again, but the arcs keep their identity until the
   // answer changes: a new list restarts the position polling.
   const departedKeys = arcData.filter((arc) => arc.targetMark && targetLeft(
@@ -174,7 +195,7 @@ export function StackTargetArcs({
   }, [arcData, departedKeys]);
 
   // A departed card's pile also answers for its id: a leaving panel keeps the ends it had.
-  const positions = useStackArcPositions(drawnArcs, useContext(StackPanelLeavingContext));
+  const positions = useStackArcPositions(drawnArcs, panelLeaving);
 
   if (isCollapsed || drawnArcs.length === 0) return null;
 
@@ -221,6 +242,7 @@ export function StackTargetArcs({
         // a real flight (whose hold copy is hidden) still hides the arc.
         const held = arc.heldPendingCast === true && drawnPendingCastHold(arc.stackEntryId) !== null;
         if (!held && flightVeilCovers({ flightVeiledObjectIds: veiledIds, flightVeilScopes }, arc.stackEntryId, "Stack")) return null;
+        if (panelLeaving && exitVeiledEntries.current.has(arc.stackEntryId)) return null;
         const pos = positions.get(arc.key);
         if (!pos) return null;
         const isActive = arc.stackEntryId === activeEntryId;
