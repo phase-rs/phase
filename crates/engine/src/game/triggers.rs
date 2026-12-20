@@ -10328,57 +10328,46 @@ fn collect_pending_triggers_with_collection(
         // "Sacrifice this artifact" cost) never reached its own trigger. Read the
         // departed object's pre-event context from the batch's matching
         // battlefield departure and scan it against the sacrifice event.
-        if let GameEvent::PermanentSacrificed {
-            object_id: sacrificed_id,
-            ..
-        } = event
+        //
+        // CR 701.8a + CR 603.6c + CR 603.10a: a destroy trigger looks back in
+        // time too, and a destruction is reported after its move, so the
+        // destroyed permanent's own trigger is read the same way (Jaws,
+        // Relentless Predator made a noncreature artifact by Swift
+        // Reconfiguration sees its own destruction). The departure window
+        // never sees the subject's own report, which comes after its
+        // departure, and the co-departed pass skips the subject, so this pass
+        // is the only one that collects it.
+        if let Some((subject_id, source_context)) =
+            reported_departure_source_context(state, &events[..event_idx], event)
         {
-            let departure = events[..event_idx].iter().rev().find(|ev| {
-                matches!(
-                    ev,
-                    GameEvent::ZoneChanged {
-                        object_id,
-                        from: Some(Zone::Battlefield),
-                        ..
-                    } if object_id == sacrificed_id
-                )
-            });
             // CR 400.7 + CR 603.10a: a live successor does not suppress the
             // departed incarnation. The observer pass already excludes that
             // successor from events before its own battlefield entry.
-            if let Some(departure) = departure {
-                if let crate::types::game_state::BattlefieldDepartureSourceContext::Present(
-                    source_context,
-                ) = crate::types::game_state::battlefield_departure_trigger_source_context(
-                    departure,
-                ) {
-                    let matched_triggers = collect_matching_triggers_from_context(
-                        state,
-                        event,
-                        events,
-                        source_context,
-                        Some(Zone::Battlefield),
-                        &mut batched_this_pass,
-                        &mut registered_this_event,
-                        &active_suppress_triggers,
-                        collection,
-                        TriggerSourceVisit::EventSubject,
-                    );
-                    for matched in matched_triggers {
-                        if !session.record_match(state, &matched, event) {
-                            continue;
-                        }
-                        if matched.batched {
-                            batched_this_pass.insert((*sacrificed_id, matched.trig_idx));
-                        }
-                        registered_this_event.insert((*sacrificed_id, matched.trig_idx));
-                        pending.push(PendingTriggerContext::batched(
-                            matched.pending,
-                            matched.trigger_events,
-                            matched.causes,
-                        ));
-                    }
+            let matched_triggers = collect_matching_triggers_from_context(
+                state,
+                event,
+                events,
+                source_context,
+                Some(Zone::Battlefield),
+                &mut batched_this_pass,
+                &mut registered_this_event,
+                &active_suppress_triggers,
+                collection,
+                TriggerSourceVisit::EventSubject,
+            );
+            for matched in matched_triggers {
+                if !session.record_match(state, &matched, event) {
+                    continue;
                 }
+                if matched.batched {
+                    batched_this_pass.insert((subject_id, matched.trig_idx));
+                }
+                registered_this_event.insert((subject_id, matched.trig_idx));
+                pending.push(PendingTriggerContext::batched(
+                    matched.pending,
+                    matched.trigger_events,
+                    matched.causes,
+                ));
             }
         }
 
@@ -15018,6 +15007,87 @@ fn reported_departure_co_departed<'a>(
         ),
     };
     (!group.is_empty()).then_some(group)
+}
+
+/// CR 603.10a + CR 701.8a + CR 701.21a: the subject of a destroy or
+/// sacrifice report and the pre-event context of the permanent it reports
+/// leaving the battlefield, so the subject's own look-back trigger can see
+/// the report.
+///
+/// A sacrifice reads its battlefield departure from `earlier`, the events
+/// before the report in its batch. A destruction reads the departure of the
+/// incarnation it reports: that incarnation's battlefield `ZoneChanged` in
+/// `earlier`, else its per-turn departure row (a wipe's reports are collected
+/// after its moves, without them). A destroy report without an incarnation
+/// names no move (CR 400.7), so it is `None`, as is any other event and a
+/// departure whose context is absent or malformed.
+fn reported_departure_source_context<'a>(
+    state: &'a GameState,
+    earlier: &'a [GameEvent],
+    event: &GameEvent,
+) -> Option<(ObjectId, &'a TriggerSourceContext)> {
+    use crate::types::game_state::{
+        battlefield_departure_source_context_from_record,
+        battlefield_departure_trigger_source_context, BattlefieldDepartureSourceContext,
+    };
+    let context = match event {
+        GameEvent::PermanentSacrificed { object_id, .. } => {
+            let departure = earlier.iter().rev().find(|earlier_event| {
+                matches!(
+                    earlier_event,
+                    GameEvent::ZoneChanged {
+                        object_id: moved,
+                        from: Some(Zone::Battlefield),
+                        ..
+                    } if moved == object_id
+                )
+            })?;
+            (
+                *object_id,
+                battlefield_departure_trigger_source_context(departure),
+            )
+        }
+        GameEvent::CreatureDestroyed {
+            object_id,
+            incarnation: Some(incarnation),
+            ..
+        } => {
+            let identity = ObjectIncarnationRef::of(*object_id, *incarnation);
+            let in_buffer = earlier.iter().rev().find(|earlier_event| {
+                matches!(
+                    earlier_event,
+                    GameEvent::ZoneChanged {
+                        object_id: moved,
+                        from: Some(Zone::Battlefield),
+                        record,
+                        ..
+                    } if moved == object_id
+                        && record
+                            .trigger_source_context
+                            .as_ref()
+                            .is_some_and(|context| context.identity.reference == identity)
+                )
+            });
+            let context = match in_buffer {
+                Some(departure) => battlefield_departure_trigger_source_context(departure),
+                None => battlefield_departure_source_context_from_record(
+                    crate::types::game_state::exact_battlefield_departure_row(state, identity)?,
+                ),
+            };
+            (*object_id, context)
+        }
+        _ => return None,
+    };
+    match context {
+        (subject_id, BattlefieldDepartureSourceContext::Present(source_context)) => {
+            Some((subject_id, source_context))
+        }
+        (
+            _,
+            BattlefieldDepartureSourceContext::Absent
+            | BattlefieldDepartureSourceContext::Malformed,
+        ) => None,
+    }
 }
 
 /// CR 603.10a + CR 608.2h: The most recent battlefield-departure record of

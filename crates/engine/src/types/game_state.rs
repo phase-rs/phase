@@ -53884,6 +53884,19 @@ impl GameState {
                     object_id,
                     cast_incarnation: Some(incarnation),
                     ..
+                }
+                // CR 400.7 + CR 603.10a: the incarnation a destroy or sacrifice
+                // report says left the battlefield is the same class of pin as a
+                // tap stamp.
+                | GameEvent::CreatureDestroyed {
+                    object_id,
+                    incarnation: Some(incarnation),
+                    ..
+                }
+                | GameEvent::PermanentSacrificed {
+                    object_id,
+                    incarnation: Some(incarnation),
+                    ..
                 } => f(*object_id, incarnation),
                 // CR 400.7 + CR 608.2h (#9754): the source and target stamps a
                 // damage event carries are the same class of pin as a tap stamp.
@@ -54003,8 +54016,12 @@ impl GameState {
                 | GameEvent::TokenCreated { .. }
                 | GameEvent::ObjectConjured { .. }
                 | GameEvent::CardCopyCreated { .. }
-                | GameEvent::CreatureDestroyed { .. }
-                | GameEvent::PermanentSacrificed { .. }
+                | GameEvent::CreatureDestroyed {
+                    incarnation: None, ..
+                }
+                | GameEvent::PermanentSacrificed {
+                    incarnation: None, ..
+                }
                 | GameEvent::ControllerChanged { .. }
                 | GameEvent::EffectResolved { .. }
                 | GameEvent::Attached { .. }
@@ -74776,6 +74793,174 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(
             !normalized_equal(&early, &empty),
             "a granted trigger on one side only is a real gate difference"
+        );
+    }
+
+    /// CR 400.7 + CR 603.10a + CR 732.2a: the incarnation a sacrifice report
+    /// stamps is ranked like a tap stamp. Thraximundar ("Whenever a player
+    /// sacrifices a creature, you may put a +1/+1 counter on Thraximundar.")
+    /// watches P0 sacrifice Gravecrawler ("You may cast this card from your
+    /// graveyard as long as you control a Zombie.") to Phyrexian Altar
+    /// ("Sacrifice a creature: Add one mana of any color.") for {B}, decline
+    /// the counter and recast Gravecrawler with that {B}. Each recast is a new
+    /// object (CR 400.7), so the two samples taken with Thraximundar's trigger
+    /// on the stack name different raw incarnations, and they are the same
+    /// position. Control: a trigger whose report names a different incarnation,
+    /// relative to the live one, is a different position.
+    #[test]
+    fn normalize_for_loop_ranks_a_sacrifice_report_incarnation_across_loop_samples() {
+        use crate::game::scenario::{GameRunner, GameScenario, P0};
+        use crate::types::actions::GameAction;
+
+        const THRAXIMUNDAR: &str = "Haste\nWhenever Thraximundar attacks, defending player sacrifices a creature of their choice.\nWhenever a player sacrifices a creature, you may put a +1/+1 counter on Thraximundar.";
+        const PHYREXIAN_ALTAR: &str = "Sacrifice a creature: Add one mana of any color.";
+        const GRAVECRAWLER: &str = "This creature can't block.\nYou may cast this card from your graveyard as long as you control a Zombie.";
+
+        fn act(runner: &mut GameRunner, action: GameAction) {
+            let shown = format!("{action:?}");
+            if let Err(error) = runner.act(action) {
+                panic!("{shown} rejected: {error:?}");
+            }
+        }
+
+        /// Sacrifices Gravecrawler to the Altar for {B}; stops with
+        /// Thraximundar's trigger on the stack and P0 holding priority.
+        fn sacrifice(runner: &mut GameRunner, altar: ObjectId, gravecrawler: ObjectId) {
+            act(
+                runner,
+                GameAction::ActivateAbility {
+                    source_id: altar,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
+            for _ in 0..8 {
+                let action = match &runner.state().waiting_for {
+                    WaitingFor::Priority { .. } => break,
+                    WaitingFor::PayCost { .. } => GameAction::SelectCards {
+                        cards: vec![gravecrawler],
+                    },
+                    WaitingFor::ChooseManaColor { .. } => GameAction::ChooseManaColor {
+                        choice: ManaChoice::SingleColor(crate::types::mana::ManaType::Black),
+                        count: 1,
+                    },
+                    other => panic!("the sacrifice has no answer to {other:?}"),
+                };
+                act(runner, action);
+            }
+        }
+
+        /// Declines the counter, then recasts Gravecrawler from the graveyard
+        /// with the {B} and resolves it.
+        fn recast(runner: &mut GameRunner, gravecrawler: ObjectId) {
+            for _ in 0..8 {
+                let action = match &runner.state().waiting_for {
+                    WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+                    WaitingFor::Priority { .. } => GameAction::PassPriority,
+                    WaitingFor::OptionalEffectChoice { .. } => {
+                        GameAction::DecideOptionalEffect { accept: false }
+                    }
+                    other => panic!("the trigger has no answer to {other:?}"),
+                };
+                act(runner, action);
+            }
+            let card_id = runner.state().objects[&gravecrawler].card_id;
+            act(
+                runner,
+                GameAction::CastSpell {
+                    object_id: gravecrawler,
+                    card_id,
+                    targets: Vec::new(),
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
+            for _ in 0..8 {
+                let action = match &runner.state().waiting_for {
+                    WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+                    WaitingFor::Priority { .. } | WaitingFor::ManaPayment { .. } => {
+                        GameAction::PassPriority
+                    }
+                    other => panic!("the recast has no answer to {other:?}"),
+                };
+                act(runner, action);
+            }
+        }
+
+        /// The incarnation the trigger on the stack says was sacrificed.
+        fn reported(state: &mut GameState) -> &mut u64 {
+            let Some(StackEntry {
+                kind:
+                    StackEntryKind::TriggeredAbility {
+                        trigger_event:
+                            Some(GameEvent::PermanentSacrificed {
+                                incarnation: Some(incarnation),
+                                ..
+                            }),
+                        ..
+                    },
+                ..
+            }) = state.stack.back_mut()
+            else {
+                panic!("Thraximundar's trigger is on the stack: {:?}", state.stack);
+            };
+            incarnation
+        }
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario
+            .add_creature(P0, "Thraximundar", 6, 6)
+            .as_legendary()
+            .with_subtypes(vec!["Zombie", "Assassin"])
+            .from_oracle_text(THRAXIMUNDAR);
+        let altar = scenario
+            .add_artifact_from_oracle(P0, "Phyrexian Altar", PHYREXIAN_ALTAR)
+            .id();
+        let gravecrawler = scenario
+            .add_creature(P0, "Gravecrawler", 2, 1)
+            .with_subtypes(vec!["Zombie"])
+            .with_mana_cost(crate::types::mana::ManaCost::Cost {
+                shards: vec![crate::types::mana::ManaCostShard::Black],
+                generic: 0,
+            })
+            .from_oracle_text(GRAVECRAWLER)
+            .id();
+        let mut runner = scenario.build();
+
+        sacrifice(&mut runner, altar, gravecrawler);
+        let mut first = runner.state().clone();
+        let first_stamp = *reported(&mut first);
+        recast(&mut runner, gravecrawler);
+        assert_eq!(
+            runner.state().objects[&gravecrawler].zone,
+            Zone::Battlefield,
+            "reach guard: Gravecrawler was recast"
+        );
+        sacrifice(&mut runner, altar, gravecrawler);
+        let mut second = runner.state().clone();
+        let second_stamp = *reported(&mut second);
+
+        assert_ne!(
+            first_stamp, second_stamp,
+            "reach guard: each sample's report names that cycle's Gravecrawler"
+        );
+        // CR 732.2a: the comparator loop detection runs on two samples.
+        let same_position = crate::analysis::resource::loop_states_equal_modulo_resources;
+        assert!(
+            same_position(&first, &second),
+            "two samples of one cycle, each with Thraximundar's trigger on the stack, are the same position"
+        );
+        // The report names the incarnation that left, ranked below the live
+        // Gravecrawler card; naming the live card instead is another position.
+        let live = second.objects[&gravecrawler].incarnation;
+        assert_ne!(
+            second_stamp, live,
+            "reach guard: the report names the departed incarnation"
+        );
+        *reported(&mut second) = live;
+        assert!(
+            !same_position(&first, &second),
+            "a report naming a different relative incarnation is a different position"
         );
     }
 

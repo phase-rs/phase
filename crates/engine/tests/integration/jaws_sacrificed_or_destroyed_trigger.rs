@@ -24,7 +24,9 @@
 //! their observer), and Mazirek, Kraul Death Priest, Thraben Inspector (a Clue
 //! token), Rest in Peace and Dauthi Voidwalker (a sacrifice payment that stops
 //! at a replacement choice, also loaded from a save the released v0.147.1
-//! engine wrote). The tests use public actions only (cast, activate, crew and
+//! engine wrote). The round-3 review tests add Swift Reconfiguration (makes
+//! Jaws itself a noncreature artifact) and Krark-Clan Ironworks (an artifact
+//! sacrifice outlet). The tests use public actions only (cast, activate, crew and
 //! the payment's choices).
 
 use engine::database::CardDatabase;
@@ -1097,4 +1099,179 @@ fn released_v0_147_1_save_paused_at_mind_stone_resumes_with_two_mazirek_triggers
         2,
         "the resumed payment gives Mazirek both triggers"
     );
+}
+
+/// How Jaws, made a noncreature artifact by Swift Reconfiguration, leaves
+/// the battlefield.
+#[derive(Clone, Copy, Debug)]
+enum OwnDeparture {
+    /// Shatter destroys it.
+    Destroyed,
+    /// Krark-Clan Ironworks ("Sacrifice an artifact: Add {C}{C}.") sacrifices
+    /// it.
+    Sacrificed,
+}
+
+/// CR 701.8a + CR 701.21a + CR 603.10a: Swift Reconfiguration ("Enchanted
+/// permanent is a Vehicle artifact with crew 5 and it loses all other card
+/// types.") makes Jaws a noncreature artifact. When Jaws itself is destroyed
+/// or sacrificed, its own trigger looks back in time and sees a noncreature
+/// artifact leave, so Jaws deals 1 damage to P1, exactly once. Reach guards:
+/// Jaws was a noncreature artifact when it left (the ledger's departure
+/// context), and it is in the graveyard.
+fn jaws_leaves_as_a_noncreature_artifact(departure: OwnDeparture) {
+    let db = CardDatabase::from_integration_fixture().expect("integration card db");
+    let (mut scenario, jaws, shatter) = board();
+    scenario.with_mana_pool(
+        P0,
+        mana(&[ManaType::White, ManaType::Red, ManaType::Colorless]),
+    );
+    let swift = scenario.add_real_card(P0, "Swift Reconfiguration", Zone::Hand, &db);
+    let ironworks = match departure {
+        OwnDeparture::Destroyed => None,
+        OwnDeparture::Sacrificed => {
+            Some(scenario.add_real_card(P0, "Krark-Clan Ironworks", Zone::Battlefield, &db))
+        }
+    };
+    let mut runner = scenario.build();
+
+    runner.cast(swift).target_object(jaws).resolve();
+    assert_settled(&runner);
+    assert!(
+        has_type(&runner, jaws, CoreType::Artifact) && !is_creature(&runner, jaws),
+        "{departure:?}: Jaws is a noncreature artifact"
+    );
+
+    match ironworks {
+        None => {
+            runner.cast(shatter).target_object(jaws).resolve();
+        }
+        Some(ironworks) => {
+            let sacrifice = runner.state().objects[&ironworks]
+                .abilities
+                .iter()
+                .position(|ability| matches!(ability.kind, AbilityKind::Activated))
+                .expect("Krark-Clan Ironworks' ability");
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: ironworks,
+                    ability_index: sacrifice,
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .expect("activate Krark-Clan Ironworks");
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::PayCost {
+                    kind: PayCostKind::Sacrifice,
+                    ..
+                }
+            ) {
+                runner
+                    .act(GameAction::SelectCards { cards: vec![jaws] })
+                    .expect("sacrifice Jaws");
+            }
+            for _ in 0..6 {
+                match runner.state().waiting_for.clone() {
+                    WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                        runner
+                            .act(GameAction::PassPriority)
+                            .expect("resolve the top");
+                    }
+                    _ => break,
+                }
+            }
+        }
+    }
+
+    assert_eq!(
+        zone(&runner, jaws),
+        Zone::Graveyard,
+        "{departure:?}: Jaws left the battlefield"
+    );
+    let left_as = runner
+        .state()
+        .zone_changes_this_turn
+        .iter()
+        .find(|row| row.object_id == jaws && row.from_zone == Some(Zone::Battlefield))
+        .expect("Jaws' departure row");
+    assert!(
+        left_as.core_types.contains(&CoreType::Artifact)
+            && !left_as.core_types.contains(&CoreType::Creature),
+        "{departure:?}: Jaws left as a noncreature artifact: {:?}",
+        left_as.core_types
+    );
+    assert_settled(&runner);
+    assert_eq!(
+        life(&runner, P1),
+        19,
+        "{departure:?}: exactly one Jaws trigger"
+    );
+    assert_eq!(life(&runner, P0), 20, "{departure:?}: P0 takes none");
+}
+
+#[test]
+fn jaws_destroyed_as_a_noncreature_artifact_sees_its_own_destruction() {
+    jaws_leaves_as_a_noncreature_artifact(OwnDeparture::Destroyed);
+}
+
+#[test]
+fn jaws_sacrificed_as_a_noncreature_artifact_sees_its_own_sacrifice_once() {
+    jaws_leaves_as_a_noncreature_artifact(OwnDeparture::Sacrificed);
+}
+
+/// CR 701.8a + CR 603.10a + CR 603.2c: Akroma's Vengeance destroys Jaws, made
+/// a noncreature artifact by Swift Reconfiguration, together with Mind Stone.
+/// Jaws sees two noncreature artifacts destroyed, itself and Mind Stone, and
+/// each triggers once: P1 goes to 18. A wipe's destroy reports are collected
+/// after its moves, so Jaws reads its own departure from the ledger. Reach
+/// guards: Jaws left as a noncreature artifact, and both are in the graveyard.
+#[test]
+fn a_wipe_that_destroys_a_noncreature_jaws_and_mind_stone_triggers_for_both() {
+    let db = CardDatabase::from_integration_fixture().expect("integration card db");
+    let (mut scenario, jaws, _shatter) = board();
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::White,
+            ManaType::White,
+            ManaType::White,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let stone = mind_stone(&mut scenario, P0);
+    let swift = scenario.add_real_card(P0, "Swift Reconfiguration", Zone::Hand, &db);
+    let vengeance = scenario
+        .add_spell_to_hand_from_oracle(P0, "Akroma's Vengeance", false, AKROMAS_VENGEANCE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White, ManaCostShard::White],
+            generic: 4,
+        })
+        .id();
+    let mut runner = scenario.build();
+
+    runner.cast(swift).target_object(jaws).resolve();
+    assert_settled(&runner);
+    runner.cast(vengeance).resolve();
+
+    for object in [jaws, stone] {
+        assert_eq!(zone(&runner, object), Zone::Graveyard, "destroyed");
+    }
+    let left_as = runner
+        .state()
+        .zone_changes_this_turn
+        .iter()
+        .find(|row| row.object_id == jaws && row.from_zone == Some(Zone::Battlefield))
+        .expect("Jaws' departure row");
+    assert!(
+        left_as.core_types.contains(&CoreType::Artifact)
+            && !left_as.core_types.contains(&CoreType::Creature),
+        "Jaws left as a noncreature artifact: {:?}",
+        left_as.core_types
+    );
+    assert_settled(&runner);
+    assert_eq!(life(&runner, P1), 18, "one Jaws trigger for each artifact");
+    assert_eq!(life(&runner, P0), 20, "P0 takes none");
 }
