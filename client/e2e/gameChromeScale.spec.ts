@@ -4167,15 +4167,16 @@ for (const { width, height, cardSize, casts, commander, symbols, seats = 6 } of 
       && r.top < other.bottom - 0.5 && r.bottom > other.top + 0.5;
     const covered = (other: DOMRect) => boxes.filter((r) => overlaps(r, other)).length;
     const name = holder.querySelector('[data-testid="card-art-fallback"] [role="img"]')!.getBoundingClientRect();
-    const tax = holder.querySelector(".-bottom-1")?.getBoundingClientRect();
+    // The Commander tag holds the card's bottom edge and the tax its top one.
+    const tax = holder.querySelector(".-top-1")?.getBoundingClientRect();
     return {
       pips: pips.length,
       wrap: getComputedStyle(node.parentElement!).flexWrap,
-      backingUnderRibbon: overlaps(node.getBoundingClientRect(), holder.querySelector(".-top-1")!.getBoundingClientRect()),
+      backingUnderRibbon: overlaps(node.getBoundingClientRect(), holder.querySelector(".-bottom-1")!.getBoundingClientRect()),
       backingOverName: overlaps(node.getBoundingClientRect(), name),
       outside: boxes.filter((r) => r.left < card.left - 1 || r.right > card.right + 1
         || r.top < card.top - 1 || r.bottom > card.bottom + 1).length,
-      underRibbon: covered(holder.querySelector(".-top-1")!.getBoundingClientRect()),
+      underRibbon: covered(holder.querySelector(".-bottom-1")!.getBoundingClientRect()),
       overName: covered(name),
       underTax: tax ? covered(tax) : 0,
       tax: tax ? (overlaps(name, tax) ? "over the name" : "clear") : "none",
@@ -4816,8 +4817,9 @@ for (const paired of [false, true]) test(`opponent command dock keeps the comple
   let previousTaxRight: number | undefined;
   for (const id of paired ? [161, 162] : [161]) {
     const card = page.locator(`[data-flex-zone="opponentPiles"] [data-command-card="${id}"]`);
-    const title = card.locator(".-top-1");
-    const tax = card.locator(".-bottom-1");
+    // The Commander tag holds the card's bottom edge and the tax its top one.
+    const title = card.locator(".-bottom-1");
+    const tax = card.locator(".-top-1");
     await expect(title).toHaveText("Comandante");
     await expect(tax).toHaveText("Impuesto: +10");
     const face = (await card.boundingBox())!;
@@ -4856,7 +4858,8 @@ test(`opponent command dock keeps the ${signature ? "Polish signature spell" : "
   } else {
     await loadBoard(page, { seats: 8, layout: "focused", ...dockScenes, cardSize: "small" });
   }
-  const ribbon = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] .-top-1').first();
+  // The ribbon holds the card's bottom edge.
+  const ribbon = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] .-bottom-1').first();
   const follow = page.locator("[data-opponent-strip] button[aria-pressed]").last();
   await expect(ribbon).toBeVisible();
   await expect(follow).toBeVisible();

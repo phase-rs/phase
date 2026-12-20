@@ -2223,9 +2223,9 @@ function GamePageContent({
                     )}
                     </div>
                     {opponentDockPlayerId != null && (
-                      // The margin keeps the pile row's count badges clear of the dock's "Commander" ribbon.
+                      // The margin keeps the pile row's count badges clear of the badge on the dock card's top edge (the tax).
                       // The action rail's first-run hint keeps clear of the dock as of an opponent's cards.
-                      // While it scrolls, the padding keeps the ribbon above the card and the badge beside it
+                      // While it scrolls, the padding keeps the top-edge badge above the card and the damage badge beside it
                       // inside the scroll box, which ends at the board column's edge so its scrollbar shows.
                       <div
                         ref={setOpponentDockHost}
