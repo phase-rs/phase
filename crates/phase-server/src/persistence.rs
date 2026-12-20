@@ -2195,13 +2195,46 @@ mod tests {
 
     #[test]
     fn legacy_sefris_limit_in_a_detached_sideboard_is_refused_and_retained() {
-        use engine::game::deck_loading::DeckEntry;
         use engine::types::ability::TriggerConstraint;
+
+        assert_legacy_sideboard_limit_refused(
+            "Sefris of the Hidden Ways",
+            0,
+            "Creature",
+            None,
+            Some(TriggerConstraint::MaxTimesPerTurn { max: 1 }),
+        );
+    }
+
+    #[test]
+    fn legacy_sensation_limit_in_a_detached_sideboard_is_refused_and_retained() {
+        use engine::types::ability::ZoneChangeOccurrence;
+
+        assert_legacy_sideboard_limit_refused(
+            "Crawling Sensation",
+            1,
+            "Land",
+            Some(ZoneChangeOccurrence::FirstEachTurn),
+            None,
+        );
+    }
+
+    fn assert_legacy_sideboard_limit_refused(
+        name: &str,
+        slot: usize,
+        noun: &str,
+        occurrence: Option<engine::types::ability::ZoneChangeOccurrence>,
+        constraint: Option<engine::types::ability::TriggerConstraint>,
+    ) {
+        use engine::game::deck_loading::DeckEntry;
         use std::sync::Arc;
 
         let db = test_db();
         let cards = Arc::new(engine::database::CardDatabase::from_integration_fixture().unwrap());
-        let face = cards.get_face_by_name("Sefris of the Hidden Ways").unwrap();
+        let face = cards.get_face_by_name(name).unwrap();
+        let trigger = &face.triggers[slot];
+        assert_eq!(trigger.zone_change_occurrence, occurrence);
+        assert_eq!(trigger.constraint, constraint);
         let mut pool = pool_named("Forest");
         pool.current_sideboard = Arc::new(vec![DeckEntry::from_resolved_face(&cards, face, 1)]);
         pool.registered_sideboard = Arc::clone(&pool.current_sideboard);
@@ -2214,19 +2247,33 @@ mod tests {
                 let code = save_current();
                 let payload = column::<String>(&db, "session_state_json", &code);
                 assert!(!payload.contains(&face.name));
+                let envelope: serde_json::Value = serde_json::from_str(&payload).unwrap();
+                assert_eq!(
+                    envelope["state"]["state"]["deck_pools"],
+                    serde_json::json!([])
+                );
                 let mut pools: serde_json::Value =
                     serde_json::from_str(&column::<String>(&db, "deck_pools_json", &code)).unwrap();
-                let definition = &mut pools[0][section][0]["card"]["triggers"][0];
+                let definition = &mut pools[0][section][0]["card"]["triggers"][slot];
+                assert_eq!(*definition, serde_json::to_value(trigger).unwrap());
                 assert_eq!(
-                    *definition,
-                    serde_json::to_value(&face.triggers[0]).unwrap()
+                    definition["valid_card"]["type_filters"],
+                    serde_json::json!([noun, "Card"])
+                );
+                let removed = definition
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("zone_change_occurrence");
+                assert_eq!(
+                    removed,
+                    occurrence.map(|value| serde_json::to_value(value).unwrap())
                 );
                 definition["constraint"] = serde_json::json!({"type":"OncePerTurn"});
                 if explicit {
                     definition["constraint"]["spent_by"] = serde_json::json!("Triggering");
                 }
                 if without_card {
-                    definition["valid_card"]["type_filters"] = serde_json::json!(["Creature"]);
+                    definition["valid_card"]["type_filters"] = serde_json::json!([noun]);
                 }
                 let detached = serde_json::to_string(&pools).unwrap();
                 assert_eq!(
@@ -2256,16 +2303,14 @@ mod tests {
         .unwrap();
         let pool = &restored.state.deck_pools[0];
         for section in [&pool.current_sideboard, &pool.registered_sideboard] {
-            assert_eq!(section[0].card.name, face.name);
-            assert_eq!(
-                section[0].card.triggers[0].constraint,
-                Some(TriggerConstraint::MaxTimesPerTurn { max: 1 })
-            );
+            assert_eq!(section.len(), 1);
+            assert_eq!(&section[0].card.triggers[slot], trigger);
+            assert_eq!(&section[0].card, face);
         }
         for (code, payload, detached) in rejected {
             assert!(
                 !loaded.iter().any(|row| row.key.game_code == code),
-                "admitted obsolete Sefris from the detached column"
+                "admitted obsolete {name} from the detached column"
             );
             assert_eq!(
                 PersistedSession::decode_row(&payload, &detached).unwrap_err(),

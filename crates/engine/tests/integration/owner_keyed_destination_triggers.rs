@@ -3612,6 +3612,14 @@ fn crawling_infestation_sees_the_front_face_of_a_destroyed_mdfc_land() {
 
 // CR 603.3a + CR 603.3b: verify the source multiset at ordering and publication.
 fn assert_teysa_triggers(runner: &mut GameRunner, expected: &[ObjectId]) {
+    assert_teysa_triggers_with_rotation(runner, expected, 0);
+}
+
+fn assert_teysa_triggers_with_rotation(
+    runner: &mut GameRunner,
+    expected: &[ObjectId],
+    rotation: usize,
+) {
     let check = |mut sources: Vec<ObjectId>| {
         let mut wanted = expected.to_vec();
         sources.sort_unstable();
@@ -3621,10 +3629,18 @@ fn assert_teysa_triggers(runner: &mut GameRunner, expected: &[ObjectId]) {
     if let WaitingFor::OrderTriggers { player, triggers } = &runner.state().waiting_for {
         assert_eq!(*player, P0);
         check(triggers.iter().map(|t| t.source_id).collect());
-        let order = (0..triggers.len()).collect();
+        let mut order: Vec<_> = (0..triggers.len()).collect();
+        order.rotate_left(rotation);
+        let submitted: Vec<_> = order.iter().map(|&i| triggers[i].source_id).collect();
         runner
             .act(GameAction::OrderTriggers { order })
             .expect("order Teysa triggers");
+        assert!(runner
+            .state()
+            .stack
+            .iter()
+            .map(|entry| entry.source_id)
+            .eq(submitted));
     }
     assert!(matches!(
         runner.state().waiting_for,
@@ -3648,11 +3664,11 @@ fn assert_teysa_triggers(runner: &mut GameRunner, expected: &[ObjectId]) {
     );
 }
 
-fn teysa_murder(observer: &str) -> (GameRunner, ObjectId, ObjectId) {
+fn teysa_murder<const N: usize>(observers: [&str; N]) -> (GameRunner, [ObjectId; N], ObjectId) {
     let db = shared_card_db().expect("integration card database");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let source = scenario.add_real_card(P0, observer, Zone::Battlefield, db);
+    let sources = observers.map(|name| scenario.add_real_card(P0, name, Zone::Battlefield, db));
     let teysa = scenario.add_real_card(P0, "Teysa Karlov", Zone::Battlefield, db);
     let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
     let spell = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
@@ -3663,14 +3679,19 @@ fn teysa_murder(observer: &str) -> (GameRunner, ObjectId, ObjectId) {
     let mut runner = scenario.build();
     add_mana(&mut runner, P0, ManaType::Black, 3);
     cast_until_resolved(&mut runner, spell, &[bears]);
+    // CR 700.4 + CR 603.6c + CR 603.10a: death looks back, while a
+    // "from anywhere" trigger sees the card arriving in the graveyard.
     assert!(runner.state().graveyard_of(P0).contains(&bears));
     assert!(runner.state().battlefield.contains(&teysa));
-    (runner, source, stone)
+    for source in sources {
+        assert!(runner.state().battlefield.contains(&source));
+    }
+    (runner, sources, stone)
 }
 
 #[test]
 fn crawling_infestation_teysa_turn_limit() {
-    let (mut runner, infestation, stone) = teysa_murder("Crawling Infestation");
+    let (mut runner, [infestation], stone) = teysa_murder(["Crawling Infestation"]);
     assert_eq!(trigger_instances(runner.state()), 1);
     assert_infestation_count(&runner, infestation);
     resolve_infestation_trigger(&mut runner, infestation);
@@ -3685,12 +3706,23 @@ fn crawling_infestation_teysa_turn_limit() {
     assert_insects(&runner, 1);
 }
 
-#[test]
-fn teysa_respects_sefris_limit_without_a_turn_window() {
-    use engine::game::dungeon::DungeonId;
-    let (mut runner, sefris, _) = teysa_murder("Sefris of the Hidden Ways");
-    assert_teysa_triggers(&mut runner, &[sefris]);
+fn resolve_teysa_trigger(runner: &mut GameRunner, source: ObjectId) {
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    let top = runner.state().stack.last().unwrap();
+    assert_eq!(top.source_id, source);
+    assert_eq!(top.controller, P0);
+    assert!(matches!(top.kind, StackEntryKind::TriggeredAbility { .. }));
     runner.resolve_top();
+}
+
+fn resolve_sefris_venture(runner: &mut GameRunner, sefris: ObjectId) {
+    use engine::game::dungeon::{dungeon_sentinel_id, DungeonId};
+
+    resolve_teysa_trigger(runner, sefris);
+    // CR 701.49a: P0 chooses a dungeon and enters its first room.
     let dungeon = DungeonId::TombOfAnnihilation;
     assert!(
         matches!(&runner.state().waiting_for, WaitingFor::ChooseDungeon { player: P0, options } if options.iter().any(|o| o.dungeon == dungeon))
@@ -3701,18 +3733,56 @@ fn teysa_respects_sefris_limit_without_a_turn_window() {
     let progress = &runner.state().dungeon_progress[&P0];
     assert_eq!(progress.current_dungeon, Some(dungeon));
     assert_eq!(progress.current_room, 0);
-    drain_to_optional_or_priority(&mut runner);
+    // CR 309.4c: Trapped Entry triggers separately under P0's control.
+    let before = (life(runner, P0), life(runner, P1));
+    resolve_teysa_trigger(runner, dungeon_sentinel_id(P0));
+    assert_eq!(
+        (life(runner, P0), life(runner, P1)),
+        (before.0 - 1, before.1 - 1)
+    );
+}
+
+#[test]
+fn teysa_respects_sefris_limit_without_a_turn_window() {
+    let (mut runner, [sefris], _) = teysa_murder(["Sefris of the Hidden Ways"]);
+    assert_teysa_triggers(&mut runner, &[sefris]);
+    resolve_sefris_venture(&mut runner, sefris);
     assert_settled(&runner);
     assert_eq!((life(&runner, P0), life(&runner, P1)), (19, 19));
 }
 
 #[test]
-fn teysa_still_doubles_bastions_unrestricted_death_trigger() {
-    let (mut runner, bastion, _) = teysa_murder("Bastion of Remembrance");
-    assert_teysa_triggers(&mut runner, &[bastion, bastion]);
-    drain_to_optional_or_priority(&mut runner);
+fn teysa_doubles_bastion_but_not_sefris_for_the_same_death() {
+    let (mut runner, [bastion, sefris], _) =
+        teysa_murder(["Bastion of Remembrance", "Sefris of the Hidden Ways"]);
+    // CR 603.3a + CR 603.3b: P0 orders both sources' triggers.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OrderTriggers { player: P0, .. }
+    ));
+    // CR 603.2c + CR 603.2d + CR 101.2: only Sefris forbids an extra firing.
+    assert_teysa_triggers_with_rotation(&mut runner, &[bastion, bastion, sefris], 1);
+    let sources: Vec<_> = runner
+        .state()
+        .stack
+        .iter()
+        .rev()
+        .map(|entry| entry.source_id)
+        .collect();
+    for source in sources {
+        if source == sefris {
+            resolve_sefris_venture(&mut runner, sefris);
+        } else {
+            let before = (life(&runner, P0), life(&runner, P1));
+            resolve_teysa_trigger(&mut runner, bastion);
+            assert_eq!(
+                (life(&runner, P0), life(&runner, P1)),
+                (before.0 + 1, before.1 - 1)
+            );
+        }
+    }
     assert_settled(&runner);
-    assert_eq!((life(&runner, P0), life(&runner, P1)), (22, 18));
+    assert_eq!((life(&runner, P0), life(&runner, P1)), (21, 17));
 }
 
 #[test]
