@@ -63,8 +63,8 @@ interface Flight {
 }
 
 /** Records every flight from inside the page's own frames. */
-async function recordFlights(page: Page) {
-  await page.evaluate(() => {
+async function recordFlights(page: Page, handCard: string, count: number) {
+  await page.evaluate(({ handCard, count }) => {
     const seen: { parked?: unknown } = {};
     let aimed: unknown;
     Object.assign(window, { drawFlight: seen });
@@ -85,7 +85,7 @@ async function recordFlights(page: Page) {
       requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
-  });
+  }, { handCard, count });
 }
 
 async function load(
@@ -120,7 +120,7 @@ async function drawForTurn(page: Page, handCard: string, count: number, during?:
   // An empty hand already matches on the menu: wait for the player's priority.
   await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await expect(page.locator(handCard)).toHaveCount(count);
-  await recordFlights(page);
+  await recordFlights(page, handCard, count);
   await page.keyboard.press("Space");
   // Something the player does while the card is in the air (raise or lower the hand).
   await during?.();
@@ -157,7 +157,7 @@ function expectSameSlot(parked: Box, slot: Box) {
 async function opponentDrawForTurn(page: Page, handCard: string, count: number) {
   await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await expect(page.locator(handCard)).toHaveCount(count);
-  await recordFlights(page);
+  await recordFlights(page, handCard, count);
   await page.keyboard.press("Space");
   await expect(page.locator(handCard)).toHaveCount(count + 1);
   await expect(page.locator("[data-hand-draw-flight]")).toHaveCount(0);
