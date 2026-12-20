@@ -737,7 +737,14 @@ for (const [seats, width, height] of sampled([...shrinkCases], (entry) => entry.
       expect(seat.zoom, `${seat.seat} is not zoomed any further`).toBeGreaterThanOrEqual(untapped[index].zoom * (what === "an attacking opponent" ? 0.99 : 1));
       // Half a pixel is rounding. A fitted creature row fills its lane exactly, so it may give up at most 2.5% of its faces' width to
       // the tilt's room (measured: 0.6% for one tap, 2.0% for an attack); every other row keeps its faces whole. Nothing ever grows.
-      const smaller = Object.entries(seat.widths).filter(([id, width]) => width < untapped[index].widths[id] * (untapped[index].fitted.includes(id) ? 0.975 : 1) * (what === "an attacking opponent" ? 0.99 : 1) - 0.5)
+      // An attack at 4 seats and 2560x1440 gives up 5.3% (264px to 250px): the lowered hand leaves the seat 120px more height, so its
+      // fitted faces are 23% wider than main's (215px, which gives up 1.7% to 211px) and the same lane width takes more of them for
+      // the tilt. Nothing is smaller than on main: the absolute check below holds every attacked face at main's attacked size.
+      const fitGiveUp = what === "an attacking opponent" ? 0.94 : 0.975;
+      if (what === "an attacking opponent" && seats === 4 && width === 2560 && seat.seat !== "player-area-0") {
+        expect(untapped[index].fitted.filter((id) => seat.widths[id] < 211), `${seat.seat} fitted faces smaller than main's attacked 211px`).toEqual([]);
+      }
+      const smaller = Object.entries(seat.widths).filter(([id, width]) => width < untapped[index].widths[id] * (untapped[index].fitted.includes(id) ? fitGiveUp : 1) * (what === "an attacking opponent" ? 0.99 : 1) - 0.5)
         .map(([id, width]) => `card ${id}: ${untapped[index].widths[id].toFixed(1)} to ${width.toFixed(1)}px`);
       expect(smaller, `${seat.seat} cards drawn smaller than untapped`).toEqual([]);
       const larger = Object.entries(seat.widths).filter(([id, width]) => width > untapped[index].widths[id] + 0.5)
@@ -1279,10 +1286,14 @@ test("1366x768 2 seats focused, 80 creatures: an open pile's roomy grid moves no
 
 // Replaces the two wrapped-grid tests of the old overview. Three faces fit a line upright at a width a gap short of their tilt's room:
 // the gap closes (never below its floor) and every card keeps its line; with a whole gap to spare nothing moves.
+// The pile only exists where a crowd cannot be fitted at a readable face (44px tall). The lowered hand gives the seat more room
+// than main's (333px against 264px at this size), so 80 creatures now fit as faces in the full-card view and there is no pile to
+// open; 120 overflow here as 80 do on main (measured: the drawer button appears at 120, 160 and 240).
+const PILE_CREATURES = 120;
 for (const [display, art] of [["art_crop", false], ["full_card", true]] as const) {
   test(`1366x768 2 seats focused, ${display}: a tap in an open pile's wrapped grid keeps every line and the widest gap that fits`, async ({ page }) => {
     await page.setViewportSize({ width: 1366, height: 768 });
-    await loadSandbox(page, { seats: 2, layout: "focused", display, tapRotation: "mtga", creatures: 80, tappedCreatures: [], extras: { art } });
+    await loadSandbox(page, { seats: 2, layout: "focused", display, tapRotation: "mtga", creatures: PILE_CREATURES, tappedCreatures: [], extras: { art } });
     const grid = await openPile(page);
     const row = grid.locator("[data-battlefield-row]").first();
     const read = () => row.evaluate((node) => {
