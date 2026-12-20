@@ -146,6 +146,15 @@ fn multi(n: u32) -> Value {
     json!({"type":"Repeatable","declared":n,"next_total":n+1})
 }
 fn typed(r: &GameRunner, id: ObjectId, c: &str, family: Value) -> Value {
+    expected_offer(r, id, c, family, None)
+}
+fn expected_offer(
+    r: &GameRunner,
+    id: ObjectId,
+    c: &str,
+    family: Value,
+    damage: Option<[u32; 2]>,
+) -> Value {
     let (cost, p) = offer(r, id);
     let WaitingFor::OptionalCostChoice {
         times_kicked,
@@ -211,12 +220,20 @@ fn typed(r: &GameRunner, id: ObjectId, c: &str, family: Value) -> Value {
         view["question"],
         json!({"type":"PayKicker","cost":price(c),"family":family})
     );
+    let mut outcomes = json!([
+    {"answer":{"type":"Accept"},"label":{"type":"Kick","family":family},"tone":"neutral","remembered_label":null},
+    {"answer":{"type":"Decline"},"label":{"type":"DeclineKicker","family":family},"tone":"neutral","remembered_label":null}
+    ]);
+    if let Some(amounts) = damage {
+        for (i, amount) in amounts.into_iter().enumerate() {
+            outcomes[i]["label"]["damage_instruction"] = json!({"amount":amount});
+        }
+    }
     assert_eq!(
         view["outcomes"],
-        json!([
-        {"answer":{"type":"Accept"},"label":{"type":"Kick","family":family},"tone":"neutral","remembered_label":null},
-        {"answer":{"type":"Decline"},"label":{"type":"DeclineKicker","family":family},"tone":"neutral","remembered_label":null}
-        ])
+        outcomes,
+        "{}",
+        r.state().objects[&id].name
     );
     let spell = &r.state().objects[&id];
     if spell.face_down {
@@ -943,18 +960,41 @@ fn offering_optional() {
 
 #[test]
 fn casualty_kicker() {
-    for (casualty, kick) in [(1, 0), (1, 1), (0, 1)] {
+    for (casualty, kick) in [(1, 0), (1, 1), (0, 1), (0, 0)] {
         let (mut s, id) = board("Burst Lightning", "RRRRR");
-        card(&mut s, P0, "Anhelo, the Painter", Zone::Battlefield);
+        let anhelo = card(&mut s, P0, "Anhelo, the Painter", Zone::Battlefield);
         let bears = card(&mut s, P0, BEARS, Zone::Battlefield);
         let mut r = start(s, id);
         let key = queued(&r, id, Origin::Casualty, 0);
+        assert_eq!(key.origin_ordinal, 0);
+        assert_eq!(key.grant_source, Some(anhelo));
+        let check = |count, records: &[engine::types::ability::AdditionalCostInstancePayment]| {
+            assert_eq!(count, u32::from(casualty == 0));
+            assert_eq!(records.len(), count as usize);
+            for record in records {
+                assert_eq!(
+                    (
+                        record.origin,
+                        record.origin_ordinal,
+                        record.grant_source,
+                        record.count
+                    ),
+                    (Origin::Casualty, 0, Some(anhelo), 1)
+                );
+            }
+        };
         answer(&mut r, casualty);
         if casualty == 1 {
             select(&mut r, vec![TargetRef::Player(P1)]);
         } else {
             payment(&mut r, &[bears]);
         }
+        let p = offer(&r, id).1;
+        check(
+            p.ability.context.additional_cost_payment_count,
+            &p.ability.context.additional_cost_payments,
+        );
+        assert_eq!(p.ability.context.additional_cost_paid, casualty == 0);
         typed(&r, id, "{4}", single());
         answer(&mut r, kick);
         payment(&mut r, &[bears]);
@@ -972,15 +1012,21 @@ fn casualty_kicker() {
         assert_eq!(zone(&r, bears) == Zone::Graveyard, casualty == 0);
         if casualty == 0 {
             // Inspect the original before the separate copy trigger resolves.
-            assert!(a.context.kickers_paid.is_empty());
-            assert!(r.state().objects[&id]
-                .additional_cost_payments
-                .iter()
-                .any(|payment| {
-                    payment.origin == key.origin
-                        && payment.origin_ordinal == key.origin_ordinal
-                        && payment.count == 1
-                }));
+            check(
+                a.context.additional_cost_payment_count,
+                &a.context.additional_cost_payments,
+            );
+            let obj = &r.state().objects[&id];
+            check(
+                obj.additional_cost_payment_count,
+                &obj.additional_cost_payments,
+            );
+            assert_eq!(r.state().stack.len(), 2);
+            assert_eq!(r.state().stack[0].source_id, id);
+            assert!(matches!(
+                r.state().stack[1].kind,
+                StackEntryKind::TriggeredAbility { .. }
+            ));
             continue;
         }
         r.resolve_top();
@@ -1001,7 +1047,7 @@ fn copy_kicked() {
         let twin = card(&mut s, P0, "Twincast", Zone::Hand);
         let mut r = start(s, id);
         select(&mut r, vec![TargetRef::Player(P1)]);
-        typed(&r, id, "{4}", single());
+        expected_offer(&r, id, "{4}", single(), Some([4, 2]));
         answer(&mut r, i);
         let paid: &[_] = if i == 0 { &[First] } else { &[] };
         finished(&r, id, paid, if i == 0 { 5 } else { 1 });
@@ -1566,8 +1612,25 @@ fn cascade_decline_abort() {
 }
 #[test]
 fn permission_identity() {
+    for name in [KAVU, "Burst Lightning"] {
+        let (mut r, id) = hidden_offer(name);
+        let grants = r.state().objects[&id].casting_permissions.clone();
+        typed(
+            &r,
+            id,
+            if name == KAVU { "{2}{R}" } else { "{4}" },
+            single(),
+        );
+        redactions(&r, id);
+        r.act(GameAction::CancelCast).unwrap();
+        assert_eq!(zone(&r, id), Zone::Exile);
+        assert!(r.state().objects[&id].face_down);
+        assert_eq!(r.state().objects[&id].casting_permissions, grants);
+    }
+}
+fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     let (mut s, gonti) = board("Gonti, Lord of Luxury", "CCBBCCCRR");
-    let id = card(&mut s, P1, KAVU, Zone::Library);
+    let id = card(&mut s, P1, name, Zone::Library);
     for _ in 0..2 {
         card(&mut s, P1, "Forest", Zone::Library);
     }
@@ -1590,20 +1653,24 @@ fn permission_identity() {
     assert!(r.state().objects[&id].face_down);
     let grants = r.state().objects[&id].casting_permissions.clone();
     cast(&mut r, id);
+    if name != KAVU {
+        select(&mut r, vec![TargetRef::Player(P1)]);
+    }
     let p = offer(&r, id).1;
     let index = p.casting_permission_index.unwrap();
     assert!(grants.get(index.0).is_some());
-    typed(&r, id, "{2}{R}", single());
-    redactions(&r, id);
-    r.act(GameAction::CancelCast).unwrap();
-    assert_eq!(zone(&r, id), Zone::Exile);
-    assert!(r.state().objects[&id].face_down);
-    assert_eq!(r.state().objects[&id].casting_permissions, grants);
+    (r, id)
 }
 fn redactions(r: &GameRunner, id: ObjectId) {
     use engine::types::ability::CopyEffectInstanceRef;
     let mut expected = choice(r, P0);
     expected["source"] = Value::Null;
+    for label in expected["outcomes"].as_array_mut().unwrap() {
+        label["label"]
+            .as_object_mut()
+            .unwrap()
+            .remove("damage_instruction");
+    }
     for change in 0..15 {
         let mut filtered = filter_state_for_viewer(r.state(), P0);
         let o = filtered.objects.get_mut(&id).unwrap();
@@ -1649,7 +1716,8 @@ fn redactions(r: &GameRunner, id: ObjectId) {
         let v = &frame["derived"]["choice_presentation"];
         assert_eq!(v["question"]["type"], "PayKicker");
         assert_eq!(v, &expected, "redaction {change}");
-        assert!(!v.to_string().contains(KAVU));
+        assert!(!v.to_string().contains(&r.state().objects[&id].name));
+        assert!(v["source"].is_null());
     }
 }
 /// Reach a real three-seat decision with or without turn control.
@@ -1709,6 +1777,16 @@ fn kicker_with_controller(spell: &str, delegated: bool) -> (GameRunner, ObjectId
         },
     )
     .unwrap();
+    if spell == "Burst Lightning" {
+        apply(
+            r.state_mut(),
+            seat,
+            GameAction::SelectTargets {
+                targets: vec![TargetRef::Player(P1)],
+            },
+        )
+        .unwrap();
+    }
     (r, id, seat)
 }
 
@@ -2071,9 +2149,7 @@ fn offering_target_guard() {
 
 /// Export the visible declaration and the waiting fields consumed by the
 /// modal, without serializing the rest of the casting transaction into JS tests.
-#[test]
-#[ignore = "refresh browser and transport fixtures from live kicker offers"]
-fn capture_kicker_frames() {
+fn live_kicker_frames() -> Value {
     fn capture(r: &GameRunner, seat: PlayerId) -> Value {
         let frame = wire(r.state(), Some(seat));
         let mut wait = frame["state"]["waiting_for"].clone();
@@ -2114,7 +2190,24 @@ fn capture_kicker_frames() {
         GameAction::DecideOptionalCost { index: 0 },
     )
     .unwrap();
-    let frames = json!({
+    let (burst, _, _) = kicker_with_controller("Burst Lightning", false);
+    let (controlled, _, actor) = kicker_with_controller("Burst Lightning", true);
+    let (hidden, _) = hidden_offer("Burst Lightning");
+    fn casualty_frame() -> Value {
+        let (mut scene, spell) = board("Burst Lightning", "RRRRR");
+        card(&mut scene, P0, "Anhelo, the Painter", Zone::Battlefield);
+        let bears = card(&mut scene, P0, BEARS, Zone::Battlefield);
+        let mut casualty = start(scene, spell);
+        answer(&mut casualty, 0);
+        payment(&mut casualty, &[bears]);
+        typed(&casualty, spell, "{4}", single());
+        capture(&casualty, P0)
+    }
+    json!({
+        "Burst":capture(&burst,P0),
+        "BurstDelegated":capture(&controlled,actor),
+        "BurstHidden":capture(&hidden,P0),
+        "BurstCasualty":casualty_frame(),
         "Kavu": capture(&kavu, P0),
         "Beckoning": capture(&start(s, id), P0),
         "Archangel": capture(&angel, P0),
@@ -2123,7 +2216,53 @@ fn capture_kicker_frames() {
         "ChaliceTwice": capture(&chalice, P0),
         "Cascade": capture(&cascade_offer().0, P0),
         "Delegated": capture(&delegated, seat),
-    });
+    })
+}
+
+#[test]
+fn damage_label_serde() {
+    let frames = live_kicker_frames();
+    let recorded: Value = serde_json::from_str(include_str!(
+        "../../../../../client/src/adapter/__tests__/kicker-choices.json"
+    ))
+    .unwrap();
+    assert_eq!(frames, recorded);
+    for (name, frame) in frames.as_object().unwrap() {
+        let seat = frame["chooser"].as_u64().unwrap() as usize;
+        assert!(frame["viewers"][1 - seat]
+            .get("choice_presentation")
+            .is_none());
+        let view = &frame["viewers"][seat]["choice_presentation"];
+        if name.starts_with("Burst") {
+            assert_eq!(view["question"]["cost"], json!(price("{4}")));
+            if name == "BurstHidden" {
+                assert!(view["source"].is_null());
+            } else {
+                assert_eq!(view["source"]["name"], "Burst Lightning");
+                assert_eq!(
+                    view["source"]["object_id"],
+                    frame["wait"]["data"]["pending_cast"]["object_id"]
+                );
+            }
+        }
+        for (index, amount) in [4, 2].into_iter().enumerate() {
+            let label = &view["outcomes"][index]["label"];
+            if matches!(name.as_str(), "Burst" | "BurstDelegated") {
+                assert_eq!(label["damage_instruction"], json!({"amount":amount}));
+            } else {
+                assert!(label.get("damage_instruction").is_none());
+            }
+            let decoded: engine::game::derived_views::ChoiceOutcomeLabel =
+                serde_json::from_value(label.clone()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), *label);
+        }
+    }
+}
+
+#[test]
+#[ignore = "refresh browser and transport fixtures from live kicker offers"]
+fn capture_kicker_frames() {
+    let frames = live_kicker_frames();
     std::fs::write(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../client/src/adapter/__tests__/kicker-choices.json"),
@@ -2131,3 +2270,5 @@ fn capture_kicker_frames() {
     )
     .unwrap();
 }
+
+mod damage;

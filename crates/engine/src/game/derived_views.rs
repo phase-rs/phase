@@ -853,15 +853,24 @@ pub enum ChoiceQuestion {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixedDamageInstruction {
+    pub amount: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceOutcomeLabel {
     /// CR 702.33d: declare this kicker.
     Kick {
         family: KickerFamily,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        damage_instruction: Option<FixedDamageInstruction>,
     },
     /// CR 702.33b + CR 702.33c: preserve prior declarations.
     DeclineKicker {
         family: KickerFamily,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        damage_instruction: Option<FixedDamageInstruction>,
     },
     /// CR 118.11: show totals only when the payment loss is predictable.
     PayLifeForEntry {
@@ -1218,6 +1227,11 @@ fn kicker_presentation(
             object_id: Some(id),
         })
     })();
+    let damage = if source.is_some() && family == KickerFamily::Single {
+        super::casting_costs::kicker_damage_instructions(state, pending_cast, &cost)
+    } else {
+        None
+    };
     let outcome = |answer, label| ChoiceOutcomeView {
         answer,
         label,
@@ -1228,12 +1242,14 @@ fn kicker_presentation(
         outcome(
             AutoMayChoice::Accept,
             ChoiceOutcomeLabel::Kick {
+                damage_instruction: damage.map(|pair| FixedDamageInstruction { amount: pair[0] }),
                 family: family.clone(),
             },
         ),
         outcome(
             AutoMayChoice::Decline,
             ChoiceOutcomeLabel::DeclineKicker {
+                damage_instruction: damage.map(|pair| FixedDamageInstruction { amount: pair[1] }),
                 family: family.clone(),
             },
         ),
