@@ -9,10 +9,11 @@
 //! CR 510.1c division among blockers in the last combat damage step. That damage
 //! is dealt simultaneously (CR 510.2), none of it reaches the defending player,
 //! and state-based actions check the defending player before any ability it
-//! triggers is put on the stack (CR 117.5, CR 704.5a), so the division decides
-//! only which blockers are destroyed (CR 704.5g). The witness declines it while
-//! an effect says the defending player can't lose the game, since a destroyed
-//! blocker can be that effect's source. Every omitted combat branch the replay
+//! triggers is put on the stack (CR 117.5, CR 704.5a). The division can change
+//! which blockers leave the battlefield in that check (CR 704.5f, CR 704.5g,
+//! CR 704.5h), so the witness declines it while an effect says the defending
+//! player can't lose the game: a blocker that leaves can end that protection
+//! before the next check (CR 704.3). Every omitted combat branch the replay
 //! reaches returns [`SwarmWitnessResult::Indeterminate`], as does a replay the
 //! caller's search deadline cuts short. The replay stops at the first block
 //! declaration after which the defending player is still in the game, since the
@@ -633,8 +634,10 @@ fn has_applicable_combat_damage_replacement(state: &GameState) -> bool {
 /// before state-based actions check it (CR 117.5, CR 704.5a). An ability the damage
 /// triggers, such as Wall of Essence's "Whenever this creature is dealt combat
 /// damage, you gain that much life.", waits on the stack, where the witness abstains.
-/// The division changes only which blockers are destroyed (CR 704.5g / CR 704.5h),
-/// which decides nothing unless an effect stops the defending player from losing.
+/// The division changes which blockers have damage marked on them, or get -1/-1
+/// counters from wither or infect (CR 120.3d, CR 120.3e), and so which of them leave
+/// the battlefield in that check (CR 704.5f, CR 704.5g, CR 704.5h). That decides
+/// nothing unless an effect stops the defending player from losing.
 fn attacker_damage_division(
     state: &GameState,
     attacking_player: PlayerId,
@@ -675,10 +678,11 @@ fn attacker_damage_division(
     {
         return None;
     }
-    // CR 101.2 + CR 704.5g: while an effect says the defending player can't lose
-    // the game, the division can decide whether that effect's source is destroyed
-    // (Platinum Angel: "You can't lose the game and your opponents can't win the
-    // game."), and so whether the game ends, so it stays a choice.
+    // CR 101.2 + CR 704.5f + CR 704.5g + CR 704.5h: while an effect says the
+    // defending player can't lose the game, the division can decide whether a
+    // blocker that is that effect's source leaves the battlefield (Platinum Angel:
+    // "You can't lose the game and your opponents can't win the game."), and so
+    // whether the game ends, so it stays a choice.
     if player_has_cant_lose(state, defending_player) {
         return None;
     }
