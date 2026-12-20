@@ -14,7 +14,7 @@ announcement against it.
   the kicker choice before the kicker is declared: OptionalCostChoice
   { player: P0, cost: Kicker { costs: [{X}] } }, pending_cast.ability.chosen_x
   null, no Island tapped. The released writer offered the kicker with X priced
-  at 0; with the floor the only legal X (1) is unpayable, so the live offer
+  at 0; with the floor even the minimum X (1) is unpayable, so the live offer
   authority would not offer it, and restore is refused
   (RESTORE_INCOMPATIBLE_X_ANNOUNCEMENT,
   PersistedRestoreError::LegacyXAnnouncementBelowFloor).

@@ -1078,7 +1078,7 @@ fn open_kicker_choice(state: &GameState) {
 /// F1 (round 2). CR 601.2h + CR 107.3a: a v0.147.1 save taken at Skydiver's
 /// kicker choice with two untapped Islands. The released writer priced the
 /// unannounced X at 0 and offered the kicker; with the rehydrated "X can't be
-/// 0." the only legal X (1) is unpayable, so the live authority would not offer
+/// 0." even the minimum X (1) is unpayable, so the live authority would not offer
 /// it. The restore is refused with the typed error. Before the fix the save
 /// restored with Pay offered, and choosing it failed with "Minimum legal X value
 /// 1 exceeds maximum payable X value 0".
