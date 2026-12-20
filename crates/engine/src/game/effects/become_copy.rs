@@ -8,13 +8,14 @@ use crate::game::printed_cards::ensure_keyword_triggers_for_copiable_values;
 use crate::types::ability::{
     AbilityDefinition, AbilityProvenance, AnnouncedThisAbility, CharacteristicSetRef,
     ContinuousModification, CopiableValues, CopyEffectInstanceRef, CopyRecipient, Duration, Effect,
-    EffectError, EffectKind, ResolvedAbility, StaticDefinition, TargetFilter, TargetRef,
-    TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerPrintedOrigin,
+    EffectError, EffectKind, ResolvedAbility, StaticDefinition, TargetChoiceTiming, TargetFilter,
+    TargetRef, TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef,
+    TriggerPrintedOrigin,
 };
 use crate::types::card::PrintedLoyalty;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    AbilityUsageKey, GameState, PendingCounterAddition, PendingEffectResolved,
+    AbilityUsageKey, GameState, PendingCounterAddition, PendingEffectResolved, StackEntry,
     TransientContinuousEffectBindings,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
@@ -22,12 +23,96 @@ use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::CounterCause;
 
-/// CR 707.2 / CR 613.1a: Become a copy of target permanent via a layer-1 copy effect.
+/// CR 607.2a + CR 115.10a: "a card exiled with it" is an untargeted
+/// choice for the controller's optional self-copy. Once accepted, the
+/// instruction keeps its resolution timing until the card is bound.
+pub(super) fn linked_copy_filter(ability: &ResolvedAbility) -> Option<&TargetFilter> {
+    let Effect::BecomeCopy {
+        recipient: CopyRecipient::Source,
+        target,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    (target.references_exiled_by_source()
+        && ability.targets.is_empty()
+        && ability.illegal_local_target_slots.is_empty()
+        && !ability.has_authoritative_empty_binding()
+        && ability.multi_target.is_none()
+        && !ability.optional_targeting
+        && ability.distribution.is_none()
+        && ability.optional_for.is_none()
+        && (ability.optional || ability.target_choice_timing == TargetChoiceTiming::Resolution)
+        && crate::types::ability::optional_addressee_is_always_controller(
+            &ability.effect,
+            ability.optional_player.as_ref(),
+            false,
+        ))
+    .then_some(target)
+}
+
+/// CR 400.7 + CR 702.26b: only the original, phased-in permanent can
+/// become the copy. CR 113.8 + CR 800.4a: a departed trigger controller
+/// cannot make a choice, even if the permanent and a single card remain.
+pub(super) fn linked_copy_candidates(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<Vec<ObjectId>> {
+    let filter = linked_copy_filter(ability)?;
+    if !crate::game::players::is_alive(state, ability.controller)
+        || !ability.source_is_current(state)
+        || !state
+            .objects
+            .get(&ability.source_id)
+            .is_some_and(|o| o.is_phased_in_permanent())
+    {
+        return Some(Vec::new());
+    }
+    let mut cards = super::resolved_battlefield_object_ids(state, ability, filter);
+    // CR 800.4a: a departed owner's cards leave the game even though
+    // their records remain in exile.
+    cards.retain(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|card| crate::game::players::is_alive(state, card.owner))
+    });
+    Some(cards)
+}
+
+/// CR 608.2d: an empty linked pool leaves no legal copy to accept.
+pub(super) fn linked_copy_is_infeasible(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    pending: Option<&StackEntry>,
+) -> bool {
+    let Some(entry) = pending else {
+        return linked_copy_candidates(state, ability).is_some_and(|cards| cards.is_empty());
+    };
+    if linked_copy_filter(ability).is_none() {
+        return false;
+    }
+    // CR 607.2a + CR 608.2h: read later exiles through the pending
+    // trigger's own link, just as when it actually resolves.
+    let Some((board, prepared)) = super::stack_reach::resolution_board(state, entry, ability)
+    else {
+        return true;
+    };
+    linked_copy_candidates(&board, &prepared).is_none_or(|cards| cards.is_empty())
+}
+
+/// CR 707.2 / CR 613.1a: Become a copy of the selected object via a layer-1 copy effect.
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    // CR 609.3: if a departure left the choice with no legal card,
+    // the shared choice handler could neither bind a card nor ask for one.
+    if super::awaits_resolution_object_choice(ability) {
+        return Ok(());
+    }
     let (recipient, duration, additional_modifications) = match &ability.effect {
         Effect::BecomeCopy {
             recipient,
@@ -55,8 +140,8 @@ pub fn resolve(
     // CR 707.2 + CR 608.2h: the copy source is read once, through the
     // copy-source authority. "It becomes a copy of this creature" (`SelfRef`,
     // The Flood of Mars) copies the ability's own source, with its last-known
-    // copiable values once it has left; any other copy source is the declared
-    // object target.
+    // copiable values once it has left. The object slot otherwise holds
+    // the declared target or the card chosen on resolution (CR 608.2d).
     let source = if copies_own_source(&ability.effect) {
         copy_source(state, ability, CopySourceReferent::OwnSource)
             .ok_or(EffectError::ObjectNotFound(ability.source_id))?
@@ -316,6 +401,7 @@ fn install_copy_values(
             // CR 614.16: copy-entry exceptions are entering-with-counters
             // placements (replacement-driven entry modification).
             cause: CounterCause::ReplacementOrPrevention,
+            ability_tag: None,
         })
         .collect();
         for (index, addition) in additions.iter().cloned().enumerate() {
@@ -325,6 +411,7 @@ fn install_copy_values(
                 counter_type,
                 count,
                 cause,
+                ability_tag: _,
             } = addition
             else {
                 continue;
@@ -514,7 +601,7 @@ impl<'a> CopyExceptionOperation<'a> {
             | ContinuousModification::AddChosenKeyword
             | ContinuousModification::AddStaticMode { .. }
             | ContinuousModification::SwitchPowerToughness
-            | ContinuousModification::AssignDamageFromToughness
+            | ContinuousModification::AssignDamageFrom { .. }
             | ContinuousModification::AssignDamageAsThoughUnblocked
             | ContinuousModification::AssignNoCombatDamage
             | ContinuousModification::ChangeController

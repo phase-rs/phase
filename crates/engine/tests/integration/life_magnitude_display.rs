@@ -7,8 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse};
 use engine::analysis::resource::{ResourceAxis, ResourceVector};
-use engine::game::derived_views::{derive_views, DisplayMagnitude, UnboundedResourceView};
+use engine::game::derived_views::{
+    derive_views, ClientGameStateRef, DisplayMagnitude, UnboundedResourceView,
+};
 use engine::game::scenario::{GameRunner, GameScenario};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::events::LifeProjection;
 use engine::types::format::FormatConfig;
@@ -16,6 +19,7 @@ use engine::types::game_state::{CastPaymentMode, GameState, LoopDetectionMode, W
 use engine::types::mana::ManaType;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 
 use crate::loop_shortcut::{
     declare_and_accept, drive_collect, gunzip_dump, restore_dump, setup_2p_blight_priest_drain,
@@ -196,6 +200,50 @@ fn own_life_growth_reads_unbounded_until_the_step_ends() {
         "the client's life wire golden drifted from engine output — re-run with \
          UPDATE_WIRE_GOLDEN=1"
     );
+}
+
+#[test]
+fn unbounded_life_omits_totals_from_entry_payment() {
+    let db = shared_card_db().expect("card db");
+    let mut vents = None;
+    let (mut runner, _) = altar_offer_with(true, false, |scenario| {
+        vents = Some(scenario.add_real_card(P0, "Steam Vents", Zone::Hand, db));
+    });
+    let object_id = vents.expect("Steam Vents in hand");
+    declare_and_accept(&mut runner, IterationCount::Fixed(3));
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    let card_id = runner.state().objects[&object_id].card_id;
+    runner
+        .act(GameAction::PlayLand { object_id, card_id })
+        .expect("play Steam Vents");
+
+    let wire = serde_json::to_value(ClientGameStateRef::wrap(runner.state(), Some(P0))).unwrap();
+    let derived = &wire["derived"];
+    assert_eq!(derived["life_magnitude"]["0"], "Unbounded");
+    let prompt = &derived["choice_presentation"];
+    assert_eq!(
+        prompt["question"],
+        serde_json::json!({"type":"PayLifeForEntry","amount":2,"entry":"Untapped"})
+    );
+    for (index, entry) in ["Untapped", "Tapped"].into_iter().enumerate() {
+        assert_eq!(
+            prompt["outcomes"][index]["label"],
+            serde_json::json!({"type":"PayLifeForEntry","amount":2,"entry":entry,"life":null})
+        );
+    }
+
+    let before = life(runner.state(), P0);
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("pay 2 life");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(life(runner.state(), P0), before - 2);
+    let land = &runner.state().objects[&object_id];
+    assert_eq!(land.zone, Zone::Battlefield);
+    assert!(!land.tapped);
 }
 
 /// Soul Warden's controller ("you") gains on every Gravecrawler P0's loop recasts, so each

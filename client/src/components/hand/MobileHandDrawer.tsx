@@ -1,6 +1,6 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { ABILITY_CHOICE_RING_CLASS, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
-import { memo, useCallback, useEffect, useId, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -11,7 +11,11 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
+import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
+import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
+import { cancelDrawFlights } from "../../animation/director.ts";
+import { GAME_Z } from "../../constants/ui.ts";
 import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
 import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
@@ -30,6 +34,12 @@ import { StormCopyBadge } from "./StormCopyBadge.tsx";
 import { useAimDrag, type AimPoint } from "../../hooks/useAimDrag.ts";
 import { AimDragArrow } from "../targeting/AimDragArrow.tsx";
 import { computeReorderedHand } from "./handInsertionSlot.ts";
+import {
+  DRAWER_CARD_BOX_CLASS,
+  DRAWER_REORDER_BUTTON_BOX_CLASS,
+  DRAWER_REORDER_STRIP_CLASS,
+  drawerOrderIsEditable,
+} from "./handFanPresentation.ts";
 
 // Stable empty lookup so an undefined `objects` (pre-game) never busts the
 // organizer's filter memo with a fresh `{}` each render.
@@ -46,6 +56,15 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const isOpen = useUiStore((s) => s.mobileHandOpen);
+  // A draw in flight aims at the surface that was showing. Settle it when that
+  // surface changes, so its card is not missing from the drawer or the fan,
+  // and drop its wait from the active step.
+  const drawSurfaceOpen = useRef(isOpen);
+  useLayoutEffect(() => {
+    if (drawSurfaceOpen.current === isOpen) return;
+    drawSurfaceOpen.current = isOpen;
+    cancelDrawFlights();
+  }, [isOpen]);
   const setOpen = useUiStore((s) => s.setMobileHandOpen);
   const playerId = usePerspectivePlayerId();
   const player = useGameStore((s) => s.gameState?.players[playerId]);
@@ -126,7 +145,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   });
   const reorderHand = player?.hand;
   const reorderEnabled = !hasPendingCast && pendingObjectId == null
-    && handSort === "none" && handFilter === "none" && handCardIds.length > 1;
+    && drawerOrderIsEditable(handSort, handFilter, handCardIds.length);
   const moveCard = useCallback((objectId: ObjectId, targetSlot: number) => {
     const ui = useUiStore.getState();
     if (!ui.mobileHandOpen || interactionDisabled || ui.boardChoiceLayerActive || !reorderEnabled || !reorderHand) return;
@@ -190,7 +209,8 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
           {isOpen && (
             <>
               <motion.div
-                className="fixed inset-0 z-[90] bg-black/60"
+                className="fixed inset-0 bg-black/60"
+                style={{ zIndex: GAME_Z.mobileHandBackdrop }}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
@@ -207,8 +227,9 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                 aria-labelledby={titleId}
                 tabIndex={-1}
                 onKeyDown={onKeyDown}
-                className="fixed inset-x-0 top-0 bottom-0 z-[91] flex flex-col border-t border-white/10 bg-[#0b1020]/96 backdrop-blur-md"
+                className="fixed inset-x-0 top-0 bottom-0 flex flex-col border-t border-white/10 bg-[#0b1020]/96 backdrop-blur-md"
                 style={{
+                  zIndex: GAME_Z.mobileHandDrawer,
                   paddingTop: "env(safe-area-inset-top)",
                   paddingBottom: "env(safe-area-inset-bottom)",
                 }}
@@ -253,7 +274,8 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
 
                 <div
                   data-aim-scroll
-                  className="grid gap-3 overflow-y-auto overscroll-contain px-3 pb-4"
+                  data-draw-drawer-hand={playerId}
+                  className="relative grid gap-3 overflow-y-auto overscroll-contain px-3 pb-4"
                   style={{ gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))" }}
                 >
                   {organizer.ordered.map((id) => {
@@ -301,7 +323,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   );
 }
 
-const REORDER_BUTTON_CLASS = "min-h-11 min-w-11 rounded bg-slate-800 px-2 text-white disabled:opacity-30";
+const REORDER_BUTTON_CLASS = `${DRAWER_REORDER_BUTTON_BOX_CLASS} rounded bg-slate-800 px-2 text-white disabled:opacity-30`;
 
 function DrawerReorderControls({ objectId, name, hand, enabled, moveCard }: {
   objectId: ObjectId;
@@ -330,7 +352,7 @@ function DrawerReorderControls({ objectId, name, hand, enabled, moveCard }: {
   });
   const handleLabel = t("hand.reorderCard", { card: name });
   return (
-    <div className="mt-1 flex flex-wrap items-center justify-center gap-1">
+    <div className={DRAWER_REORDER_STRIP_CLASS}>
       <button type="button" className={REORDER_BUTTON_CLASS}
         aria-label={t("cardChoice.moveCardEarlier", { card: name })}
         disabled={!enabled || index <= 0}
@@ -405,8 +427,10 @@ const DrawerCard = memo(function DrawerCard({
   const { rose: refusalRose, nudge, roseShadow } = useUnplayableNudge();
   const cardRef = useRef<HTMLButtonElement>(null);
 
+  const { handlers: clickHandlers, takePointerType } = useClickPointerType();
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
+      const pointerType = takePointerType(e);
       if (firedRef.current) {
         firedRef.current = false;
         return;
@@ -424,15 +448,16 @@ const DrawerCard = memo(function DrawerCard({
         onPlay(objectId);
       } else {
         nudge(cardRef.current);
-        inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId));
+        inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId), pointerType);
       }
     },
-    [objectId, isPlayable, onPlay, onDebugOpen, inspectObjectSticky, firedRef, nudge],
+    [objectId, isPlayable, onPlay, onDebugOpen, inspectObjectSticky, firedRef, nudge, takePointerType],
   );
 
   // The button clips its children, so the open chooser's ring replaces the
   // button's own glow instead of drawing an overlay that would be cut off.
   const choosing = useAbilityChoiceRing(objectId);
+  const flightHidden = useFlightVeil(objectId, "hand");
   const glowClass = choosing
     ? ABILITY_CHOICE_RING_CLASS
     : showPlayableGlow && hasPriority && isPlayable
@@ -442,15 +467,18 @@ const DrawerCard = memo(function DrawerCard({
   return (
     <motion.button
       ref={cardRef}
-      className={`relative aspect-[5/7] w-full overflow-hidden rounded-lg bg-gray-800 ${glowClass} ${!isPlayable && refusalRose ? UNPLAYABLE_ROSE_EDGE : ""}`}
-      style={{ boxShadow: !isPlayable ? roseShadow : "" }}
+      className={`relative ${DRAWER_CARD_BOX_CLASS} overflow-hidden rounded-lg bg-gray-800 ${glowClass} ${!isPlayable && refusalRose ? UNPLAYABLE_ROSE_EDGE : ""}`}
+      style={{ boxShadow: !isPlayable ? roseShadow : "", visibility: flightHidden ? "hidden" : undefined }}
       data-object-id={objectId}
+      data-draw-hand-card={objectId}
+      {...clickHandlers}
       onClick={handleClick}
       {...handlers}
     >
       {src ? (
         <CardFoilImage
           ownerFace={ownerFace}
+          foilHidden={flightHidden}
           foilObjectId={objectId}
           src={src}
           {...getCardImageSrcSetProps(src, rungs)}

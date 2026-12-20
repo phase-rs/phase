@@ -1,6 +1,6 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { AbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -39,6 +39,10 @@ import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { manaCostToShards } from "../../viewmodel/costLabel.ts";
 
+/** Five pips and their four 0.5px gaps (ManaCostPips: `xs` 12px, `2xs` 10px). */
+const FIVE_XS_PIPS_PX = 5 * 12 + 4 * 0.5;
+const FIVE_2XS_PIPS_PX = 5 * 10 + 4 * 0.5;
+
 interface CommanderCardZoneProps {
   playerId: PlayerId;
   /** Split multiplayer overview pane: the card is ~40px wide, so the centered
@@ -49,6 +53,13 @@ interface CommanderCardZoneProps {
   /** The page's dock beside the seat strip: a long cost wraps on the card,
    *  below the ribbon, instead of running out over the strip's controls. */
   fitCard?: boolean;
+  /** The rail's commander home: the cost sits above the card, wrapped to the card's width, and
+   *  the Commander tag takes the card's bottom edge, so neither leaves the card's width or covers
+   *  the cost. The card keeps its size; the home grows to hold the cost rows. */
+  railHome?: boolean;
+  /** While set (the layout is being edited, or the game is reconnecting), the commander takes no
+   *  input, and a drag already under way is cancelled. */
+  inactive?: boolean;
 }
 
 /**
@@ -56,7 +67,7 @@ interface CommanderCardZoneProps {
  * right-side zone rail. Shows castability glow when legal to cast and
  * displays effective cost (including commander tax).
  */
-export function CommanderCardZone({ playerId, splitOverview = false, fitCard = false }: CommanderCardZoneProps) {
+export function CommanderCardZone({ playerId, splitOverview = false, fitCard = false, railHome = false, inactive = false }: CommanderCardZoneProps) {
   const gameState = useGameStore((s) => s.gameState);
 
   const commanders = useMemo(
@@ -74,7 +85,7 @@ export function CommanderCardZone({ playerId, splitOverview = false, fitCard = f
   return (
     <div className="flex flex-row items-end gap-1">
       {commanders.map((cmd) => (
-        <CommanderCard key={cmd.id} commander={cmd} splitOverview={splitOverview} fitCard={fitCard} paired={commanders.length > 1} />
+        <CommanderCard key={cmd.id} commander={cmd} splitOverview={splitOverview} fitCard={fitCard} railHome={railHome} inactive={inactive} paired={commanders.length > 1} />
       ))}
     </div>
   );
@@ -84,11 +95,15 @@ function CommanderCard({
   commander,
   splitOverview,
   fitCard,
+  railHome,
+  inactive,
   paired,
 }: {
   commander: GameObject;
   splitOverview: boolean;
   fitCard: boolean;
+  railHome: boolean;
+  inactive: boolean;
   paired: boolean;
 }) {
   const { t } = useTranslation("game");
@@ -225,7 +240,8 @@ function CommanderCard({
     manaPaymentPreviewRequestId.current += 1;
     useGameStore.getState().clearManaPaymentPreview();
   }, []);
-  const interactionDisabled = useUiStore((s) => s.boardChoiceLayerActive);
+  // The gesture's `disabled` also cancels a drag already under way (a reconnect that starts mid-drag).
+  const interactionDisabled = useUiStore((s) => s.boardChoiceLayerActive) || inactive;
   // One gesture: upward and vertically dominant only (80 px), re-read at
   // release, so a drag that returns below the band casts nothing. The click
   // path (inspect / ninjutsu) and double-click cast are untouched.
@@ -298,29 +314,51 @@ function CommanderCard({
   const castArmed = canCast && gesture.armed && !gesture.refusing;
   const castActive = isCardGestureActive(gesture.phase) && !gesture.refusing;
 
-  // Keep the actual gesture owner mounted. Its slot stays in the row,
-  // while only the face and cast guide leave the scrollport during carry.
-  const carrying = gesture.phase !== "Idle";
+  // In the rail's home the cost sits above the card, unless that would raise the home into an
+  // opponent's half above it (short screens): then it sits on the card's top area instead.
+  const [costOnCard, setCostOnCard] = useState(false);
+  const costRowRef = useRef<HTMLDivElement>(null);
+  const costRowHeight = useRef(0);
+  const costOnCardRef = useRef(false);
   useLayoutEffect(() => {
-    const frame = frameRef.current;
-    if (!carrying || !frame?.closest("[data-seat-rows-scroller]")) return;
-    const start = frame.getBoundingClientRect();
-    const zoom = frame.currentCSSZoom || 1;
-    frame.style.position = "fixed";
-    frame.style.left = "0px";
-    frame.style.top = "0px";
-    const origin = frame.getBoundingClientRect();
-    frame.style.left = `${(start.left - origin.left) / zoom}px`;
-    frame.style.top = `${(start.top - origin.top) / zoom}px`;
-    return () => {
-      frame.style.removeProperty("position");
-      frame.style.removeProperty("left");
-      frame.style.removeProperty("top");
+    if (!railHome || !displayCost) return;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const cardBox = frameRef.current?.getBoundingClientRect();
+      if (!cardBox?.height) return;
+      const row = costRowRef.current?.getBoundingClientRect();
+      // The card never moves between the two places (the home grows upward from a fixed bottom),
+      // so the row's last measured height tells where the home's top would be.
+      if (row?.height) costRowHeight.current = row.height;
+      const gap = 7 * (Number.parseFloat(getComputedStyle(frameRef.current!).getPropertyValue("--screen-scale")) || 1);
+      // With the cost on the card the room kept under the card for the tag goes too, so the card
+      // sits that much lower. The outline's own top padding narrows to fit (CommanderRailTab).
+      const top = cardBox.top - (costOnCardRef.current ? gap : 0) - costRowHeight.current - gap;
+      // The owner's own half is below; any other seat's half above is an opponent's.
+      const owner = String(commander.owner);
+      let floor = -Infinity;
+      for (const surface of document.querySelectorAll<HTMLElement>("[data-play-surface]")) {
+        if (surface.getAttribute("data-play-surface") === owner) continue;
+        const box = surface.getBoundingClientRect();
+        if (box.left < cardBox.right && box.right > cardBox.left && box.top < cardBox.top) floor = Math.max(floor, box.bottom);
+      }
+      costOnCardRef.current = top < floor;
+      setCostOnCard(top < floor);
     };
-  }, [carrying]);
+    const schedule = () => { frame ||= requestAnimationFrame(measure); };
+    const resized = new ResizeObserver(schedule);
+    resized.observe(document.documentElement);
+    if (frameRef.current) resized.observe(frameRef.current);
+    for (const surface of document.querySelectorAll("[data-play-surface]")) resized.observe(surface);
+    measure();
+    return () => {
+      resized.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [railHome, displayCost, commander.owner]);
 
-  return (
-    <div data-commander-slot="" style={{ width: "var(--card-w)", height: "var(--card-h)" }}>
+  const card = (
     <div
       ref={frameRef}
       // A leader in hand stays above one still on its way home.
@@ -450,7 +488,7 @@ function CommanderCard({
       {/* Commander badge — omitted in split panes where it would blanket the
           card and hide the cost pips. */}
       {!splitOverview && (
-        <div className={`game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm ${ribbon} py-px text-[8px] font-bold shadow ${theme.badge}`}>
+        <div className={`game-scaled-chrome absolute ${railHome ? "-bottom-1" : "-top-1"} left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm ${ribbon} py-px text-[8px] font-bold shadow ${theme.badge}`}>
           {isSignatureSpell ? t("zone.signatureSpell") : t("zone.commander")}
         </div>
       )}
@@ -465,7 +503,8 @@ function CommanderCard({
           into two lines; centered overhang beats a wrapped pill. */}
       {tax > 0 && (
         <div
-          className={`game-scaled-chrome absolute -bottom-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm py-px font-bold shadow ${theme.tax} ${
+          // In the rail's home the tag holds the bottom edge, so the tax takes the top one.
+          className={`game-scaled-chrome absolute ${railHome ? "-top-1" : "-bottom-1"} left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm py-px font-bold shadow ${theme.tax} ${
             splitOverview ? "px-1 text-[7px]" : `${ribbon} text-[8px]`
           }`}
         >
@@ -479,7 +518,21 @@ function CommanderCard({
       )}
 
       {/* Effective mana cost (includes tax) */}
-      {displayCost && (
+      {displayCost && railHome && costOnCard && (
+        // On the card's top area, under the tax badge on its top edge and clear of the Commander
+        // tag on its bottom edge: main's pip size, five to a row at most, inside the card's width.
+        <div className="pointer-events-none absolute inset-x-[4%] top-[10px] z-10 flex justify-center" data-commander-cost-on-card="">
+          <div className="game-scaled-chrome" style={{ maxWidth: `min(calc(var(--card-w) * 0.92 / var(--screen-scale, 1)), ${FIVE_XS_PIPS_PX}px)` }}>
+            <ManaCostPips
+              cost={displayCost}
+              isReduced={false}
+              size="xs"
+              className="[&>div]:flex-wrap [&>div]:justify-center [&_[data-mana-cost-backdrop]]:inset-x-0 [&_[data-mana-cost-backdrop]]:rounded-lg"
+            />
+          </div>
+        </div>
+      )}
+      {displayCost && !railHome && (
         <ManaCostPips
           cost={displayCost}
           isReduced={false}
@@ -490,6 +543,27 @@ function CommanderCard({
       </CardCarrySurface>
     </motion.button>
     </div>
+  );
+  if (!railHome) return card;
+  // Main's pip size, five to a row at most and never wider than the card (the zoomed row is sized
+  // back to the card's width), centred
+  // above the card with room for the tax badge on the card's top edge, and room below the card
+  // for the Commander tag that overhangs its bottom edge.
+  return (
+    <div
+      className="flex flex-col items-center"
+      style={{ gap: "calc(7px * var(--screen-scale, 1))", paddingBottom: costOnCard ? 0 : "calc(7px * var(--screen-scale, 1))" }}
+      data-commander-cost-above=""
+    >
+      {displayCost && !costOnCard && <div ref={costRowRef} className="game-scaled-chrome" style={{ width: `min(calc(var(--card-w) / var(--screen-scale, 1)), ${isCompactHeight ? FIVE_2XS_PIPS_PX : FIVE_XS_PIPS_PX}px)` }}>
+        <ManaCostPips
+          cost={displayCost}
+          isReduced={false}
+          size={isCompactHeight ? "2xs" : "xs"}
+          className="[&>div]:flex-wrap [&>div]:justify-center [&_[data-mana-cost-backdrop]]:inset-x-0 [&_[data-mana-cost-backdrop]]:rounded-lg"
+        />
+      </div>}
+      {card}
     </div>
   );
 }

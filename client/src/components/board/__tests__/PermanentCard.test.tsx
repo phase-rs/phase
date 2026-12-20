@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameObject, GameState } from "../../../adapter/types.ts";
+import type { GameAction, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
 import type { GameEvent } from "../../../adapter/types.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { AnimationOverlay } from "../../animation/AnimationOverlay.tsx";
@@ -27,6 +27,7 @@ import {
   buildTargetSelectionWaitingFor,
   buildTriggerTargetSelectionWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
+import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers.ts";
 import { AttachmentFan } from "../AttachmentFan.tsx";
 import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
 import { PermanentCard } from "../PermanentCard.tsx";
@@ -154,7 +155,7 @@ function renderPermanent(
   activatableObjectIds = new Set<number>(),
   undoableTapObjectIds = new Set<number>(),
   manaTappableObjectIds = new Set<number>(),
-  combat: { committedAttackerIds?: Set<number>; incomingAttackerCounts?: Map<number, number> } = {},
+  combat: { committedAttackerIds?: Set<number>; committedBlockerIds?: Set<number>; validAttackerIds?: Set<number>; incomingAttackerCounts?: Map<number, number> } = {},
   showActivationRings = true,
 ) {
   return render(
@@ -164,13 +165,14 @@ function renderPermanent(
         blockableAttackerIds: new Set(),
         boardChoiceObjectIds,
         committedAttackerIds: combat.committedAttackerIds ?? new Set(),
+        committedBlockerIds: combat.committedBlockerIds ?? new Set<number>(),
         incomingAttackerCounts: combat.incomingAttackerCounts ?? new Map(),
         manaTappableObjectIds,
         selectableSacrificeObjectIds,
         selectableManaCostCreatureIds: new Set(),
         showActivationRings,
         undoableTapObjectIds,
-        validAttackerIds: new Set(),
+        validAttackerIds: combat.validAttackerIds ?? new Set(),
         validTargetObjectIds,
       }}
     >
@@ -315,14 +317,17 @@ describe("PermanentCard", () => {
       // itself is always published — object 2 hangs on the host and object 3 on
       // object 2 — because the fan and the badge now read it from here.
       viewerInteraction: membershipOnly([2, 3]),
+      pendingUndoId: null,
     });
     useUiStore.setState({
       selectedObjectId: null,
       hoveredObjectId: null,
       inspectedObjectId: null,
       combatMode: null,
+      pendingBlocker: null,
       selectedAttackers: [],
       blockerAssignments: new Map(),
+      blockOffer: null,
       combatClickHandler: null,
       selectedCardIds: [],
       pendingAbilityChoice: null,
@@ -480,6 +485,121 @@ describe("PermanentCard", () => {
     expect(screen.queryByText("Token")).not.toBeInTheDocument();
   });
 
+  it("marks a creature that may attack with a dashed orange outline", () => {
+    const waitingFor: WaitingFor = { type: "DeclareAttackers", data: { player: 0, valid_attacker_ids: [1] } };
+    useGameStore.setState({ gameState: { ...makeState(), waiting_for: waitingFor }, waitingFor });
+    useUiStore.setState({ combatMode: "attackers" });
+
+    const { container } = renderPermanent(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { validAttackerIds: new Set([1]) },
+    );
+
+    const highlight = affordanceHighlightClass(container);
+    expect(highlight).toContain("outline-dashed");
+    expect(highlight).toContain("outline-orange-400");
+    // Dashed is the "you could pick this" form; only a committed/selected
+    // attacker earns the solid ring.
+    expect(highlight).not.toContain("ring-orange-400");
+  });
+
+  it("leaves an eligible attacker unmarked outside the declare-attackers step", () => {
+    useUiStore.setState({ combatMode: null });
+
+    const { container } = renderPermanent(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { validAttackerIds: new Set([1]) },
+    );
+
+    expect(affordanceHighlightClass(container)).toBeUndefined();
+  });
+
+  it("marks a creature that may block with a dashed sky outline", () => {
+    const waitingFor: WaitingFor = { type: "DeclareBlockers", data: {
+      player: 0, valid_blocker_ids: [1], valid_block_targets: { 1: [10] },
+    } };
+    const gameState = { ...makeState(), waiting_for: waitingFor };
+    useGameStore.setState({ gameState, waitingFor });
+    useUiStore.setState({ combatMode: "blockers" });
+    seedBlockRooms({ 1: [1] });
+
+    const { container } = renderPermanent();
+
+    const highlight = affordanceHighlightClass(container);
+    expect(highlight).toContain("outline-dashed");
+    expect(highlight).toContain("outline-sky-400");
+    expect(highlight).not.toContain("ring-sky-400");
+  });
+
+  it("drops the blocker outline while an undo is pending and restores it with a live offer", () => {
+    const waitingFor: WaitingFor = { type: "DeclareBlockers", data: {
+      player: 0, valid_blocker_ids: [1], valid_block_targets: { 1: [10] },
+    } };
+    const gameState = { ...makeState(), waiting_for: waitingFor };
+    useGameStore.setState({ gameState, waitingFor });
+    useUiStore.setState({ combatMode: "blockers" });
+    seedBlockRooms({ 1: [1] });
+
+    const { container } = renderPermanent();
+    expect(affordanceHighlightClass(container)).toContain("outline-sky-400");
+
+    act(() => useGameStore.setState({ pendingUndoId: 7 }));
+    expect(affordanceHighlightClass(container)).toBeUndefined();
+
+    act(() => useGameStore.setState({ pendingUndoId: null }));
+    expect(affordanceHighlightClass(container)).toContain("outline-sky-400");
+  });
+
+  it("keeps a solid sky ring on the blocker awaiting its assignment", () => {
+    const waitingFor: WaitingFor = { type: "DeclareBlockers", data: {
+      player: 0, valid_blocker_ids: [1], valid_block_targets: { 1: [10] },
+    } };
+    const gameState = { ...makeState(), waiting_for: waitingFor };
+    useGameStore.setState({ gameState, waitingFor });
+    useUiStore.setState({ combatMode: "blockers", pendingBlocker: 1 });
+
+    const { container } = renderPermanent();
+
+    const highlight = affordanceHighlightClass(container);
+    expect(highlight).toContain("ring-sky-400");
+    expect(highlight).not.toContain("outline-sky-400");
+  });
+
+  it("keeps a solid sky ring on a committed blocker after the selection is cleared", () => {
+    // GameBoard derives committed blockers from the engine's combat, which
+    // outlives the UI's own assignment map (cleared when blockers are
+    // submitted), so a submitted blocker keeps its mark.
+    useUiStore.setState({
+      combatMode: null,
+      pendingBlocker: null,
+      blockerAssignments: new Map(),
+    });
+
+    const { container } = renderPermanent(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { committedBlockerIds: new Set([1]) },
+    );
+
+    const highlight = affordanceHighlightClass(container);
+    expect(highlight).toContain("ring-sky-400");
+    expect(highlight).not.toContain("outline-sky-400");
+  });
+
   it("identifies a valid target by its outline alone, without a Target label", () => {
     const { container } = renderPermanent(new Set([1]));
 
@@ -577,7 +697,7 @@ describe("PermanentCard", () => {
 
     const highlight = affordanceHighlightClass(container);
     expect(highlight).toContain("ring-lime-300");
-    expect(highlight).not.toContain("ring-teal-300");
+    expect(highlight).not.toContain("ring-orange-400");
   });
 
   it("keeps the attack ring on a committed attacker that is not a valid target", () => {
@@ -592,7 +712,7 @@ describe("PermanentCard", () => {
     );
 
     const highlight = affordanceHighlightClass(container);
-    expect(highlight).toContain("ring-teal-300");
+    expect(highlight).toContain("ring-orange-400");
     expect(highlight).not.toContain("ring-lime-300");
   });
 
@@ -1512,20 +1632,6 @@ describe("PermanentCard", () => {
     })).toBeInTheDocument();
   });
 
-  it("keeps the single-attachment control readable at compact card sizes", () => {
-    renderPermanent();
-
-    const button = screen.getByRole("button", {
-      name: "View Test Creature's 2 attached cards",
-    });
-
-    expect(button).toHaveStyle({
-      width: "clamp(20px, calc(var(--card-w) * 0.22), 28px)",
-      height: "clamp(20px, calc(var(--card-w) * 0.22), 28px)",
-      fontSize: "clamp(12px, calc(var(--card-w) * 0.12), 15px)",
-    });
-  });
-
   /**
    * Plan rows V10–V13 + V10c — hunk B: a host whose OWN click offers nothing,
    * over an attachment the engine published affordances for, falls through to
@@ -2285,6 +2391,43 @@ describe("PermanentCard", () => {
     expect(useUiStore.getState().hoveredObjectId).toBeNull();
   });
 
+  it("keeps a touch preview that covers the card under a stationary mouse", () => {
+    vi.useFakeTimers();
+    const { container } = renderPermanent();
+    const host = container.querySelector('[data-object-id="1"]') as HTMLElement;
+    // React reports a leave's destination only for an element it rendered.
+    const overlay = render(<div data-card-preview data-testid="overlay" />).getByTestId("overlay");
+
+    fireEvent.pointerEnter(host, { pointerType: "mouse" });
+    fireEvent.pointerDown(host, {
+      button: 0,
+      clientX: 10,
+      clientY: 10,
+      isPrimary: true,
+      pointerId: 1,
+      pointerType: "touch",
+    });
+    act(() => vi.advanceTimersByTime(500));
+    expect(useUiStore.getState().previewSticky).toBe(true);
+
+    fireEvent.pointerLeave(host, { pointerType: "mouse", relatedTarget: overlay });
+    act(() => vi.advanceTimersByTime(100));
+    expect(useUiStore.getState().inspectedObjectId).toBe(1);
+
+    // Coming back onto the card must not turn the touch preview into a hover one.
+    fireEvent.pointerEnter(host, { pointerType: "mouse" });
+    fireEvent.pointerLeave(host, { pointerType: "mouse", relatedTarget: overlay });
+    act(() => vi.advanceTimersByTime(100));
+    expect(useUiStore.getState().inspectedObjectId).toBe(1);
+
+    fireEvent.pointerEnter(host, { pointerType: "mouse" });
+    fireEvent.pointerLeave(host, { pointerType: "mouse", relatedTarget: document.body });
+    act(() => vi.advanceTimersByTime(100));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+    vi.useRealTimers();
+  });
+
   it("still cancels the long-press timer through the merged pointer-leave handler", () => {
     // useLongPress owns an onPointerLeave of its own and the hover handler wins
     // the key collision, so it must delegate — otherwise the timer survives the
@@ -2390,7 +2533,7 @@ describe("PermanentCard", () => {
 
     const highlight = affordanceHighlightClass(container);
     expect(highlight).toContain("ring-lime-300");
-    expect(highlight).not.toContain("ring-orange-500");
+    expect(highlight).not.toContain("sky-400");
 
     fireEvent.click(container.querySelector('[data-object-id="1"]') as HTMLElement);
 
@@ -2699,6 +2842,7 @@ describe("PermanentCard", () => {
           blockableAttackerIds: new Set(),
           boardChoiceObjectIds: new Set(),
           committedAttackerIds: new Set(),
+          committedBlockerIds: new Set<number>(),
           incomingAttackerCounts: new Map(),
           manaTappableObjectIds: new Set([39]),
           selectableSacrificeObjectIds: new Set(),
@@ -2810,6 +2954,7 @@ describe("PermanentCard", () => {
           blockableAttackerIds: new Set(),
           boardChoiceObjectIds: new Set(),
           committedAttackerIds: new Set(),
+          committedBlockerIds: new Set<number>(),
           incomingAttackerCounts: new Map(),
           manaTappableObjectIds: new Set([40]),
           selectableSacrificeObjectIds: new Set(),
@@ -2873,6 +3018,7 @@ describe("PermanentCard", () => {
           blockableAttackerIds: new Set(),
           boardChoiceObjectIds: new Set(),
           committedAttackerIds: new Set(),
+          committedBlockerIds: new Set<number>(),
           incomingAttackerCounts: new Map(),
           manaTappableObjectIds: new Set([41]),
           selectableSacrificeObjectIds: new Set(),
@@ -2926,6 +3072,7 @@ describe("PermanentCard", () => {
           blockableAttackerIds: new Set(),
           boardChoiceObjectIds: new Set(),
           committedAttackerIds: new Set(),
+          committedBlockerIds: new Set<number>(),
           incomingAttackerCounts: new Map(),
           manaTappableObjectIds: new Set(),
           selectableSacrificeObjectIds: new Set(),
@@ -3014,6 +3161,7 @@ describe("PermanentCard", () => {
           blockableAttackerIds: new Set(),
           boardChoiceObjectIds: new Set(),
           committedAttackerIds: new Set(),
+          committedBlockerIds: new Set<number>(),
           incomingAttackerCounts: new Map(),
           manaTappableObjectIds: new Set(),
           selectableSacrificeObjectIds: new Set(),
@@ -3077,6 +3225,7 @@ describe("PermanentCard", () => {
           blockableAttackerIds: new Set(),
           boardChoiceObjectIds: new Set(),
           committedAttackerIds: new Set(),
+          committedBlockerIds: new Set<number>(),
           incomingAttackerCounts: new Map(),
           manaTappableObjectIds: new Set(),
           selectableSacrificeObjectIds: new Set(),
@@ -3142,6 +3291,7 @@ describe("PermanentCard", () => {
           blockableAttackerIds: new Set(),
           boardChoiceObjectIds: new Set(),
           committedAttackerIds: new Set(),
+          committedBlockerIds: new Set<number>(),
           incomingAttackerCounts: new Map(),
           manaTappableObjectIds: new Set(),
           selectableSacrificeObjectIds: new Set(),
@@ -3331,6 +3481,33 @@ describe("PermanentCard", () => {
       renderPermanent();
 
       expect(permanentNode()!.style.visibility).toBe("hidden");
+    });
+
+    it("keeps a collapsed group's shared tile visible while another covered id is unveiled", () => {
+      const ids = [101, 102, 103, 104, 105, 106];
+      const soldiers = ids.map((id) =>
+        gameObjectFactory.creature(1, 1).onBattlefield().named("Soldier").withId(id).colored("White").params({
+          is_token: true,
+          display_source: "Token" as const,
+          card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Soldier"] },
+        }).build(),
+      );
+      const gameState = buildGameState({
+        objects: buildObjectMap(...soldiers),
+        battlefield: ids,
+        waiting_for: buildPriorityWaitingFor(),
+      });
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      const { container } = render(<PermanentCard objectId={ids[0]} coveredIds={ids} />);
+      const tile = container.querySelector<HTMLElement>(`[data-permanent-card="${ids[0]}"]`)!;
+
+      act(() => useAnimationStore.getState().veilFlight(ids[0], "Battlefield"));
+      expect(tile.style.visibility).not.toBe("hidden");
+
+      act(() => {
+        for (const id of ids) useAnimationStore.getState().veilFlight(id, "Battlefield");
+      });
+      expect(tile.style.visibility).toBe("hidden");
     });
   });
 

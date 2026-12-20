@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { ChoiceOutcomeLabel, ChoicePresentation, GameAction, GameState, PlayerRef, WaitingFor } from "../../adapter/types.ts";
+import type { AutoMayChoice, ChoiceOutcomeLabel, ChoicePresentation, GameAction, GameState, PlayerRef, WaitingFor } from "../../adapter/types.ts";
 import { SHORT_LANDSCAPE_QUERY } from "../../constants/ui.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
@@ -116,6 +116,9 @@ function OptionalEffectPrompt({
         return question.player.type === "You"
           ? t("choicePrompt.drawQuestion", { count: question.count })
           : t("choicePrompt.drawPlayerQuestion", { player: seat(question.player.id), count: question.count });
+      case "PayKicker":
+      case "PayLifeForEntry":
+      case "DiscardLandForEntry":
       case "Generic":
       case undefined:
         return t("optionalEffect.title", { name: sourceName });
@@ -125,7 +128,7 @@ function OptionalEffectPrompt({
     player.type === "You"
       ? t("choicePrompt.draw", { count })
       : t("choicePrompt.drawPlayer", { player: seat(player.id), count });
-  const labelText = (label: ChoiceOutcomeLabel) => {
+  const labelText = (label: ChoiceOutcomeLabel, answer: AutoMayChoice) => {
     switch (label.type) {
       case "KeepLibraryOrder": return t("choicePrompt.keepOrder");
       case "ShuffleLibrary":
@@ -145,6 +148,10 @@ function OptionalEffectPrompt({
           : t("choicePrompt.alwaysDrawPlayer", { player: seat(label.player.id), count: label.count });
       case "DontDraw": return t("choicePrompt.dontDraw");
       case "NeverDraw": return t("choicePrompt.neverDraw");
+      case "Kick":
+      case "DeclineKicker":
+      case "PayLifeForEntry":
+      case "DiscardLandForEntry": return answer.type === "Accept" ? t("optionalEffect.yes") : t("optionalEffect.no");
       case "Accept": return t("optionalEffect.yes");
       case "Decline": return t("optionalEffect.no");
       case "AlwaysAccept": return t("choicePrompt.alwaysAccept");
@@ -197,7 +204,7 @@ function OptionalEffectPrompt({
       layout={isShortLandscape ? "columns" : "stacked"}
       options={presentation?.outcomes.map(({ answer, label, remembered_label, tone }) => ({
         id: answer.type,
-        label: labelText(remember && remembered_label ? remembered_label : label),
+        label: labelText(remember && remembered_label ? remembered_label : label, answer),
         tone,
       })) ?? [
         { id: "Accept", label: t("optionalEffect.yes") },

@@ -26,11 +26,11 @@ import { DialogHost } from "../DialogHost.tsx";
 
 const dispatchMock = vi.fn();
 const dispatchInteractionMock = vi.fn();
-const controlsMock = vi.fn<(rows: [number, number][], cap?: number) => Promise<AmountAssignmentControls>>();
+const controlsMock = vi.fn<(rows: [number, number][], cap?: number, min?: number) => Promise<AmountAssignmentControls>>();
 
 vi.mock("../../../services/engineRuntime.ts", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../services/engineRuntime.ts")>(),
-  getAmountAssignmentControls: (rows: [number, number][], cap?: number) => controlsMock(rows, cap),
+  getAmountAssignmentControls: (rows: [number, number][], cap?: number, min?: number) => controlsMock(rows, cap, min),
 }));
 
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({
@@ -58,6 +58,7 @@ function renderRemoval(
   faceDown = false,
   firstTapped = faceDown,
   attacking = false,
+  minTotal?: number,
 ) {
   const controller = faceDown ? 1 : 0;
   const first = gameObjectFactory.creature(2, 2).onBattlefield().withId(7)
@@ -77,6 +78,7 @@ function renderRemoval(
         { object_id: second.id, counters: [["P1P1", faceDown ? 1 : 2]] },
       ],
       max_total: maxTotal,
+      min_total: minTotal,
       optionality,
     })
     .build();
@@ -92,6 +94,19 @@ function renderRemoval(
       <DialogHost><CardChoiceModal /></DialogHost>
     </>,
   );
+}
+
+/** `interaction` with its amount-assignment spec requiring `minTotal`. */
+function withMinimum(interaction: ViewerInteraction, minTotal: number): ViewerInteraction {
+  return {
+    ...interaction,
+    opportunities: interaction.opportunities.map((opportunity) => {
+      const { response } = opportunity;
+      if (response.type !== "schema" || response.data.spec.type !== "assignAmounts") return opportunity;
+      const spec = { ...response.data.spec, data: { ...response.data.spec.data, minTotal } };
+      return { ...opportunity, response: { ...response, data: { ...response.data, spec } } };
+    }),
+  };
 }
 
 function plusButtons(): HTMLElement[] {
@@ -117,11 +132,11 @@ afterEach(() => {
 describe("RemoveCountersModal", () => {
   beforeEach(() => {
     useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false });
-    controlsMock.mockReset().mockImplementation(async (rows, cap) => {
+    controlsMock.mockReset().mockImplementation(async (rows, cap, min = 0) => {
       const selectedTotal = rows.reduce((total, [, amount]) => total + amount, 0);
       return {
         remaining: cap == null ? null : cap - selectedTotal,
-        confirmable: true,
+        confirmable: selectedTotal >= min,
         exactConfirmable: cap != null && selectedTotal === cap,
         rows: rows.map(([max, amount]) => ({
           canIncrement: amount < max && (cap == null || selectedTotal < cap),
@@ -168,12 +183,28 @@ describe("RemoveCountersModal", () => {
     renderRemoval(2, interaction);
 
     expect(await screen.findByText(/Remaining: 42/)).toBeInTheDocument();
-    expect(controlsMock).toHaveBeenCalledWith([[1, 0], [2, 0]], 2);
+    expect(controlsMock).toHaveBeenCalledWith([[1, 0], [2, 0]], 2, 0);
     expect(plusButtons()[0]).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("button", { name: "Remove" })).toBeDisabled();
     await increment(1);
-    await waitFor(() => expect(controlsMock).toHaveBeenLastCalledWith([[1, 0], [2, 1]], 2));
+    await waitFor(() => expect(controlsMock).toHaveBeenLastCalledWith([[1, 0], [2, 1]], 2, 0));
   });
+
+  it.each([null, withMinimum(counterRemovalInteraction(), 1)])(
+    "keeps Remove disabled until the engine-published minimum is chosen",
+    async (interaction) => {
+      renderRemoval(1, interaction, 0, "Mandatory", false, false, false, 1);
+
+      await waitFor(() => expect(controlsMock).toHaveBeenCalledWith(
+        [[1, 0], [2, 0]],
+        interaction ? 2 : 1,
+        1,
+      ));
+      expect(screen.getByRole("button", { name: "Remove" })).toBeDisabled();
+      await increment(0);
+      await waitFor(() => expect(screen.getByRole("button", { name: "Remove" })).toBeEnabled());
+    },
+  );
 
   it("applies each object's uncapped budget and submits both +1/+1 rows", async () => {
     renderRemoval();
@@ -215,8 +246,8 @@ describe("RemoveCountersModal", () => {
 
     await increment(0);
     expect(controlsMock.mock.calls.slice(0, 2)).toEqual([
-      [[[1, 0], [2, 0]], 2],
-      [[[1, 0], [2, 0]], 2],
+      [[[1, 0], [2, 0]], 2, 0],
+      [[[1, 0], [2, 0]], 2, 0],
     ]);
     await remove();
     expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({
@@ -288,21 +319,21 @@ describe("RemoveCountersModal", () => {
       expect(dialog.queryAllByText("Tapped")).toHaveLength(attacking ? 2 : Number(firstTapped));
       expect(screen.getAllByRole("img", { name: "Card back" })).toHaveLength(2);
       if (attacking) {
-        expect(tappedPermanent?.querySelector(".ring-teal-300")).toBeInTheDocument();
-        expect(untappedPermanent?.querySelector(".ring-teal-300")).toBeInTheDocument();
+        expect(tappedPermanent?.querySelector(".ring-orange-400")).toBeInTheDocument();
+        expect(untappedPermanent?.querySelector(".ring-orange-400")).toBeInTheDocument();
       }
       expect(screen.queryByText(HIDDEN_CARD_NAME)).not.toBeInTheDocument();
 
       fireEvent.pointerEnter(tapped, { pointerType: "mouse" });
       expect(useUiStore.getState().inspectedObjectId).toBe(7);
       expect(tappedPermanent?.querySelector("[data-removal-highlight]")).toHaveTextContent("Object #7");
-      if (attacking) expect(tappedPermanent?.querySelector(".ring-teal-300")).toBeInTheDocument();
+      if (attacking) expect(tappedPermanent?.querySelector(".ring-orange-400")).toBeInTheDocument();
       expect(untappedPermanent?.querySelector("[data-removal-highlight]")).not.toBeInTheDocument();
       fireEvent.pointerLeave(tapped, { pointerType: "mouse" });
       fireEvent.pointerEnter(untapped, { pointerType: "mouse" });
       expect(useUiStore.getState().inspectedObjectId).toBe(9);
       expect(untappedPermanent?.querySelector("[data-removal-highlight]")).toHaveTextContent("Object #9");
-      if (attacking) expect(untappedPermanent?.querySelector(".ring-teal-300")).toBeInTheDocument();
+      if (attacking) expect(untappedPermanent?.querySelector(".ring-orange-400")).toBeInTheDocument();
       expect(tappedPermanent?.querySelector("[data-removal-highlight]")).not.toBeInTheDocument();
 
       const firstIncrement = await screen.findByRole("button", { name: "+ Object #7 +1/+1" });
@@ -378,7 +409,7 @@ describe("RemoveCountersModal", () => {
         expect(within(permanent).getByText(label)).toBeVisible();
         expect(within(permanent).getByRole("img", { name: "Card back" })).toBeVisible();
         expect(within(permanent).getAllByRole("img")).toHaveLength(1);
-        expect(permanent.querySelector(".ring-teal-300")).toBeVisible();
+        expect(permanent.querySelector(".ring-orange-400")).toBeVisible();
       }
 
       await activate(restore);
@@ -458,7 +489,7 @@ describe("RemoveCountersModal", () => {
     expect(permanent?.querySelector("[data-removal-highlight]")).toBeInTheDocument();
     await user.keyboard("{Enter}");
 
-    expect(controlsMock).toHaveBeenLastCalledWith([[1, 0], [2, 1]], 2);
+    expect(controlsMock).toHaveBeenLastCalledWith([[1, 0], [2, 1]], 2, 0);
     expect(incrementButton).toHaveFocus();
     expect(permanent?.querySelector("[data-removal-highlight]")).toBeInTheDocument();
     expect(incrementButton).toBeEnabled();

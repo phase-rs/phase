@@ -982,7 +982,7 @@ function modalCast(key: string, name: string, color: string[], lands: Array<"Pla
       // Under the mobile breakpoint a hand card takes no double click: cast at a desktop width.
       await page.setViewportSize({ width: 1280, height: 800 });
       // The engine starts and restores the save before the board shows.
-      await expect(page.getByRole("button", { name: "Begin Combat", exact: true })).toBeVisible({ timeout: 60_000 });
+      await expect(page.getByRole("button", { name: "Go to Combat", exact: true })).toBeVisible({ timeout: 60_000 });
       const held = page.locator('[data-hand-card][data-object-id="301"]');
       const mode = card.modal
         ? page.getByRole("dialog").getByRole("button").filter({ hasText: modeStart(card.modal.mode_descriptions[0]!) })
@@ -994,7 +994,7 @@ function modalCast(key: string, name: string, color: string[], lands: Array<"Pla
       }).toPass({ timeout: 30_000 });
       if (!card.modal) {
         await mode.click();
-        await expect(page.getByRole("button", { name: /kick it/i })).toBeVisible();
+        await expect(page.getByRole("button", { name: "Kick this spell", exact: true })).toBeVisible();
       }
       await page.setViewportSize(size);
     },
@@ -1005,9 +1005,9 @@ const abradeModes = modalCast("abrade", "Abrade", ["Red"], ["Mountain", "Mountai
 
 test.describe("coarse Peek beside a stacked choice", () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
-  test("the right edge of Kick it pays the kicker instead of peeking", async ({ page }) => {
+  test("the right edge of Kick this spell pays the kicker instead of peeking", async ({ page }) => {
     const panics = await load(page, modalCast("burst lightning", "Burst Lightning", ["Red"], Array(5).fill("Mountain")));
-    const kick = page.getByRole("button", { name: /kick it/i });
+    const kick = page.getByRole("button", { name: "Kick this spell", exact: true });
     const box = (await kick.boundingBox())!;
     const peek = await probe(page, PEEK);
     expect(peek.reach.w).toBeGreaterThanOrEqual(43);
@@ -1021,7 +1021,13 @@ test.describe("coarse Peek beside a stacked choice", () => {
 
 test.describe("coarse Peek beside a two-column choice", () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
-  test("the right edge of No belongs to the option", async ({ page }) => {
+  for (const [width, root, inset] of [[1024, 16, 0], [812, 16, 0], [812, 10, 0], [640, 12, 44], [650, 12, 44]] as const)
+  test(`the right edge of No belongs to the option at ${width}px, ${root}px default and ${inset}px insets`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 375 });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.enable");
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: root } });
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: inset, right: inset } });
     const save = JSON.parse(discardState(9, 2));
     save.waiting_for = { type: "OptionalEffectChoice", data: { player: 0, source_id: 10, description: "Draw a card." } };
     const no = page.getByRole("button", { name: "No", exact: true });
@@ -1204,11 +1210,7 @@ test.describe("stacked log Restore clear of the board", () => {
     await page.getByLabel(PEEK).tap();
     await openLog(page);
     await page.addStyleTag({ content: "html { font-size: 40px }" });
-    // At this font size the board's tracks outgrow the half the log leaves it, so the board
-    // scrolls: bring the pile into view as a player would before touching it.
-    const graveyard = page.locator('[data-graveyard-pile="0"]');
-    await graveyard.scrollIntoViewIfNeeded();
-    const pile = (await graveyard.boundingBox())!;
+    const pile = (await page.locator('[data-graveyard-pile="0"]').boundingBox())!;
     await page.touchscreen.tap(pile.x + pile.width / 2, pile.y + pile.height / 2);
     await expect(page.getByRole("dialog").filter({ hasText: /Graveyard/i })).toBeVisible();
     await expect(page.getByLabel(RESTORE)).toHaveCount(1);
@@ -1771,11 +1773,7 @@ for (const [width, height, side] of [[812, 375, 0], [812, 375, 44], [568, 320, 0
       expect(tab.tall, "and that height").toBeGreaterThanOrEqual(43);
       expect(tab.stolen, "its added area covers no control").toEqual([]);
       expect((await beneath(page)).controls, "no control lies under it").toEqual([]);
-      // The open log leaves the board too short for its tracks, so the board scrolls: bring the
-      // pile's count into view before touching it.
-      const expand = page.getByRole("button", { name: "Expand Mountain group", exact: true });
-      await expand.scrollIntoViewIfNeeded();
-      const count = (await expand.boundingBox())!;
+      const count = (await page.getByRole("button", { name: "Expand Mountain group", exact: true }).boundingBox())!;
       await page.touchscreen.tap(count.x + count.width / 2, count.y + count.height / 2);
       await expect(page.getByRole("button", { name: "Collapse Mountain group", exact: true }), "the pile expands").toBeVisible();
       if (width === 568) {
@@ -1825,9 +1823,6 @@ test.describe("log filter space", () => {
       const land = handCard(id);
       // The mobile fan takes the gesture on its hand surface. Lift the land
       // while the filter still hides the list, without resizing to desktop.
-      // The open log leaves the board short enough to scroll, so bring the
-      // hand into view first.
-      await land.scrollIntoViewIfNeeded();
       const from = await land.evaluate((card) => {
         const box = card.getBoundingClientRect();
         const x = box.left + box.width / 2;

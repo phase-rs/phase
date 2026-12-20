@@ -98,7 +98,7 @@ function setWaitingFor(
   waitingFor: WaitingFor,
   objects?: Record<string, GameObject>,
   viewerInteraction: ViewerInteraction | null = null,
-  options: { allowsCancelCast?: boolean } = {},
+  options: { allowsCancelCast?: boolean; manaValues?: Record<string, number> } = {},
 ) {
   const state = buildGameState({
     objects: objects ?? {},
@@ -108,6 +108,9 @@ function setWaitingFor(
     ...(options.allowsCancelCast === undefined
       ? {}
       : { allows_cancel_cast: options.allowsCancelCast }),
+    ...(options.manaValues === undefined
+      ? {}
+      : { derived: { mana_values: options.manaValues } }),
   });
   useGameStore.setState({
     gameMode: "online",
@@ -257,6 +260,66 @@ describe("Discard cost modal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     expect(dispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
+  });
+
+  // Surveillance Monitor ("you may collect evidence 4") with Fire // Ice in the graveyard.
+  it("confirms a split card as evidence by the engine's combined mana value", () => {
+    setWaitingFor(
+      {
+        type: "CollectEvidenceChoice",
+        data: {
+          player: 0,
+          minimum_mana_value: 4,
+          cards: [10],
+          resume: { type: "Resolution", data: { source_id: 7 } },
+        },
+      },
+      {
+        10: {
+          ...makeObject(10, "Fire", "Graveyard"),
+          mana_cost: { type: "Cost", shards: ["Red"], generic: 1 },
+        },
+      },
+      null,
+      { manaValues: { 10: 4 } },
+    );
+
+    render(<CardChoiceModal />);
+    expect(screen.getByRole("button", { name: "Collect (0/4)" })).toBeDisabled();
+    fireEvent.click(screen.getByText("MV 4"));
+
+    const confirm = screen.getByRole("button", { name: "Collect (4/4)" });
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+    expect(dispatchMock).toHaveBeenCalledWith({ type: "SelectCards", data: { cards: [10] } });
+  });
+
+  it("reads a card the engine publishes no mana value for as 0, never its mana cost", () => {
+    setWaitingFor(
+      {
+        type: "CollectEvidenceChoice",
+        data: {
+          player: 0,
+          minimum_mana_value: 4,
+          cards: [10],
+          resume: { type: "Resolution", data: { source_id: 7 } },
+        },
+      },
+      {
+        10: {
+          ...makeObject(10, "Fire", "Graveyard"),
+          mana_cost: { type: "Cost", shards: ["Red"], generic: 1 },
+        },
+      },
+      null,
+      { manaValues: {} },
+    );
+
+    render(<CardChoiceModal />);
+    expect(screen.queryByText("MV 2")).toBeNull();
+    fireEvent.click(screen.getByText("MV 0"));
+
+    expect(screen.getByRole("button", { name: "Collect (0/4)" })).toBeDisabled();
   });
 
   it("offers no cancel for evidence collected by a resolving ability", () => {

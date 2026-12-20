@@ -5,7 +5,7 @@
   "icon": "G",
   "format": "standard",
   "version": 1,
-  "updated": "2026-12-17T00:00:00Z",
+  "updated": "2026-12-19T00:00:00Z",
   "source": "https://www.mtggoldfish.com/metagame/standard",
   "decks": [
     {
@@ -426,9 +426,9 @@
       "name": "Jund Sacrifice",
       "author": "MTGGoldfish",
       "colors": [
-        "B",
         "R",
-        "G"
+        "G",
+        "B"
       ],
       "tags": [
         "metagame"
@@ -439,7 +439,7 @@
           "name": "Biotech Specialist"
         },
         {
-          "count": 2,
+          "count": 1,
           "name": "Blazemire Verge"
         },
         {
@@ -448,7 +448,7 @@
         },
         {
           "count": 3,
-          "name": "Blood Crypt"
+          "name": "Stomping Ground"
         },
         {
           "count": 1,
@@ -472,7 +472,7 @@
         },
         {
           "count": 3,
-          "name": "Stomping Ground"
+          "name": "Blood Crypt"
         },
         {
           "count": 1,
@@ -499,11 +499,15 @@
           "name": "The Sackville-Bagginses"
         },
         {
+          "count": 1,
+          "name": "Thornspire Verge"
+        },
+        {
           "count": 4,
           "name": "Torch the Tower"
         },
         {
-          "count": 2,
+          "count": 3,
           "name": "Umbral Collar Zealot"
         },
         {
@@ -513,10 +517,6 @@
         {
           "count": 1,
           "name": "Wolverine, Fierce Fighter"
-        },
-        {
-          "count": 1,
-          "name": "Wastewood Verge"
         },
         {
           "count": 3,
@@ -529,12 +529,8 @@
       ],
       "sideboard": [
         {
-          "count": 1,
-          "name": "The Ooze"
-        },
-        {
-          "count": 1,
-          "name": "Shoot the Sheriff"
+          "count": 2,
+          "name": "Terminal Criticism"
         },
         {
           "count": 1,
@@ -542,35 +538,23 @@
         },
         {
           "count": 1,
-          "name": "Test of Courage"
-        },
-        {
-          "count": 1,
-          "name": "Q, Stacking the Deck"
-        },
-        {
-          "count": 1,
-          "name": "Terminal Criticism"
-        },
-        {
-          "count": 1,
           "name": "Leatherhead, Swamp Stalker"
         },
         {
-          "count": 1,
-          "name": "Vicious Rivalry"
+          "count": 2,
+          "name": "The Ooze"
         },
         {
-          "count": 1,
+          "count": 4,
+          "name": "Duress"
+        },
+        {
+          "count": 2,
           "name": "Strategic Betrayal"
         },
         {
           "count": 1,
-          "name": "Fire Magic"
-        },
-        {
-          "count": 3,
-          "name": "Duress"
+          "name": "Test of Courage"
         },
         {
           "count": 2,
@@ -741,76 +725,12 @@
       ],
       "main": [
         {
-          "count": 2,
-          "name": "Bitter Triumph"
+          "count": 4,
+          "name": "Island"
         },
         {
           "count": 4,
-          "name": "Dream Beavers"
-        },
-        {
-          "count": 4,
-          "name": "Enduring Curiosity"
-        },
-        {
-          "count": 3,
           "name": "Floodpits Drowner"
-        },
-        {
-          "count": 4,
-          "name": "Gloomlake Verge"
-        },
-        {
-          "count": 1,
-          "name": "Multiversal Passage"
-        },
-        {
-          "count": 2,
-          "name": "Salt Vampire"
-        },
-        {
-          "count": 3,
-          "name": "Requiting Hex"
-        },
-        {
-          "count": 1,
-          "name": "Soulstone Sanctuary"
-        },
-        {
-          "count": 4,
-          "name": "Kaito, Bane of Nightmares"
-        },
-        {
-          "count": 2,
-          "name": "Shoot the Sheriff"
-        },
-        {
-          "count": 1,
-          "name": "Starting Town"
-        },
-        {
-          "count": 2,
-          "name": "Spell Snare"
-        },
-        {
-          "count": 4,
-          "name": "Spyglass Siren"
-        },
-        {
-          "count": 1,
-          "name": "The Wondrous Wasp"
-        },
-        {
-          "count": 1,
-          "name": "Tishana's Tidebinder"
-        },
-        {
-          "count": 1,
-          "name": "Wan Shi Tong, Librarian"
-        },
-        {
-          "count": 2,
-          "name": "We Say Thee Nay!"
         },
         {
           "count": 4,
@@ -818,61 +738,101 @@
         },
         {
           "count": 2,
-          "name": "Hidden Lair"
+          "name": "Tishana's Tidebinder"
+        },
+        {
+          "count": 2,
+          "name": "Bitter Triumph"
+        },
+        {
+          "count": 1,
+          "name": "Shoot the Sheriff"
+        },
+        {
+          "count": 1,
+          "name": "Multiversal Passage"
+        },
+        {
+          "count": 4,
+          "name": "Requiting Hex"
         },
         {
           "count": 4,
           "name": "Swamp"
         },
         {
-          "count": 1,
+          "count": 4,
+          "name": "Spyglass Siren"
+        },
+        {
+          "count": 2,
           "name": "Restless Reef"
         },
         {
           "count": 4,
-          "name": "Island"
+          "name": "Enduring Curiosity"
         },
         {
           "count": 2,
-          "name": "Fountainport"
+          "name": "Shipwreck Marsh"
+        },
+        {
+          "count": 1,
+          "name": "Spell Pierce"
+        },
+        {
+          "count": 1,
+          "name": "Wan Shi Tong, Librarian"
         },
         {
           "count": 1,
           "name": "Strategic Betrayal"
-        }
-      ],
-      "sideboard": [
+        },
         {
           "count": 4,
-          "name": "Duress"
-        },
-        {
-          "count": 1,
-          "name": "Disdainful Stroke"
-        },
-        {
-          "count": 1,
-          "name": "Annul"
+          "name": "Dream Beavers"
         },
         {
           "count": 2,
-          "name": "Flashfreeze"
-        },
-        {
-          "count": 1,
-          "name": "Requiting Hex"
-        },
-        {
-          "count": 1,
-          "name": "Strategic Betrayal"
+          "name": "Soulstone Sanctuary"
         },
         {
           "count": 1,
           "name": "Spell Snare"
         },
         {
+          "count": 2,
+          "name": "The Wondrous Wasp"
+        },
+        {
+          "count": 2,
+          "name": "We Say Thee Nay!"
+        },
+        {
+          "count": 4,
+          "name": "Gloomlake Verge"
+        },
+        {
+          "count": 4,
+          "name": "Kaito, Bane of Nightmares"
+        }
+      ],
+      "sideboard": [
+        {
           "count": 1,
-          "name": "Head of the Hunt"
+          "name": "Strategic Betrayal"
+        },
+        {
+          "count": 1,
+          "name": "Tishana's Tidebinder"
+        },
+        {
+          "count": 1,
+          "name": "Flashfreeze"
+        },
+        {
+          "count": 1,
+          "name": "Spider-Sense"
         },
         {
           "count": 2,
@@ -880,150 +840,23 @@
         },
         {
           "count": 1,
-          "name": "Deadly Cover-Up"
-        }
-      ]
-    },
-    {
-      "name": "Selesnya Aggro",
-      "author": "MTGGoldfish",
-      "colors": [
-        "G",
-        "W"
-      ],
-      "tags": [
-        "metagame"
-      ],
-      "main": [
+          "name": "Spell Snare"
+        },
         {
           "count": 2,
-          "name": "Surrak, Elusive Hunter"
+          "name": "Vren, the Relentless"
         },
         {
           "count": 1,
-          "name": "Guiding Hydra"
+          "name": "Disdainful Stroke"
+        },
+        {
+          "count": 2,
+          "name": "Annul"
         },
         {
           "count": 3,
-          "name": "Starting Town"
-        },
-        {
-          "count": 2,
-          "name": "Seam Rip"
-        },
-        {
-          "count": 1,
-          "name": "Forest"
-        },
-        {
-          "count": 2,
-          "name": "Brightglass Gearhulk"
-        },
-        {
-          "count": 4,
-          "name": "Practiced Offense"
-        },
-        {
-          "count": 4,
-          "name": "Temple Garden"
-        },
-        {
-          "count": 1,
-          "name": "Forest"
-        },
-        {
-          "count": 4,
-          "name": "Bejeweled Warg"
-        },
-        {
-          "count": 4,
-          "name": "Hushwood Verge"
-        },
-        {
-          "count": 2,
-          "name": "Abandoned Air Temple"
-        },
-        {
-          "count": 1,
-          "name": "Forest"
-        },
-        {
-          "count": 1,
-          "name": "Forest"
-        },
-        {
-          "count": 4,
-          "name": "Pawpatch Recruit"
-        },
-        {
-          "count": 4,
-          "name": "Michelangelo, Weirdness to 11"
-        },
-        {
-          "count": 4,
-          "name": "Ouroboroid"
-        },
-        {
-          "count": 2,
-          "name": "Forest"
-        },
-        {
-          "count": 2,
-          "name": "Multiversal Passage"
-        },
-        {
-          "count": 2,
-          "name": "Meltstrider's Resolve"
-        },
-        {
-          "count": 1,
-          "name": "Plains"
-        },
-        {
-          "count": 1,
-          "name": "Plains"
-        },
-        {
-          "count": 4,
-          "name": "Ambitious Augmenter"
-        },
-        {
-          "count": 4,
-          "name": "Llanowar Elves"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 1,
-          "name": "Surrak, Elusive Hunter"
-        },
-        {
-          "count": 4,
-          "name": "Doorkeeper Thrull"
-        },
-        {
-          "count": 2,
-          "name": "Sheltered by Ghosts"
-        },
-        {
-          "count": 1,
-          "name": "Brightglass Gearhulk"
-        },
-        {
-          "count": 1,
-          "name": "Skateboard"
-        },
-        {
-          "count": 2,
-          "name": "Leatherhead, Swamp Stalker"
-        },
-        {
-          "count": 1,
-          "name": "Erode"
-        },
-        {
-          "count": 3,
-          "name": "Clarion Conqueror"
+          "name": "Duress"
         }
       ]
     },
@@ -1314,6 +1147,129 @@
         {
           "count": 2,
           "name": "Bothersome Noisemaker"
+        }
+      ]
+    },
+    {
+      "name": "Selesnya Aggro",
+      "author": "MTGGoldfish",
+      "colors": [
+        "G",
+        "W"
+      ],
+      "tags": [
+        "metagame"
+      ],
+      "main": [
+        {
+          "count": 2,
+          "name": "Abandoned Air Temple"
+        },
+        {
+          "count": 4,
+          "name": "Ambitious Augmenter"
+        },
+        {
+          "count": 1,
+          "name": "Ba Sing Se"
+        },
+        {
+          "count": 4,
+          "name": "Llanowar Elves"
+        },
+        {
+          "count": 1,
+          "name": "Forest"
+        },
+        {
+          "count": 4,
+          "name": "Frenzied Baloth"
+        },
+        {
+          "count": 4,
+          "name": "Hushwood Verge"
+        },
+        {
+          "count": 3,
+          "name": "Leatherhead, Swamp Stalker"
+        },
+        {
+          "count": 4,
+          "name": "Forest"
+        },
+        {
+          "count": 1,
+          "name": "Forest"
+        },
+        {
+          "count": 1,
+          "name": "Forest"
+        },
+        {
+          "count": 4,
+          "name": "Pawpatch Recruit"
+        },
+        {
+          "count": 1,
+          "name": "Forest"
+        },
+        {
+          "count": 4,
+          "name": "Practiced Offense"
+        },
+        {
+          "count": 3,
+          "name": "Surrak, Elusive Hunter"
+        },
+        {
+          "count": 4,
+          "name": "Bejeweled Warg"
+        },
+        {
+          "count": 3,
+          "name": "Vigorbloom Charm"
+        },
+        {
+          "count": 4,
+          "name": "Michelangelo, Weirdness to 11"
+        },
+        {
+          "count": 3,
+          "name": "Multiversal Passage"
+        },
+        {
+          "count": 1,
+          "name": "Plains"
+        },
+        {
+          "count": 4,
+          "name": "Temple Garden"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 2,
+          "name": "Dawn's Truce"
+        },
+        {
+          "count": 4,
+          "name": "Doorkeeper Thrull"
+        },
+        {
+          "count": 2,
+          "name": "Erode"
+        },
+        {
+          "count": 3,
+          "name": "Seam Rip"
+        },
+        {
+          "count": 2,
+          "name": "Sheltered by Ghosts"
+        },
+        {
+          "count": 2,
+          "name": "Rest in Peace"
         }
       ]
     },

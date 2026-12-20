@@ -11,8 +11,13 @@ import {
   organizeCards,
 } from "../gridSelection.ts";
 import { useCardOrganizer } from "../useCardOrganizer.ts";
+import { useGameStore } from "../../../../stores/gameStore.ts";
+import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useGameStore.setState({ gameState: null });
+});
 
 const cost = (generic: number): ManaCost => ({ type: "Cost", shards: [], generic } as ManaCost);
 
@@ -40,16 +45,18 @@ const objects: Record<ObjectId, GameObject> = {
   4: obj(4, "Bear", ["Creature"], 2, ["Green"]),
 };
 const all: ObjectId[] = [1, 2, 3, 4];
+// As the engine publishes them: Island (mana value 0) has no entry.
+const manaValues = { 1: 3, 3: 1, 4: 2 };
 
 describe("orderCards", () => {
   it("sorts by name A->Z", () => {
-    expect(orderCards(all, objects, "name")).toEqual([3, 4, 2, 1]);
+    expect(orderCards(all, objects, "name", manaValues)).toEqual([3, 4, 2, 1]);
   });
   it("sorts by ascending cmc, stable on ties", () => {
-    expect(orderCards(all, objects, "cmc")).toEqual([2, 3, 4, 1]);
+    expect(orderCards(all, objects, "cmc", manaValues)).toEqual([2, 3, 4, 1]);
   });
   it("returns input order for 'none'", () => {
-    expect(orderCards(all, objects, "none")).toEqual([1, 2, 3, 4]);
+    expect(orderCards(all, objects, "none", manaValues)).toEqual([1, 2, 3, 4]);
   });
 });
 
@@ -153,6 +160,7 @@ describe("shared display ordering", () => {
       query: " al ",
       sort: "name",
       group: "type",
+      manaValues,
     })).toEqual({
       filtered: [2, 1, 3],
       matched: [1, 3],
@@ -163,6 +171,18 @@ describe("shared display ordering", () => {
       ],
     });
     expect(cards).toEqual([4, 2, 1, 3]);
+  });
+
+  it("sorts by the engine's mana values, so a split card counts both halves", () => {
+    // Fire // Ice: the object's own cost is Fire's {1}{R}, below Zealot's 3.
+    const withSplit = { ...objects, 5: obj(5, "Fire", ["Instant"], 2, ["Red"]) };
+    useGameStore.setState({
+      gameState: buildGameState({ derived: { mana_values: { ...manaValues, 5: 4 } } }),
+    });
+    const cards = [5, 1];
+    const { result } = renderHook(() => useCardOrganizer({ cards, objects: withSplit }));
+    act(() => result.current.setSort("cmc"));
+    expect(result.current.ordered).toEqual([1, 5]);
   });
 
   it("updates the hook's display axes while keeping the source list intact", () => {

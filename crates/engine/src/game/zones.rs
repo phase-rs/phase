@@ -10,7 +10,7 @@ pub(crate) use crate::types::game_state::LibraryReorderOperation;
 use crate::types::game_state::{
     battlefield_departure_source_context_from_record, BattlefieldDepartureSourceContext,
     BattlefieldEntryRecord, ClosedInstruction, DepartureCombatSnapshot, DepartureCopyObservation,
-    GameState, InstructionLead, InstructionWatch, LinkedExileLki, LinkedExileSnapshot,
+    FaceState, GameState, InstructionLead, InstructionWatch, LinkedExileLki, LinkedExileSnapshot,
     OpenInstruction, ResolutionSourceRelatch, StackEntry, StackEntryKind, ZoneChangeCombatStatus,
     ZoneChangeRecord,
 };
@@ -598,6 +598,9 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
             .departed_activated_abilities_this_game
             .insert((key, departed_incarnation), count);
     }
+    // CR 400.7 + CR 701.26a: the tap tally is keyed by incarnation, so the
+    // departed object's taps stay under its own key and the new object starts
+    // with none; nothing is cleared here.
     retire_damage_history_on_zone_change(state, object_id, from, to);
     // CR 400.7 + CR 702.187b: The "discarded this turn" mark (Mayhem's gate)
     // belongs to the old object. Clear it on any zone change so a card that
@@ -618,6 +621,10 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
             // spell; the card that leaves the stack is a new object. CR 400.7d's permanent keeps
             // them through the cast link.
             obj.convoked_creatures.clear();
+            // CR 400.7 + CR 702.33d: kicker declarations belong to the spell
+            // that was cast; the card that leaves the stack is a new object and
+            // a later unkicked recast must not inherit the old kicked stamp.
+            obj.kickers_paid.clear();
         }
     }
     // CR 122.2 + CR 113.6b: Decide counter persistence using the still-current
@@ -1373,6 +1380,17 @@ pub fn resolve_and_apply_positioned_zone_change(
         zone_change_record.install_rebound_arrival(installed_owner);
     }
 
+    if from == Zone::Library
+        && to == Zone::Hand
+        && state
+            .private_library_piles
+            .as_ref()
+            .is_some_and(|frame| frame.cards.contains(&occurrence))
+    {
+        zone_change_record.pile_hand_controller = Some(
+            super::turn_control::authorized_submitter_for_player(state, installed_owner),
+        );
+    }
     let command = ResolvedZoneChangeCommand {
         object: occurrence,
         resulting_incarnation,
@@ -1861,6 +1879,10 @@ pub(crate) fn move_to_zone_with_entry_flags(
         return;
     }
 
+    if to == Zone::Battlefield && !can_enter_battlefield(state, object_id, enter_transformed) {
+        return;
+    }
+
     // CR 614.12 + CR 701.42: a meld result is projected while its two physical
     // cards remain in exile. Once its approved battlefield delivery commits,
     // that projection is the authority for the entry snapshot; the source
@@ -1893,63 +1915,6 @@ pub(crate) fn move_to_zone_with_entry_flags(
                 })
         })
         .flatten();
-
-    // CR 614.1d: Check CantEnterBattlefieldFrom statics before allowing the move.
-    // e.g., Grafdigger's Cage: "Creature cards in graveyards and libraries can't enter the battlefield."
-    if to == Zone::Battlefield {
-        if let Some(obj) = liminal_entry_projection
-            .as_ref()
-            .or_else(|| state.objects.get(&object_id))
-        {
-            if is_blocked_from_entering_battlefield(state, obj) {
-                return;
-            }
-            // CR 712.14a (2nd sentence) + CR 712.8e: a transformed entry reads
-            // the BACK face's card types for the CR 307.4 / CR 400.4a
-            // eligibility check (CR 712.8e: "read from its back face"). A
-            // single-faced object instructed to enter transformed has no back
-            // face, so it can never enter that way — and its FRONT face's
-            // permanent types must NOT be consulted as a fallback (CR 712.14a
-            // 2nd sentence). This asymmetric guard precedes any core-type
-            // consult so the front face is never used for a transformed entry.
-            if enter_transformed && obj.back_face.is_none() {
-                return; // CR 712.14a: no back face -> remain in previous zone
-            }
-            let entry_core_types = if enter_transformed {
-                // CR 712.14a + CR 712.8e: eligibility reads the back face's core
-                // types. `back_face` is guaranteed `Some` after the guard above;
-                // the `unwrap_or_default()` empty-slice is an unreachable
-                // safeguard (present only so the borrow stays total).
-                obj.back_face
-                    .as_ref()
-                    .map(|b| b.card_types.core_types.as_slice())
-                    .unwrap_or_default()
-            } else {
-                obj.card_types.core_types.as_slice()
-            };
-            // CR 304.4 / CR 307.4 / CR 400.4a: Instants and sorceries can't enter
-            // the battlefield. Skip for face-down (morph/manifest) and objects with
-            // a permanent type (DFC/MDFC back faces).
-            if !obj.face_down
-                && (entry_core_types.contains(&CoreType::Instant)
-                    || entry_core_types.contains(&CoreType::Sorcery))
-                && !entry_core_types.iter().any(|ct| {
-                    matches!(
-                        ct,
-                        // CR 110.4: Permanent types
-                        CoreType::Creature
-                            | CoreType::Artifact
-                            | CoreType::Enchantment
-                            | CoreType::Planeswalker
-                            | CoreType::Land
-                            | CoreType::Battle
-                    )
-                })
-            {
-                return; // CR 400.4a: Remain in previous zone
-            }
-        }
-    }
 
     // CR 730.3: When a merged permanent leaves the battlefield, each absorbed
     // component is routed to its own owner's destination zone before the surviving
@@ -3075,6 +3040,51 @@ pub(crate) fn mark_face_down_in_exile(
     }
 }
 
+/// CR 400.2 + CR 708.3 + CR 708.9: stamp the departure face state captured before the
+/// face-down battlefield-entry pre-flag onto the emitted record and its per-turn
+/// ledger row. The pre-flag turns the live object face down before the move so the
+/// entry guard admits it (CR 708.3), which pollutes the snapshot's departure stamp;
+/// the stamp restores the face the card actually showed as it left its origin zone
+/// (face up out of a public graveyard for a Yedora return, face down out of a
+/// face-down exile pile for a Ghastly Conscription manifest).
+pub(crate) fn stamp_departed_face_down(
+    state: &mut GameState,
+    events: &mut [GameEvent],
+    object_id: ObjectId,
+    departed_face_down: FaceState,
+) {
+    let exact_ledger_entry = events.iter_mut().rev().find_map(|event| {
+        let GameEvent::ZoneChanged {
+            object_id: event_object_id,
+            to: Zone::Battlefield,
+            record,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        if *event_object_id != object_id || record.object_id != object_id {
+            return None;
+        }
+        record.departed_face_down = Some(departed_face_down);
+        Some((record.turn_zone_change_index, record.recorded_turn_number))
+    });
+
+    // The event record carries the exact occurrence assigned by
+    // `record_zone_change`. Never search the ledger by object/destination:
+    // repeated Battlefield entries for one object are distinct incarnations.
+    if let Some((index, recorded_turn)) = exact_ledger_entry {
+        if recorded_turn == state.turn_number {
+            let rewrite = row_rewrite(&state.zone_changes_this_turn, index, |record| {
+                if record.object_id == object_id && record.to_zone == Zone::Battlefield {
+                    record.departed_face_down = Some(departed_face_down);
+                }
+            });
+            rewrite_zone_rows(state, rewrite, None);
+        }
+    }
+}
+
 /// CR 603.10a + CR 704.5d/e: where an object stands relative to the battlefield,
 /// for producers and observers that must decide whether it *left*.
 ///
@@ -3584,16 +3594,35 @@ pub(crate) fn capture_combat_status(
 /// old occurrence end.
 pub(crate) fn retire_reordered_library_reveals(state: &mut GameState, cards: &[ObjectId]) {
     for &object_id in cards {
-        let is_revealed = state.revealed_cards.contains(&object_id)
+        let Some(occurrence) = state
+            .objects
+            .get(&object_id)
+            .map(ObjectIncarnationRef::from_object)
+        else {
+            continue;
+        };
+        let in_live_pile = state.private_library_piles.as_ref().is_some_and(|frame| {
+            // CR 701.20e: The reorder rule applies to privately looked-at cards too.
+            frame.face_up.contains(&occurrence)
+                || frame
+                    .look
+                    .as_ref()
+                    .is_some_and(|look| look.cards.contains(&occurrence))
+        });
+        let is_revealed = in_live_pile
+            || state.revealed_cards.contains(&object_id)
             || state.public_revealed_cards.contains(&object_id)
-            || state.holds_stack_bound_reveal(object_id);
+            || state.holds_stack_bound_reveal(object_id)
+            || state
+                .unindexed_library_pile_reveals
+                .values()
+                .any(|cards| cards.contains(&occurrence));
         if is_revealed {
-            if let Some(obj) = state.objects.get(&object_id) {
-                let occurrence = ObjectIncarnationRef::from_object(obj);
-                // CR 701.20d + CR 701.20a: Clear all reveal information (controller,
-                // public, and stack-bound) for the old occurrence, then bump the
-                // incarnation so the card becomes a new object.
-                state.clear_revealed_information_on_zone_exit(occurrence, Zone::Library);
+            // CR 701.20d + CR 701.20a: Retire the old occurrence from every
+            // publication, including the live pile that can publish at finish.
+            state.clear_revealed_information_on_zone_exit(occurrence, Zone::Library);
+            if let Some(frame) = &mut state.private_library_piles {
+                frame.face_up.retain(|card| *card != occurrence);
             }
             if let Some(obj) = state.objects.get_mut(&object_id) {
                 obj.bump_incarnation();
@@ -3628,7 +3657,20 @@ impl LibraryReorderOperation {
         Self {
             members: members.to_vec(),
             libraries,
+            bottom_placement: None,
         }
+    }
+
+    /// CR 401.4: Capture a private bottom order without altering the library.
+    /// The batch finalizer applies it after the other destinations settle.
+    pub(crate) fn deferred_bottom(
+        state: &GameState,
+        owner: PlayerId,
+        ordered: &[ObjectId],
+    ) -> Self {
+        let mut operation = Self::begin(state, ordered);
+        operation.bottom_placement = Some((owner, state.disclosed_occurrences(ordered)));
+        operation
     }
 
     /// CR 701.20d: Settle the completed operation. When a library's order
@@ -3640,7 +3682,32 @@ impl LibraryReorderOperation {
     /// CR 401.4 + CR 701.20d: A library owner may arrange simultaneously placed
     /// cards privately. Retire reveals for two or more members present before
     /// and after placement, even when the chosen order matches the input.
-    pub(crate) fn finish(self, state: &mut GameState) {
+    pub(crate) fn finish(self, state: &mut GameState) -> Option<(PlayerId, Vec<ObjectId>)> {
+        if let Some((owner, ordered)) = self.bottom_placement {
+            let surviving: Vec<_> = ordered
+                .into_iter()
+                .filter(|identity| {
+                    state
+                        .objects
+                        .get(&identity.object_id)
+                        .is_some_and(|object| {
+                            object.zone == Zone::Library
+                                && object.owner == owner
+                                && object.incarnation == identity.incarnation
+                        })
+                })
+                .map(|identity| identity.object_id)
+                .collect();
+            if surviving.is_empty() {
+                return None;
+            }
+            reorder_within_library(state, owner, &surviving, None);
+            // A singleton is already retired above if its position changed.
+            if surviving.len() > 1 {
+                retire_reordered_library_reveals(state, &surviving);
+            }
+            return Some((owner, surviving));
+        }
         for (player, before) in self.libraries {
             let after: Vec<ObjectId> = state.library_of(player).iter().copied().collect();
             let reordered: Vec<ObjectId> = self
@@ -3657,6 +3724,7 @@ impl LibraryReorderOperation {
                     .expect("the live library satisfies its own arrangement");
             }
         }
+        None
     }
 }
 
@@ -4897,6 +4965,37 @@ pub fn apply_resolved_library_arrangement(
         crate::game::layers::LayerInvalidationDimension::TopOfLibrary,
     );
     Ok(())
+}
+
+/// CR 614.17d: Check entry prohibitions against the entrant projected for
+/// delivery after replacement effects have modified the event.
+pub(crate) fn can_enter_battlefield(
+    state: &GameState,
+    object_id: ObjectId,
+    enter_transformed: bool,
+) -> bool {
+    let Some(obj) = state.entering_or_live_object(object_id) else {
+        return false;
+    };
+    if is_blocked_from_entering_battlefield(state, obj) {
+        return false;
+    }
+    // CR 712.14a + CR 712.8e: Transformed entry requires a back face and
+    // uses that face's types, never the front face as a fallback.
+    let types = if enter_transformed {
+        let Some(back) = &obj.back_face else {
+            return false;
+        };
+        &back.card_types.core_types
+    } else {
+        &obj.card_types.core_types
+    };
+    // CR 304.4 + CR 307.4 + CR 400.4a: Instants and sorceries stay in their
+    // zone, judged by the types of the face that would enter. The engine also
+    // admits a face-down entry and a face that has a permanent type (CR 110.4).
+    obj.face_down
+        || types.iter().any(|ty| ty.is_permanent_type())
+        || !(types.contains(&CoreType::Instant) || types.contains(&CoreType::Sorcery))
 }
 
 /// CR 614.17d: Check if any active CantEnterBattlefieldFrom static prevents this

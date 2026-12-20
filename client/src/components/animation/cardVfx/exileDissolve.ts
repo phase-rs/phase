@@ -211,6 +211,8 @@ export interface ExileDissolveParams {
   tier: CardVfxTier;
   pace: number;
   pixelRatio: number;
+  delayMs?: number;
+  cancelled?: () => boolean;
   /** Runs once, when the card may show where it went: a held card's ghost as
    *  its flakes arrive, a card out of the game when its last flake is gone.
    *  A silent dispose does not run it. */
@@ -377,9 +379,10 @@ class ExileDissolve implements SceneEffect {
   }
 
   update(nowMs: number): boolean {
-    this.startMs ??= nowMs;
+    if (this.params.cancelled?.()) return false;
+    this.startMs ??= nowMs + (this.params.delayMs ?? 0);
     const { pose, pace, link } = this.params;
-    const t = (nowMs - this.startMs) / 1000 / pace;
+    const t = Math.max(0, (nowMs - this.startMs) / 1000 / pace);
     const lifted = smooth(0, 1, t / DISSOLVE_LIFT_S);
     const sacrifice = this.params.look === "sacrifice";
     const z = LIFT_PX * lifted * (sacrifice ? -0.5 : 1);

@@ -5,6 +5,9 @@
     "bottom": "Position 1 ends up on top of this pile. The last card ends up at the bottom of its owner’s library.",
     "mulliganBottom": "Position 1 ends up on top of this pile. The last card ends up at the bottom of your library."
   },
+  "animation": {
+    "hiddenCard": "Hidden card"
+  },
   "priorZoneChoices": {
     "heading": "Previous choices",
     "declined": "Declined",
@@ -253,15 +256,13 @@
     "endContinuousEffect": "End {{source}}'s effect —",
     "resolve": "Resolve",
     "resolveTooltip": "Pass priority so the top stack item can resolve if every player also passes. Shortcut: Space.",
-    "resolveAll": "Resolve All",
+    "resolveAll": "Resolve all",
     "resolveAllTooltip": "Keep passing priority while the stack resolves. A required choice or stop can interrupt it.",
     "priorityTooltip": "Pass priority. If the stack is empty, this advances through the current priority window. Shortcut: Space.",
-    "pass": "Pass turn",
+    "endTurn": "End turn",
     "stopPassing": "Stop passing",
-    "passHint": "Pass priority",
-    "spaceKey": "Space",
-    "passToEndTooltip": "Auto-pass until the end step unless a choice, stop, or Full Control interrupts. Shortcut: Enter.",
-    "autoPassing": "Auto-Passing to End Step...",
+    "passToEndTooltip": "Keep passing priority until this turn ends, unless a choice, a stop or Full Control interrupts. When another player casts a spell or activates an ability other than a mana ability, you get priority; on Fewer stops, only if you can respond to it. Shortcut: Enter.",
+    "passing": "Passing…",
     "resolvingStack": "Resolving Stack..."
   },
   "cardReport": {
@@ -770,6 +771,9 @@
     "exileLower": "exile",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "No cards in {{zone}}",
+    "noFilterMatches": "No cards match this filter",
+    "organizeGraveyard": "Organize graveyard",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} of {{count}})",
     "castFromZone": "Cast from {{zone}}: {{name}}",
     "activateFromZone": "Activate from {{zone}}: {{name}}",
     "viewCount": "View {{count}}",
@@ -1368,7 +1372,9 @@
         "commander": "your commander",
         "notOwnedByCaster": "spells you don't own",
         "noAbilities": "spells with no abilities",
-        "withoutXInManaCost": "spells without {X} in their mana cost"
+        "withoutXInManaCost": "spells without {X} in their mana cost",
+        "noncreature": "noncreature spells",
+        "kicked": "kicked spells"
       },
       "impossible": "This mana can't be spent.",
       "convokePayment": "Only for this convoke payment.",
@@ -1643,6 +1649,8 @@
       "destinationTop": "on top of your library",
       "destinationBattlefield": "onto the battlefield",
       "destinationHand": "into your hand",
+      "titleGraveyardOrder": "Order Cards Entering Your Graveyard",
+      "hintGraveyardOrder": "Arrange these cards from bottom to top.",
       "titleSplit": "Split the Remaining Cards",
       "subtitleSplit_one": "Arrange {{count}} card for the top of your library; the other {{remaining}} go on the bottom",
       "subtitleSplit_other": "Arrange these cards: {{count}} go on top of your library, the other {{remaining}} go on the bottom",
@@ -2251,6 +2259,7 @@
     "additionalCollectEvidence": "+ Collect evidence {{amount}}",
     "additionalDiscard": "+ Discard a card",
     "additionalTapCreatures": "+ Tap creatures",
+    "additionalUntapCreatures": "+ Untap creatures",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2289,12 +2298,33 @@
     "attachments": "With {{names}}"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "Pay kicker {{cost}}?",
+      "multi": "Pay multikicker {{cost}}?",
+      "kick": "Kick this spell",
+      "without": "Continue without kicking",
+      "choose": "Choose the {{cost}} kicker",
+      "skip": "Skip this kicker",
+      "too": "Choose the {{cost}} kicker too",
+      "keep": "Keep only the {{cost}} kicker",
+      "once": "Kick once",
+      "more_one": "Kick once more ({{count}} total)",
+      "more_few": "Kick once more ({{count}} total)",
+      "more_many": "Kick once more ({{count}} total)",
+      "more_other": "Kick once more ({{count}} total)",
+      "stop_one": "Stop at {{count}}",
+      "stop_few": "Stop at {{count}}",
+      "stop_many": "Stop at {{count}}",
+      "stop_other": "Stop at {{count}}"
+    },
     "replicate": {
       "title": "Pay the replicate cost?",
       "again": "Pay the replicate cost again? (Paid {{times}}×)",
       "decline": "Done",
       "tapSubtype": "Tap an untapped {{subtype}} you control",
+      "untapSubtype": "Untap a tapped {{subtype}} you control",
       "tapCreature": "Tap an untapped creature",
+      "untapCreature": "Untap a tapped creature",
       "payEnergy": "Pay {{amount}} energy"
     },
     "gift": {
@@ -2623,6 +2653,21 @@
   "choiceModal": {
     "holdForFullCard": "Hold to see the full card"
   },
+  "entryPayment": {
+    "payToEnter": "Pay {{amount}} life so {{name}} enters untapped?",
+    "payQuestion": "Pay {{amount}} life?",
+    "discardToEnter": "Discard a land so {{name}} enters?",
+    "discardQuestion": "Discard a land for {{name}}?",
+    "pay": "Pay {{amount}} life",
+    "decline": "Don't pay",
+    "tapped": "{{action}} · enters tapped",
+    "untapped": "{{action}} · enters untapped",
+    "change": "Life: {{before}} → {{after}}",
+    "unchanged": "Life stays {{before}}",
+    "discard": "Discard a land",
+    "graveyard": "Put {{name}} into the graveyard",
+    "keep": "Don't discard a land"
+  },
   "choicePrompt": {
     "step": {
       "lookAtTop_one": "Look at {{count}}",
@@ -2812,6 +2857,13 @@
     "keep": "Keep"
   },
   "separatePiles": {
+    "faceDown": "Face down",
+    "faceUp": "Face up",
+    "chooseFaceDown": "Choose Face Down",
+    "chooseFaceUp": "Choose Face Up",
+    "partitionLibrarySubtitle": "Separate the cards into two piles. {{chooser}} will choose one.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "An opponent",
     "chooserName": "Player {{number}}",
     "partitionTitle": "Separate into Two Piles",
     "partitionSubtitle": "Separate your creatures into two piles. {{chooser}} will choose one.",
@@ -2893,7 +2945,21 @@
   "advance": {
     "resolve": "Resolve",
     "passPriority": "Pass Priority",
-    "toNextTurn": "Next Turn"
+    "toNextTurn": "Go to Next Turn",
+    "goTo": {
+      "Untap": "Go to Untap",
+      "Upkeep": "Go to Upkeep",
+      "Draw": "Go to Draw",
+      "PreCombatMain": "Go to Main Phase 1",
+      "BeginCombat": "Go to Combat",
+      "DeclareAttackers": "Go to Attackers",
+      "DeclareBlockers": "Go to Blockers",
+      "CombatDamage": "Go to Damage",
+      "EndCombat": "Go to End of Combat",
+      "PostCombatMain": "Go to Main Phase 2",
+      "End": "Go to End Step",
+      "Cleanup": "Go to Cleanup"
+    }
   },
   "outsideGame": {
     "fromExile": "From exile",
@@ -2984,7 +3050,15 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "This checkpoint is outside the active game",

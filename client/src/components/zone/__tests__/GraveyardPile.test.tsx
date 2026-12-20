@@ -57,6 +57,15 @@ describe("GraveyardPile flight veil", () => {
     expect(pile).toHaveAttribute("data-grouped-ids", `${FIRST} ${TOP}`);
   });
 
+  it("shows a card arriving from the battlefield while the Battlefield departure is veiled", () => {
+    setGraveyard([FIRST, TOP]);
+    useAnimationStore.getState().veilFlight(TOP, "Battlefield");
+
+    renderPile();
+
+    expect(screen.getByAltText("Top Card")).toBeInTheDocument();
+  });
+
   it("shows an empty frame when every card is in flight, keeping the pile and count", () => {
     setGraveyard([FIRST, TOP]);
     useAnimationStore.getState().veilFlight(FIRST);

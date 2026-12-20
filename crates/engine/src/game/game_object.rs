@@ -10,8 +10,8 @@ use crate::types::ability::{
     AbilityProvenance, AdditionalCost, AdditionalCostInstancePayment, AdditionalCostOrigin,
     BasicLandType, CastTimingPermission, CastVariantPaid, CastingPermission, CastingRestriction,
     CharacteristicSetRef, ChosenAttribute, ChosenSubtypeKind, CostPaidObjectSnapshot,
-    DamageKindFilter, ExiledSpellRider, ModalChoice, ReplacementDefinition, SeatDirection,
-    SolveCondition, SpellCastingOption, StaticDefinition, TriggerBaseSetInstanceRef,
+    DamageAssignmentBasis, DamageKindFilter, ExiledSpellRider, ModalChoice, ReplacementDefinition,
+    SeatDirection, SolveCondition, SpellCastingOption, StaticDefinition, TriggerBaseSetInstanceRef,
     TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerEntry, TriggerOccurrenceState,
     TriggerPrintedOrigin,
 };
@@ -24,7 +24,8 @@ use crate::types::counter::{counter_map_serde, CounterType};
 use crate::types::definitions::Definitions;
 use crate::types::display_only::DisplayOnly;
 use crate::types::game_state::{
-    AttackDeclarationRecord, CastOccurrence, GameState, LKISnapshot, TriggerSourceContext,
+    AttackDeclarationRecord, CastOccurrence, FaceState, GameState, LKISnapshot,
+    TriggerSourceContext,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIdentityBinding, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, KeywordKind, PartnerType};
@@ -249,6 +250,49 @@ mod bestow_form_serde {
             WireIn::Flag(Some(false)) => None,
             WireIn::Flag(Some(true) | None) => Some(BestowFormState::default()),
             WireIn::Payload(form) => Some(form),
+        })
+    }
+}
+
+/// Serde adapter for `GameObject::damage_assignment_basis`.
+///
+/// The current field serializes as a [`DamageAssignmentBasis`] value. Legacy
+/// saves carried the toughness rule as `assigns_damage_from_toughness: true`
+/// (aliased onto this field); the untagged input accepts both the basis value
+/// and that legacy boolean. SAVED-GAME MIGRATION
+/// (LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4): remove with the tag alias in
+/// `phase-ast`; see `docs/LEGACY-COMPAT.md`.
+mod damage_assignment_basis_serde {
+    use super::DamageAssignmentBasis;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum WireIn {
+        Basis(DamageAssignmentBasis),
+        LegacyFlag(bool),
+    }
+
+    pub(super) fn serialize<S>(
+        value: &Option<DamageAssignmentBasis>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        value.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D>(
+        deserializer: D,
+    ) -> Result<Option<DamageAssignmentBasis>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(match Option::<WireIn>::deserialize(deserializer)? {
+            Some(WireIn::Basis(basis)) => Some(basis),
+            Some(WireIn::LegacyFlag(true)) => Some(DamageAssignmentBasis::Toughness),
+            Some(WireIn::LegacyFlag(false)) | None => None,
         })
     }
 }
@@ -1875,10 +1919,23 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub saddled_by: Vec<ObjectId>,
 
-    /// CR 613.11 + CR 510.1a: This creature assigns combat damage equal to its
-    /// toughness rather than its power. Set after object-characteristic layers.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub assigns_damage_from_toughness: bool,
+    /// CR 510.1a + CR 101.1 + CR 613.11: Which characteristic this creature
+    /// uses to assign combat damage in place of its power. `Some`
+    /// carries the active rule's basis; `None` uses power. Set after
+    /// object-characteristic layers; `Toughness` takes precedence over
+    /// `PositivePower` when both rules apply (Loot ruling 2026-08-21).
+    ///
+    /// Legacy saves carried the toughness rule as the sibling bool
+    /// `assigns_damage_from_toughness`; the field alias and adapter decode it
+    /// as `Some(Toughness)`.
+    #[serde(
+        default,
+        alias = "assigns_damage_from_toughness",
+        deserialize_with = "damage_assignment_basis_serde::deserialize",
+        serialize_with = "damage_assignment_basis_serde::serialize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub damage_assignment_basis: Option<DamageAssignmentBasis>,
 
     /// CR 510.1c: This creature assigns combat damage as though it weren't blocked.
     /// Set after object-characteristic layers.
@@ -2321,7 +2378,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         prepared_copy_source: _,
         is_saddled: _,
         saddled_by: _,
-        assigns_damage_from_toughness: _,
+        damage_assignment_basis: _,
         assigns_damage_as_though_unblocked: _,
         assigns_no_combat_damage: _,
         case_state: _,
@@ -2425,6 +2482,17 @@ impl GameObject {
     #[inline]
     pub fn set_toughness(&mut self, toughness: Option<i32>) {
         self.toughness = toughness;
+    }
+
+    /// CR 510.1a + CR 101.1 + CR 613.11: Record a rule effect that changes the
+    /// basis this creature uses to assign combat damage. Toughness takes
+    /// precedence when both bases apply (Loot, the Anomaly ruling 2026-08-21),
+    /// independent of effect order.
+    pub fn apply_damage_assignment_basis(&mut self, basis: DamageAssignmentBasis) {
+        self.damage_assignment_basis = Some(match basis {
+            DamageAssignmentBasis::Toughness => basis,
+            DamageAssignmentBasis::PositivePower => self.damage_assignment_basis.unwrap_or(basis),
+        });
     }
 
     /// CR 707.2: the copiable baseline each layer pass starts from.
@@ -3476,6 +3544,7 @@ impl GameObject {
             keywords: self.keywords.clone(),
             trigger_definitions: self.trigger_definitions.iter_all().cloned().collect(),
             departure_copy: None,
+            pile_hand_controller: None,
             trigger_source_context: Some(TriggerSourceContext {
                 identity: ObjectIdentityBinding::new(
                     ObjectIncarnationRef::from_object(self),
@@ -3594,6 +3663,7 @@ impl GameObject {
             // departed source's intervening-if recheck ("isn't prepared")
             // reads the exit-time value through the LKI record.
             was_prepared: self.prepared.is_some(),
+            departed_face_down: Some(FaceState::from_face_down(self.face_down)),
             // CR 800.4a: stamped by the player-leaves-game procedure, which owns
             // that fact; every other move is an ordinary move.
             departure: crate::types::game_state::ZoneDeparture::Moved,
@@ -3860,7 +3930,7 @@ impl GameObject {
             prepared_copy_source: None,
             is_saddled: false,
             saddled_by: Vec::new(),
-            assigns_damage_from_toughness: false,
+            damage_assignment_basis: None,
             assigns_damage_as_though_unblocked: false,
             assigns_no_combat_damage: false,
             case_state: None,
@@ -4443,7 +4513,7 @@ impl GameObject {
         self.color = self.base_color.clone();
         self.printed_ref = self.base_printed_ref.clone();
         self.controller = self.base_controller.unwrap_or(self.owner);
-        self.assigns_damage_from_toughness = false;
+        self.damage_assignment_basis = None;
         self.assigns_damage_as_though_unblocked = false;
         self.assigns_no_combat_damage = false;
         // The copy marker is cleared above; restore the art baseline with it
@@ -4626,6 +4696,11 @@ impl GameObject {
         // runs (zones.rs: exit seam → snapshot → reset), so latched trigger
         // contexts keep the payment record of the departing incarnation.
         self.clear_cast_payment_stamps();
+        // CR 400.7 + CR 702.33d: kicker declarations belong to the cast that
+        // produced this permanent; the object that leaves the battlefield is a
+        // new object, so a later unkicked recast of the card must not inherit
+        // the previous incarnation's kicked stamp.
+        self.kickers_paid.clear();
         // CR 400.7 + CR 702.174a: Gift recipient is the same cast-link class as
         // kickers_paid / payment stamps — a blinked or reanimated permanent must
         // not deliver (or condition on) a prior incarnation's Gift promise.

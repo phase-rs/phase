@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { GameEvent, StackEntry } from "../../adapter/types";
-import { buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
+import { buildGameState, buildPlayers, buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
 import type { AnimationStep } from "../types";
 import { normalizeEvents } from "../eventNormalizer";
 import {
@@ -71,6 +71,13 @@ function expectLifeChanged(event: AnimationStep["effects"][number]["event"]) {
   return event;
 }
 
+function disclosedDraw(player_id: number, object_id: number): GameEvent[] {
+  return [
+    { type: "ZoneChanged", data: { object_id, from: "Library", to: "Hand", record: { owner: player_id } } },
+    { type: "CardDrawn", data: { object_id, player_id, nth_in_turn: 1, nth_in_step: 1 } },
+  ];
+}
+
 describe("normalizeEvents", () => {
   it("returns empty array for empty events", () => {
     expect(normalizeEvents([])).toEqual([]);
@@ -84,13 +91,75 @@ describe("normalizeEvents", () => {
       { type: "ManaAdded", data: { player_id: 0, mana_type: "White", source_id: 1 } },
       { type: "DamageCleared", data: { object_id: 1 } },
       { type: "CardsDrawn", data: { player_id: 0, count: 1 } },
-      { type: "CardDrawn", data: { player_id: 0, object_id: 1, nth_in_turn: 1, nth_in_step: 1 } },
       { type: "PermanentTapped", data: { object_id: 1 } },
       { type: "PermanentUntapped", data: { object_id: 1 } },
       { type: "Milled", data: { player_id: 0, object_id: 1, to: "Graveyard" } },
     ];
 
     expect(normalizeEvents(events)).toEqual([]);
+  });
+
+  it("uses the longest owner's stagger, not the table's draw count, and keeps one cue per draw", () => {
+    const draws: GameEvent[] = [4, 2, 4, 0, 2].flatMap((seat, index): GameEvent[] => {
+      const id = 100 + index;
+      return [
+        { type: "CardDrawn", data: { player_id: seat, object_id: id, nth_in_turn: 1, nth_in_step: 1 } },
+        { type: "ZoneChanged", data: { object_id: id, from: "Library", to: "Hand" } },
+      ];
+    });
+    const [step] = normalizeEvents(draws, { pacingMultipliers: { effects: 2, banners: 1, combat: 1 } });
+    expect(step.effects.map((effect) => effect.drawFlight?.delayMs)).toEqual([0, 0, 240, 0, 240]);
+    expect(step.effects.map((effect) => effect.drawFlight?.ownerId)).toEqual([4, 2, 4, 0, 2]);
+    expect(step.duration).toBe(1140);
+    expect(normalizeEvents(draws, { skipDrawMotion: true })[0]?.duration).toBe(0);
+    expect(step.effects.every((effect) => effect.drawSound)).toBe(true);
+  });
+
+  it("fits 200 draws into an 840 ms launch window without changing their order", () => {
+    const events = Array.from({ length: 200 }, (_, object_id): GameEvent[] => [
+      { type: "ZoneChanged", data: { object_id, from: "Library", to: "Hand" } },
+      { type: "CardDrawn", data: { object_id, player_id: 2, nth_in_turn: object_id + 1, nth_in_step: object_id + 1 } },
+    ]).flat();
+    const [step] = normalizeEvents(events);
+    const delays = step.effects.map((effect) => effect.drawFlight!.delayMs);
+    expect(delays[0]).toBe(0);
+    expect(delays[199]).toBeCloseTo(840);
+    expect(delays.every((delay, index) => index === 0 || delay > delays[index - 1])).toBe(true);
+    expect(step.duration).toBeCloseTo(1290);
+  });
+
+  it("preserves an unpaired draw marker as an audible zero-duration beat", () => {
+    const event: GameEvent = { type: "CardDrawn", data: { player_id: 2, object_id: 12, nth_in_turn: 1, nth_in_step: 1 } };
+    expect(normalizeEvents([event])).toEqual([{ effects: [{ event, duration: 0 }], duration: 0 }]);
+  });
+
+  it("treats only a CardDrawn-reported move as a draw, not a tutor's library-to-hand search (CR 121.5)", () => {
+    // Demonic Tutor: "Search your library for a card, put that card into your hand, then shuffle."
+    const tutor: GameEvent = { type: "ZoneChanged", data: { object_id: 7, from: "Library", to: "Hand" } };
+    const [tutorStep] = normalizeEvents([tutor]);
+    expect(tutorStep.effects).toHaveLength(1);
+    expect(tutorStep.effects[0].drawFlight).toBeUndefined();
+    expect(tutorStep.effects[0].drawSound).toBeUndefined();
+    expect(tutorStep.effects[0].duration).toBe(EVENT_DURATIONS.ZoneChanged);
+
+    // Opt: "Scry 1. Draw a card." — its move is paired with the draw marker.
+    const [optStep] = normalizeEvents([
+      { type: "ZoneChanged", data: { object_id: 8, from: "Library", to: "Hand" } },
+      { type: "CardDrawn", data: { object_id: 8, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } },
+    ]);
+    expect(optStep.effects[0].drawFlight).toBeDefined();
+    expect(optStep.effects[0].drawSound).toBe(true);
+  });
+
+  it("keeps one flight and cue for a local draw with full events and matching counts", () => {
+    const players = buildPlayers([0, 1]);
+    players[1].library = [88, 89];
+    const pre = buildGameState({ players });
+    const post = { ...pre, players: [players[0], { ...players[1], hand: [88], library: [89] }] };
+    const effects = normalizeEvents(disclosedDraw(1, 88), { preEventState: pre, postEventState: post })
+      .flatMap(({ effects }) => effects);
+    expect(effects.filter(({ drawFlight }) => drawFlight).map(({ event }) => event.type)).toEqual(["ZoneChanged"]);
+    expect(effects.filter(({ drawSound, event }) => drawSound || event.type === "CardDrawn")).toHaveLength(1);
   });
 
   it("AttackersDeclared is non-visual and produces no steps", () => {
@@ -310,6 +379,40 @@ describe("normalizeEvents", () => {
       ["ZoneChanged", "CreatureDestroyed"],
       ["ZoneChanged", "PermanentSacrificed"],
     ]);
+  });
+
+  it("fits the last quiet card in each stagger, but leaves explicitly covered moves on their own clocks", () => {
+    const events: GameEvent[] = [
+      { type: "ZoneChanged", data: { object_id: 9, from: "Battlefield", to: "Graveyard" } },
+      { type: "CreatureDestroyed", data: { object_id: 9, source_id: null } },
+      { type: "ZoneChanged", data: { object_id: 3, from: "Battlefield", to: "Graveyard" } },
+      { type: "ZoneChanged", data: { object_id: 4, from: "Battlefield", to: "Graveyard" } },
+      { type: "ZoneChanged", data: { object_id: 5, from: "Hand", to: "Exile" } },
+      { type: "ZoneChanged", data: { object_id: 6, from: "Graveyard", to: "Exile" } },
+    ];
+    const steps = (style: "classic" | "webgl" | "instant") =>
+      normalizeEvents(events, { quietRemovalPresentation: style, pacingMultipliers: { effects: 2, banners: 1, combat: 1 } });
+    expect(steps("classic")[0].effects.map(({ duration }) => duration)).toEqual([800, 800, 800, 980, 800, 980]);
+    expect(steps("classic")[0].duration).toBe(980);
+    expect(steps("webgl")[0].duration).toBe(1300);
+    expect(steps("instant")[0].effects.map(({ duration }) => duration)).toEqual([800, 800, 0, 0, 0, 0]);
+  });
+
+  it.each([9, 10, 40, 80])("starts the last of %i quiet exiles within 0.8 s and clears them in about 1.5 s", (count) => {
+    const events: GameEvent[] = Array.from({ length: count }, (_, index) => ({
+      type: "ZoneChanged", data: { object_id: 100 + index, from: "Battlefield", to: "Exile" },
+    }));
+    for (const style of ["classic", "webgl"] as const) {
+      const [step] = normalizeEvents(events, { quietRemovalPresentation: style });
+      const starts = step.effects.map(({ quietRemoval }) => quietRemoval!.staggerMs);
+      const gap = count <= 9 ? 90 : 800 / (count - 1);
+      starts.forEach((start, index) => expect(start).toBeCloseTo(index * gap));
+      expect(starts.at(-1)).toBeLessThanOrEqual(800);
+      expect(step.duration).toBeLessThanOrEqual(1500);
+      // The effects pace scales the whole wave, cap included.
+      const [slow] = normalizeEvents(events, { quietRemovalPresentation: style, pacingMultipliers: { effects: 2, banners: 1, combat: 1 } });
+      expect(Math.abs(slow.duration - step.duration * 2)).toBeLessThanOrEqual(1);
+    }
   });
 
   it("V17-5: a shuffle-back replacement stays in a run of destructions with its shuffle preserved", () => {

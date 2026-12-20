@@ -8712,7 +8712,7 @@ fn build_defender_attack_continuous_compound(
     application: &SubjectApplication,
     predicate_text: &str,
 ) -> Option<Vec<StaticDefinition>> {
-    // CR 702.3b + CR 510.1c + CR 611.2c: A resolved ability can grant one
+    // CR 702.3b + CR 510.1a + CR 101.1 + CR 611.2c: A resolved ability can grant one
     // targeted creature multiple continuous pieces at once: characteristics
     // (haste), a defender attack rule exception, and toughness-based damage
     // assignment. Split only the grammar that contains the defender exception so

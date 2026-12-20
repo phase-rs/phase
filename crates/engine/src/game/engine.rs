@@ -12593,15 +12593,16 @@ fn departure_kept_declaration_open(before: &GameState, after: &GameState) -> boo
     }
 }
 
-/// CR 704.3 + CR 603.3b: a block declaration the engine submits for a player
-/// settles as a manual one does, so state-based actions and waiting triggered
+/// CR 704.3 + CR 603.3b: a block declaration the engine submits for a player, or a
+/// shared team's once its payments are committed (CR 805.10d), settles as a
+/// manual one does, so state-based actions and waiting triggered
 /// abilities, such as what a departure left owed (CR 800.4a), are dealt with
 /// before anyone receives priority. The declaration's own triggers were
 /// already scanned by its handler, which also publishes any prompt they open,
 /// so the pipeline does not scan them again. The active player is the pass's
 /// named priority recipient (CR 117.3a + CR 509.2): another player's trigger
 /// prompt opened by this pass hands priority back to the active player.
-fn settle_submitted_blocks(
+pub(super) fn settle_submitted_blocks(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     waiting_for: WaitingFor,
@@ -15290,6 +15291,28 @@ fn ordinary_priority_actor(
     .then_some(actor)
 }
 
+/// CR 117.3a + CR 508.2 + CR 509.2: the player a combat declaration this action
+/// finished gives priority to: the one its handler named, which is the active
+/// player. `None` when the action finished no declaration.
+///
+/// A declaration answers one of its own prompts, except that a tax payment can
+/// pause on a choice belonging to the mana source (CR 508.1i + CR 509.1e); the
+/// answer to that choice then pays the tax and finishes the declaration.
+fn finished_declaration_recipient(
+    pre_action_play_window: PreActionPlayWindow,
+    events: &[GameEvent],
+    produced: &WaitingFor,
+) -> Option<PlayerId> {
+    let WaitingFor::Priority { player } = *produced else {
+        return None;
+    };
+    (pre_action_play_window.declares_combat
+        || events
+            .iter()
+            .any(|event| matches!(event, GameEvent::CombatTaxPaid { .. })))
+    .then_some(player)
+}
+
 /// CR 117.3c + CR 608.2g: the pre-action wait's play/priority classification,
 /// read through a borrow. Never clone the prompt: a `TargetSelection` owns a
 /// boxed `PendingCast` and its slot vector.
@@ -15302,6 +15325,9 @@ struct PreActionPlayWindow {
     /// Whether the wait is a pause the announcement settlement itself opened
     /// (state-based-action or replacement choice) and so still owes a seat.
     continues_settlement: bool,
+    /// Whether the wait is a step of declaring attackers or blockers
+    /// (CR 508.1 + CR 509.1).
+    declares_combat: bool,
 }
 
 impl PreActionPlayWindow {
@@ -15313,6 +15339,14 @@ impl PreActionPlayWindow {
             },
             chooses_play_before_announcement: waiting_for.chooses_play_before_announcement(),
             continues_settlement: super::triggers::is_settlement_pass_prompt(waiting_for),
+            declares_combat: matches!(
+                waiting_for,
+                WaitingFor::DeclareAttackers { .. }
+                    | WaitingFor::DeclareBlockers { .. }
+                    | WaitingFor::CombatTaxPayment { .. }
+                    | WaitingFor::ExertChoice { .. }
+                    | WaitingFor::EnlistChoice { .. }
+            ),
         }
     }
 
@@ -16660,7 +16694,7 @@ fn apply_non_priority_pass_action(
                         &chosen,
                         &mut events,
                     )?,
-                    PayCostKind::TapCreatures { mode } => {
+                    PayCostKind::TapCreatures { mode, direction } => {
                         engine_casting::handle_tap_creatures_for_spell_cost(
                             state,
                             *player,
@@ -16668,6 +16702,7 @@ fn apply_non_priority_pass_action(
                             *min_count,
                             *count,
                             *mode,
+                            *direction,
                             choices,
                             &chosen,
                             paid_cost,
@@ -16698,12 +16733,13 @@ fn apply_non_priority_pass_action(
             } => match kind {
                 // CR 605.1a: the aggregate form never resumes a mana ability;
                 // fixed-count and X-sentinel forms both do.
-                PayCostKind::TapCreatures { mode } => {
+                PayCostKind::TapCreatures { mode, direction } => {
                     engine_casting::handle_tap_creatures_for_mana_ability(
                         state,
                         *min_count,
                         *count,
                         *mode,
+                        *direction,
                         choices,
                         pending_mana_ability,
                         &chosen,
@@ -16772,12 +16808,13 @@ fn apply_non_priority_pass_action(
                         &mut events,
                     )?
                 }
-                PayCostKind::TapCreatures { mode } => {
+                PayCostKind::TapCreatures { mode, direction } => {
                     casting_costs::pay_tap_creatures_selection(
                         state,
                         *min_count,
                         *count,
                         *mode,
+                        *direction,
                         choices,
                         &chosen,
                         &mut events,
@@ -20553,6 +20590,7 @@ fn apply_non_priority_pass_action(
                 player,
                 available,
                 max_total,
+                min_total,
                 optionality,
                 pending_effect,
                 result_producer,
@@ -20565,7 +20603,10 @@ fn apply_non_priority_pass_action(
                 state,
                 &response,
                 available,
-                *max_total,
+                effects::counters::CounterRemovalBounds {
+                    min_total: *min_total,
+                    max_total: *max_total,
+                },
                 *optionality,
                 pending_effect,
                 *result_producer,
@@ -20869,6 +20910,9 @@ fn apply_non_priority_pass_action(
                     team_priority_acting,
                     &waiting_for,
                 )
+            })
+            .or_else(|| {
+                finished_declaration_recipient(pre_action_play_window, &events, &waiting_for)
             });
             engine_priority::run_post_action_pipeline_after_ordinary_action(
                 state,
@@ -23207,9 +23251,15 @@ pub(super) fn handle_untap_land_for_mana(
     object_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
-    // CR 605.3b: the tap is on record and some of its mana is unspent — the
-    // same check that publishes the undo affordance.
+    // The tap is on record and some of its mana is unspent — the same check
+    // that publishes the undo affordance.
     super::mana_sources::check_mana_tap_undoable(state, player, object_id)?;
+    // The engine's manual mana undo withdraws the tap from this turn's history.
+    // Resolve the exact entry before refunding anything so a missing entry
+    // refuses the undo with the state unchanged.
+    let undone_tap = super::triggers::retractable_tap_key(state, object_id).ok_or_else(|| {
+        EngineError::InvalidAction("The undone mana tap has no recorded tap".to_string())
+    })?;
 
     // CR 605.3: Mana abilities resolve immediately — once consumed, irreversible.
     // CR 605.1b: Aura/Equipment with a `TapsForMana` trigger that fired off this
@@ -23267,6 +23317,11 @@ pub(super) fn handle_untap_land_for_mana(
     .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
     debug_assert!(untapped, "a tracked manually tapped land must be tapped");
     events.push(GameEvent::PermanentUntapped { object_id });
+    crate::game::ledger::retract_turn_tally(
+        state,
+        crate::types::resolved_commands::ResolvedTurnTally::ObjectTapped { object: undone_tap },
+    )
+    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
 
     // Remove from tracking
     if let Some(ids) = state.lands_tapped_for_mana.get_mut(&player) {
@@ -24758,6 +24813,13 @@ const LATCHABLE_DURATION_EVENTS: [DurationEvent; 2] = [
     DurationEvent::SourceLeftBattlefield,
     DurationEvent::OpponentBecameMonarch,
 ];
+
+/// CR 610.3: whether `ability` holds a duration that `check_exile_returns` latches.
+pub(super) fn holds_latchable_duration(ability: &ResolvedAbility) -> bool {
+    LATCHABLE_DURATION_EVENTS
+        .into_iter()
+        .any(|duration_event| ability.contains_duration_event(duration_event))
+}
 
 /// CR 610.3a / CR 610.3b: the specified "until" events in `events` that occurred
 /// after a held ability was put onto the stack or triggered, in event order. The holder's

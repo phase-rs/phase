@@ -8925,6 +8925,7 @@ mod tests {
                 counters: vec![(CounterType::Plus1Plus1, 3)],
             }],
             max_total: None,
+            min_total: 0,
             optionality: Default::default(),
             result_producer: None,
             pending_effect: Box::new(pending),
@@ -9644,6 +9645,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
 
         // Non-canonical permutation [c, a, b] — not an enumerated candidate.

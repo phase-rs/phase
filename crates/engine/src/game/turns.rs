@@ -907,7 +907,7 @@ pub(super) fn advance_after_empty_attackers(
     if !state.stack.is_empty() {
         priority::reset_priority(state);
         return WaitingFor::Priority {
-            player: state.active_player,
+            player: super::engine::living_priority_seat(state),
         };
     }
     mark_empty_attackers_end_combat(state, events);
@@ -4652,6 +4652,7 @@ fn hand_size_effect(mode: &StaticMode) -> Option<HandSizeEffect<'_>> {
         | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::DamageAsThoughSourceHad { .. }
         | StaticMode::CantAttack
         | StaticMode::CantBlock
         | StaticMode::CantAttackOrBlock
@@ -5274,6 +5275,7 @@ fn add_lore_counters_to_sagas(state: &mut GameState, events: &mut Vec<GameEvent>
                     counter_type: CounterType::Lore,
                     count: 1,
                     cause: CounterCause::Other,
+                    ability_tag: None,
                 })
                 .collect();
             super::effects::counters::stash_pending_counter_additions(

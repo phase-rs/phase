@@ -452,7 +452,9 @@ pub fn player_is_legal_target_with_source_name(
 /// half its restriction dropped.
 fn denotes_player_predicate_target(filter: &TargetFilter) -> bool {
     match filter {
-        TargetFilter::PlayerMatching { .. } => true,
+        // CR 115.1: when an instruction declares this filter as a slot,
+        // its opponent is a player target governed by the shared seat matcher.
+        TargetFilter::Opponent | TargetFilter::PlayerMatching { .. } => true,
         TargetFilter::And { filters } => {
             filters.iter().all(TargetFilter::is_player_scope)
                 && filters
@@ -4239,6 +4241,7 @@ pub(crate) fn extract_target_object_from_event(
         }
         | GameEvent::GameStarted
         | GameEvent::MulliganStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::TurnStarted { .. }
         | GameEvent::PhaseChanged { .. }
@@ -4263,6 +4266,7 @@ pub(crate) fn extract_target_object_from_event(
         | GameEvent::CreatureExerted { .. }
         | GameEvent::CreatureEnlisted { .. }
         | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Explored { .. }
         | GameEvent::Foretold { .. }
         | GameEvent::BecameForetold { .. }
         | GameEvent::PlayerLost { .. }
@@ -4285,6 +4289,8 @@ pub(crate) fn extract_target_object_from_event(
         | GameEvent::ShortcutRepetition { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
+        // CR 733.1: the undone cast names no trigger-event subject object.
+        | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
         | GameEvent::ObjectIntensified { .. }
@@ -6757,6 +6763,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(crate::types::game_state::ZoneChangeRecord {
+                departed_face_down: None,
                 owner: PlayerId(0),
                 arrival: crate::types::game_state::ArrivalIdentity {
                     owner: PlayerId(0),
@@ -9164,6 +9171,7 @@ mod tests {
             ),
         ] {
             let record = ZoneChangeRecord {
+                departed_face_down: None,
                 controller: PlayerId(1),
                 arrival: crate::types::game_state::ArrivalIdentity {
                     owner: PlayerId(0),
@@ -9217,6 +9225,7 @@ mod tests {
         let suture_priest_id = ObjectId(100);
         let entering_creature_id = ObjectId(200);
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             controller: PlayerId(1),
             arrival: crate::types::game_state::ArrivalIdentity {
                 owner: PlayerId(0),

@@ -759,7 +759,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       const { AlternativeCostModal } = await import("../../modal/AlternativeCostModal.tsx");
       const { PermanentTypeSlotModal } = await import("../../modal/PermanentTypeSlotModal.tsx");
       render(kind === "partition" ? <SeparatePilesPartitionModal data={{
-        player: 0, eligible: [object.id], remaining_subjects: [], completed: [], chooser: 1, source_id: hovered.id,
+        player: 0, eligible: [object.id], remaining_subjects: [], completed: [], chooser: { kind: "Seat", player: 1 }, source_id: hovered.id,
       }} /> : kind === "pile-choice" ? <SeparatePilesChoiceModal data={{
         player: 0, pending: [], current: { subject: 1, pile_a: [object.id], pile_b: [] }, source_id: hovered.id,
       }} /> : kind === "choice" ? <ChoiceModal title="Object choice" previewCardName="Alpha"
@@ -1127,7 +1127,8 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     };
     const expectedImages: Record<string, number> = {
       "components/board/PermanentCard.tsx": 2, "components/board/AttachmentFan.tsx": 1,
-      "components/board/ArchenemyPanel.tsx": 1, "components/board/PlanechasePanel.tsx": 1,
+      "components/board/ArchenemyPanel.tsx": 1, "components/board/SchemesDialog.tsx": 2,
+      "components/board/PlanechasePanel.tsx": 1,
       "components/hand/PlayerHand.tsx": 2, "components/hand/MobileHeldHandCard.tsx": 1,
       "components/hud/BattlefieldPeekPopover.tsx": 1, "components/hud/IncomingAttackersPopover.tsx": 1,
       "components/hud/DialogAttachmentCard.tsx": 1, "components/zone/ZoneViewer.tsx": 1,
@@ -1239,7 +1240,9 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
               failures.push(`missing ability subject at ${location}`);
             if (matches(node.tagName, "CardImage")) {
               const excluded = file === "components/modal/BoosterPackModal.tsx"
-                || file === "pages/GamePage.tsx" && enclosing(node) === "CompanionRevealPrompt";
+                || file === "pages/GamePage.tsx" && enclosing(node) === "CompanionRevealPrompt"
+                // The pile publication contains only a card name, without an object or printing.
+                || file === "components/modal/SeparatePilesModal.tsx" && enclosing(node) === "renderPublicCard";
               if (excluded) exclusions[file] = (exclusions[file] ?? 0) + 1;
               else {
                 images[file] = (images[file] ?? 0) + 1;
@@ -1272,11 +1275,15 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     expect(draftCarriers).toEqual(expectedDraftCarriers);
     expect(Object.values(objectHooks).reduce((sum, count) => sum + count, 0)).toBe(18);
     expect(images).toEqual(expectedImages);
-    expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(50);
+    expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(52);
     expect(helpers).toEqual(expectedHelpers);
     expect(Object.values(helpers).reduce((sum, count) => sum + count, 0)).toBe(40);
     expect(Object.keys(helpers)).toHaveLength(13);
-    expect(exclusions).toEqual({ "components/modal/BoosterPackModal.tsx": 1, "pages/GamePage.tsx": 1 });
+    expect(exclusions).toEqual({
+      "components/modal/BoosterPackModal.tsx": 1,
+      "components/modal/SeparatePilesModal.tsx": 1,
+      "pages/GamePage.tsx": 1,
+    });
     expect(intermediates).toEqual({ HandCard: 1, ZoneFanCard: 2, DrawerCard: 1, CardTextboxPreview: 4 });
   }, V15_CENSUS_TIMEOUT_MS);
 });

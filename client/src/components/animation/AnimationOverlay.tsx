@@ -12,12 +12,17 @@ import {
 // The Director owns the one step clock that advances animationStore's active
 // step; the overlay only reports when it has presented a step.
 import { director } from "../../animation/director.ts";
+import { isDrawEffect } from "../../animation/cardDrawFlights.ts";
+import { cancelPresentationTails, drawCancelled, trackFlight, trackLandedVeil } from "../../animation/presentationTail.ts";
 import { presentEffect } from "../../animation/choreography/index.ts";
 import { createClassicPresenter, nextDeathCloneId } from "../../animation/presenters/classic.ts";
 import { createCardVfxPresenter } from "../../animation/presenters/cardVfx.ts";
+import { cancelLaterReturnedQuietRemoval, cancelReturnedQuietRemoval, releaseQuietRemovalVeil, veilQuietRemoval } from "../../animation/presenters/quietRemovalVeil.ts";
+import { skipsDrawMotion } from "../../animation/cardFlightTiming.ts";
 import type {
   ActiveCastArc,
   ActiveFloat,
+  ActiveHandDraw,
   ActiveMeldForge,
   ActiveMillReveal,
   ActiveReveal,
@@ -25,7 +30,10 @@ import type {
   ActiveShatter,
   ChoreographyContext,
   DeathClone,
+  HandDrawRequest,
   PendingDeath,
+  QuietRemoval,
+  QuietRemovalRequest,
 } from "../../animation/presenters/types.ts";
 import { stepLandings } from "../../animation/stepLandings.ts";
 import type { StepEffect } from "../../animation/types.ts";
@@ -40,8 +48,10 @@ import { CommanderCastBurstLayer } from "./CommanderCastAffordance.tsx";
 import { DamageVignette } from "./DamageVignette.tsx";
 import { DeathShatter } from "./DeathShatter.tsx";
 import { FloatingNumber } from "./FloatingNumber.tsx";
+import { HandDrawAnimation } from "./HandDrawAnimation.tsx";
 import { MeldForgeAnimation } from "./MeldForgeAnimation.tsx";
 import { MillRevealAnimation } from "./MillRevealAnimation.tsx";
+import { QuietRemovalAnimation } from "./QuietRemovalAnimation.tsx";
 import { RippleRevealAnimation } from "./RippleRevealAnimation.tsx";
 import { ParticleCanvas } from "./ParticleCanvas.tsx";
 import type { ParticleCanvasHandle } from "./ParticleCanvas.tsx";
@@ -98,7 +108,6 @@ function PendingDeathImage({
 export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   const activeStep = useAnimationStore((s) => s.activeStep);
   const activeGeneration = useAnimationStore((s) => s.activeGeneration);
-  const gameSessionGeneration = useGameStore((s) => s.gameSessionGeneration);
   const getPosition = useAnimationStore((s) => s.getPosition);
   const particleRef = useRef<ParticleCanvasHandle>(null);
   const cardVfxRef = useRef<CardVfxLayerHandle>(null);
@@ -114,6 +123,11 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   const [pendingDeaths, setPendingDeaths] = useState<PendingDeath[]>([]);
   const pendingDeathsRef = useRef<PendingDeath[]>([]);
   const [activeCastArcs, setActiveCastArcs] = useState<ActiveCastArc[]>([]);
+  const [activeHandDraws, setActiveHandDraws] = useState<ActiveHandDraw[]>([]);
+  const nextDrawId = useRef(0);
+  const drawsByObject = useRef(new Map<number, () => void>());
+  const [activeQuietRemovals, setActiveQuietRemovals] = useState<QuietRemoval[]>([]);
+  const nextQuietRemovalId = useRef(0);
   const [activeMillReveals, setActiveMillReveals] = useState<ActiveMillReveal[]>([]);
   const [activeRippleReveals, setActiveRippleReveals] = useState<ActiveRippleReveal[]>([]);
   const [activeMeldForges, setActiveMeldForges] = useState<ActiveMeldForge[]>([]);
@@ -123,6 +137,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   // plays, else the speed preference. The overlay schedules no step timer.
   const speedMultiplier = usePresentationPace();
   const reduceMotion = useReducedMotion();
+  const instantDraws = usePreferencesStore((s) => s.animationSpeedMultiplier <= 0);
   const cardAnimationStyle = usePreferencesStore((s) => s.cardAnimationStyle);
   // Style Classic, tier minimal, reduced motion and no WebGL 2 mount no layer,
   // so every effect takes the Classic path and no three.js is loaded.
@@ -195,6 +210,90 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     setPendingDeaths(current);
   }, [activeGeneration]);
 
+  const spawnHandDraw = useCallback((draw: HandDrawRequest) => {
+    if (drawCancelled(draw)) return;
+    const id = ++nextDrawId.current;
+    const release = useAnimationStore.getState().holdDrawVeil(draw.objectId);
+    const complete = () => {
+      if (drawsByObject.current.get(draw.objectId) !== complete) return;
+      drawsByObject.current.delete(draw.objectId);
+      draw.signal?.removeEventListener("abort", complete);
+      release();
+      finish();
+      setActiveHandDraws((previous) => previous.filter((flight) => flight.id !== id));
+    };
+    const finish = trackFlight(draw.snapshotSeq, complete, true);
+    drawsByObject.current.get(draw.objectId)?.();
+    drawsByObject.current.set(draw.objectId, complete);
+    draw.signal?.addEventListener("abort", complete, { once: true });
+    setActiveHandDraws((previous) => [...previous, { ...draw, id, release, complete }]);
+  }, []);
+
+  const spawnQuietRemoval = useCallback((request: QuietRemovalRequest) => {
+    if (request.signal?.aborted || skipsDrawMotion() || !(request.timeScale > 0)
+      || usePreferencesStore.getState().animationSpeedMultiplier <= 0) {
+      request.onLanded();
+      return;
+    }
+    const id = ++nextQuietRemovalId.current;
+    let release: (() => void) | undefined;
+    let cancelWait: (() => void) | undefined;
+    let finishLandedVeil: (() => void) | undefined;
+    let cancelReturnWait: (() => void) | undefined;
+    let cancelLaterReturnWait: (() => void) | undefined;
+    let retired = false;
+    let landed = false;
+    const retire = () => {
+      if (retired) return;
+      retired = true;
+      request.signal?.removeEventListener("abort", cancel);
+      release?.();
+      finishLandedVeil?.();
+      cancelReturnWait?.();
+      cancelReturnWait = undefined;
+      cancelLaterReturnWait?.();
+      cancelLaterReturnWait = undefined;
+    };
+    const cancel = () => {
+      cancelWait?.();
+      retire();
+      complete();
+    };
+    const finishTail = trackFlight(request.snapshotSeq, cancel);
+    const complete = () => {
+      if (landed) return;
+      landed = true;
+      setActiveQuietRemovals((previous) => previous.filter((box) => box.id !== id));
+      if (retired || !release) retire();
+      else {
+        finishLandedVeil = trackLandedVeil(request.snapshotSeq, cancel);
+        cancelWait = releaseQuietRemovalVeil(request.objectId, request.look, request.snapshotSeq, retire, request);
+      }
+      finishTail();
+      request.onLanded();
+    };
+    const start = () => {
+      if (retired || release) return;
+      if (skipsDrawMotion() || usePreferencesStore.getState().animationSpeedMultiplier <= 0) {
+        cancel();
+        return;
+      }
+      release = veilQuietRemoval(request.objectId, request.departingSurface);
+    };
+    request.signal?.addEventListener("abort", cancel, { once: true });
+    cancelReturnWait = cancelReturnedQuietRemoval(request.snapshotSeq, cancel, request);
+    // A later board update can return the object to the zone it left while
+    // the box is still playing. Release the hold and drop the box now.
+    cancelLaterReturnWait = cancelLaterReturnedQuietRemoval(request.objectId, request.snapshotSeq, cancel, request);
+    if (retired) {
+      cancelReturnWait?.();
+      cancelLaterReturnWait?.();
+      cancelLaterReturnWait = undefined;
+      return;
+    }
+    setActiveQuietRemovals((previous) => [...previous, { ...request, id, start, complete }]);
+  }, []);
+
   const classicPresenter = useMemo(
     () =>
       createClassicPresenter({
@@ -208,6 +307,8 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
         setDeathClones: setActiveDeathClones,
         setReveals: setActiveReveals,
         setCastArcs: setActiveCastArcs,
+        spawnHandDraw,
+        spawnQuietRemoval,
         setMillReveals: setActiveMillReveals,
         setRippleReveals: setActiveRippleReveals,
         setMeldForges: setActiveMeldForges,
@@ -222,6 +323,8 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       reduceMotion,
       getPosition,
       addPendingDeath,
+      spawnHandDraw,
+      spawnQuietRemoval,
       scheduleStepTimeout,
     ],
   );
@@ -257,13 +360,21 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     latestPresentation.current = { context, classicPresenter };
   }, [context, classicPresenter]);
 
-  // Explicit invalidation is independent of natural step promotion/drain.
+  useLayoutEffect(() => {
+    if (reduceMotion || instantDraws) cancelPresentationTails();
+  }, [reduceMotion, instantDraws]);
+
+  // Explicit invalidation is independent of natural step promotion/drain. It
+  // also ends every live swing, so none outlives a skipped, abandoned or
+  // replaced presentation. A run that plays out leaves its swings to finish:
+  // at fast combat pacing a beat ends before the card is home.
   useLayoutEffect(() => {
     const cancel = () => {
       const step = useAnimationStore.getState().activeStep;
       if (step) stepLandings(step.effects).cancel();
       presentationLifetimeRef.current?.abort();
       presentationLifetimeRef.current = null;
+      cancelCardSlams();
     };
     const unsubscribeAnimation = useAnimationStore.subscribe((next, previous) => {
       if (next.presentationCancellationGeneration !== previous.presentationCancellationGeneration
@@ -283,19 +394,6 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
 
   useEffect(() => director.attachPresenter(), []);
 
-  // The overlay owns every lifted swing for the life of its run. A cleared
-  // queue (skip/abandon), a replaced game session, or this overlay going away
-  // ends them here, so no copy outlives the presentation that started it.
-  // Layout timing runs these before the next paint (and so before the next
-  // animation frame), not a passive effect later.
-  useLayoutEffect(() => {
-    if (!activeStep) cancelCardSlams();
-  }, [activeStep]);
-  useLayoutEffect(() => {
-    cancelCardSlams();
-  }, [gameSessionGeneration]);
-  useLayoutEffect(() => cancelCardSlams, []);
-
   // Present the active step's effects, then start the Director's clock for it.
   // The cleanup only drops this step's own sub-step timers (impacts, flashes)
   // so they cannot outlive it.
@@ -306,15 +404,73 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     const landings = stepLandings(activeStep.effects);
     const cancelLandings = () => landings.cancel();
     presentationLifetimeRef.current.signal.addEventListener("abort", cancelLandings, { once: true });
+
+    let offered = 0;
+    let flew = 0;
+    // Only a skipped quiet removal drops out of the wait; every other non-draw
+    // effect keeps main's duration regardless of what presentEffect returned.
+    // The per-category maxima let the Director settle the step when either the
+    // quiet wave or the draw ends first.
+    let waitMs = 0;
+    let drawWaitMs = 0;
+    let nonDrawWaitMs = 0;
+    let plainMs = 0;
+    let quietMs = 0;
+    let quietShown = false;
+    let skippedRemoval = false;
+    let quietCues = 0;
+    let endedQuietCues = 0;
+    let quietWaitEnded = false;
+    let presenting = true;
+    const endQuietWaitIfDone = () => {
+      if (presenting || quietWaitEnded || quietCues === 0 || endedQuietCues < quietCues) return;
+      quietWaitEnded = true;
+      director.quietCuesEnded(activeStep);
+    };
     const capturedContext = {
       ...context,
       presentationLifetime: presentationLifetimeRef.current.signal,
+      trackQuiet: (_effect: StepEffect) => {
+        quietCues += 1;
+        let ended = false;
+        return () => {
+          if (ended) return;
+          ended = true;
+          endedQuietCues += 1;
+          endQuietWaitIfDone();
+        };
+      },
     };
 
     for (const effect of activeStep.effects) {
-      presentEffect(effect, capturedContext);
+      const shown = presentEffect(effect, capturedContext);
+      if (isDrawEffect(effect)) {
+        offered++;
+        if (shown) {
+          flew++;
+          waitMs = Math.max(waitMs, effect.duration);
+          drawWaitMs = Math.max(drawWaitMs, effect.duration);
+        }
+      } else if (effect.quietRemoval == null) {
+        waitMs = Math.max(waitMs, effect.duration);
+        nonDrawWaitMs = Math.max(nonDrawWaitMs, effect.duration);
+        plainMs = Math.max(plainMs, effect.duration);
+      } else if (shown) {
+        waitMs = Math.max(waitMs, effect.duration);
+        nonDrawWaitMs = Math.max(nonDrawWaitMs, effect.duration);
+        quietMs = Math.max(quietMs, effect.duration);
+        quietShown = true;
+      } else skippedRemoval = true;
     }
-    director.presented(activeStep);
+    director.presented(activeStep, {
+      ...(offered === 0 ? {} : { drawsFlew: flew > 0, drawWaitMs: waitMs }),
+      // Main's step length stands unless a quiet removal was skipped.
+      ...(skippedRemoval ? { nonDrawWaitMs } : {}),
+      // Let the Director recompute the wait as the quiet wave and/or draw end.
+      ...(quietShown ? { cues: { plainMs, quietMs, drawMs: drawWaitMs } } : {}),
+    });
+    presenting = false;
+    endQuietWaitIfDone();
 
     return () => {
       presentationLifetimeRef.current?.signal.removeEventListener("abort", cancelLandings);
@@ -438,6 +594,9 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
           onComplete={() => handleCastArcComplete(arc.id)}
         />
       ))}
+
+      {activeHandDraws.map((draw) => <HandDrawAnimation key={draw.id} draw={draw} />)}
+      {activeQuietRemovals.map((box) => <QuietRemovalAnimation key={box.id} box={box} />)}
 
       {/* Card flights (z-45), the New style's shared WebGL overlay */}
       {cardVfxMounted && <CardVfxLayer ref={cardVfxRef} tier={vfxQuality} />}
