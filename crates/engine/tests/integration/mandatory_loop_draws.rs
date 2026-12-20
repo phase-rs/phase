@@ -8,7 +8,9 @@
 use engine::game::object_reads::Reader;
 use std::collections::BTreeMap;
 
-use engine::ai_support::{legal_actions, legal_actions_full};
+use engine::ai_support::{
+    legal_actions, legal_actions_for_viewer, legal_actions_full, LegalActionsFull,
+};
 use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::{CountedTake, ShortcutResponse, UnperformableCause, WinKind};
 use engine::analysis::repetition_delta::{
@@ -32,23 +34,24 @@ use engine::game::period_confirm::{
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::game::visibility::filter_state_for_viewer;
+use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
 use engine::game::NamingCause;
 use engine::types::ability::{ChosenAttribute, ResolvedAbility, TargetRef};
 use engine::types::actions::{GameAction, PriorityYieldOp, ReplacementAutoChoice};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    AutoMayChoice, AutoPassRequest, CastPaymentMode, GameEnd, GameRng, GameState, LoopDecision,
-    LoopDetectionMode, MayTriggerAutoChoiceScope, PersistedGameState, PriorityPassingMode,
-    RandomDraw, StackEntryKind, WaitingFor, YieldScope,
+    ActionResult, AutoMayChoice, AutoPassRequest, CastPaymentMode, GameEnd, GameRng, GameState,
+    LoopDecision, LoopDetectionMode, MayTriggerAutoChoiceScope, PersistedGameState,
+    PriorityPassingMode, RandomDraw, StackEntryKind, WaitingFor, YieldScope,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionAvailability, InteractionOpportunityResponse, InteractionResponse,
     InteractionResponseSpec, InteractionSessionId, InteractionShortcutCountSpec,
-    InteractionShortcutDecision, InteractionSubmission,
+    InteractionShortcutDecision, InteractionSubmission, ViewerInteraction,
 };
+use engine::types::log::GameLogEntry;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::{PlayerCounterKind, PlayerId};
@@ -189,6 +192,8 @@ struct Board {
     p1_library: (usize, &'static [&'static str]),
     /// The life P1 starts with.
     p1_life: i32,
+    /// The life P0 starts with.
+    p0_life: i32,
     /// Synthetic prevention-shield creature on P0's battlefield; not a printed-card witness.
     synthetic_shield: bool,
     /// Gibbering Fiend on P0's battlefield and Shieldmate's Blessing cast at P1 before kickoff.
@@ -440,6 +445,7 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = mode;
     runner.state_mut().players[0].poison_counters = board.p0_poison;
+    runner.state_mut().players[0].life = board.p0_life;
     runner.state_mut().players[1].life = board.p1_life;
     if let Some(seed) = board.seed {
         runner.state_mut().rng = GameRng::seed_from_u64(seed);
@@ -558,25 +564,25 @@ fn run_observed(
     mode: LoopDetectionMode,
     drive: Drive,
     beats: usize,
-    observe: impl FnMut(&GameState),
+    mut observe: impl FnMut(&GameState),
 ) -> Option<Run> {
     Some(drive_built(
         build(board, mode)?,
         board,
         drive,
         beats,
-        observe,
+        |state, _| observe(state),
     ))
 }
 
 /// Drives `built`, laid from `board`, for at most `beats` actions, showing `observe` every frame
-/// before it is answered.
+/// before it is answered, with the result of the action that produced it (`None` at the first).
 fn drive_built(
     built: Built,
     board: Board,
     drive: Drive,
     beats: usize,
-    mut observe: impl FnMut(&GameState),
+    mut observe: impl FnMut(&GameState, Option<&ActionResult>),
 ) -> Run {
     let Built {
         mut runner,
@@ -593,12 +599,13 @@ fn drive_built(
     let mut prompts = BTreeMap::new();
     let mut replays = Vec::new();
     let mut terminal = Terminal::BeatsExhausted;
+    let mut produced: Option<ActionResult> = None;
     for beat in 0..beats {
         if beat == beats / 2 {
             (entries_at_half, reveals_at_half) = (entries, reveals);
         }
         let state = runner.state();
-        observe(state);
+        observe(state, produced.as_ref());
         let mut yield_first = None;
         max_shields = max_shields.max(
             state
@@ -788,6 +795,7 @@ fn drive_built(
                 )
             })
             .count();
+        produced = Some(result);
     }
     Run {
         terminal,
@@ -859,6 +867,7 @@ const PLAIN: Board = Board {
     p0_poison: 0,
     p1_library: (10, &["Swamp"]),
     p1_life: 20,
+    p0_life: 20,
     synthetic_shield: false,
     finite_prevention: false,
     shocks: false,
@@ -4505,7 +4514,7 @@ fn a_concession_withdraws_a_mandatory_offer_and_the_loop_is_offered_again() {
         return;
     };
     let (watched, animate, p0_mountain) = (built.watched, built.animate, built.p0_mountain);
-    let offered = drive_built(built, board, Drive::Pass, 60, |_| {});
+    let offered = drive_built(built, board, Drive::Pass, 60, |_, _| {});
     assert_out_offer(&offered, "offered");
     assert_eq!(offered.state().players.len(), 3, "reach: three seats");
     assert_eq!(counted_take(offered.state()), CountedTake::Performs);
@@ -4537,7 +4546,7 @@ fn a_concession_withdraws_a_mandatory_offer_and_the_loop_is_offered_again() {
         board,
         Drive::Pass,
         60,
-        |_| {},
+        |_, _| {},
     );
     assert_out_offer(&again, "offered again");
     let (state, performed) = taken(again.state(), 3, "offered again");
@@ -6132,25 +6141,25 @@ fn an_own_counter_writer_offer_is_identical_across_hidden_libraries() {
     }
 }
 
-/// Sixty cards in P1's library: twelve Lightning Bolts on top, then Swamps.
-const BOLTS_ON_SWAMPS: (usize, &[&str]) = (60, &{
+/// Sixty card names: `bolts` Lightning Bolts on top, then Swamps.
+const fn bolts_on_swamps(bolts: usize) -> [&'static str; 60] {
     let mut names = ["Swamp"; 60];
     let mut at = 0;
-    while at < 12 {
+    while at < bolts {
         names[at] = "Lightning Bolt";
         at += 1;
     }
     names
-});
+}
+
+/// Sixty cards in P1's library: twelve Lightning Bolts on top, then Swamps.
+const BOLTS_ON_SWAMPS: (usize, &[&str]) = (60, &bolts_on_swamps(12));
 
 /// Sixty cards in P1's library: three Lightning Bolts on top, then Swamps.
-const THREE_BOLTS_ON_SWAMPS: (usize, &[&str]) = (60, &{
-    let mut names = ["Swamp"; 60];
-    names[0] = "Lightning Bolt";
-    names[1] = "Lightning Bolt";
-    names[2] = "Lightning Bolt";
-    names
-});
+const THREE_BOLTS_ON_SWAMPS: (usize, &[&str]) = (60, &bolts_on_swamps(3));
+
+/// Sixty cards in P1's library: five Lightning Bolts on top, then Swamps.
+const FIVE_BOLTS_ON_SWAMPS: (usize, &[&str]) = (60, &bolts_on_swamps(5));
 
 /// P0's `Fixed(n)` at `offered`, accepted by P1: the board after and the repetitions the take
 /// committed, after asserting it gave P0 priority (CR 732.2a).
@@ -6281,11 +6290,17 @@ fn a_take_reveals_the_card_that_diverges_it_before_it_stops() {
         );
     }
 
-    // (e) CR 732.2b: a Shorten is decided on what P1 and P0 can see, which shows P1 no choice.
+    // (e) CR 732.2b + CR 732.2c: a Shorten is decided on what P1 and P0 can see, which shows P1
+    // no choice, and a refused one performs only the repetitions that decide it.
+    let repetitions_run = |before: perf_counters::PeriodBatchCounters| {
+        let ran = perf_counters::period_batch_counters().since(before);
+        ran.performed + ran.applied
+    };
     for (name, offered) in &offers {
         let (proposed, _) = admitted(offered, P0, declare(IterationCount::Fixed(10)), name);
         for place in [1, 4, 9] {
             let mut shortened = proposed.clone();
+            let before = perf_counters::period_batch_counters();
             match apply(&mut shortened, P1, shorten_at(place)) {
                 Err(EngineError::InvalidAction(message))
                     if message.contains(
@@ -6293,8 +6308,39 @@ fn a_take_reveals_the_card_that_diverges_it_before_it_stops() {
                     ) => {}
                 other => panic!("{name} at {place}: {other:?}"),
             }
+            assert_eq!(
+                repetitions_run(before),
+                u64::from(place),
+                "{name} at {place}"
+            );
         }
     }
+    // An admitted Shorten is performed on the game: P1, holding a Lightning Bolt, is asked.
+    let optional = offered_mill_loop(
+        Board {
+            optional: true,
+            ..board(shalai)
+        },
+        SIXTY_BOLTS,
+    )
+    .expect("the board builds");
+    let (proposed, _) = admitted(
+        &optional,
+        P0,
+        declare(IterationCount::Fixed(10)),
+        "optional",
+    );
+    let before = perf_counters::period_batch_counters();
+    let (shortened, events) = admitted(&proposed, P1, shorten_at(4), "optional");
+    assert_eq!(
+        (
+            repetitions(&events),
+            priority_to(&shortened, P1),
+            repetitions_run(before)
+        ),
+        (4, true, 8),
+        "optional"
+    );
 
     // (f) The AI proposer declares the offered count.
     for (name, offered) in &offers {
@@ -6424,6 +6470,256 @@ fn a_take_reveals_the_card_that_diverges_it_before_it_stops() {
     let alone = offered_mill_loop(board(&["Slogurk, the Overslime"]), BOLTS_ON_SWAMPS)
         .expect("the board builds");
     assert_eq!(committed_take(&alone, 10, "Slogurk alone").1, 10);
+}
+
+/// What `seat` is sent at a frame: its view of the board, the events and log of the action that
+/// produced the frame, its legal actions and its interaction.
+struct SeatFrame {
+    state: serde_json::Value,
+    events: Option<Vec<GameEvent>>,
+    log: Option<Vec<GameLogEntry>>,
+    legal: LegalActionsFull,
+    interaction: ViewerInteraction,
+}
+
+impl SeatFrame {
+    fn at(state: &GameState, produced: Option<&ActionResult>, seat: PlayerId) -> Self {
+        let mut bound = state.clone();
+        bind_interaction_authority(&mut bound, InteractionSessionId("seat-frame".into()))
+            .expect("bind");
+        let view = filter_state_for_viewer(&bound, seat);
+        Self {
+            state: serde_json::to_value(&view).expect("a view serializes"),
+            events: produced.map(|result| filter_events_for_viewer(&result.events, state, seat)),
+            log: produced.map(|result| result.log_entries.clone()),
+            legal: legal_actions_for_viewer(state, seat),
+            interaction: derive_viewer_interaction(&bound, &view, seat),
+        }
+    }
+
+    /// The parts of what `self` and `other` send that differ.
+    fn differs(&self, other: &Self) -> Vec<&'static str> {
+        [
+            ("state", self.state == other.state),
+            ("events", self.events == other.events),
+            ("log", self.log == other.log),
+            ("legal", self.legal == other.legal),
+            ("interaction", self.interaction == other.interaction),
+        ]
+        .into_iter()
+        .filter_map(|(part, equal)| (!equal).then_some(part))
+        .collect()
+    }
+}
+
+/// CR 401.2 + CR 732.2a: Altar of the Brood ("Whenever another permanent you control enters, each
+/// opponent mills a card.") under P0 mills P1's library three a repetition; under P1, Slogurk, the
+/// Overslime ("Trample" / "Whenever a land card is put into your graveyard from anywhere, put a
+/// +1/+1 counter on Slogurk." / "Remove three +1/+1 counters from Slogurk: Return it to its
+/// owner's hand." / "When Slogurk leaves the battlefield, return up to three target land cards
+/// from your graveyard to your hand.") grows on each milled land, and Shalai and Hallar ("Flying,
+/// vigilance" / "Whenever one or more +1/+1 counters are put on a creature you control, Shalai
+/// and Hallar deals that much damage to target opponent.") deals P0, at 1 life, that much. Whether
+/// the first Swamp under the Lightning Bolts on top is milled within the next two repetitions is
+/// hidden from P0, so each seat is sent the same frames and the same offer on three, five or
+/// twelve Bolts, and a take stops at P0's priority once that Swamp is public.
+#[test]
+fn a_shortcut_offer_at_one_life_reads_no_hidden_card() {
+    let mut legs = Vec::new();
+    for (library, diverges) in [
+        (THREE_BOLTS_ON_SWAMPS, 3),
+        (FIVE_BOLTS_ON_SWAMPS, 5),
+        (BOLTS_ON_SWAMPS, 12),
+    ] {
+        let board = Board {
+            p1_cards: &["Slogurk, the Overslime", "Shalai and Hallar"],
+            p0_out: true,
+            p0_life: 1,
+            p1_library: library,
+            ..ALTAR_MILL
+        };
+        let Some(built) = build(board, LoopDetectionMode::Interactive) else {
+            return;
+        };
+        let mut frames = Vec::new();
+        let run = drive_built(built, board, Drive::Pass, 40, |state, produced| {
+            frames.push((
+                state.players[1].graveyard.len(),
+                [P0, P1].map(|seat| SeatFrame::at(state, produced, seat)),
+            ));
+        });
+        legs.push((diverges, frames, run));
+    }
+
+    // Frames are compared while neither run has milled the first card on which their libraries
+    // differ.
+    for (at, (bolts, frames, _)) in legs.iter().enumerate() {
+        for (other, other_frames, _) in &legs[at + 1..] {
+            let diverges = (*bolts).min(*other);
+            let mut compared = 0;
+            for (frame, ((milled, seats), (other_milled, other_seats))) in
+                frames.iter().zip(other_frames).enumerate()
+            {
+                if *milled > diverges || *other_milled > diverges {
+                    break;
+                }
+                let differs: Vec<(PlayerId, &str)> = [P0, P1]
+                    .into_iter()
+                    .zip(seats.iter().zip(other_seats))
+                    .flat_map(|(seat, (sent, other_sent))| {
+                        sent.differs(other_sent)
+                            .into_iter()
+                            .map(move |part| (seat, part))
+                    })
+                    .collect();
+                assert!(
+                    differs.is_empty(),
+                    "{bolts} vs {other} Bolts, frame {frame}: {differs:?}"
+                );
+                compared += 1;
+            }
+            assert!(compared > 0, "{bolts} vs {other} Bolts: reach");
+        }
+    }
+    for (bolts, frames, run) in &legs {
+        let offered = run.state();
+        let (_, [holder, _]) = frames.last().expect("a frame");
+        assert!(
+            matches!(run.terminal, Terminal::Offer { .. })
+                && in_graveyard(offered, P1, "Lightning Bolt") == 3
+                && offered.players[1].graveyard.len() == 3
+                && holder.interaction.availability == InteractionAvailability::InputRequired
+                && holder.interaction.opportunities.len() == 1,
+            "{bolts} Bolts: reach: {:?}",
+            run.terminal
+        );
+        assert_eq!(frames.len(), legs[0].1.len(), "{bolts} Bolts");
+    }
+
+    // CR 732.2a: P0 declares the offered count, P1 accepts, and the take stops at P0's priority
+    // after the first Swamp is public.
+    let mut declarations = Vec::new();
+    for (bolts, _, run) in &legs {
+        let offered = run.state();
+        let mut proposed = offered.clone();
+        let declared = apply(&mut proposed, P0, declare(offered_count(offered).clone()))
+            .unwrap_or_else(|error| panic!("{bolts} Bolts: {error:?}"));
+        declarations.push([P0, P1].map(|seat| {
+            let sent = SeatFrame::at(&proposed, Some(&declared), seat);
+            (sent.state, sent.events, sent.log)
+        }));
+        let (taken, _) = admitted(
+            &proposed,
+            P1,
+            GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            },
+            "accept",
+        );
+        let milled = names_of(&taken, taken.players[1].graveyard.iter());
+        assert_eq!(
+            (
+                milled.len(),
+                milled.last().map(String::as_str),
+                top_of_stack(&taken),
+                &taken.waiting_for,
+                taken.players[0].life,
+            ),
+            (
+                bolts + 1,
+                Some("Swamp"),
+                Some("Slogurk, the Overslime"),
+                &WaitingFor::Priority { player: P0 },
+                1,
+            ),
+            "{bolts} Bolts"
+        );
+    }
+    assert!(
+        declarations.iter().all(|sent| *sent == declarations[0]),
+        "the declaration differs across libraries"
+    );
+}
+
+/// CR 732.2a: an offer's first repetition is its forecast's first cycle, so when Altar of the
+/// Brood ("Whenever another permanent you control enters, each opponent mills a card.") mills the
+/// last cards of P1's library in it, P0 is shown cards hidden at the offer and the offer names a
+/// count, and declaring "without end" is refused. Beside Slogurk, the Overslime ("Trample" /
+/// "Whenever a land card is put into your graveyard from anywhere, put a +1/+1 counter on
+/// Slogurk." / "Remove three +1/+1 counters from Slogurk: Return it to its owner's hand." / "When
+/// Slogurk leaves the battlefield, return up to three target land cards from your graveyard to
+/// your hand.") and Shalai and Hallar ("Flying, vigilance" / "Whenever one or more +1/+1 counters
+/// are put on a creature you control, Shalai and Hallar deals that much damage to target
+/// opponent.") with P0 at 1 life, a take stops at P0's priority after the first Swamp is public.
+#[test]
+fn an_offer_whose_first_repetition_mills_the_last_cards_names_a_count() {
+    let readerless = Board {
+        p0_out: true,
+        ..ALTAR_MILL
+    };
+    let shalai = Board {
+        p1_cards: &["Slogurk, the Overslime", "Shalai and Hallar"],
+        p0_life: 1,
+        ..readerless
+    };
+    let Some(offered) = offered_mill_loop(shalai, (6, THREE_BOLTS_ON_SWAMPS.1)) else {
+        return;
+    };
+    let mut declared = offered.clone();
+    apply(&mut declared, P0, DECLARE_WITHOUT_END)
+        .unwrap_or_else(|error| panic!("without end: {error:?}"));
+    let (proposed, _) = admitted(
+        &offered,
+        P0,
+        declare(offered_count(&offered).clone()),
+        "declare",
+    );
+    let (taken, _) = admitted(
+        &proposed,
+        P1,
+        GameAction::RespondToShortcut {
+            response: ShortcutResponse::Accept,
+        },
+        "accept",
+    );
+    let milled = names_of(&taken, taken.players[1].graveyard.iter());
+    assert_eq!(
+        (
+            offered.players[1].library.len(),
+            matches!(offered_count(&offered), IterationCount::Fixed(_)),
+            &declared.waiting_for,
+            &taken.waiting_for,
+            milled.last().map(String::as_str),
+            top_of_stack(&taken),
+            taken.players[0].life,
+        ),
+        (
+            3,
+            true,
+            &WaitingFor::Priority { player: P0 },
+            &WaitingFor::Priority { player: P0 },
+            Some("Swamp"),
+            Some("Slogurk, the Overslime"),
+            1,
+        ),
+        "Shalai: {:?}",
+        offered_count(&offered)
+    );
+
+    let offered = offered_mill_loop(readerless, (6, SIXTY_BOLTS.1)).expect("the board builds");
+    let mut declared = offered.clone();
+    apply(&mut declared, P0, DECLARE_WITHOUT_END)
+        .unwrap_or_else(|error| panic!("without end: {error:?}"));
+    assert_eq!(
+        (
+            offered.players[1].library.len(),
+            matches!(offered_count(&offered), IterationCount::Fixed(_)),
+            &declared.waiting_for,
+        ),
+        (3, true, &WaitingFor::Priority { player: P0 }),
+        "six Bolts: {:?}",
+        offered_count(&offered)
+    );
 }
 
 /// CR 732.1b + CR 401.2: Altar of the Brood ("Whenever another permanent you control enters, each

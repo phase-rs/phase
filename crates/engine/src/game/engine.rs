@@ -4364,18 +4364,22 @@ fn decide_mandatory_span(
     use super::period_confirm::{mandatory_reading, ReadOn};
     use super::play_trace::Witnessed;
     use crate::analysis::loop_check::CountedTake;
-    let Some(game) = mandatory_reading(state, span, ReadOn::Game) else {
-        return MandatoryDecision::Keep(Witnessed::Refused);
-    };
-    if let Some(outcome) = referee_outcome(state, span, proof, &game) {
+    let game = mandatory_reading(state, span, ReadOn::Game);
+    if let Some(outcome) = game
+        .as_ref()
+        .and_then(|game| referee_outcome(state, span, proof, game))
+    {
         return outcome;
     }
     // CR 732.2a + CR 401.2: an offer publishes only what its holder can see.
     let Some(mut reading) = mandatory_reading(state, span, ReadOn::Holder) else {
         return MandatoryDecision::Keep(Witnessed::Refused);
     };
-    // CR 104.4b + CR 732.5: whether a player can stop the loop reads every player's outs.
-    reading.profile = game.profile;
+    // CR 104.4b + CR 732.5: whether a player can stop the loop reads every player's outs, on the
+    // game's reading when it came round.
+    if let Some(game) = game {
+        reading.profile = game.profile;
+    }
     // CR 704.5a + CR 732.2a: a loss period moves a player toward losing, so its holder may
     // shortcut it.
     if !has_no_loss_axis(&reading.loss) {

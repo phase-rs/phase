@@ -6212,8 +6212,8 @@ impl MandatoryReading {
 pub(crate) struct OfferedCount {
     choices: Vec<DrawnResult>,
     unforceable: bool,
-    /// Whether the period's second cycle shows its holder a card hidden from it at that cycle's
-    /// start.
+    /// Whether the period's two forecast cycles show its holder a card hidden from it at the first
+    /// cycle's start.
     reveals: bool,
 }
 
@@ -6286,12 +6286,14 @@ pub(crate) fn mandatory_reading(
     let outcomes = OutcomesAdmitted::enter();
     outcomes.follow_writes();
     let end = FrameEnd::of(&replay, holder, span.reach);
+    let hidden = crate::game::visibility::hidden_from(&replay, holder);
+    let mut lead = Vec::new();
     replay_cycle(
         &mut replay,
         &items,
         &end,
         &mut Vec::new(),
-        None,
+        Some(&mut lead),
         &mut Vec::new(),
     )
     .ok()?;
@@ -6313,10 +6315,11 @@ pub(crate) fn mandatory_reading(
         return None;
     }
     let s2 = replay;
-    let hidden = crate::game::visibility::hidden_from(&s1, holder);
-    let reveals = frames
+    let reveals = lead
         .iter()
-        .chain(std::iter::once(&s2))
+        .chain([&s1])
+        .chain(frames.iter())
+        .chain([&s2])
         .any(|frame| !crate::game::visibility::shown(frame, holder, &hidden).is_empty());
     let certificate = outcomes.certificate(&s2, &events);
     let mut profile = LoopDecisionProfile::of_window(
