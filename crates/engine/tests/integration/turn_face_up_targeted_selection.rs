@@ -1575,13 +1575,13 @@ fn break_open_pending_cast_during_manual_payment_refuses_legacy_targetless_save(
         .expect("target-prompt save decodes")
         .into_game_state()
         .expect("a current save stopped at target selection must still load");
-    let _ = GameRunner::from_state(restored_target);
+    let mut runner = GameRunner::from_state(restored_target);
 
     runner
         .act(GameAction::ChooseTarget {
             target: Some(TargetRef::Object(sagu)),
         })
-        .expect("choose the Sagu Archer");
+        .expect("the restored target prompt accepts the Sagu Archer choice");
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
         "reach-guard: manual payment pauses after target declaration, got {:?}",
@@ -1603,6 +1603,11 @@ fn break_open_pending_cast_during_manual_payment_refuses_legacy_targetless_save(
         !resumed.state().objects[&sagu].face_down,
         "the restored Break Open turned the chosen target face up"
     );
+    assert!(
+        resumed.state().objects[&glacial].face_down,
+        "only the chosen Sagu Archer turns face up; the other target stays face down"
+    );
+    assert!(resumed.state().pending_cast.is_none());
     assert_clean_priority(&resumed);
 
     let mut legacy = runner.state().clone();
