@@ -7649,7 +7649,8 @@ fn superlative_population(prop: &FilterProp) -> Option<&TargetFilter> {
 
 /// CR 608.2c: `filter` ranks against at least one population, and every ranked
 /// population names the iterated player ("that player" =
-/// `ControllerRef::ScopedPlayer`) on each of its typed legs.
+/// `ControllerRef::ScopedPlayer`) on every leaf: each leg is a typed filter
+/// controlled by that player.
 fn superlative_population_is_iterated_player(filter: &TargetFilter) -> bool {
     let ranks = filter_grammar_any(
         filter,
@@ -7657,14 +7658,23 @@ fn superlative_population_is_iterated_player(filter: &TargetFilter) -> bool {
     );
     let ranks_elsewhere = filter_grammar_any(filter, &|node| {
         matches!(node, FilterGrammarNode::Prop(prop)
-        if superlative_population(prop).is_some_and(|population| {
-            filter_grammar_any(population, &|leg| {
-                matches!(leg, FilterGrammarNode::Filter(TargetFilter::Typed(typed))
-                    if typed.controller != Some(ControllerRef::ScopedPlayer))
-            })
-        }))
+        if superlative_population(prop)
+            .is_some_and(|population| !population_is_iterated_player(population)))
     });
     ranks && !ranks_elsewhere
+}
+
+/// CR 608.2c: every leaf of a ranked population is a typed filter controlled by
+/// the iterated player; any other leaf (`Any`, a context reference, a negation)
+/// is not provably that player's permanents and is declined.
+fn population_is_iterated_player(population: &TargetFilter) -> bool {
+    match population {
+        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+            filters.iter().all(population_is_iterated_player)
+        }
+        TargetFilter::Typed(typed) => typed.controller == Some(ControllerRef::ScopedPlayer),
+        _ => false,
+    }
 }
 
 /// CR 406.2 + CR 608.2c + CR 608.2d: Parse the per-player exile-pool body
@@ -22904,6 +22914,7 @@ mod tests {
                 },
                 false,
             ),
+            (TargetFilter::Any, false),
         ] {
             let filter = head_ranked_against(population);
             assert_eq!(
@@ -22917,7 +22928,7 @@ mod tests {
         ));
     }
 
-    /// CR 102.2 + CR 608.2c: Highcliff Felidar's clause is a per-opponent
+    /// CR 102.2 + CR 102.3 + CR 608.2c: Highcliff Felidar's clause is a per-opponent
     /// battlefield choice; a trailing instruction is refused, not dropped.
     #[test]
     fn for_each_opponent_choose_superlative_among_that_players_creatures() {
