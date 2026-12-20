@@ -2,7 +2,7 @@
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
-import { chromium, expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 // A drawn card flies to the slot the hand gives it once the draw commits. The
 // flight aims before that commit, so the slot is predicted: this compares the
