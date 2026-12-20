@@ -17,6 +17,8 @@ Consolidated from 50 per-batch clustering passes over the whole card database. S
 
 > Counting method: both figures count the per-root-cause card bullets only — the
 > three metadata bullets above are excluded — and are the source of truth.
+> `scripts/check-misparse-backlog.py` runs in CI and fails if the headline,
+> ranked table, section headings, and bullet lists stop reconciling.
 
 This is the prioritized "fix N root causes → unlock M cards" backlog: the top handful of root causes account for the majority of broken cards.
 

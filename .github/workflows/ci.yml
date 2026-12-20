@@ -109,6 +109,12 @@ jobs:
         # priority table mirrors the `// Priority` slots in oracle.rs.
         run: ./scripts/check-skill-doc.sh
 
+      - name: Parser misparse backlog counts
+        # The backlog's headline, ranked table, section headings, and card
+        # bullets must reconcile, and every ranked root cause must have a
+        # matching card-list section (plus the top-5/top-10 sentence).
+        run: python3 scripts/check-misparse-backlog.py
+
       - name: CR citation anchor gate
         # A CR citation is anchored by its rule number. A line coordinate into
         # docs/MagicCompRules.txt is not an anchor: that file is gitignored,
