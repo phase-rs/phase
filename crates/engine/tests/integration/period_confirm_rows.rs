@@ -17270,7 +17270,7 @@ fn a_gaeas_blessing_or_an_anger_milled_by_liliana_is_performed() {
 /// having dealt P1 1 and Konrad's trigger for the Bears waiting at P0's priority; over all Swamps
 /// it commits 9 and P1 dies.
 #[test]
-fn a_syr_konrad_liliana_take_stops_before_the_repetition_milling_a_creature_card() {
+fn a_syr_konrad_liliana_take_stops_once_a_milled_creature_card_is_public() {
     let Some(db) = shared_card_db() else { return };
     let konrad = ["Syr Konrad, the Grim"];
     let (mut runner, pair, placed) = board_l(db, &konrad, &[], &bears(&[0, 5, 9]));

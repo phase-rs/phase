@@ -6206,9 +6206,9 @@ fn top_of_stack(state: &GameState) -> Option<&str> {
 /// counters are put on a creature you control, Shalai and Hallar deals that much damage to target
 /// opponent.") or Simic Ascendancy ("Whenever one or more +1/+1 counters are put on a creature you
 /// control, put that many growth counters on this enchantment.") beside it fires on that growth.
-/// P0 cannot see P1's library, so the offer is the same on every library order, names a count, and
-/// is no draw; a take is performed until the first milled Swamp is public and stops at P0's next
-/// priority, Slogurk's trigger on the stack. Slogurk alone never stops a take.
+/// P0 cannot see P1's library, so the offer is the same on each of these library orders, names a
+/// count, and is no draw; a take is performed until the first milled Swamp is public and stops at
+/// P0's next priority, Slogurk's trigger on the stack. Slogurk alone never stops a take.
 #[test]
 fn a_take_reveals_the_card_that_diverges_it_before_it_stops() {
     let shalai: &'static [&'static str] = &["Slogurk, the Overslime", "Shalai and Hallar"];
@@ -6325,6 +6325,12 @@ fn a_take_reveals_the_card_that_diverges_it_before_it_stops() {
     };
     let (_, all_bolts) = &offers[2];
     let bolts_library = names_of(all_bolts, all_bolts.players[1].library.iter());
+    let (bolts_taken, bolts_count) = committed_take(all_bolts, 10, "all Bolts");
+    let bolts_milled = names_of(
+        &bolts_taken,
+        (bolts_taken.players[1].graveyard.iter()).skip(all_bolts.players[1].graveyard.len()),
+    );
+    assert_eq!((bolts_count, bolts_milled.len()), (10, 30), "all Bolts");
     for (name, offered, committed, milled, damages) in [
         (offers[0].0, &offers[0].1, 3, 10, true),
         (offers[1].0, &offers[1].1, 0, 1, false),
@@ -6341,10 +6347,14 @@ fn a_take_reveals_the_card_that_diverges_it_before_it_stops() {
         );
         assert_eq!(
             taken_cards[..diverges],
-            bolts_library[..diverges],
+            bolts_milled[..diverges],
             "{name}: (b)"
         );
         assert!(taken_cards.len() > diverges, "{name}: (b) {taken_cards:?}");
+        assert!(
+            bolts_milled.len() > diverges,
+            "{name}: (b) {bolts_milled:?}"
+        );
         assert_eq!(
             (taken_count, taken_cards.len()),
             (committed, milled),
