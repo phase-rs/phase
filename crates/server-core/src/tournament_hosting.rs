@@ -45,6 +45,12 @@ use crate::session::{FullSessionKey, GameSession, SessionManager};
 /// game slots.
 pub const UNCLAIMED_TABLE_TTL: Duration = Duration::from_secs(10 * 60);
 
+/// How long a table reopened for a reclaimed pairing ([`TableOpening::Reopen`])
+/// may stand with no entrant attaching. The entrant who reopened it was just
+/// granted their seat and attaches at once; a table that sees nobody is
+/// reclaimed again before it can hold a shared slot for long.
+pub const REOPENED_TABLE_TTL: Duration = Duration::from_secs(2 * 60);
+
 /// How far past a seat's grace the sweep waits before it costs a match. A
 /// return is admitted by the time it was received, so one that arrived just in
 /// time may still be waiting for the session when its grace runs out.
@@ -71,6 +77,52 @@ pub struct TournamentHostingManager {
     /// next table. There is deliberately no timed retry: hosting refreshes the
     /// event's inactivity clock, so one would keep an abandoned event alive.
     reclaimed: HashMap<String, HashSet<PairingId>>,
+    /// Reclaimed pairings an entrant's claim or an accepted tournament action
+    /// has asked to host again. They get a table only through
+    /// [`Self::reopen_allowance`], so an event whose tables nobody sits at
+    /// cannot take the hosted share back through claims alone.
+    reopened: HashMap<String, HashSet<PairingId>>,
+}
+
+/// What opened a hosted table, which sets how long it waits for an entrant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableOpening {
+    /// A pairing hosted for the first time, or again after a result-less end
+    /// its entrants did attend: it waits [`UNCLAIMED_TABLE_TTL`].
+    Round,
+    /// A reclaimed pairing hosted again: it waits [`REOPENED_TABLE_TTL`].
+    Reopen,
+}
+
+impl TableOpening {
+    fn claim_window(self) -> Duration {
+        match self {
+            Self::Round => UNCLAIMED_TABLE_TTL,
+            Self::Reopen => REOPENED_TABLE_TTL,
+        }
+    }
+}
+
+/// Whether any entrant has held a seat of a hosted table yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableAttendance {
+    AwaitingEntrants,
+    Attended,
+}
+
+impl TableAttendance {
+    /// Read under `session`'s guard and the registry guard, as
+    /// [`TableDisposition::judge`] reads its seats.
+    pub fn read(session: &GameSession, reconnect: &ReconnectManager) -> Self {
+        let attended = [PlayerId(0), PlayerId(1)].into_iter().any(|player| {
+            SeatPresence::read(session, reconnect, player) != SeatPresence::NeverAttached
+        });
+        if attended {
+            Self::Attended
+        } else {
+            Self::AwaitingEntrants
+        }
+    }
 }
 
 /// One live binding: the exact Full lifetime serving a pairing, and which
@@ -82,6 +134,9 @@ struct HostedMatch {
     key: FullSessionKey,
     seats: Vec<TournamentMatchSeat>,
     hosted_at: Instant,
+    opening: TableOpening,
+    /// As the hosted sweep last saw it ([`TournamentHostingManager::note_attendance`]).
+    attendance: TableAttendance,
 }
 
 /// One live hosted table as the maintenance sweep examines it.
@@ -90,7 +145,9 @@ pub struct HostedTable {
     pub code: String,
     pub pairing_id: PairingId,
     pub key: FullSessionKey,
-    pub hosted_at: Instant,
+    /// When a table no entrant has attached to is reclaimed: its opening's
+    /// claim window after it was hosted.
+    pub unclaimed_at: Instant,
 }
 
 /// Where one seat of a hosted table stands with its entrant.
@@ -159,7 +216,7 @@ impl TableDisposition {
             return Self::Decided { winner };
         }
         let seats = [PlayerId(0), PlayerId(1)].map(|p| SeatPresence::read(session, reconnect, p));
-        Self::for_seats(seats, table.hosted_at, now)
+        Self::for_seats(seats, table.unclaimed_at, now)
     }
 
     /// Both seats, in `PlayerId` order. An entrant whose grace ran out forfeits
@@ -167,7 +224,7 @@ impl TableDisposition {
     /// opponent leaving afterwards changes nothing. An opponent who had already
     /// left by then may yet return to win or lapse too. One who never came has
     /// not won, unless they turn up before the sweep closes the table.
-    fn for_seats(seats: [SeatPresence; 2], hosted_at: Instant, now: Instant) -> Self {
+    fn for_seats(seats: [SeatPresence; 2], unclaimed_at: Instant, now: Instant) -> Self {
         use SeatPresence::{Attached, Away, NeverAttached};
         let lapsed = |absence: SeatAbsence| now > absence.lapses_at + RETURN_IN_FLIGHT;
         let forfeits_to = |absence: SeatAbsence, opponent: SeatAbsence| {
@@ -199,7 +256,7 @@ impl TableDisposition {
                 }
             }
             [NeverAttached, NeverAttached] => {
-                if now.saturating_duration_since(hosted_at) > UNCLAIMED_TABLE_TTL {
+                if now > unclaimed_at {
                     Self::Unclaimed
                 } else {
                     Self::Keep
@@ -383,16 +440,90 @@ impl TournamentHostingManager {
         key: FullSessionKey,
         seats: Vec<TournamentMatchSeat>,
     ) {
+        remove_pairing(&mut self.pending_rehosts, code, pairing_id);
+        let reopened = remove_pairing(&mut self.reopened, code, pairing_id);
+        let reclaimed = remove_pairing(&mut self.reclaimed, code, pairing_id);
+        let opening = if reopened || reclaimed {
+            TableOpening::Reopen
+        } else {
+            TableOpening::Round
+        };
         self.active_matches.insert(
             (code.to_string(), pairing_id),
             HostedMatch {
                 key,
                 seats,
                 hosted_at: Instant::now(),
+                opening,
+                attendance: TableAttendance::AwaitingEntrants,
             },
         );
-        remove_pairing(&mut self.pending_rehosts, code, pairing_id);
-        remove_pairing(&mut self.reclaimed, code, pairing_id);
+    }
+
+    /// Record what the hosted sweep saw of the exact table `key`'s seats. A
+    /// table stays attended once seen so: only one nobody has sat at counts
+    /// against [`Self::reopen_allowance`].
+    pub fn note_attendance(&mut self, key: &FullSessionKey, attendance: TableAttendance) {
+        if let Some(hosted) = self
+            .active_matches
+            .values_mut()
+            .find(|hosted| hosted.key == *key)
+        {
+            if attendance == TableAttendance::Attended {
+                hosted.attendance = TableAttendance::Attended;
+            }
+        }
+    }
+
+    /// How many reopened pairings of event `code` may be given a table now,
+    /// out of `free` table slots: at most one, none while the event holds a
+    /// reopened table nobody has attached to, and only a slot no other
+    /// event's waiting pairing needs. So an event whose entrants claim but
+    /// never sit holds at most one shared slot, and never one another event
+    /// is waiting for.
+    pub fn reopen_allowance(&self, code: &str, free: usize) -> usize {
+        let holds_unattended_reopen = self.active_matches.iter().any(|((c, _), hosted)| {
+            c == code
+                && hosted.opening == TableOpening::Reopen
+                && hosted.attendance == TableAttendance::AwaitingEntrants
+        });
+        if holds_unattended_reopen {
+            return 0;
+        }
+        let others_waiting: usize = self
+            .pending_rehosts
+            .iter()
+            .filter(|(c, _)| c.as_str() != code)
+            .map(|(_, waiting)| waiting.len())
+            .sum();
+        usize::from(free > others_waiting)
+    }
+
+    /// Split the selected `ready` pairings of event `code` into the ones it
+    /// waits on as usual, which are queued for the background worker, and the
+    /// reclaimed or reopened ones, which are marked reopened and served only
+    /// through [`Self::reopen_allowance`].
+    pub fn sort_for_hosting(
+        &mut self,
+        code: &str,
+        ready: Vec<HostablePairing>,
+    ) -> (Vec<HostablePairing>, Vec<HostablePairing>) {
+        let held = |sets: &HashMap<String, HashSet<PairingId>>, id: PairingId| {
+            sets.get(code).is_some_and(|set| set.contains(&id))
+        };
+        let (reopening, waiting): (Vec<_>, Vec<_>) = ready.into_iter().partition(|pairing| {
+            held(&self.reclaimed, pairing.pairing_id) || held(&self.reopened, pairing.pairing_id)
+        });
+        for pairing in &reopening {
+            if remove_pairing(&mut self.reclaimed, code, pairing.pairing_id) {
+                self.reopened
+                    .entry(code.to_string())
+                    .or_default()
+                    .insert(pairing.pairing_id);
+            }
+        }
+        self.queue_waiting(code, waiting.iter().map(|pairing| pairing.pairing_id));
+        (waiting, reopening)
     }
 
     /// How many more tables may be hosted. Tournaments share the server with
@@ -432,6 +563,7 @@ impl TournamentHostingManager {
     pub fn drop_refused(&mut self, code: &str, refused: &[PairingId]) {
         for pairing_id in refused {
             remove_pairing(&mut self.pending_rehosts, code, *pairing_id);
+            remove_pairing(&mut self.reopened, code, *pairing_id);
         }
     }
 
@@ -443,7 +575,7 @@ impl TournamentHostingManager {
                 code: code.clone(),
                 pairing_id: *pairing_id,
                 key: hosted.key.clone(),
-                hosted_at: hosted.hosted_at,
+                unclaimed_at: hosted.hosted_at + hosted.opening.claim_window(),
             })
             .collect()
     }
@@ -471,13 +603,14 @@ impl TournamentHostingManager {
         Some(key)
     }
 
-    /// An authenticated entrant of a reclaimed pairing has turned up: queue
-    /// the pairing for re-hosting. `false` when it was not reclaimed.
+    /// An authenticated entrant of a reclaimed pairing has turned up: mark
+    /// the pairing reopened, for a table [`Self::reopen_allowance`] admits.
+    /// `false` when it was not reclaimed.
     pub fn reopen_reclaimed(&mut self, code: &str, pairing_id: PairingId) -> bool {
         if !remove_pairing(&mut self.reclaimed, code, pairing_id) {
             return false;
         }
-        self.pending_rehosts
+        self.reopened
             .entry(code.to_string())
             .or_default()
             .insert(pairing_id);
@@ -496,8 +629,18 @@ impl TournamentHostingManager {
         Some(key)
     }
 
+    /// Every event with a pairing waiting for a table, reopened ones
+    /// included, for the background worker.
     pub fn pending_rehost_tournaments(&self) -> Vec<String> {
-        self.pending_rehosts.keys().cloned().collect()
+        let mut codes: Vec<String> = self
+            .pending_rehosts
+            .keys()
+            .chain(self.reopened.keys())
+            .cloned()
+            .collect();
+        codes.sort();
+        codes.dedup();
+        codes
     }
 
     /// The core owns pairing readiness. The shell also excludes any pairing
@@ -522,17 +665,24 @@ impl TournamentHostingManager {
         code: &str,
         tournaments: &TournamentManager,
     ) -> Vec<HostablePairing> {
-        if !self.pending_rehosts.contains_key(code) {
+        if !self.pending_rehosts.contains_key(code) && !self.reopened.contains_key(code) {
             return Vec::new();
         }
         let mut ready = self.unserved_ready_matches(code, tournaments);
-        let Some(pending) = self.pending_rehosts.get_mut(code) else {
-            return Vec::new();
+        let queued = |sets: &HashMap<String, HashSet<PairingId>>, id: PairingId| {
+            sets.get(code).is_some_and(|set| set.contains(&id))
         };
-        ready.retain(|pairing| pending.contains(&pairing.pairing_id));
-        pending.retain(|id| ready.iter().any(|pairing| pairing.pairing_id == *id));
-        if pending.is_empty() {
-            self.pending_rehosts.remove(code);
+        ready.retain(|pairing| {
+            queued(&self.pending_rehosts, pairing.pairing_id)
+                || queued(&self.reopened, pairing.pairing_id)
+        });
+        for sets in [&mut self.pending_rehosts, &mut self.reopened] {
+            if let Some(set) = sets.get_mut(code) {
+                set.retain(|id| ready.iter().any(|pairing| pairing.pairing_id == *id));
+                if set.is_empty() {
+                    sets.remove(code);
+                }
+            }
         }
         ready
     }
@@ -551,6 +701,7 @@ impl TournamentHostingManager {
     ) -> Vec<FullSessionKey> {
         self.pending_rehosts.remove(code);
         self.reclaimed.remove(code);
+        self.reopened.remove(code);
         let keys: Vec<(String, PairingId)> = self
             .active_matches
             .iter()
@@ -843,6 +994,7 @@ mod tests {
 
         let start = Instant::now();
         let at = |minutes: u64| start + Duration::from_secs(minutes * 60);
+        let unclaimed_at = start + UNCLAIMED_TABLE_TTL;
         let away = |left: u64, lapses: u64| {
             SeatPresence::Away(SeatAbsence {
                 left_at: at(left),
@@ -878,19 +1030,23 @@ mod tests {
                 Unclaimed => TableDisposition::Unclaimed,
             };
             assert_eq!(
-                TableDisposition::for_seats([first, second], start, at(now)),
+                TableDisposition::for_seats([first, second], unclaimed_at, at(now)),
                 verdict(0),
                 "{first:?} / {second:?} at {now}"
             );
             assert_eq!(
-                TableDisposition::for_seats([second, first], start, at(now)),
+                TableDisposition::for_seats([second, first], unclaimed_at, at(now)),
                 verdict(1),
                 "swapped: {first:?} / {second:?} at {now}"
             );
         }
         // A return received in time may still be waiting for the session.
         assert_eq!(
-            TableDisposition::for_seats([away(10, 12), Attached], start, at(12) + RETURN_IN_FLIGHT),
+            TableDisposition::for_seats(
+                [away(10, 12), Attached],
+                unclaimed_at,
+                at(12) + RETURN_IN_FLIGHT
+            ),
             TableDisposition::Keep
         );
     }
@@ -959,6 +1115,79 @@ mod tests {
         hosting.reclaim_unclaimed(&key(4));
         hosting.forget_tournament("T", &[]);
         assert!(!hosting.reopen_reclaimed("T", pairing_id));
+    }
+
+    /// A reopened pairing's table waits the short reopen window, and an event
+    /// gets one only while it holds no reopened table nobody has attached to,
+    /// and only from a slot no other event's waiting pairing needs.
+    #[test]
+    fn a_reopened_table_is_admitted_one_at_a_time_after_other_events() {
+        let env = FakeEnv::new();
+        let tournaments = ready_tournament(&env, 4);
+        let pairings: Vec<_> = tournaments
+            .get("T")
+            .expect("t")
+            .pairings
+            .iter()
+            .map(|pairing| pairing.id)
+            .collect();
+        let key = |game: &str| FullSessionKey {
+            game_code: game.to_string(),
+            generation: 1,
+        };
+        let mut hosting = TournamentHostingManager::new();
+        for (pairing_id, game) in pairings.iter().zip(["GAME01", "GAME02"]) {
+            hosting.bind("T", *pairing_id, key(game), Vec::new());
+            hosting.reclaim_unclaimed(&key(game));
+        }
+
+        // Both reclaimed pairings are sorted out of the waiting list.
+        let ready = hosting.unserved_ready_matches("T", &tournaments);
+        let (waiting, reopening) = hosting.sort_for_hosting("T", ready);
+        assert!(waiting.is_empty());
+        assert_eq!(reopening.len(), 2);
+        assert!(
+            hosting.pending_rehosts.is_empty(),
+            "a reopen is not queued as waiting"
+        );
+        assert_eq!(hosting.pending_rehost_tournaments(), ["T"]);
+
+        // Another event's waiting pairing takes a scarce slot first.
+        hosting.queue_waiting("U", [7]);
+        assert_eq!(hosting.reopen_allowance("T", 1), 0);
+        assert_eq!(hosting.reopen_allowance("T", 2), 1);
+        hosting.pending_rehosts.clear();
+        assert_eq!(hosting.reopen_allowance("T", 4), 1, "one at a time");
+
+        // A reopened table waits the short window; while nobody has attached
+        // to it, the event gets no other.
+        hosting.bind("T", pairings[0], key("GAME03"), Vec::new());
+        let table = hosting
+            .tables()
+            .into_iter()
+            .find(|table| table.key == key("GAME03"))
+            .expect("bound");
+        assert!(table.unclaimed_at <= Instant::now() + REOPENED_TABLE_TTL);
+        assert_eq!(hosting.reopen_allowance("T", 4), 0);
+        hosting.note_attendance(&key("GAME03"), TableAttendance::AwaitingEntrants);
+        assert_eq!(hosting.reopen_allowance("T", 4), 0);
+        hosting.note_attendance(&key("GAME03"), TableAttendance::Attended);
+        assert_eq!(hosting.reopen_allowance("T", 4), 1);
+        hosting.note_attendance(&key("GAME03"), TableAttendance::AwaitingEntrants);
+        assert_eq!(
+            hosting.reopen_allowance("T", 4),
+            1,
+            "attended stays attended"
+        );
+
+        // A table a round opens waits the full window.
+        hosting.bind("T", pairings[1] + 100, key("GAME04"), Vec::new());
+        let round = hosting
+            .tables()
+            .into_iter()
+            .find(|table| table.key == key("GAME04"))
+            .expect("bound");
+        assert!(round.unclaimed_at > Instant::now() + REOPENED_TABLE_TTL);
     }
 
     /// Forgetting a tournament keeps exactly the tables it is told to, still

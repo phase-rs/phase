@@ -132,7 +132,13 @@ The sweep waits five seconds past a grace before acting on it, because a return 
 
 "Never attached" needs no stored bit: a seat that leaves always has a disconnect record, so a disconnected seat without one was never held.
 
-**Reclaimed pairings (D3 as built).** A reclaimed pairing is held back from the background re-host. An accepted tournament action hosts it again if a slot is free, and so does either entrant's `ClaimHostedSeat`, which is answered with the grant for the new table. The planned timed backoff is not built: `begin_hosting` refreshes the event's inactivity clock, so a timed retry would keep an abandoned event from ever expiring.
+**Reclaimed pairings (D3 as built).** A reclaimed pairing is held back from the background re-host. An accepted tournament action or either entrant's `ClaimHostedSeat` reopens it, and a claim is answered with the grant for the new table. A reopened pairing gets a table only through the event's reopen allowance (`reopen_allowance`), so an event whose tables nobody sits at cannot take the hosted share back through claims alone:
+
+- An event holds at most one reopened table that no entrant has attached to. The hosted sweep records attendance on each tick, so the next reopen waits until an entrant of the first has sat down (or its table is reclaimed).
+- A reopened table only takes a slot no other event's waiting pairing needs.
+- A reopened table that nobody attaches to is reclaimed after `REOPENED_TABLE_TTL` (2 minutes) rather than the full 10.
+
+A claim the allowance does not admit is refused and may be repeated. The planned timed backoff is not built: `begin_hosting` refreshes the event's inactivity clock, so a timed retry would keep an abandoned event from ever expiring.
 
 **Live views.** Subscribers get a `TournamentUpdate` when a table appears (with its `game_code`), when one closes without a result, and when the server records a hosted result, as they do for a player's own report.
 
@@ -148,5 +154,5 @@ The sweep waits five seconds past a grace before acting on it, because a return 
 - A table stands for as long as either entrant stays connected, even if nobody plays, until a drop settles the pairing or the event expires. Each entrant can drop out with their own token.
 - The web client has no screen that submits a tournament deck or claims a seat, so no pairing made through it becomes hostable until that UI ships.
 - A pairing that finds no free table slot waits for the background worker, which hosts it when one opens. It stays manually reportable meanwhile. From the moment the table appears, only the server reports the match, so a pair who started playing elsewhere can no longer report their own result. They play the hosted table or one of them concedes or drops. Settle this before the web UI ships, for example by hosting a waiting pairing only when one of its entrants claims it.
-- Waiting pairings have no priority. One event can take a freed slot ahead of another that has waited longer, and an entrant who claims a reclaimed pairing can lose the slot to another waiting pairing of their event. Theirs then stays queued.
+- Waiting pairings have no other priority. One event's waiting pairing can take a freed slot ahead of another event's that has waited longer; only a reopened pairing yields to other events.
 - Tournaments and hosting bindings live in memory, so a restart ends the event, and each of its tables ends with no result ("Tournament ended"), as above. Ordinary games are restored as before.
