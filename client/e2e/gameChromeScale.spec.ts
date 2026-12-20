@@ -3782,15 +3782,13 @@ for (const seats of [2, 4] as const) {
         // Strict painted growth, not merely an inherited CSS token. The
         // reviewed subtree override leaves both widths constant and fails.
         // Which fixtures are short of room is a fact about their bands, not about what the row did: at 4 seats, 1920x1080, Large
-        // the band is 166px while Large lands need 186px and Large support 227px, so both rows are fitted into it (OpponentPaintRow)
-        // and grow by the fitted amount (x1.17 and x1.15); 10% still fails a row that ignores Card Size. Everywhere else the full
-        // 20% step is required.
+        // the band is shorter than Large lands and support need, so both rows are fitted into it (OpponentPaintRow) and grow by
+        // the fitted amount; 10% still fails a row that ignores Card Size. Everywhere else the full 20% step is required.
         // This fixture saves a 40px bottom band, which main draws as is (the hand then covers the field). Here the band is raised to
-        // the hand's own minimum (203px at 1080p), so the focused opponent's seat is 82px shorter than on main (348px against
-        // 430px) and Large is fitted into less: it grows x1.03 at 4 seats and 1920x1080 (main x1.17) and x1.18 at 3840x2160. A stock
-        // band gives the field the same room as main or more: the field is smaller than main only for a saved band below the hand's
-        // minimum, because main draws the hand over the field in that case (the hand never covers the play field). Those two cases still must grow; every other one takes the full step.
-        const step = seats === 4 && cardSize === "large" ? (viewport.width === 1920 ? 1.02 : 1.15) : 1.2;
+        // the hand's own minimum, and the focused opponent is handed back most of that floor's growth over the saved band
+        // (useHandBandFloor's --hand-band-excess through GameBoard's flex-basis, capped at 8% of the battlefield). That keeps
+        // enough of the focused opponent's seat for both rows to still grow x1.1 or more at 1920x1080 and x1.2 at 3840x2160.
+        const step = seats === 4 && cardSize === "large" && viewport.width === 1920 ? 1.1 : 1.2;
         // The rows measure once more 900ms after the last change to them (OpponentPaintRow), and changes keep arriving while cards
         // load: read only after longer than that without one, so no re-measure is still to come.
         await area.evaluate((element) => new Promise<void>((resolve) => {

@@ -261,6 +261,23 @@
   min-height: var(--corner-secondary-height);
 }
 
+/* Beside the slim bar a secondary row whose labels still spill out of their buttons at the 10px floor (a long
+   translation) stacks its buttons one per line at the row's full width, so the words keep their size and stay
+   inside. Each button grows to its label if it needs more than the row height (useCornerLabelFit). */
+[data-slim-corner] .corner-action-secondary[data-corner-fit-stack] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: 1fr;
+  justify-items: stretch;
+}
+[data-slim-corner] .corner-action-secondary[data-corner-fit-stack] > button {
+  flex: none;
+  width: 100%;
+  max-width: none;
+  height: auto;
+  min-height: var(--corner-secondary-height);
+}
+
 /* Pass turn keeps the width of its own label (the arrow with it) and takes the rest of the row
    from its neighbours, so a wide system font cannot wrap it; a long translation is capped and wraps. */
 .corner-action-turn {
