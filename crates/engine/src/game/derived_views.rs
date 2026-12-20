@@ -5050,8 +5050,10 @@ fn combat_damage_label(sub_step: CombatDamageSubStep) -> String {
 
 /// CR 115.9b + CR 400.7 + CR 608.2b: each declared target of a stack entry,
 /// paired with whether its positional announcement pin still names the live
-/// object (the same check `stack_entry_counted_targets` uses; not a
-/// resolution-legality check). Equip's chosen creature carries its pin on the
+/// object. For an object target, this uses the same announcement-pin check as
+/// `stack_entry_counted_targets`. A player target is always marked current here,
+/// while that function also drops a player who left the game. Neither is a
+/// resolution-legality check. Equip's chosen creature carries its pin on the
 /// keyword-action payload; Crew, Saddle and Station declare no target. An
 /// ordinary entry that declared no target falls back to the targets it holds,
 /// all marked current. Shared by `stack_entry_targets` and the stack grouping
