@@ -5,7 +5,7 @@
   "icon": "G",
   "format": "pioneer",
   "version": 1,
-  "updated": "2026-12-19T00:00:00Z",
+  "updated": "2026-12-20T00:00:00Z",
   "source": "https://www.mtggoldfish.com/metagame/pioneer",
   "decks": [
     {
@@ -168,15 +168,15 @@
       "main": [
         {
           "count": 4,
-          "name": "Thoughtseize"
+          "name": "Blooming Marsh"
         },
         {
           "count": 2,
           "name": "Bitter Triumph"
         },
         {
-          "count": 1,
-          "name": "Swamp"
+          "count": 4,
+          "name": "Llanowar Wastes"
         },
         {
           "count": 1,
@@ -188,7 +188,7 @@
         },
         {
           "count": 2,
-          "name": "Culling Ritual"
+          "name": "Swamp"
         },
         {
           "count": 4,
@@ -199,24 +199,8 @@
           "name": "Forest"
         },
         {
-          "count": 2,
+          "count": 4,
           "name": "Graveyard Trespasser"
-        },
-        {
-          "count": 4,
-          "name": "Overgrown Tomb"
-        },
-        {
-          "count": 4,
-          "name": "Mutavault"
-        },
-        {
-          "count": 4,
-          "name": "Llanowar Wastes"
-        },
-        {
-          "count": 2,
-          "name": "The Soul Stone"
         },
         {
           "count": 2,
@@ -224,23 +208,19 @@
         },
         {
           "count": 4,
-          "name": "Salt Vampire"
+          "name": "Professor Dellian Fel"
         },
         {
           "count": 4,
+          "name": "Abrupt Decay"
+        },
+        {
+          "count": 3,
           "name": "Sheoldred, the Apocalypse"
         },
         {
-          "count": 1,
-          "name": "Swamp"
-        },
-        {
-          "count": 1,
-          "name": "Takenuma, Abandoned Mire"
-        },
-        {
           "count": 4,
-          "name": "Blooming Marsh"
+          "name": "Salt Vampire"
         },
         {
           "count": 4,
@@ -248,15 +228,27 @@
         },
         {
           "count": 4,
-          "name": "Abrupt Decay"
+          "name": "Overgrown Tomb"
+        },
+        {
+          "count": 1,
+          "name": "Takenuma, Abandoned Mire"
+        },
+        {
+          "count": 4,
+          "name": "Mutavault"
+        },
+        {
+          "count": 2,
+          "name": "Culling Ritual"
+        },
+        {
+          "count": 4,
+          "name": "Thoughtseize"
         },
         {
           "count": 1,
           "name": "Urborg, Tomb of Yawgmoth"
-        },
-        {
-          "count": 3,
-          "name": "Professor Dellian Fel"
         }
       ],
       "sideboard": [
@@ -265,12 +257,12 @@
           "name": "Ashiok, Dream Render"
         },
         {
-          "count": 1,
-          "name": "Culling Ritual"
+          "count": 4,
+          "name": "Duress"
         },
         {
-          "count": 3,
-          "name": "Duress"
+          "count": 1,
+          "name": "Culling Ritual"
         },
         {
           "count": 2,
@@ -281,8 +273,8 @@
           "name": "Strategic Betrayal"
         },
         {
-          "count": 2,
-          "name": "Invoke Despair"
+          "count": 1,
+          "name": "Tear Asunder"
         }
       ]
     },
@@ -624,10 +616,10 @@
         },
         {
           "count": 1,
-          "name": "Arachne, Psionic Weaver"
+          "name": "Plains"
         },
         {
-          "count": 3,
+          "count": 2,
           "name": "Basri, Tomorrow's Champion"
         },
         {
@@ -635,7 +627,7 @@
           "name": "Plains"
         },
         {
-          "count": 1,
+          "count": 2,
           "name": "Brutal Cathar"
         },
         {
@@ -647,12 +639,8 @@
           "name": "Coppercoat Vanguard"
         },
         {
-          "count": 2,
+          "count": 3,
           "name": "Dauntless Bodyguard"
-        },
-        {
-          "count": 1,
-          "name": "Deanna Troi, Psychic Counsel"
         },
         {
           "count": 2,
@@ -661,10 +649,6 @@
         {
           "count": 2,
           "name": "Erode"
-        },
-        {
-          "count": 1,
-          "name": "Extraction Specialist"
         },
         {
           "count": 3,
@@ -687,12 +671,16 @@
           "name": "Recruitment Officer"
         },
         {
+          "count": 1,
+          "name": "Shefet Dunes"
+        },
+        {
           "count": 4,
           "name": "Thalia's Lieutenant"
         },
         {
-          "count": 4,
-          "name": "Thalia, Guardian of Thraben"
+          "count": 2,
+          "name": "Arachne, Psionic Weaver"
         },
         {
           "count": 1,
@@ -703,10 +691,6 @@
           "name": "Zack Fair"
         },
         {
-          "count": 1,
-          "name": "Plains"
-        },
-        {
           "count": 2,
           "name": "Plains"
         },
@@ -719,38 +703,34 @@
           "name": "Plains"
         },
         {
-          "count": 1,
-          "name": "Plains"
+          "count": 4,
+          "name": "Thalia, Guardian of Thraben"
         }
       ],
       "sideboard": [
         {
           "count": 2,
+          "name": "Aven Interrupter"
+        },
+        {
+          "count": 3,
           "name": "Rest in Peace"
+        },
+        {
+          "count": 1,
+          "name": "Get Lost"
+        },
+        {
+          "count": 2,
+          "name": "Loran of the Third Path"
         },
         {
           "count": 1,
           "name": "Brave the Elements"
         },
         {
-          "count": 1,
-          "name": "Brutal Cathar"
-        },
-        {
-          "count": 2,
-          "name": "Aven Interrupter"
-        },
-        {
-          "count": 1,
-          "name": "Scout for Survivors"
-        },
-        {
-          "count": 4,
+          "count": 3,
           "name": "Seam Rip"
-        },
-        {
-          "count": 1,
-          "name": "The Queen of Dale"
         },
         {
           "count": 3,
