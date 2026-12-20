@@ -21298,10 +21298,9 @@ async fn run_contest_driver(
                                 game = %game_code,
                                 "terminal preparation did not leave this Full key active; retiring the room"
                             );
-                            // The match itself was decided: the handoff above
-                            // already gave a hosted pairing its result, so the
-                            // retirement below does not queue it to be played
-                            // again.
+                            // The hosted handoff already closed the binding using
+                            // what the store held, including queuing a rehost when
+                            // an unresolved pairing had no stored terminal.
                             let deliveries =
                                 stored_terminal_deliveries(&game_db, &terminal_key, &session);
                             retire_abandoned_game_routes(
