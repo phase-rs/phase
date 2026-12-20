@@ -244,6 +244,9 @@ export function PlayerBar({
   const [density, setDensity] = useState(0);
   // Past the tightest level, all the steps behind one tile (the strip had less room than five tiles at 44px need).
   const [gathered, setGathered] = useState(false);
+  // After the steps are gathered, a bar still too narrow (a rail saved at 200% leaves ~240px) loses the step name and the turn dot:
+  // the one steps tile (marked current) and its menu still say which step it is.
+  const [bare, setBare] = useState(false);
   const manaTotal = useGameStore((s) => s.gameState?.players[playerId]?.mana_pool.mana.length ?? 0);
   // How many pips the pool shows (units of one kind share a pip).
   const pipGroups = useGameStore((s) => groupManaPoolUnits(s.gameState?.players[playerId]?.mana_pool.mana ?? NO_MANA).length);
@@ -255,7 +258,7 @@ export function PlayerBar({
   // unchanged arrangement; re-entering `full` then finds the widest fit again.
   // The arrangement includes what is folded: folding narrows the row too, and
   // reading that as a shrink would unfold and fold it for ever.
-  const arrangement = `${layout}:${capStep}:${fold}:${density}:${stripCountChip ? 1 : 0}:${gathered ? 1 : 0}`;
+  const arrangement = `${layout}:${capStep}:${fold}:${density}:${stripCountChip ? 1 : 0}:${gathered ? 1 : 0}:${bare ? 1 : 0}`;
   const prevArrangementRef = useRef(arrangement);
   // The closed steps the player opened in place.
   // A render counter, not a value the layout reads: the slot-resize handler
@@ -274,6 +277,7 @@ export function PlayerBar({
     setFold(0);
     setDensity(0);
     setGathered(false);
+    setBare(false);
     setLayout((current) => nextBarLayout(current, false, true));
     bumpMeasureRevision((revision) => revision + 1);
   }, []);
@@ -352,6 +356,10 @@ export function PlayerBar({
     // The step tiles, 44px each, are the one thing left to give: all the steps go behind one tile.
     if (overflowing && density >= STRIP_MAX_DENSITY && (fold > 0 || manaTotal === 0) && !gathered) {
       setGathered(true);
+      return;
+    }
+    if (overflowing && gathered && !bare) {
+      setBare(true);
       return;
     }
     if (refocusMoreRef.current) {
@@ -495,6 +503,7 @@ export function PlayerBar({
       <div
         data-hud-plate=""
         data-player-bar-layout={layout}
+        data-bare={bare ? "" : undefined}
         className="two-mains-row relative flex w-full min-w-0 max-w-full items-center px-3"
       >
         <span aria-hidden className="two-mains-fade" />

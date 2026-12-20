@@ -2990,6 +2990,8 @@ html:root:has(.two-mains-modes [data-testid="priority-mode-chips"]) [role="menu"
   html:root [data-player-bar-layout]:has([data-gathered]) { padding-inline: 4px; }
   html:root [data-player-bar-layout]:has([data-gathered]) > .min-w-0 { padding-left: 4px; }
   html:root [data-player-bar-layout]:has([data-gathered]) .two-mains-track { margin-inline: 0; }
+  /* The last rung (a rail saved at 200%): the step's name and the turn dot step aside. */
+  html:root [data-player-bar-layout][data-bare] :is(.two-mains-who, .two-mains-step-slot) { display: none; }
   /* With no margin left between the one tile and the mode button, the tile's wider hit area must not reach into the button. */
   html:root [data-player-bar-layout]:has([data-gathered]) .two-mains-track .two-mains-step::before { left: 0; right: 0; }
 }
