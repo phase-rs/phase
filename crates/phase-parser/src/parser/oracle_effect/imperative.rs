@@ -7666,14 +7666,81 @@ fn superlative_population_is_iterated_player(filter: &TargetFilter) -> bool {
 
 /// CR 608.2c: every leaf of a ranked population is a typed filter controlled by
 /// the iterated player; any other leaf (`Any`, a context reference, a negation)
-/// is not provably that player's permanents and is declined.
+/// is not provably that player's permanents and is declined, as is an empty
+/// conjunction or disjunction (it names no population at all).
 fn population_is_iterated_player(population: &TargetFilter) -> bool {
     match population {
         TargetFilter::And { filters } | TargetFilter::Or { filters } => {
-            filters.iter().all(population_is_iterated_player)
+            !filters.is_empty() && filters.iter().all(population_is_iterated_player)
         }
         TargetFilter::Typed(typed) => typed.controller == Some(ControllerRef::ScopedPlayer),
-        _ => false,
+        // Every remaining variant is not provably "permanents that player
+        // controls": a negation names the complement, and the leaves are
+        // players, context references, or uncontrolled objects. Enumerated
+        // explicitly rather than defaulted (as `filter_is_population_anchored`
+        // does), so a future variant that CAN name the iterated player's
+        // permanents has to be classified here instead of being silently
+        // declined.
+        TargetFilter::Not { .. }
+        | TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::CastingSpell
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => false,
     }
 }
 
@@ -22915,6 +22982,8 @@ mod tests {
                 false,
             ),
             (TargetFilter::Any, false),
+            (TargetFilter::Or { filters: vec![] }, false),
+            (TargetFilter::And { filters: vec![] }, false),
         ] {
             let filter = head_ranked_against(population);
             assert_eq!(
