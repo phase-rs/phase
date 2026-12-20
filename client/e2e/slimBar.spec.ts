@@ -287,7 +287,14 @@ test("the boxes around the bar take no pointer at its rounded corners", async ({
     // The in-flow toolbar pushes the bar below the viewport until the frame's
     // ResizeObserver updates the grid. Measure only once the bar is back.
     await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
-    await expect(bar).toBeInViewport({ ratio: 1 });
+    // Back in place vertically: the whole bar between the top and bottom of the viewport. Not horizontally: the first drag below
+    // leaves the bar's left end past the screen's left edge by design (the strip is 1174px wide at 1920, wider than twice the card's
+    // centre), so the second pass starts with part of it off to the left. Its grip, the middle of the bar, is on screen.
+    await expect.poll(async () => {
+      const box = (await bar.boundingBox())!;
+      const size = page.viewportSize()!;
+      return box.y >= 0 && box.y + box.height <= size.height + 0.5 && box.x + box.width / 2 > 0 && box.x + box.width / 2 < size.width;
+    }).toBe(true);
     const home = (await bar.boundingBox())!;
     const top = point.y - home.height / 2;
     const grip = { x: home.x + home.width / 2, y: home.y + 2 };
