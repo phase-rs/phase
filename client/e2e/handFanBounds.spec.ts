@@ -209,10 +209,17 @@ test.describe("touch tablet", () => {
     await handCard.tap();
     await expect(page.locator(`[data-player-hand] [data-object-id="${handId}"]`)).toHaveCount(0);
     await expect(page.locator("[data-hand-card]")).toHaveCount(13);
+    // The play closed the drawer: any copy still fading out is inert, not an open drawer.
+    await expect(page.locator('[data-hand-drawer-state="open"]')).toHaveCount(0);
 
     for (const zone of ["graveyard", "exile"]) {
       await page.getByRole("button", { name: /View full hand/ }).tap();
-      const wingCard = page.getByRole("dialog").locator(`[data-drawer-wing="${zone}"] button`).last();
+      // The reopen is immediate: the old drawer is gone or inert and one open drawer holds the cards.
+      const openDrawer = page.locator('[role="dialog"]:not([inert])');
+      await expect(page.locator('[role="dialog"][inert]')).toHaveCount(0);
+      await expect(openDrawer).toHaveCount(1);
+      await expect(openDrawer).toHaveAttribute("data-hand-drawer-state", "open");
+      const wingCard = openDrawer.locator(`[data-drawer-wing="${zone}"] button`).last();
       const wingId = await wingCard.getAttribute("data-object-id");
       await wingCard.tap();
       await expect(page.locator(`[data-stack-entry="${wingId}"]`)).toHaveCount(1);

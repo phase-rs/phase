@@ -79,6 +79,7 @@ export function PriorityModeChip() {
         menuWidthPx={304}
         matchTriggerScale
         ownsActivationKeys
+        fadeOnClose
         focusWhenTriggerHidden={visibleModeTrigger}
         returnFocus={focusReplacementTrigger}
         renderTrigger={({ ref, open, toggle }) => (
