@@ -13820,6 +13820,13 @@ pub(super) fn compute_sentence_where_x(chunks: &[ClauseChunk]) -> Vec<Option<Str
 /// among them" grammar it was added for; fixing it means teaching the chunk
 /// splitter about subject changes inside a coordinated predicate, which is a
 /// change to the splitter rather than to this binding.
+///
+/// Only the sentence HEAD is read here. A mid-sentence conjunct headed by its
+/// own window (", and until your next turn, …" — Perch Protection) is cut off
+/// by the chunk splitter and scoped in `assemble_effect_chain_with_provenance`,
+/// which lets that window take over for the predicates it heads (CR 611.2a). No
+/// printed card follows such a conjunct with a coordinated cast permission, so
+/// this pass does not track it.
 pub(super) fn compute_sentence_leading_duration(chunks: &[ClauseChunk]) -> Vec<Option<Duration>> {
     let mut out = vec![None; chunks.len()];
     let mut group_start = 0usize;

@@ -29246,6 +29246,178 @@ fn trigger_put_into_your_graveyard_no_origin() {
     );
 }
 
+/// SHAPE — CR 603.2: the event window and the trigger limit are independent.
+#[test]
+fn crawling_infestation_keeps_the_turn_window_and_trigger_limit() {
+    let def = parse_trigger_line(
+        "Whenever one or more creature cards are put into your graveyard from anywhere during your turn, create a 1/1 green Insect creature token. This ability triggers only once each turn.",
+        "Crawling Infestation",
+    );
+    assert_eq!(def.mode, TriggerMode::ChangesZoneAll);
+    assert!(def.batched);
+    assert_eq!(def.trigger_zones, [Zone::Battlefield]);
+    assert_eq!(def.destination, Some(Zone::Graveyard));
+    // CR 603.6c: “from anywhere” must not become a leaves-the-battlefield trigger.
+    assert_eq!(def.origin, None);
+    assert!(def.origin_zones.is_empty());
+    assert!(def.zone_change_clauses.is_empty());
+    assert_eq!(
+        def.valid_card,
+        Some(TargetFilter::Typed(
+            TypedFilter::creature()
+                .with_type(TypeFilter::Card)
+                .properties(vec![FilterProp::Owned {
+                    controller: ControllerRef::You,
+                }])
+        ))
+    );
+    assert_eq!(
+        def.condition,
+        Some(event_time(TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::Controller,
+        }))
+    );
+    assert_eq!(
+        def.constraint,
+        Some(TriggerConstraint::MaxTimesPerTurn { max: 1 })
+    );
+    assert_eq!(def.zone_change_occurrence, None);
+    let execute = def.execute.expect("token effect");
+    assert!(matches!(execute.effect.as_ref(), Effect::Token { .. }));
+}
+
+/// SHAPE — CR 603.2c + CR 603.2d: a ceiling on firings is independent of
+/// a qualifier on the event. The real-card tests also exercise both under Teysa.
+#[test]
+fn grouped_graveyard_arrivals_keep_explicit_limits_separate_from_event_qualifiers() {
+    for (name, paragraph) in [
+        ("Sefris of the Hidden Ways", "Whenever one or more creature cards are put into your graveyard from anywhere, venture into the dungeon. This ability triggers only once each turn. (To venture into the dungeon, enter the first room or advance to the next room.)"),
+        ("Sand Scout", "Whenever one or more land cards are put into your graveyard from anywhere, create a 1/1 red, green, and white Sand Warrior creature token. This ability triggers only once each turn."),
+    ] {
+        let triggers = parse_trigger_lines(paragraph, name);
+        assert_eq!(triggers.len(), 1);
+        assert_eq!(triggers[0].mode, TriggerMode::ChangesZoneAll);
+        assert_eq!(triggers[0].condition, None);
+        assert_eq!(triggers[0].zone_change_occurrence, None);
+        assert_eq!(triggers[0].constraint, Some(TriggerConstraint::MaxTimesPerTurn { max: 1 }));
+        let effect = triggers[0].execute.as_ref().unwrap().effect.as_ref();
+        assert!(matches!((name, effect),
+            ("Sefris of the Hidden Ways", Effect::VentureIntoDungeon)
+            | ("Sand Scout", Effect::Token { .. })
+        ));
+    }
+    let sensation = parse_trigger_lines("Whenever one or more land cards are put into your graveyard from anywhere for the first time each turn, create a 1/1 green Insect creature token.", "Crawling Sensation");
+    assert_eq!(sensation.len(), 1);
+    assert_eq!(sensation[0].mode, TriggerMode::ChangesZoneAll);
+    assert_eq!(sensation[0].condition, None);
+    let land = assert_owner_scoped(&sensation[0].valid_card, ControllerRef::You);
+    assert_eq!(land.type_filters, [TypeFilter::Land, TypeFilter::Card]);
+    assert!(matches!(
+        sensation[0].execute.as_ref().unwrap().effect.as_ref(),
+        Effect::Token { .. }
+    ));
+    let mut wire = serde_json::to_value(&sensation[0]).unwrap();
+    assert_eq!(wire["zone_change_occurrence"], "FirstEachTurn");
+    assert_eq!(sensation[0].constraint, None);
+    let omitted = crate::parser::audit_projection::omit_definition_descriptions(&mut wire);
+    assert!(omitted
+        .iter()
+        .any(|entry| entry.json_pointer == "/description"));
+    let stripped: TriggerDefinition = serde_json::from_value(wire).unwrap();
+    assert_eq!(stripped.description, None);
+    assert_eq!(
+        stripped.zone_change_occurrence,
+        Some(ZoneChangeOccurrence::FirstEachTurn)
+    );
+    assert_eq!(stripped.constraint, None);
+
+    // SHAPE — No printed card combines Sensation's first event with
+    // Infestation's turn window and firing ceiling (CR 603.1 + CR 603.2).
+    let combined = parse_trigger_line(
+        "Whenever one or more land cards are put into your graveyard from anywhere for the first time each turn during your turn, create a 1/1 green Insect creature token. This ability triggers only once each turn.",
+        "Test",
+    );
+    assert_eq!(combined.mode, TriggerMode::ChangesZoneAll);
+    assert_eq!(combined.valid_card, sensation[0].valid_card);
+    assert_eq!(
+        combined.zone_change_occurrence,
+        stripped.zone_change_occurrence
+    );
+    assert_eq!(
+        combined.condition,
+        Some(event_time(TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::Controller
+        }))
+    );
+    assert_eq!(
+        combined.constraint,
+        Some(TriggerConstraint::MaxTimesPerTurn { max: 1 })
+    );
+    assert!(matches!(
+        combined.execute.unwrap().effect.as_ref(),
+        Effect::Token { .. }
+    ));
+    // SHAPE — No printed card combines Hedge Shredder’s library origin with Crawling Sensation’s first land event (CR 603.1).
+    let named = parse_trigger_line(
+        "Whenever one or more land cards are put into your graveyard from your library for the first time each turn, create a 1/1 green Insect creature token.",
+        "Test",
+    );
+    assert!(matches!(named.mode, TriggerMode::Unknown(_)));
+    assert_eq!(named.zone_change_occurrence, None);
+
+    let moonshadow = parse_trigger_lines("Whenever one or more permanent cards are put into your graveyard from anywhere while this creature has a -1/-1 counter on it, remove a -1/-1 counter from this creature.", "Moonshadow");
+    assert_eq!(moonshadow[0].mode, TriggerMode::ChangesZoneAll);
+    assert!(matches!(
+        moonshadow[0].condition,
+        Some(TriggerCondition::EventTime { .. })
+    ));
+    assert_eq!(moonshadow[0].constraint, None);
+}
+
+/// SHAPE — no printed ability combines these two events under one limit.
+/// Sand Scout supplies the graveyard arrival and Morbid Opportunist the death event.
+/// Both print the same ceiling. A mixed split must remain entirely unsupported.
+#[test]
+fn grouped_graveyard_split_requires_one_shared_firing_limit() {
+    let land = "one or more land cards are put into your graveyard from anywhere";
+    let creature = "one or more creature cards are put into your graveyard from anywhere";
+    let death = "one or more creatures die";
+    let parse = |condition: &str| {
+        parse_trigger_lines(
+            &format!(
+                "Whenever {condition}, draw a card. This ability triggers only once each turn."
+            ),
+            "Test",
+        )
+    };
+    for head in [land, creature, death] {
+        let single = parse(head);
+        assert_eq!(single.len(), 1);
+        assert!(!matches!(single[0].mode, TriggerMode::Unknown(_)));
+        assert!(single[0].execute.is_some());
+    }
+    for (a, b) in [(land, death), (death, land)] {
+        let mixed = parse(&format!("{a} and whenever {b}"));
+        assert_eq!(mixed.len(), 2);
+        for half in mixed {
+            assert!(matches!(half.mode, TriggerMode::Unknown(_)));
+            assert_eq!(half.execute, None);
+            assert_eq!(half.constraint, None);
+            assert_eq!(half.limit_leader_offset, None);
+        }
+    }
+    let shared = parse(&format!("{land} and whenever {creature}"));
+    assert_eq!(leader_offsets(&shared), [None, Some(1)]);
+    for half in shared {
+        assert_eq!(half.mode, TriggerMode::ChangesZoneAll);
+        assert_eq!(
+            half.constraint,
+            Some(TriggerConstraint::MaxTimesPerTurn { max: 1 })
+        );
+        assert!(half.execute.is_some());
+    }
+}
+
 #[test]
 fn trigger_one_or_more_cards_put_into_graveyard_from_anywhere() {
     let def = parse_trigger_line(

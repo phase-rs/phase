@@ -620,6 +620,7 @@ mod pendrell_flux_unless_pay_own_cost;
 mod per_acquisition_usage_budgets;
 mod per_opponent_binder_autofill;
 mod per_turn_exile_ledger_reentry;
+mod perch_protection_gift_next_turn_shield;
 mod perpetual_last_created_empty_no_source_fallback;
 mod perpetual_modify_pt_historical_restore;
 mod perpetual_trigger_subject_binding;
