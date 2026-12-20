@@ -3030,7 +3030,13 @@ impl TournamentManager {
             .get(&pairing_id)
             .map_or(1, |h| h.generation.saturating_add(1));
         meta.hosted.insert(pairing_id, HostedMatch { generation });
-        meta.last_activity_at = now;
+        // Only a pairing's first table is activity. A re-host follows a table
+        // that ended with no result, so entrants who keep getting tables they
+        // never finish cannot keep an otherwise idle event from being
+        // abandoned.
+        if generation == 1 {
+            meta.last_activity_at = now;
+        }
         Ok(generation)
     }
 
@@ -4314,6 +4320,25 @@ mod tests {
         assert_eq!(mgr.begin_hosting("T", id, &env).expect("rehost"), 2);
         assert_eq!(mgr.begin_hosting("T", id, &env).expect("rehost"), 3);
         assert_eq!(mgr.hosting_generation("T", id), Some(3));
+    }
+
+    /// A pairing's first table is event activity; a re-host is not, so tables
+    /// entrants never finish cannot keep an idle event from being abandoned.
+    #[test]
+    fn only_a_first_host_is_event_activity() {
+        let env = FakeEnv::new();
+        let mut mgr = swiss(2, 2, &env);
+        mgr.generate_pairings("T", &env).expect("round 1");
+        let id = mgr.get("T").expect("t").pairings[0].id;
+
+        env.advance_secs(60);
+        mgr.begin_hosting("T", id, &env).expect("host");
+        let hosted = mgr.get("T").expect("t").last_activity_at;
+        assert_eq!(hosted, env.now_ms() / 1000);
+
+        env.advance_secs(60);
+        mgr.begin_hosting("T", id, &env).expect("rehost");
+        assert_eq!(mgr.get("T").expect("t").last_activity_at, hosted);
     }
 
     /// Server provenance is permanent: once a hosted pairing has a server-written

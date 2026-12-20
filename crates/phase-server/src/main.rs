@@ -11167,6 +11167,13 @@ async fn spawn_tournament_batch(
                 .filter(|pairing| pairing.pairing_id == pairing_id)
                 .collect();
             if hosting_guard.reopens(code, pairing_id) {
+                // A claim reopening a reclaimed pairing waits out the cooldown
+                // a claimed table nobody attached to started.
+                let own = if hosting_guard.may_claim(code, pairing_id, Instant::now()) {
+                    own
+                } else {
+                    Vec::new()
+                };
                 (Vec::new(), own, server_core::TableOpening::Claim)
             } else {
                 (own, Vec::new(), server_core::TableOpening::Claim)
@@ -49943,13 +49950,13 @@ mod game_submission_tests {
             );
             assert_eq!(tables(waiting).await, 0, "reach: the other event waits");
 
-            // Nobody sat at the idle event's tables: both are reclaimed.
-            sweep_tables_at(
-                &app,
-                Instant::now() + server_core::UNCLAIMED_TABLE_TTL + Duration::from_secs(1),
-            )
-            .await;
-            assert_eq!(tables(idle).await, 0);
+            // Nobody sat at the idle event's tables: both are reclaimed. The
+            // sweep leaves a table whose session is held to a later tick.
+            let long = Instant::now() + server_core::UNCLAIMED_TABLE_TTL + Duration::from_secs(1);
+            while tables(idle).await > 0 {
+                sweep_tables_at(&app, long).await;
+                tokio::task::yield_now().await;
+            }
 
             // Claims for both of its pairings, from one connection, reopen
             // only one table, and leave the other slot to the waiting event.
@@ -49987,16 +49994,27 @@ mod game_submission_tests {
             .await;
             assert_eq!(tables(waiting).await, 1, "the waiting event is hosted");
 
+            let reopened = app
+                .tournament_hosting
+                .lock()
+                .await
+                .tables()
+                .into_iter()
+                .find(|table| table.code == idle)
+                .expect("reopened")
+                .pairing_id;
+
             // The reopened table nobody sat at waits only the short window.
-            sweep_tables_at(
-                &app,
-                Instant::now() + server_core::REOPENED_TABLE_TTL + Duration::from_secs(1),
-            )
-            .await;
-            assert_eq!(tables(idle).await, 0, "the reopened table is reclaimed");
+            let short = Instant::now() + server_core::REOPENED_TABLE_TTL + Duration::from_secs(1);
+            while tables(idle).await > 0 {
+                sweep_tables_at(&app, short).await;
+                tokio::task::yield_now().await;
+            }
             assert_eq!(tables(waiting).await, 1);
 
-            // Claimed again, the event still gets only one table.
+            // Claimed again, the event still gets only one table, and the
+            // pairing whose claimed table nobody attended waits its cooldown,
+            // so the other pairing's claimant gets the slot.
             for (id, pairing_id) in idle_event.round_one.iter().enumerate() {
                 let entrant = &pairing_players(&app, idle, *pairing_id).await[1];
                 send_test_message(
@@ -50005,7 +50023,12 @@ mod game_submission_tests {
                     false,
                 )
                 .await;
-                recv_server_message(&mut claimant).await;
+                let reply = recv_server_message(&mut claimant).await;
+                assert_eq!(
+                    matches!(reply, ServerMessage::HostedSeatGranted { .. }),
+                    *pairing_id != reopened,
+                    "{reply:?}"
+                );
             }
             assert_eq!(tables(idle).await, 1, "never more than one through claims");
         })
@@ -50128,7 +50151,7 @@ mod game_submission_tests {
             rehost().await;
             let next = tables().await;
             assert_eq!(next.len(), 1);
-            assert_ne!(next[0].key.game_code, hosted[0].key.game_code);
+            assert_ne!(next[0].pairing_id, hosted[0].pairing_id);
 
             let short = Instant::now() + server_core::REOPENED_TABLE_TTL + Duration::from_secs(1);
             while !tables().await.is_empty() {

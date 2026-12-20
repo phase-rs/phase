@@ -135,11 +135,11 @@ The sweep waits five seconds past a grace before acting on it, because a return 
 **Reclaimed pairings (D3 as built).** Only a pairing's first table opens automatically and waits the full `UNCLAIMED_TABLE_TTL`. Every later table goes through the event's reopen allowance (`reopen_allowance`) and waits only `REOPENED_TABLE_TTL` (2 minutes), so entrants who never sit, or who sit and leave with no result, cannot keep their event on the hosted share:
 
 - A table that ended with no result after an entrant had sat at it is hosted again by the background worker as a later table. The worker holds at most one such table per event that no entrant has attached to.
-- A reclaimed pairing (nobody ever attached) is not hosted again by the worker or by an accepted tournament action. Only either entrant's `ClaimHostedSeat` reopens it, and the claim is answered with the grant for the new table. A claim is held back only by the event's own unattended claimed table, so the worker's re-hosts never starve a claimant.
+- A reclaimed pairing (nobody ever attached) is not hosted again by the worker or by an accepted tournament action. Only either entrant's `ClaimHostedSeat` reopens it, and the claim is answered with the grant for the new table. A claim is held back only by the event's own unattended claimed table, so the worker's re-hosts never starve a claimant. After a claimed table nobody attached to, that pairing waits `REOPENED_TABLE_TTL` before it can be claimed again, so a client claiming in a loop leaves the slot free between its tables for another pairing's claimant. A claim of a pairing that has never had a table opens its first table.
 - The hosted sweep records attendance on each tick, so a held-back table waits until an entrant of the first has sat down, or that table is reclaimed.
 - A later table takes only a slot that no other event's first table is waiting for.
 
-A claim the allowance does not admit is refused, changes nothing, and may be repeated. The planned timed backoff is not built: `begin_hosting` refreshes the event's inactivity clock, so a timed retry would keep an abandoned event from ever expiring.
+A claim the allowance does not admit is refused, changes nothing, and may be repeated. Only a pairing's first table counts as event activity (`begin_hosting`), so tables nobody finishes cannot keep an idle event from being abandoned. The planned timed backoff is not built: `begin_hosting` refreshes the event's inactivity clock, so a timed retry would keep an abandoned event from ever expiring.
 
 **Live views.** Subscribers get a `TournamentUpdate` when a table appears (with its `game_code`), when one closes without a result, and when the server records a hosted result, as they do for a player's own report.
 

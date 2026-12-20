@@ -83,6 +83,11 @@ pub struct TournamentHostingManager {
     /// hosting refreshes the event's inactivity clock, so one would keep an
     /// abandoned event alive.
     reclaimed: HashMap<String, HashSet<PairingId>>,
+    /// Until when a reclaimed pairing's entrants may not reopen it, after a
+    /// table their claim opened was reclaimed with nobody attached: as long
+    /// as that table stood, so a client claiming in a loop leaves the slot
+    /// free between its tables for another pairing's claimant.
+    claim_cooldowns: HashMap<(String, PairingId), Instant>,
 }
 
 /// What opened a hosted table: how long it waits for an entrant, and which
@@ -461,6 +466,7 @@ impl TournamentHostingManager {
         for sets in [&mut self.waiting, &mut self.rehosts, &mut self.reclaimed] {
             remove_pairing(sets, code, pairing_id);
         }
+        self.claim_cooldowns.remove(&(code.to_string(), pairing_id));
         self.active_matches.insert(
             (code.to_string(), pairing_id),
             HostedMatch {
@@ -529,6 +535,15 @@ impl TournamentHostingManager {
             .collect()
     }
 
+    /// Whether an entrant's claim may reopen pairing `pairing_id` of event
+    /// `code` at `now`: false only while its cooldown, after a claimed table
+    /// nobody attached to, runs.
+    pub fn may_claim(&self, code: &str, pairing_id: PairingId, now: Instant) -> bool {
+        self.claim_cooldowns
+            .get(&(code.to_string(), pairing_id))
+            .is_none_or(|until| now >= *until)
+    }
+
     /// Whether pairing `pairing_id` of event `code` has had a table that
     /// ended with no result, so its next table is a later one.
     pub fn reopens(&self, code: &str, pairing_id: PairingId) -> bool {
@@ -569,11 +584,18 @@ impl TournamentHostingManager {
 
     /// Stop retrying pairings whose submitted decks cannot be played. Retrying
     /// the same decks cannot succeed, and a replacement deck is an accepted
-    /// tournament action, which queues the pairing again.
+    /// tournament action, which queues a pairing waiting for its first table
+    /// again. One that was to be hosted again is kept as reclaimed, so its
+    /// next table is still a later one, reopened by a claim.
     pub fn drop_refused(&mut self, code: &str, refused: &[PairingId]) {
         for pairing_id in refused {
             remove_pairing(&mut self.waiting, code, *pairing_id);
-            remove_pairing(&mut self.rehosts, code, *pairing_id);
+            if remove_pairing(&mut self.rehosts, code, *pairing_id) {
+                self.reclaimed
+                    .entry(code.to_string())
+                    .or_default()
+                    .insert(*pairing_id);
+            }
         }
     }
 
@@ -602,10 +624,16 @@ impl TournamentHostingManager {
     }
 
     /// Release the exact binding of a table nobody ever attached to, and hold
-    /// its pairing back from the background re-host.
+    /// its pairing back from the background re-host. A table a claim opened
+    /// also starts the pairing's claim cooldown ([`Self::may_claim`]).
     pub fn reclaim_unclaimed(&mut self, retired: &FullSessionKey) -> Option<(String, PairingId)> {
         let key = self.tournament_for_session(retired)?;
-        self.active_matches.remove(&key);
+        if let Some(hosted) = self.active_matches.remove(&key) {
+            if hosted.opening == TableOpening::Claim {
+                self.claim_cooldowns
+                    .insert(key.clone(), Instant::now() + REOPENED_TABLE_TTL);
+            }
+        }
         self.reclaimed
             .entry(key.0.clone())
             .or_default()
@@ -702,6 +730,7 @@ impl TournamentHostingManager {
         self.waiting.remove(code);
         self.rehosts.remove(code);
         self.reclaimed.remove(code);
+        self.claim_cooldowns.retain(|(c, _), _| c != code);
         let keys: Vec<(String, PairingId)> = self
             .active_matches
             .iter()
@@ -1142,6 +1171,46 @@ mod tests {
         assert!(!hosting.reopens("T", pairings[0]));
         assert!(!hosting.reopens("T", pairings[1]));
         assert!(hosting.pending_rehost_tournaments().is_empty());
+    }
+
+    /// A claimed table nobody attached to starts its pairing's claim cooldown;
+    /// a reclaimed first or re-hosted table does not, and a new table or the
+    /// event's end clears it. A re-host whose decks are refused stays a later
+    /// table.
+    #[test]
+    fn an_unattended_claimed_table_starts_a_claim_cooldown() {
+        let key = |game: &str| FullSessionKey {
+            game_code: game.to_string(),
+            generation: 1,
+        };
+        let mut hosting = TournamentHostingManager::new();
+        let now = Instant::now();
+        hosting.bind("T", 1, key("GAME01"), Vec::new());
+        hosting.reclaim_unclaimed(&key("GAME01"));
+        hosting.bind_opened("T", 2, key("GAME02"), Vec::new(), TableOpening::Rehost);
+        hosting.reclaim_unclaimed(&key("GAME02"));
+        assert!(hosting.may_claim("T", 1, now));
+        assert!(hosting.may_claim("T", 2, now));
+
+        hosting.bind_opened("T", 1, key("GAME03"), Vec::new(), TableOpening::Claim);
+        hosting.reclaim_unclaimed(&key("GAME03"));
+        assert!(!hosting.may_claim("T", 1, Instant::now()));
+        assert!(hosting.may_claim("T", 1, Instant::now() + REOPENED_TABLE_TTL));
+        assert!(hosting.may_claim("U", 1, now), "per event");
+        hosting.bind_opened("T", 1, key("GAME04"), Vec::new(), TableOpening::Claim);
+        assert!(hosting.may_claim("T", 1, now), "a new table clears it");
+        hosting.reclaim_unclaimed(&key("GAME04"));
+        hosting.forget_tournament("T", &[]);
+        assert!(hosting.may_claim("T", 1, now), "the event's end clears it");
+
+        hosting.bind("T", 3, key("GAME05"), Vec::new());
+        hosting.queue_rehost(&key("GAME05"));
+        hosting.drop_refused("T", &[3]);
+        assert!(hosting.pending_rehost_tournaments().is_empty());
+        assert!(
+            hosting.reopens("T", 3),
+            "a refused re-host stays a later table"
+        );
     }
 
     /// A later table waits the short window. A claim is held back only by the
