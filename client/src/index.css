@@ -2925,12 +2925,15 @@ html:root:has(.two-mains-modes [data-testid="priority-mode-chips"]) [role="menu"
   html:root [data-density="3"] .two-mains-left, html:root [data-density="3"] .two-mains-right { gap: calc(8px * var(--k)); }
   html:root [data-density="3"] .two-mains-track > :nth-child(2),
   html:root [data-density="3"] .two-mains-track > :nth-child(4) { margin: 0 calc(4px * var(--k)); }
-  html:root [data-density="4"], [data-density="5"] .two-mains-step:not([data-phase-current]) { min-width: calc(32px * var(--k)); padding: 0 calc(4px * var(--k)); }
-  html:root [data-density="4"], [data-density="5"] .two-mains-step[data-phase-current] { min-width: calc(112px * var(--k)); }
-  html:root [data-density="4"], [data-density="5"] .two-mains-track { gap: calc(4px * var(--k)); }
-  html:root [data-density="4"], [data-density="5"] .two-mains-track > :nth-child(2),
-  html:root [data-density="4"], [data-density="5"] .two-mains-track > :nth-child(4) { margin: 0; }
-  html:root [data-density="4"], [data-density="5"] .two-mains-left, html:root [data-density="4"], [data-density="5"] .two-mains-right { gap: calc(8px * var(--k)); }
+  html:root [data-density="4"] .two-mains-step:not([data-phase-current]), html:root [data-density="5"] .two-mains-step:not([data-phase-current]) { min-width: calc(32px * var(--k)); padding: 0 calc(4px * var(--k)); }
+  html:root [data-density="4"] .two-mains-step[data-phase-current], html:root [data-density="5"] .two-mains-step[data-phase-current] { min-width: calc(112px * var(--k)); }
+  html:root [data-density="4"] .two-mains-track, html:root [data-density="5"] .two-mains-track { gap: calc(4px * var(--k)); }
+  html:root [data-density="4"] .two-mains-track > :nth-child(2),
+  html:root [data-density="5"] .two-mains-track > :nth-child(2),
+  html:root [data-density="4"] .two-mains-track > :nth-child(4),
+  html:root [data-density="5"] .two-mains-track > :nth-child(4) { margin: 0; }
+  html:root [data-density="4"] .two-mains-left, html:root [data-density="5"] .two-mains-left,
+  html:root [data-density="4"] .two-mains-right, html:root [data-density="5"] .two-mains-right { gap: calc(8px * var(--k)); }
   html:root :is([data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-avatar { display: none; }
   html:root [data-density="2"] .two-mains-avatar { width: calc(24px * var(--k)); height: calc(24px * var(--k)); font-size: calc(12px * var(--k)); }
   .two-mains-group-count { font-size: 11px; font-weight: 700; margin-left: 2px; color: #e2e8f0; }
@@ -2947,18 +2950,21 @@ html:root:has(.two-mains-modes [data-testid="priority-mode-chips"]) [role="menu"
   html:root .two-mains-step[data-phase-current] { min-width: calc(124px * var(--k)); }
   html:root [data-density="2"] .two-mains-step:not([data-phase-current]),
   html:root [data-density="3"] .two-mains-step:not([data-phase-current]),
-  html:root [data-density="4"], [data-density="5"] .two-mains-step:not([data-phase-current]) { min-width: calc(44px * var(--k)); padding: 0 4px; }
+  html:root [data-density="4"] .two-mains-step:not([data-phase-current]),
+  html:root [data-density="5"] .two-mains-step:not([data-phase-current]) { min-width: calc(44px * var(--k)); padding: 0 4px; }
   html:root [data-density="2"] .two-mains-step[data-phase-current],
   html:root [data-density="3"] .two-mains-step[data-phase-current] { min-width: calc(108px * var(--k)); }
   html:root [data-density="3"] .two-mains-step svg { width: calc(18px * var(--k)); height: calc(18px * var(--k)); }
   html:root [data-density="3"] .two-mains-track, html:root [data-density="3"] .two-mains-group { gap: 0; }
-  html:root [data-density="4"], [data-density="5"] .two-mains-step[data-phase-current] { min-width: calc(84px * var(--k)); }
-  html:root [data-density="4"], [data-density="5"] .two-mains-step[data-phase-current] .two-mains-step-name { font-size: calc(13px * var(--k)); }
-  html:root [data-density="4"], [data-density="5"] .two-mains-life { min-width: calc(36px * var(--k)); }
-  html:root [data-density="4"], [data-density="5"] .two-mains-left, html:root [data-density="4"], [data-density="5"] .two-mains-right { gap: 4px; }
-  html:root [data-density="4"], [data-density="5"] [data-glide="mana"], html:root [data-density="4"], [data-density="5"] [data-plate-badges] { zoom: calc(var(--k) * 0.6); }
-  html:root [data-density="4"], [data-density="5"] .two-mains-track { gap: 2px; }
-  html:root [data-density="4"], [data-density="5"] .two-mains-avatar { display: none; }
+  html:root [data-density="4"] .two-mains-step[data-phase-current], html:root [data-density="5"] .two-mains-step[data-phase-current] { min-width: calc(84px * var(--k)); }
+  html:root [data-density="4"] .two-mains-step[data-phase-current] .two-mains-step-name, html:root [data-density="5"] .two-mains-step[data-phase-current] .two-mains-step-name { font-size: calc(13px * var(--k)); }
+  html:root [data-density="4"] .two-mains-life, html:root [data-density="5"] .two-mains-life { min-width: calc(36px * var(--k)); }
+  html:root [data-density="4"] .two-mains-left, html:root [data-density="5"] .two-mains-left,
+  html:root [data-density="4"] .two-mains-right, html:root [data-density="5"] .two-mains-right { gap: 4px; }
+  html:root [data-density="4"] [data-glide="mana"], html:root [data-density="5"] [data-glide="mana"],
+  html:root [data-density="4"] [data-plate-badges], html:root [data-density="5"] [data-plate-badges] { zoom: calc(var(--k) * 0.6); }
+  html:root [data-density="4"] .two-mains-track, html:root [data-density="5"] .two-mains-track { gap: 2px; }
+  html:root [data-density="4"] .two-mains-avatar, html:root [data-density="5"] .two-mains-avatar { display: none; }
   .two-mains-group-members .two-mains-step { min-width: 44px; height: 44px; }
 }
 
@@ -3032,9 +3038,9 @@ html:root:has(.two-mains-modes [data-testid="priority-mode-chips"]) [role="menu"
      at the screen's edge takes no hit). The insets start inside the tile's 1px border. */
   html:root { --strip-extra: 0px; --tile-room: calc(3px * var(--k) + var(--strip-extra) / 2); }
   html:root .two-mains-step::before { inset: calc(var(--tile-room) * -1 - 0.8px) 0 calc(var(--tile-room) * -1 - 0.5px); }
-  html:root [data-density="4"], [data-density="5"] .two-mains-step:not([data-phase-current]) { min-width: 44px; }
-  html:root [data-density="4"], [data-density="5"] .two-mains-step[data-phase-current] { min-width: calc(80px * var(--k)); }
-  html:root [data-density="4"], [data-density="5"] .two-mains-avatar { display: grid; width: calc(20px * var(--k)); height: calc(20px * var(--k)); font-size: calc(10px * var(--k)); }
+  html:root [data-density="4"] .two-mains-step:not([data-phase-current]), html:root [data-density="5"] .two-mains-step:not([data-phase-current]) { min-width: 44px; }
+  html:root [data-density="4"] .two-mains-step[data-phase-current], html:root [data-density="5"] .two-mains-step[data-phase-current] { min-width: calc(80px * var(--k)); }
+  html:root [data-density="4"] .two-mains-avatar, html:root [data-density="5"] .two-mains-avatar { display: grid; width: calc(20px * var(--k)); height: calc(20px * var(--k)); font-size: calc(10px * var(--k)); }
 }
 /* Up to a 1000px-tall screen (--k is 1) the strip is 44px, flush with the screen's bottom edge: the tile's 44px reach cannot fit
    in it (the last half pixel at the edge takes no hit, and the strip clips what is above it). One pixel more. */

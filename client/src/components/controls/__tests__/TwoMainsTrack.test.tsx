@@ -51,12 +51,27 @@ describe("TwoMainsTrack", () => {
     expect(current()).toEqual(["DeclareBlockers"]);
   });
 
-  it("numbers an added combat and an added main phase once they begin", () => {
+  it("labels every step from phaseShortName, ignoring any extra-phase tally", () => {
     draw();
-    at("BeginCombat", { BeginCombat: 2 });
-    expect(within(track()).getByText("Combat 2")).toBeInTheDocument();
-    at("PostCombatMain", { PostCombatMain: 2 });
-    expect(within(track()).getByText("Main 3")).toBeInTheDocument();
+    const expected: [Phase, string][] = [
+      ["Upkeep", "Upkeep"],
+      ["Draw", "Draw"],
+      ["PreCombatMain", "Main 1"],
+      ["BeginCombat", "Combat"],
+      ["DeclareAttackers", "Attackers"],
+      ["DeclareBlockers", "Blockers"],
+      ["CombatDamage", "Damage"],
+      ["EndCombat", "End Combat"],
+      ["PostCombatMain", "Main 2"],
+      ["End", "End"],
+      ["Cleanup", "Cleanup"],
+    ];
+    for (const [phase, label] of expected) {
+      // An added phase's tally (CR 500.8) still labels the phase by its short
+      // name, the same source main's strip reads; the client derives no ordinal.
+      at(phase, { [phase]: 3 } as Partial<Record<Phase, number>>);
+      expect(track().querySelector<HTMLElement>('[data-phase-now="true"] .two-mains-step-name')?.textContent, phase).toBe(label);
+    }
   });
 
   // Main's gestures, pinned: one press on any step cycles off -> all turns -> your turn

@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectReach44 } from "./hitTargetReach";
-import { openScene } from "./phoneLayoutState";
+import { BOLT_SAVE, openSave, savedGame } from "./phoneLayoutState";
 
 // The docked desktop bar against what shares its edge: the game log, the action
 // rail and a carried hand card. Loaded through the shipped Load Game State UI.
@@ -105,15 +105,29 @@ function barLayouts(page: Page, frames = 30) {
   }), frames);
 }
 
-test("the bar widens again when the game log closes, and settles", async ({ page }) => {
-  await load(page, 1440, 900, "open");
+test("the bar widens again when the game log closes, restoring the grouped step controls", async ({ page }) => {
+  await load(page, 1024, 1080, "open");
   const bar = page.locator("[data-player-bar-layout]");
-  // The unboxed row fits its slot with the log open at 1440x900 now, so it stays full across the close.
-  await expect(bar).toHaveAttribute("data-player-bar-layout", "full");
-  expect(await barLayouts(page)).toEqual(["full"]);
+  const controls = () => bar.locator('[data-testid="bar-phase-tiles"] button').filter({ visible: true }).evaluateAll(
+    (buttons) => buttons.map((button) => button.getAttribute("data-phase-group") ?? button.getAttribute("data-phase")),
+  );
+  // With the log docked at 1024 the slot holds only the gathered steps tile.
+  await expect(bar.locator('[data-testid="bar-phase-tiles"][data-gathered]')).toHaveCount(1);
+  await expect.poll(controls).toEqual([
+    "Upkeep,Draw,PreCombatMain,BeginCombat,DeclareAttackers,DeclareBlockers,CombatDamage,EndCombat,PostCombatMain,End,Cleanup",
+  ]);
   await page.getByRole("button", { name: /close/i }).first().click();
-  await expect(bar).toHaveAttribute("data-player-bar-layout", "full");
-  expect(await barLayouts(page)).toEqual(["full"]);
+  await expect(bar.locator('[data-testid="bar-phase-tiles"][data-gathered]')).toHaveCount(0);
+  // Widening resets the fit ladder: the five group tiles (the two mains stay single
+  // tiles), not the gathered tile left over from the narrower fit.
+  await expect(bar.locator('[data-testid="bar-phase-tiles"][data-grouped]')).toHaveCount(1);
+  await expect.poll(controls).toEqual([
+    "Upkeep,Draw",
+    "PreCombatMain",
+    "BeginCombat,DeclareAttackers,DeclareBlockers,CombatDamage,EndCombat",
+    "PostCombatMain",
+    "End,Cleanup",
+  ]);
 });
 
 /** Customize Layout, then drag the action rail's corner grip as a player would.
@@ -449,7 +463,7 @@ test.describe("the bar's controls on a touch tablet", () => {
         const current = bar.locator('[data-phase-now="true"]:visible');
         await expect(current).toHaveCount(1);
         await expect(current).toBeVisible();
-        // Where all eleven steps sit behind one tile, that tile is the marked one and is labelled "Show more bar details"; the step's
+        // Where all eleven steps sit behind one tile, that tile is the marked one and is labelled "Steps"; the step's
         // name is then the label slot beside it.
         if (await current.getAttribute("data-phase-group")) await expect(bar.getByTestId("bar-step-name-slot")).toContainText(/ombat/);
         else await expect(current).toHaveAttribute("aria-label", /ombat/);
@@ -470,7 +484,7 @@ test.describe("the bar's controls on a touch tablet", () => {
         const tiles = bar.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true });
         // With all the steps behind one tile there are no step tiles on the bar: that tile (below) is the target.
         if (await tiles.count()) await expectReach44(tiles);
-        const triggers = bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true });
+        const triggers = bar.getByRole("button", { name: /^Steps(?:: \d+)?$/ }).filter({ visible: true });
         if (await triggers.count()) {
           await expectReach44(triggers);
           await triggers.first().click();
@@ -641,7 +655,7 @@ test.describe("the steps tile and its menu when the bar widens", () => {
   test("the stop popover closes when the bar widens past it, and the steps come back", async ({ page }) => {
     await load(page, 1024, 768, "open");
     const bar = page.locator("[data-player-bar-layout]");
-    const more = bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true });
+    const more = bar.getByRole("button", { name: /^Steps(?:: \d+)?$/ }).filter({ visible: true });
     // No skip: this fit must gather the steps, or the test is not testing what it says.
     await expect(more).toHaveCount(1);
     await expect(bar.locator("[data-gathered]")).toHaveCount(1);
@@ -663,13 +677,41 @@ test.describe("the steps tile and its menu when the bar widens", () => {
   test("the focus stays on the bar when the steps tile itself goes", async ({ page }) => {
     await load(page, 1024, 768, "open");
     const bar = page.locator("[data-player-bar-layout]");
-    const more = bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true });
+    const more = bar.getByRole("button", { name: /^Steps(?:: \d+)?$/ }).filter({ visible: true });
     await expect(more).toHaveCount(1);
     await more.focus();
     await page.setViewportSize({ width: 2200, height: 1080 });
     await expect(bar.locator("[data-gathered]")).toHaveCount(0);
     expect(await page.evaluate(() => document.activeElement?.closest("[data-player-bar-layout]") != null), "focus is on the bar").toBe(true);
   });
+});
+
+// Narrowing replaces the focused step tile with a group tile and then with the
+// gathered steps tile: focus follows the step it was on (by its data-phase),
+// never falling to the page.
+test("a focused step keeps focus on the control that holds it as the bar narrows to grouped and gathered steps", async ({ page }) => {
+  await load(page, 2200, 1080, "open");
+  const bar = page.locator("[data-player-bar-layout]");
+  const upkeep = bar.locator('button[data-phase="Upkeep"]').filter({ visible: true });
+  await expect(upkeep).toHaveCount(1);
+  await upkeep.focus();
+  await expect(upkeep).toBeFocused();
+
+  // Narrow to the grouped layout: Upkeep now sits in the Beginning group tile.
+  await page.setViewportSize({ width: 1260, height: 768 });
+  const grouped = bar.locator('[data-testid="bar-phase-tiles"][data-grouped]:not([data-gathered])');
+  await expect(grouped).toHaveCount(1);
+  const beginning = grouped.getByRole("button", { name: "Beginning", exact: true });
+  await expect(beginning).toBeFocused();
+  await expect(beginning).toHaveAttribute("aria-expanded", "false");
+
+  // Narrow to the gathered layout: all eleven steps sit behind the Steps tile.
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const gathered = bar.locator('[data-testid="bar-phase-tiles"][data-gathered]');
+  await expect(gathered).toHaveCount(1);
+  const steps = gathered.getByRole("button", { name: "Steps", exact: true });
+  await expect(steps).toBeFocused();
+  await expect(steps).toHaveAttribute("aria-expanded", "false");
 });
 
 // A turn cycle changes the step name, who the table waits on and what the action
@@ -1392,13 +1434,13 @@ for (const [width, height, touch] of [[1024, 768, true], [1366, 1024, false], [1
       const bar = page.locator("[data-player-bar-layout]");
       const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!).state.phaseStops as { phase: string; scope: string }[]);
       // The eleven steps in the turn's order. Where the row is at its tightest the steps sit in group tiles (the two mains stay
-      // single tiles): such a step is one tap further, in its group's menu, and where all eleven are gathered behind "Show more
-      // bar details" they are in that menu. Either way each is the same stop button, once.
+      // single tiles): such a step is one tap further, in its group's menu, and where all eleven are gathered behind "Steps"
+      // they are in that menu. Either way each is the same stop button, once.
       const order = ["Upkeep", "Draw", "PreCombatMain", "BeginCombat", "DeclareAttackers", "DeclareBlockers", "CombatDamage", "EndCombat", "PostCombatMain", "End", "Cleanup"];
       const stepButton = (phase: string) => page.locator(`button[data-phase="${phase}"]`).filter({ visible: true });
       const reveal = async (phase: string) => {
         if (await stepButton(phase).count() > 0) return;
-        const gathered = bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true });
+        const gathered = bar.getByRole("button", { name: /^Steps(?:: \d+)?$/ }).filter({ visible: true });
         const trigger = await gathered.count() ? gathered : bar.locator(`button[data-phase-group="${phase}"], button[data-phase-group^="${phase},"], button[data-phase-group$=",${phase}"], button[data-phase-group*=",${phase},"]`).filter({ visible: true });
         await trigger.first().click();
         await expect(stepButton(phase), `${phase} is in a menu one tap away`).toHaveCount(1);
@@ -1534,12 +1576,17 @@ test.describe("the +N badges tile is a finger's target", () => {
 
 test.describe("the life capsule of a legal target is a finger's target", () => {
   test.use({ hasTouch: true, isMobile: true });
-  test("the seat answers a prompt that names it with a 44px reach", async ({ page }) => {
+  test("a tap on the seat's capsule picks that seat as the prompt target", async ({ page }) => {
     await page.setViewportSize({ width: 1366, height: 1024 });
-    // Lightning Bolt's target prompt: every seat, the player's own too, is a legal target, so its capsule is a button.
-    await openScene(page, "target", 2);
+    // Lightning Bolt's target prompt from a real save: every seat, the player's own too, is a legal target, so its capsule is a button.
+    await openSave(page, BOLT_SAVE, "split");
     const capsule = page.locator("[data-player-bar-layout] .two-mains-left button[data-hud-target]").filter({ visible: true });
     await expect(capsule).toHaveCount(1);
     await expectReach44(capsule);
+    await capsule.tap();
+    // The engine answered with the seat the capsule stands for.
+    await expect.poll(async () => (await savedGame(page)).stack.map((entry) =>
+      entry.kind.type === "Spell" ? entry.kind.data.ability?.targets : undefined))
+      .toEqual([[{ Player: 0 }]]);
   });
 });

@@ -19,7 +19,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { groupManaPoolUnits } from "../../viewmodel/manaPoolGroups.ts";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
-import { PhaseBarTiles, PhaseCurrentTile, PHASE_TILE_ORDER } from "../controls/PhaseStopBar.tsx";
+import { PHASE_TILE_ORDER } from "../controls/PhaseStopBar.tsx";
 import { TwoMainsTrack, useStepLabel } from "../controls/TwoMainsTrack.tsx";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
@@ -38,33 +38,6 @@ const STRIP_MAX_DENSITY = 5;
 const NO_MANA: ManaUnit[] = [];
 /** From this level the steps are five group tiles; level 5 only shrinks the mana pips and badges further. */
 const STRIP_GROUPED_DENSITY = 4;
-
-/** How much of the bar its measured width can hold. `full` shows the eleven
- *  phase tiles and the trailing plate content inline; `compact` gives the
- *  tiles' room back to the trailing content and keeps only the current step;
- *  `collapsed` moves the trailing content (mana, badges, next-up) and the
- *  phase stops into one popover, leaving only the turn owner, life and the
- *  current step in the row. Each step is entered only when the rendered row
- *  actually overflows its slot, never at a fixed width. */
-export type PlayerBarLayout = "full" | "compact" | "collapsed";
-
-/** One degradation step per measurement pass: overflowing `full` gives the
- *  tiles' room back first (the brief's ordering), then the trailing content
- *  leaves the row. `collapsed` is terminal — the popover is the last resort.
- *  `contentChanged` re-enters `full` after the content shrank (mana spent, a
- *  badge gone) so the ladder can find the widest arrangement that now fits;
- *  the ladder itself only ever degrades, so one pass cannot oscillate. */
-export function nextBarLayout(
-  layout: PlayerBarLayout,
-  overflowing: boolean,
-  contentChanged = false,
-): PlayerBarLayout {
-  if (contentChanged) return "full";
-  if (!overflowing) return layout;
-  if (layout === "full") return "compact";
-  if (layout === "compact") return "collapsed";
-  return layout;
-}
 
 /** Padding-box width of `node` minus its horizontal padding: the room the
  *  bar's content actually has. `clientWidth` alone would miss a reserve change
@@ -202,11 +175,11 @@ interface PlayerBarProps {
  * the turn's two main phases with combat between them, and the pass-mode and
  * mana controls. No box; a dark fade keeps it readable over the hand.
  *
- * Fit is measured: where the row overflows its slot, badges first move behind
- * "+N", then the combat steps that are not current become icons, and last the
- * contents move into one popover. A slot resize or a new step starts again from
- * the widest form. The life total does not move when combat opens: the row
- * grows to the right of it while there is room.
+ * Fit is measured: where the row overflows its slot, the density rungs first
+ * tighten the step tiles (and badges behind "+N"), then the mana folds to a
+ * count chip, and last the steps gather behind one tile. A slot resize or a new
+ * step starts again from the widest rung. The life total does not move when
+ * combat opens: the row grows to the right of it while there is room.
  */
 export function PlayerBar({
   playerId,
@@ -229,7 +202,6 @@ export function PlayerBar({
   const frameRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const trailingRef = useRef<HTMLDivElement>(null);
-  const [layout, setLayout] = useState<PlayerBarLayout>("full");
   const badgesRef = useRef<HTMLDivElement>(null);
   const tilesRef = useRef<HTMLDivElement>(null);
   // Which of BADGE_CAPS the row uses, and how many badges there are.
@@ -237,8 +209,7 @@ export function PlayerBar({
   const [badgeCount, setBadgeCount] = useState(0);
   const badgeCap = BADGE_CAPS[capStep];
   const hiddenBadges = Math.max(0, badgeCount - badgeCap);
-  // What a `compact` row still too wide gives up: mana behind its total (1),
-  // then the turn owner's name (2).
+  // Past the tightest density rung, the mana pips fold behind one count chip (1).
   const [fold, setFold] = useState(0);
   // Scratch strip mock-ups: the bar never folds into a popover. Overflow steps density 0..4
   // (names to a dot, smaller pips and tiles, a compact step row, five groups) first.
@@ -250,28 +221,31 @@ export function PlayerBar({
   const [bare, setBare] = useState(false);
   // Past that, the avatar goes too (a rail and the piles both saved at 200% with the log open leave the row ~165px at 1024).
   const [tiny, setTiny] = useState(false);
-  const manaTotal = useGameStore((s) => s.gameState?.players[playerId]?.mana_pool.mana.length ?? 0);
+  // The total and the pips both read the one grouping helper, which leaves the
+  // engine's internal ConvokePayment payment markers out (CR 702.51a: a convoked
+  // creature pays a cost, it makes no mana).
+  const manaUnits = useGameStore((s) => s.gameState?.players[playerId]?.mana_pool.mana ?? NO_MANA);
+  const manaGroups = groupManaPoolUnits(manaUnits);
+  const manaTotal = manaGroups.reduce((total, group) => total + group.pipIds.length, 0);
   // How many pips the pool shows (units of one kind share a pip).
-  const pipGroups = useGameStore((s) => groupManaPoolUnits(s.gameState?.players[playerId]?.mana_pool.mana ?? NO_MANA).length);
+  const pipGroups = manaGroups.length;
   // At the tightest level the pips stack in rows; two or more would wrap onto a second row, so they sit behind one count chip
   // (a tap opens them). A single pip stays a pip.
   const stripCountChip = density >= STRIP_MAX_DENSITY && pipGroups >= 2;
   // The previous commit's arrangement and inline trailing-content width. A
   // content shrink (mana spent, a badge lost) is a width decrease at an
-  // unchanged arrangement; re-entering `full` then finds the widest fit again.
-  // The arrangement includes what is folded: folding narrows the row too, and
-  // reading that as a shrink would unfold and fold it for ever.
-  const arrangement = `${layout}:${capStep}:${fold}:${density}:${stripCountChip ? 1 : 0}:${gathered ? 1 : 0}:${bare ? 1 : 0}:${tiny ? 1 : 0}`;
+  // unchanged arrangement; re-entering the widest rung then finds the widest fit
+  // again. The arrangement includes what is folded: folding narrows the row too,
+  // and reading that as a shrink would unfold and fold it for ever.
+  const arrangement = `${capStep}:${fold}:${density}:${stripCountChip ? 1 : 0}:${gathered ? 1 : 0}:${bare ? 1 : 0}:${tiny ? 1 : 0}`;
   const prevArrangementRef = useRef(arrangement);
-  // The closed steps the player opened in place.
   // A render counter, not a value the layout reads: the slot-resize handler
-  // bumps it to force the measurement pass below to run even when the ladder
-  // is already at `full`.
+  // bumps it to force the measurement pass below to run.
   const [, bumpMeasureRevision] = useState(0);
-  // Set when a layout change swaps the collapsed popover in or out, so the
-  // mutation observer does not mistake our own DOM change for new content.
-  const selfSwapRef = useRef(false);
   const prevTrailingWidthRef = useRef<number | null>(null);
+  // Set when a refit starts with focus on a bar step control: the step whose
+  // control must take focus again once the ladder settles on the new fit.
+  const pendingStepFocusRef = useRef<Phase | null>(null);
   // Re-enter the widest arrangement after the content shrank. The measurement
   // pass above runs before paint and degrades the row again to the widest
   // arrangement that fits, so this cannot oscillate.
@@ -282,49 +256,52 @@ export function PlayerBar({
     setGathered(false);
     setBare(false);
     setTiny(false);
-    setLayout((current) => nextBarLayout(current, false, true));
     bumpMeasureRevision((revision) => revision + 1);
   }, []);
   const gameState = useGameStore((s) => s.gameState);
-  const moreOpenRef = useRef(false);
-  // Set when the details popover closes with focus inside it: the re-measure
-  // that follows replaces its trigger, and the keyboard must not lose its place.
-  const refocusMoreRef = useRef(false);
-  // The control matching `focused` on the bar, else the current step's.
-  const shownPhaseControl = (focused?: Element) => {
-    const shown = Array.from(contentRef.current?.querySelectorAll<HTMLElement>('button[aria-pressed]:not([data-testid="bar-manual"])') ?? [])
-      .filter((tile) => tile.getClientRects().length > 0);
-    const name = focused?.getAttribute("aria-label");
-    return shown.find((tile) => tile.getAttribute("aria-label") === name)
-      ?? shown.find((tile) => tile.dataset.phaseCurrent === "true" || tile.dataset.phaseNow === "true")
-      ?? shown[0]
+  // The bar's own step controls, visible in the current fit. Both the step
+  // tiles and the grouped/gathered tiles carry these attributes, so focus is
+  // tracked by step rather than by tooltip text and never from an app popover.
+  const stepPhaseOfControl = (control: Element | null): Phase | null => {
+    if (!(control instanceof HTMLElement)) return null;
+    const phase = control.getAttribute("data-phase");
+    if (phase !== null) return phase as Phase;
+    const group = control.getAttribute("data-phase-group");
+    if (group === null) return null;
+    const phases = group.split(",") as Phase[];
+    const current = useGameStore.getState().gameState?.phase;
+    return current && phases.includes(current) ? current : phases[0] ?? null;
+  };
+  const stepControlForPhase = (phase: Phase): HTMLElement | null => {
+    const controls = Array.from(
+      contentRef.current?.querySelectorAll<HTMLElement>("[data-phase], [data-phase-group]") ?? [],
+    ).filter((tile) => tile.getClientRects().length > 0);
+    return controls.find((tile) => tile.dataset.phase === phase)
+      ?? controls.find((tile) => tile.dataset.phaseGroup?.split(",").includes(phase))
+      ?? controls.find((tile) => tile.dataset.phaseCurrent === "true" || tile.dataset.phaseNow === "true")
+      ?? controls[0]
       ?? null;
   };
   const TargetCluster = onClick ? "button" : "div";
   const hasTile = step.phase != null && PHASE_TILE_ORDER.includes(step.phase);
-  const tight = layout === "collapsed";
   const stepChip = hasTile ? null : (
     <span
       data-testid="bar-step-name"
       title={step.step}
-      className={`flex h-7 items-center rounded-[7px] border border-cyan-300/45 bg-cyan-950/82 px-2 text-[11px] font-bold text-white ${
-        tight ? "min-w-0 max-w-full" : "shrink-0 whitespace-nowrap"
-      }`}
+      className="flex h-7 shrink-0 items-center whitespace-nowrap rounded-[7px] border border-cyan-300/45 bg-cyan-950/82 px-2 text-[11px] font-bold text-white"
     >
-      <span className={tight ? "min-w-0 truncate" : undefined}>{step.step}</span>
+      {step.step}
     </span>
   );
 
-  // Measured fit. Runs after every render and degrades at most one step per
-  // pass; the pass that follows a `setLayout` re-measures the new row, so the
+  // Measured fit. Runs after every render and degrades at most one rung per
+  // pass; the pass that follows a state change re-measures the new row, so the
   // whole ladder settles before paint. Badges that change without a parent
   // render are caught by the mutation observer below.
   useLayoutEffect(() => {
     const content = contentRef.current;
     if (!content) return;
     const trailingNode = trailingRef.current;
-    // The inline trailing row exists only above `collapsed`; while collapsed it
-    // lives in the popover, so the close handler re-measures instead.
     const trailingWidth = trailingNode?.scrollWidth ?? null;
     const previousArrangement = prevArrangementRef.current;
     const previousWidth = prevTrailingWidthRef.current;
@@ -347,7 +324,7 @@ export function PlayerBar({
       return;
     }
     // Badges give up room (behind "+N") before the phase names do.
-    if (overflowing && layout === "full" && capStep < BADGE_CAPS.length - 1 && count > BADGE_CAPS[capStep + 1]) {
+    if (overflowing && capStep < BADGE_CAPS.length - 1 && count > BADGE_CAPS[capStep + 1]) {
       setCapStep(capStep + 1);
       return;
     }
@@ -370,19 +347,17 @@ export function PlayerBar({
       setTiny(true);
       return;
     }
-    if (refocusMoreRef.current) {
-      refocusMoreRef.current = false;
-      if (document.activeElement === document.body) {
-        const more = Array.from(content.querySelectorAll<HTMLElement>("button"))
-          .find((button) => button.getAttribute("aria-label") === t("playerBar.moreAria"));
-        (more ?? shownPhaseControl())?.focus();
-      }
+    if (pendingStepFocusRef.current !== null) {
+      const phase = pendingStepFocusRef.current;
+      pendingStepFocusRef.current = null;
+      const control = stepControlForPhase(phase);
+      if (control !== null && document.activeElement !== control) control.focus();
     }
   });
 
   // A new step changes what the row holds: start again from the widest form.
   useLayoutEffect(() => {
-    if (!moreOpenRef.current) restoreWidestLayout();
+    restoreWidestLayout();
   }, [step.phase, restoreWidestLayout]);
 
   // The row stays centred on the hand's centre line in every state: it grows
@@ -402,25 +377,6 @@ export function PlayerBar({
     observer.observe(frame);
     return () => { observer.disconnect(); slot.style.removeProperty("--strip-hug"); };
   }, []);
-
-  // Leaving `collapsed` unmounts the open popover with no close to report.
-  useLayoutEffect(() => {
-    if (layout !== "collapsed") moreOpenRef.current = false;
-  }, [layout]);
-
-  // Collapsed unmounts the trailing content, so nothing here can see it shrink.
-  // Each new board gives the widest arrangement a fresh try, and the pass above
-  // steps it down again before paint where it still does not fit. Not while the
-  // popover is open: that would close it under the player.
-  useLayoutEffect(() => {
-    if (!prevArrangementRef.current.startsWith("collapsed") || moreOpenRef.current) return;
-    // That try rebuilds the details trigger: keep the keyboard's place on it.
-    const focused = document.activeElement;
-    if (contentRef.current?.contains(focused) && focused?.getAttribute("aria-label") === t("playerBar.moreAria")) {
-      refocusMoreRef.current = true;
-    }
-    restoreWidestLayout();
-  }, [gameState, restoreWidestLayout, t]);
 
   // Giving room back only happens on a slot resize: that is the one input the
   // bar cannot see in its own box. `ResizeObserver` reports the slot's
@@ -443,18 +399,17 @@ export function PlayerBar({
       const width = slotContentWidth(widthSource);
       if (!force && width === lastWidth) return;
       lastWidth = width;
-      // A control that had the keyboard (or an open step menu that did) may leave with the old fit: the one tile that gathered
-      // the steps, a group tile. Note it now; the new fit's own control for the same step takes the focus below.
-      const active = document.activeElement;
-      const heldFocus = active instanceof HTMLElement && active !== document.body
-        && (contentRef.current?.contains(active) || active.closest("[data-popover-menu]") !== null)
-        ? active : null;
+      // A bar step control that had the keyboard (or an open step menu that did) may leave with the old fit: a
+      // step tile, a group tile, or the one tile that gathered the steps. Remember its step now; the pass that
+      // settles the new fit focuses the control that holds that step. Anything else (another popover, a mode chip)
+      // is not a bar step and keeps its own focus.
+      const heldPhase = stepPhaseOfControl(document.activeElement);
+      if (heldPhase !== null) pendingStepFocusRef.current = heldPhase;
       // A resize callback runs after layout and before paint, but React would schedule these updates after the paint:
       // the first frame at a new width would show the old fit. Flushing makes the whole ladder settle before that frame.
       snapGlideRef.current = true;
       try {
         flushSync(() => {
-          setLayout("full");
           setCapStep(0);
           setFold(0);
           setDensity(0);
@@ -466,7 +421,6 @@ export function PlayerBar({
       } finally {
         snapGlideRef.current = false;
       }
-      if (heldFocus && (!heldFocus.isConnected || document.activeElement === document.body)) shownPhaseControl(heldFocus)?.focus();
     };
     const onWindowResize = () => remeasure(true);
     window.addEventListener("resize", onWindowResize);
@@ -488,10 +442,6 @@ export function PlayerBar({
       content === null || typeof MutationObserver === "undefined"
         ? null
         : new MutationObserver(() => {
-            if (selfSwapRef.current) {
-              selfSwapRef.current = false;
-              return;
-            }
             // Any content mutation gets a fresh measurement pass; the layout
             // effect above turns a width decrease into a wider arrangement.
             bumpMeasureRevision((revision) => revision + 1);
@@ -524,7 +474,7 @@ export function PlayerBar({
     >
       <div
         data-hud-plate=""
-        data-player-bar-layout={layout}
+        data-player-bar-layout="full"
         data-bare={bare ? "" : undefined}
         data-tiny={tiny ? "" : undefined}
         className="two-mains-row relative flex w-full min-w-0 max-w-full items-center px-3"
@@ -546,7 +496,7 @@ export function PlayerBar({
         <div
           ref={contentRef}
           data-hud-bar-content=""
-          className={`relative flex h-full min-w-0 flex-1 items-center overflow-x-clip whitespace-nowrap pl-4 ${tight ? "gap-1" : "gap-6 max-[1499px]:gap-3"}`}
+          className="relative flex h-full min-w-0 flex-1 items-center gap-6 overflow-x-clip whitespace-nowrap pl-4 max-[1499px]:gap-3"
         >
         <div className="two-mains-left">
         {/* Life. While the seat is a legal target it is the button that answers
@@ -566,128 +516,90 @@ export function PlayerBar({
             <LifeTotal playerId={playerId} size="lg" hideLabel pop />
           </div>
         </TargetCluster>
-        {/* Mana, then badges. Those that do not fit open from "+N". Collapsed
-            moves both, with every phase stop, into one popover. */}
-        {layout === "collapsed" ? (
-          <PopoverMenu
-            ariaLabel={t("playerBar.moreAria")}
-            menuWidthPx={248}
-            ownsActivationKeys
-            // The trailing content is unmounted while collapsed, so a mana
-            // spend or badge loss inside the popover is invisible to the
-            // content observer. Re-measure when the popover closes.
-            onOpenChange={(open) => {
-              moreOpenRef.current = open;
-              if (!open) {
-                refocusMoreRef.current = document.activeElement !== document.body;
-                restoreWidestLayout();
-              }
-            }}
-            triggerClassName="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/10 bg-slate-950/90 text-sm font-bold text-slate-300 before:absolute before:-inset-[3px] before:content-[''] touch-tablet:before:-inset-[9px]"
-          >
-            {() => (
-              <div className="flex flex-col gap-2 px-3 py-2">
-                <span className="text-[11px] font-semibold text-slate-300">{t("playerBar.detailsTitle")}</span>
-                <div onClick={onClick} className={`flex flex-wrap items-center gap-1.5 ${onClick ? "cursor-pointer" : ""}`}>
-                  {mana}
-                  {trailing}
-                </div>
-                <div data-testid="bar-phase-stops" className="flex flex-wrap gap-1">
-                  <PhaseBarTiles className="flex-wrap" />
-                </div>
-              </div>
-            )}
-          </PopoverMenu>
-        ) : (
-          <div
-            ref={trailingRef}
-            data-hud-bar-trailing=""
-            onClick={onClick}
-            className={`flex shrink-0 items-center gap-1.5 empty:hidden ${onClick ? "cursor-pointer" : ""}`}
-          >
-            <span aria-hidden className="two-mains-div" />
-            {(fold > 0 || stripCountChip) && manaTotal > 0 ? (
-              <PopoverMenu
-                ariaLabel={t("playerBar.detailsTitle")}
-                variant="dialog"
-                menuWidthPx={248}
-                ownsActivationKeys
-                matchTriggerScale
-                renderTrigger={({ ref, open, toggle }) => (
-                  <button
-                    ref={ref}
-                    type="button"
-                    data-glide="mana"
-                    data-testid="bar-folded-mana"
-                    aria-label={t("playerBar.manaTotal", { total: manaTotal })}
-                    aria-expanded={open}
-                    onClick={(event) => { event.stopPropagation(); toggle(event); }}
-                    onKeyDown={keepActivationKeysLocal}
-                    className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full border border-cyan-300/55 bg-cyan-950 px-1 text-[11px] font-bold text-white"
-                  >
-                    {manaTotal}
-                  </button>
-                )}
-              >
-                {() => <div className="flex flex-wrap items-center gap-2 p-3">{mana}</div>}
-              </PopoverMenu>
-            ) : (
-              <span data-glide="mana" className="flex empty:hidden">{mana}</span>
-            )}
-            <span aria-hidden className="two-mains-div" />
-            <div
-              ref={badgesRef}
-              data-plate-badges=""
-              data-badge-cap={Number.isFinite(badgeCap) ? badgeCap : undefined}
-              className="flex items-center gap-1 empty:hidden"
+        {/* Mana, then badges. Those that do not fit open from "+N". */}
+        <div
+          ref={trailingRef}
+          data-hud-bar-trailing=""
+          onClick={onClick}
+          className={`flex shrink-0 items-center gap-1.5 empty:hidden ${onClick ? "cursor-pointer" : ""}`}
+        >
+          <span aria-hidden className="two-mains-div" />
+          {(fold > 0 || stripCountChip) && manaTotal > 0 ? (
+            <PopoverMenu
+              ariaLabel={t("playerBar.detailsTitle")}
+              variant="dialog"
+              menuWidthPx={248}
+              ownsActivationKeys
+              matchTriggerScale
+              renderTrigger={({ ref, open, toggle }) => (
+                <button
+                  ref={ref}
+                  type="button"
+                  data-glide="mana"
+                  data-testid="bar-folded-mana"
+                  aria-label={t("playerBar.manaTotal", { total: manaTotal })}
+                  aria-expanded={open}
+                  onClick={(event) => { event.stopPropagation(); toggle(event); }}
+                  onKeyDown={keepActivationKeysLocal}
+                  className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full border border-cyan-300/55 bg-cyan-950 px-1 text-[11px] font-bold text-white"
+                >
+                  {manaTotal}
+                </button>
+              )}
             >
-              {trailing}
-            </div>
-            {hiddenBadges > 0 && (
-              <PopoverMenu
-                ariaLabel={t("playerBar.detailsTitle")}
-                variant="dialog"
-                menuWidthPx={248}
-                ownsActivationKeys
-                matchTriggerScale
-                renderTrigger={({ ref, open, toggle }) => (
-                  <button
-                    ref={ref}
-                    type="button"
-                    data-testid="bar-more-badges"
-                    aria-label={`${t("playerBar.detailsTitle")} +${hiddenBadges}`}
-                    aria-expanded={open}
-                    onClick={(event) => { event.stopPropagation(); toggle(event); }}
-                    onKeyDown={keepActivationKeysLocal}
-                    className="flex h-6 min-w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/15 bg-slate-900 px-1 text-[11px] font-bold text-slate-200"
-                  >
-                    +{hiddenBadges}
-                  </button>
-                )}
-              >
-                {() => <div data-more-badges={badgeCap} className="flex flex-wrap items-center gap-2 p-3">{trailing}</div>}
-              </PopoverMenu>
-            )}
+              {() => <div className="flex flex-wrap items-center gap-2 p-3">{mana}</div>}
+            </PopoverMenu>
+          ) : (
+            <span data-glide="mana" className="flex empty:hidden">{mana}</span>
+          )}
+          <span aria-hidden className="two-mains-div" />
+          <div
+            ref={badgesRef}
+            data-plate-badges=""
+            data-badge-cap={Number.isFinite(badgeCap) ? badgeCap : undefined}
+            className="flex items-center gap-1 empty:hidden"
+          >
+            {trailing}
           </div>
-        )}
+          {hiddenBadges > 0 && (
+            <PopoverMenu
+              ariaLabel={t("playerBar.detailsTitle")}
+              variant="dialog"
+              menuWidthPx={248}
+              ownsActivationKeys
+              matchTriggerScale
+              renderTrigger={({ ref, open, toggle }) => (
+                <button
+                  ref={ref}
+                  type="button"
+                  data-testid="bar-more-badges"
+                  aria-label={`${t("playerBar.detailsTitle")} +${hiddenBadges}`}
+                  aria-expanded={open}
+                  onClick={(event) => { event.stopPropagation(); toggle(event); }}
+                  onKeyDown={keepActivationKeysLocal}
+                  className="flex h-6 min-w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/15 bg-slate-900 px-1 text-[11px] font-bold text-slate-200"
+                >
+                  +{hiddenBadges}
+                </button>
+              )}
+            >
+              {() => <div data-more-badges={badgeCap} className="flex flex-wrap items-center gap-2 p-3">{trailing}</div>}
+            </PopoverMenu>
+          )}
+        </div>
         {/* Whose turn, in words, only when it is not yours; always read out. */}
         <span
-          data-glide={fold > 1 ? undefined : `who-${step.turn}`}
+          data-glide={`who-${step.turn}`}
           data-testid="bar-turn-owner"
           title={step.turn}
-          className={fold > 1 ? "sr-only" : "two-mains-who"}
+          className="two-mains-who"
         >
           {step.turn}
         </span>
         {step.phase != null && hasTile ? <span aria-hidden className="two-mains-div" /> : null}
         {step.phase != null && hasTile ? <StepNameSlot phase={step.phase} /> : null}
         </div>
-        {layout === "collapsed" ? (
-          <div className="flex min-w-0 shrink items-center gap-1.5 touch-tablet:mx-5">
-            {stepChip}
-            {step.phase != null && hasTile ? <PhaseCurrentTile phase={step.phase} /> : null}
-          </div>
-        ) : gameState == null ? null : (
+        {gameState == null ? null : (
           // Before the game state there is no step to show: the bar is main's placeholder (life 0 and the mode chips, no tiles),
           // not a row of eleven unfitted tiles that the first state then regroups.
           <div ref={tilesRef} className="two-mains-steps flex shrink-0 items-center gap-1.5">
