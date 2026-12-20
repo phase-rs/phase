@@ -820,6 +820,12 @@ class CardFlightEffect implements CardFlight {
     uniforms.uSize.value.set(pose.w, pose.h);
     uniforms.uRadius.value = pose.w * RADIUS_FRACTION;
     uniforms.uAlpha.value = alpha;
+    // The moving card is drawn: release the overlay's still copy at both
+    // qualities, whether or not this tier draws a shadow.
+    if (!this.firstFrameDrawn && this.params.board) {
+      this.firstFrameDrawn = true;
+      this.params.board.onFirstFrame?.();
+    }
     if (!shadow) return;
     const blur = 2 + pose.z * 0.09;
     shadow.position.set(pose.x + pose.z * 0.3, -pose.y - pose.z * 0.42, 0);
@@ -831,10 +837,6 @@ class CardFlightEffect implements CardFlight {
     shadowUniforms.uBlur.value = blur;
     // A resting card casts none of its own; the DOM card already has one.
     shadowUniforms.uAlpha.value = alpha * 0.5 * smooth(1, 18, pose.z) * (1 - smooth(160, 520, pose.z));
-    if (!this.firstFrameDrawn && this.params.board) {
-      this.firstFrameDrawn = true;
-      this.params.board.onFirstFrame?.();
-    }
   }
 
   dispose(cancelled = false) {

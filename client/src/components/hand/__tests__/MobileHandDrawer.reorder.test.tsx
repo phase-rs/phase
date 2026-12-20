@@ -238,7 +238,32 @@ describe("mobile hand drawer reorder", () => {
   const targeting = (pending: { object_id: number; activation_ability_index?: number }, caster: number) => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
     const waiting = { type: "TargetSelection", data: { player: caster, pending_cast: pending } } as never;
-    useGameStore.setState((s) => ({ waitingFor: waiting, gameState: { ...s.gameState!, waiting_for: waiting } }));
+    const activation = pending.activation_ability_index != null;
+    const entry = buildStackEntry({
+      id: pending.object_id,
+      source_id: pending.object_id,
+      controller: caster,
+      ...(activation
+        ? { kind: { type: "ActivatedAbility" as const, data: { source_id: pending.object_id, ability: { targets: [] } } } }
+        : {}),
+    });
+    useGameStore.setState((s) => ({
+      waitingFor: waiting,
+      gameState: {
+        ...s.gameState!,
+        waiting_for: waiting,
+        stack: [entry],
+        derived: {
+          stack_entry_details: {
+            [String(pending.object_id)]: {
+              source_name: "Lightning Bolt",
+              kind_label: activation ? "Activated Ability" : "Spell",
+              is_pending: true,
+            },
+          },
+        },
+      },
+    }));
     render(<MobileHandDrawer />);
     // The prompt closes the drawer on mount; the player opens it again.
     act(() => useUiStore.getState().setMobileHandOpen(true));
@@ -330,6 +355,11 @@ describe("mobile hand drawer reorder", () => {
         stack: [buildStackEntry({ id: spell.id, source_id: spell.id, controller: seat })],
         has_pending_cast: true,
         pending_cast: buildPendingCast({ object_id: spell.id }),
+        derived: {
+          stack_entry_details: {
+            [String(spell.id)]: { source_name: "Lightning Bolt", kind_label: "Spell", is_pending: true },
+          },
+        },
         // Another seat answers the prompt: the stack entry's controller still names the caster.
         waiting_for: manaPaymentWaitingForFactory.forPlayer((seat + 1) % 3).build(),
       },

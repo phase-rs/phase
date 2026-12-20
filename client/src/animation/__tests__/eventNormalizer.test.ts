@@ -864,7 +864,15 @@ describe("normalizeEvents", () => {
     } as Partial<StackEntry>);
     const pushed = (objectId: number): GameEvent => ({ type: "StackPushed", data: { object_id: objectId } });
     const cast: GameEvent = { type: "SpellCast", data: { card_id: 7, controller: 0, object_id: 7 } };
-    const paused = { stack: [spell, ability], has_pending_cast: true };
+    const paused = {
+      stack: [spell, ability],
+      has_pending_cast: true,
+      derived: {
+        stack_entry_details: {
+          "7": { source_name: "Lightning Bolt", kind_label: "Spell", is_pending: true },
+        },
+      },
+    };
 
     it("V7-3: a spell whose cast pauses after its announcement gets a step of its own", () => {
       const steps = normalizeEvents([pushed(7)], { announcementState: paused });

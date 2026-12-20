@@ -2,7 +2,7 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { StackEntry, StackEntryDisplay } from "../../../adapter/types.ts";
+import type { StackEntryDisplay } from "../../../adapter/types.ts";
 import { PendingCastHoldCard } from "../../animation/PendingCastHoldCard.tsx";
 import { holdFlightVeil } from "../../../animation/presenters/flightVeilHold.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
@@ -15,6 +15,7 @@ import {
   buildStackEntry,
 } from "../../../test/factories/gameStateFactory.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { StackPanelLeavingContext } from "../stackPanelLeaving.ts";
 import { StackTargetArcs } from "../StackTargetArcs.tsx";
 
@@ -28,10 +29,14 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
 }));
 
-const stack = [{ id: 7 } as unknown as StackEntry];
-const details = {
-  "7": { source_name: "Lightning Bolt", targets: [{ target: { Object: 42 } }] },
-} as unknown as Record<string, StackEntryDisplay>;
+const stack = [buildStackEntry({ id: 7, source_id: 7 })];
+const details: Record<string, StackEntryDisplay> = {
+  "7": {
+    source_name: "Lightning Bolt",
+    kind_label: "Spell",
+    targets: [{ target: { Object: 42 }, label: "Grizzly Bears" }],
+  },
+};
 const representatives = new Map();
 
 function anchor(attribute: string, value: string, x: number): HTMLElement {
@@ -96,19 +101,28 @@ describe("StackTargetArcs", () => {
     anchor("data-player-hud", "1", 100);
 
     const bolt = gameObjectFactory.withId(7).named("Lightning Bolt").instant().inHand().build();
-    useGameStore.setState({
+    setGameStoreForTest({
       gameState: buildGameState({
         objects: buildObjectMap(bolt),
         stack: [buildStackEntry({ id: 7, source_id: 7 })],
         waiting_for: buildManaPaymentWaitingFor(),
         has_pending_cast: true,
         pending_cast: buildPendingCast({ object_id: 7 }),
+        derived: {
+          stack_entry_details: {
+            "7": { source_name: "Lightning Bolt", kind_label: "Spell", is_pending: true },
+          },
+        },
       }),
     });
     useMultiplayerStore.setState({ activePlayerId: 0, playerNames: new Map() });
-    const boltDetails = {
-      "7": { source_name: "Lightning Bolt", targets: [{ target: { Player: 1 } }] },
-    } as unknown as Record<string, StackEntryDisplay>;
+    const boltDetails: Record<string, StackEntryDisplay> = {
+      "7": {
+        source_name: "Lightning Bolt",
+        kind_label: "Spell",
+        targets: [{ target: { Player: 1 }, label: "Opponent" }],
+      },
+    };
 
     let setFlying: ((next: ReadonlySet<number>) => void) | undefined;
     function HoldHost() {
@@ -245,15 +259,30 @@ describe("StackTargetArcs", () => {
       act(() => { vi.advanceTimersByTime(400); });
       const resting = path();
       expect(resting).toBeTruthy();
+      const centre = (el: HTMLElement) => {
+        const rect = el.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      };
+      const endPoint = (d: string) => {
+        const parts = d.trim().split(/[\s,]+/);
+        return { x: Number(parts.at(-2)), y: Number(parts.at(-1)) };
+      };
+      const permanentCentre = centre(permanent);
 
       view.rerender(arcs(leaving));
       // The permanent unmounts and the graveyard pile now answers for the object.
       permanent.remove();
-      anchor("data-grouped-ids", "42", 900);
+      const pile = anchor("data-grouped-ids", "42", 900);
       fireEvent.scroll(window);
       act(() => { vi.advanceTimersByTime(400); });
 
-      expect(path() !== resting).toBe(follows);
+      const current = path();
+      expect(current).toBeTruthy();
+      expect(current !== resting).toBe(follows);
+      const targetCentre = follows ? centre(pile) : permanentCentre;
+      const end = endPoint(current!);
+      expect(Math.abs(end.x - targetCentre.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(end.y - targetCentre.y)).toBeLessThanOrEqual(1);
     },
   );
 });

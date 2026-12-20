@@ -16,6 +16,7 @@ import {
   CAST_FLIGHT_MS,
   createCardFlight,
   type CardFlightParams,
+  type CardFlightTier,
   flightPose,
   type FlightCurve,
   type FlightBackImage,
@@ -83,6 +84,7 @@ function fly(
     draw,
     drain,
     board,
+    tier = "full",
     onRelease,
   }: {
     aim: () => Aim;
@@ -97,6 +99,7 @@ function fly(
     draw?: CardFlightParams["draw"];
     drain?: CardFlightParams["drain"];
     board?: CardFlightParams["board"];
+    tier?: CardFlightTier;
     onRelease?: (reason: FlightRelease) => void;
   },
 ): Harness {
@@ -115,7 +118,7 @@ function fly(
     delayMs,
     wash,
     rest,
-    tier: "full",
+    tier,
     aim,
     committed,
     draw,
@@ -196,6 +199,34 @@ it("releases a committed board flight at landing, before dispose and any later a
   harness.flight.dispose(true);
   expect(complete).toHaveBeenCalledTimes(1);
 });
+
+it.each<CardFlightTier>(["full", "reduced"])(
+  "calls board.onFirstFrame once on the first drawn frame at %s quality",
+  (tier) => {
+    const onFirstFrame = vi.fn();
+    const complete = vi.fn();
+    const controller = new AbortController();
+    const harness = fly(
+      { from: "Hand", to: "Stack", ownerId: 0 },
+      {
+        aim: () => own(TO),
+        tier,
+        board: { mode: "cast", complete, signal: controller.signal, onFirstFrame },
+      },
+    );
+    expect(onFirstFrame).not.toHaveBeenCalled();
+    expect(harness.host.scene.getObjectByName("card-shadow") !== undefined).toBe(tier === "full");
+
+    expect(harness.frame(0)).toBe(true);
+    expect(onFirstFrame).toHaveBeenCalledTimes(1);
+    harness.frame(FRAME_MS);
+    harness.frame(4 * FRAME_MS);
+    expect(onFirstFrame).toHaveBeenCalledTimes(1);
+
+    harness.flight.dispose(true);
+    expect(onFirstFrame).toHaveBeenCalledTimes(1);
+  },
+);
 
 it("switches sleeves at the midpoint and shares the current texture to a successor", () => {
   const slate = { seat: 0, image: { texture: new Texture(), loading: false } };

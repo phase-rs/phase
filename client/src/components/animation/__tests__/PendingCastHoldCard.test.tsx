@@ -15,6 +15,7 @@ import {
   buildStackEntry,
 } from "../../../test/factories/gameStateFactory.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -43,6 +44,11 @@ function pendingState(object: GameObject, overrides: Partial<GameState> = {}): G
     waiting_for: buildManaPaymentWaitingFor(),
     has_pending_cast: true,
     pending_cast: buildPendingCast({ object_id: X }),
+    derived: {
+      stack_entry_details: {
+        [X]: { source_name: "Llanowar Elves", kind_label: "Spell", is_pending: true },
+      },
+    },
     ...overrides,
   });
 }
@@ -189,7 +195,7 @@ function expectInsidePanel(hold: HTMLElement, panel: DOMRect): void {
 describe("PendingCastHoldCard", () => {
   it("stands in the pending cast's stack entry wearing the Casting tag instead of an outline", () => {
     mountStage(new DOMRect(120, 80, 100, 140));
-    useGameStore.setState({ gameState: pendingState(visibleElves()) });
+    setGameStoreForTest({ gameState: pendingState(visibleElves()) });
     const hold = renderHold();
     expect(hold.dataset.pendingCastHoldMode).toBe("in-slot");
     expect(boxOf(hold)).toEqual({ left: "120px", top: "80px", width: "100px", height: "140px" });
@@ -210,7 +216,7 @@ describe("PendingCastHoldCard", () => {
   it("draws no held copy and leaves the stack unwrapped when the collapsed tab cannot hold a readable copy", () => {
     setViewport(390, 844);
     mountBox({ "data-testid": "stack-collapsed-tab" }, () => new DOMRect(300, 200, 44, 64));
-    useGameStore.setState({ gameState: pendingState(visibleElves()) });
+    setGameStoreForTest({ gameState: pendingState(visibleElves()) });
     render(<PendingCastHoldCard motionEnabled flyingIds={new Set<number>()} />);
     expect(document.querySelector(`[data-pending-cast-hold="${X}"]`)).toBeNull();
     expect(document.querySelector('[data-pending-cast-hold-mode="none"]')).not.toBeNull();
@@ -221,7 +227,7 @@ describe("PendingCastHoldCard", () => {
   });
 
   it("uses the clamped left-edge fallback with no outline or Casting tag when no stack slot can be measured", () => {
-    useGameStore.setState({ gameState: pendingState(visibleElves()) });
+    setGameStoreForTest({ gameState: pendingState(visibleElves()) });
     const hold = renderHold();
     expect(hold.dataset.pendingCastHoldMode).toBe("fallback");
     expect(parseFloat(hold.style.left)).toBeCloseTo(51.2, 2);
@@ -238,7 +244,7 @@ describe("PendingCastHoldCard", () => {
   it("follows its stack entry when the slot moves", () => {
     let rect = new DOMRect(120, 80, 100, 140);
     mountStage(() => rect);
-    useGameStore.setState({ gameState: pendingState(visibleElves()) });
+    setGameStoreForTest({ gameState: pendingState(visibleElves()) });
     const hold = renderHold();
     expect(boxOf(hold)).toEqual({ left: "120px", top: "80px", width: "100px", height: "140px" });
 
@@ -253,7 +259,7 @@ describe("PendingCastHoldCard", () => {
   it("shrinks an entry taller than the panel's visible box, keeping its aspect and the Casting tag inside", () => {
     const panel = new DOMRect(17, 200, 139, 200);
     mountStage(new DOMRect(17, 279, 139, 194), panel, panel);
-    useGameStore.setState({ gameState: pendingState(visibleElves()) });
+    setGameStoreForTest({ gameState: pendingState(visibleElves()) });
     const hold = renderHold();
     const width = parseFloat(hold.style.width);
     const height = parseFloat(hold.style.height);
@@ -275,7 +281,7 @@ describe("PendingCastHoldCard", () => {
     setViewport(390, 844);
     const panel = new DOMRect(0, 0, 80, 60);
     mountStage(new DOMRect(0, 0, 100, 140), panel, panel);
-    useGameStore.setState({ gameState: pendingState(visibleElves()) });
+    setGameStoreForTest({ gameState: pendingState(visibleElves()) });
     render(<PendingCastHoldCard motionEnabled flyingIds={new Set<number>()} />);
     expect(document.querySelector(`[data-pending-cast-hold="${X}"]`)).toBeNull();
     expect(document.querySelector('[data-pending-cast-hold-mode="none"]')).not.toBeNull();
@@ -286,7 +292,7 @@ describe("PendingCastHoldCard", () => {
   it("fits an entry fully scrolled out of the pile scroller inside the panel's visible box", () => {
     const panel = new DOMRect(17, 200, 139, 200);
     mountStage(new DOMRect(17, 500, 139, 194), panel, panel);
-    useGameStore.setState({ gameState: pendingState(visibleElves()) });
+    setGameStoreForTest({ gameState: pendingState(visibleElves()) });
     const hold = renderHold();
     const height = parseFloat(hold.style.height);
     expectInsidePanel(hold, panel);
@@ -300,7 +306,7 @@ describe("PendingCastHoldCard", () => {
   it("stands exactly on a fully visible entry whose Casting tag fits inside the panel", () => {
     const panel = new DOMRect(17, 200, 139, 300);
     mountStage(new DOMRect(30, 210, 100, 140), panel, panel);
-    useGameStore.setState({ gameState: pendingState(visibleElves()) });
+    setGameStoreForTest({ gameState: pendingState(visibleElves()) });
     const hold = renderHold();
     expect(boxOf(hold)).toEqual({ left: "30px", top: "210px", width: "100px", height: "140px" });
     expectInsidePanel(hold, panel);
@@ -315,7 +321,7 @@ describe("PendingCastHoldCard", () => {
       new DOMRect(600, 180, 100, 140), { x: "hidden", y: "hidden" });
     mountBox({ "data-testid": "stack-collapsed-tab" }, () => new DOMRect(620, 210, 44, 64));
     panel.appendChild(document.querySelector('[data-testid="stack-collapsed-tab"]')!);
-    useGameStore.setState({ gameState: pendingState(visibleElves()) });
+    setGameStoreForTest({ gameState: pendingState(visibleElves()) });
     render(<PendingCastHoldCard motionEnabled flyingIds={new Set<number>()} />);
     expect(document.querySelector(`[data-pending-cast-hold="${X}"]`)).toBeNull();
     expect(document.querySelector('[data-pending-cast-hold-mode="none"]')).not.toBeNull();
@@ -326,7 +332,7 @@ describe("PendingCastHoldCard", () => {
   it("narrows the veil to the stack when the stack shrinks until no held copy fits", () => {
     let entryRect = new DOMRect(120, 80, 100, 140);
     mountStage(() => entryRect);
-    useGameStore.setState({ gameState: pendingState(visibleElves()) });
+    setGameStoreForTest({ gameState: pendingState(visibleElves()) });
     const hold = renderHold();
     expect(hold.dataset.pendingCastHoldMode).toBe("in-slot");
     expect(useAnimationStore.getState().flightVeilScopes.get(X)?.has("except-Stack")).toBe(false);
@@ -349,7 +355,7 @@ describe("PendingCastHoldCard", () => {
   it("wakes only when the prompt identity changes, not on an ordinary game-state commit", () => {
     mountStage(new DOMRect(120, 80, 100, 140));
     const state = pendingState(visibleElves());
-    useGameStore.setState({ gameState: state });
+    setGameStoreForTest({ gameState: state });
     renderHold();
     act(() => flushFrames(10));
     expect(frames.size).toBe(0);
@@ -371,7 +377,7 @@ describe("PendingCastHoldCard", () => {
 
   it("draws no held copy when the fallback has no clear spot", () => {
     mountBox({ "data-hand-lift": "" }, () => new DOMRect(0, 0, 1024, 768));
-    useGameStore.setState({ gameState: pendingState(visibleElves()) });
+    setGameStoreForTest({ gameState: pendingState(visibleElves()) });
     render(<PendingCastHoldCard motionEnabled flyingIds={new Set<number>()} />);
     expect(document.querySelector(`[data-pending-cast-hold="${X}"]`)).toBeNull();
     expect(document.querySelector('[data-pending-cast-hold-mode="none"]')).not.toBeNull();
@@ -383,7 +389,7 @@ describe("PendingCastHoldCard", () => {
     mountStage(new DOMRect(120, 80, 100, 140));
     const hiddenOtherSeat = elves.ownedBy(4)
       .params({ display_visible_to_viewer: false, face_down: true }).inHand().build();
-    useGameStore.setState({ gameState: pendingState(hiddenOtherSeat) });
+    setGameStoreForTest({ gameState: pendingState(hiddenOtherSeat) });
     const hold = renderHold();
     expect(boxOf(hold)).toEqual({ left: "120px", top: "80px", width: "100px", height: "140px" });
     expect(outlineOf(hold)).toBe("");
@@ -396,7 +402,7 @@ describe("PendingCastHoldCard", () => {
     mountStage(new DOMRect(120, 80, 100, 140));
     const faceDown = visibleElves();
     faceDown.face_down = true;
-    useGameStore.setState({ gameState: pendingState(faceDown) });
+    setGameStoreForTest({ gameState: pendingState(faceDown) });
     const hold = renderHold();
     expect(hold.querySelector("[data-animation-face]")).toBeNull();
     expect(hold.querySelector("img")).toHaveAttribute("src", "card-back.png");
@@ -405,7 +411,7 @@ describe("PendingCastHoldCard", () => {
   it("renders the held copy's Casting tag with StackEntry's exact classes and style for the same card height", () => {
     mountStage(new DOMRect(120, 80, 100, 140));
     const state = pendingState(visibleElves());
-    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    setGameStoreForTest({ gameState: state });
     const entry = buildStackEntry({
       id: X, source_id: X, kind: { type: "Spell", data: { card_id: 1, actual_mana_spent: 0 } },
     });
@@ -422,7 +428,7 @@ describe("PendingCastHoldCard", () => {
 
   it("shows the viewer's own cast with the You pill in the viewer's seat colour inside the stack slot", () => {
     mountStage(new DOMRect(120, 80, 100, 140));
-    useGameStore.setState({
+    setGameStoreForTest({
       gameState: pendingState(visibleElves(), { players: buildPlayers([0, 1, 2, 3]), seat_order: [0, 1, 2, 3] }),
     });
     const hold = renderHold();
@@ -443,7 +449,7 @@ describe("PendingCastHoldCard", () => {
     mountStage(new DOMRect(120, 80, 100, 140));
     useMultiplayerStore.setState({ playerNames: new Map([[1, "Opponent One"]]) });
     const hiddenOtherSeat = elves.ownedBy(1).params({ display_visible_to_viewer: false }).inHand().build();
-    useGameStore.setState({
+    setGameStoreForTest({
       gameState: pendingState(hiddenOtherSeat, {
         stack: [buildStackEntry({ id: X, source_id: X, controller: 1 })],
         players: buildPlayers([0, 1, 2, 3]),
@@ -460,7 +466,7 @@ describe("PendingCastHoldCard", () => {
   it("renders the held copy's controller pill with StackEntry's exact classes, style and placement", () => {
     mountStage(new DOMRect(120, 80, 100, 140));
     const state = pendingState(visibleElves(), { players: buildPlayers([0, 1, 2, 3]), seat_order: [0, 1, 2, 3] });
-    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    setGameStoreForTest({ gameState: state });
     const entry = buildStackEntry({
       id: X, source_id: X, controller: 0,
       kind: { type: "Spell", data: { card_id: 1, actual_mana_spent: 0 } },
@@ -500,7 +506,7 @@ describe("with no held copy to draw, the card stays hidden off the stack", () =>
   it("keeps the hand copy hidden while the stack entry stays visible with its Casting badge", () => {
     collapsedNoCopy();
     const state = pendingState(visibleElves(), { players: buildPlayers([{ id: 0, hand: [X] }, 1]) });
-    useGameStore.setState({ gameState: state, spellCosts: {}, legalActionsByObject: {} });
+    setGameStoreForTest({ gameState: state, spellCosts: {}, legalActionsByObject: {} });
     render(<>
       <PlayerHand />
       <StackEntry entry={stackEntry()} index={0} isTop isPending cardSize={{ width: 100, height: 140 }} />
@@ -524,7 +530,7 @@ describe("with no held copy to draw, the card stays hidden off the stack", () =>
     collapsedNoCopy();
     const graveyardElves = gameObjectFactory.withId(X).named("Llanowar Elves").creature(1, 1).inGraveyard().build();
     const state = pendingState(graveyardElves, { players: buildPlayers([{ id: 0, graveyard: [X] }, 1]) });
-    useGameStore.setState({
+    setGameStoreForTest({
       gameState: state, spellCosts: {}, legalActionsByObject: { [String(X)]: [castSpell(X)] },
     });
     render(<>
@@ -549,7 +555,7 @@ describe("with no held copy to draw, the card stays hidden off the stack", () =>
     let entryRect = new DOMRect(120, 80, 100, 140);
     mountStage(() => entryRect);
     const state = pendingState(visibleElves(), { players: buildPlayers([{ id: 0, hand: [X] }, 1]) });
-    useGameStore.setState({ gameState: state, spellCosts: {}, legalActionsByObject: {} });
+    setGameStoreForTest({ gameState: state, spellCosts: {}, legalActionsByObject: {} });
     render(<>
       <PlayerHand />
       <PendingCastHoldCard motionEnabled flyingIds={new Set<number>()} />
@@ -606,7 +612,7 @@ describe("a held face-down copy's sleeve", () => {
   ])("draws seat $seat's own sleeve (or the default back when it has none) from the engine's projected card_back_seats", ({ seat, cardBackSeats, expected }) => {
     mountStage(new DOMRect(120, 80, 100, 140));
     const object = hiddenCast(seat);
-    useGameStore.setState({
+    setGameStoreForTest({
       gameState: pendingState(object, { players: players(), card_back_seats: cardBackSeats }),
     });
     const hold = renderHold();

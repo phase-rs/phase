@@ -269,6 +269,11 @@ describe("cardFlightSpecFor", () => {
       waiting_for: buildManaPaymentWaitingFor(),
       pending_cast: buildPendingCast({ object_id: X }),
       has_pending_cast: true,
+      derived: {
+        stack_entry_details: {
+          [X]: { source_name: "Llanowar Elves", kind_label: "Spell", is_pending: true },
+        },
+      },
     };
     const post = stateWith(visible(card.params({ zone: "Stack" }).build()));
 

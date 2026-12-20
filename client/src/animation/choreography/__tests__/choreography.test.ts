@@ -1524,6 +1524,11 @@ describe("a pending cast StackPushed flight", () => {
       waiting_for: buildManaPaymentWaitingFor(),
       has_pending_cast: true,
       pending_cast: buildPendingCast({ object_id: CARD }),
+      derived: {
+        stack_entry_details: {
+          [CARD]: { source_name: "Llanowar Elves", kind_label: "Spell", is_pending: true },
+        },
+      },
     };
     seed(pre, post);
     const event = { type: "StackPushed", data: { object_id: CARD } } as const;

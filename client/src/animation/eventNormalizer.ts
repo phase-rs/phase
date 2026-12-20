@@ -140,7 +140,7 @@ interface NormalizeEventsOptions {
   quietRemovalPresentation?: CardAnimationStyle | "instant";
 }
 
-type AnnouncementState = Pick<GameState, "stack" | "has_pending_cast"> & Partial<Pick<GameState, "objects" | "waiting_for" | "pending_cast">>;
+type AnnouncementState = Pick<GameState, "stack" | "has_pending_cast"> & Partial<Pick<GameState, "derived">>;
 
 /** A permanent's move off the battlefield. */
 function leavesBattlefield(event: AnimationEvent): event is Extract<AnimationEvent, { type: "ZoneChanged" }> {
@@ -945,15 +945,12 @@ function findFallbackRun(
 /** The spells announced in `events` whose cast is still pending after them. */
 function pausedSpellAnnouncements(events: GameEvent[], state: AnnouncementState | null | undefined): Set<number> {
   if (!state?.has_pending_cast) return new Set();
-  const pending = state.objects ? pendingCastObjectId({
-    objects: state.objects, waiting_for: state.waiting_for, pending_cast: state.pending_cast,
-  }) : null;
-  if (state.objects && pending === null) return new Set();
-  const spells = new Set(state.stack.filter((entry) => entry.kind.type === "Spell" && (pending === null || pending === entry.id)).map((entry) => entry.id));
+  const pending = pendingCastObjectId(state);
+  if (pending === null) return new Set();
   const cast = new Set(events.flatMap((event) => (event.type === "SpellCast" ? [event.data.object_id] : [])));
   return new Set(
     events.flatMap((event) =>
-      event.type === "StackPushed" && spells.has(event.data.object_id) && !cast.has(event.data.object_id)
+      event.type === "StackPushed" && event.data.object_id === pending && !cast.has(event.data.object_id)
         ? [event.data.object_id]
         : [],
     ),

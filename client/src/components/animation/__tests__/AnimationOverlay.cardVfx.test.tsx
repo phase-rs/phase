@@ -152,6 +152,11 @@ function pendingCastState(pre: GameObject): GameState {
     has_pending_cast: true,
     pending_cast: buildPendingCast({ object_id: X }),
     waiting_for: buildManaPaymentWaitingFor(),
+    derived: {
+      stack_entry_details: {
+        [X]: { source_name: "Llanowar Elves", kind_label: "Spell", is_pending: true },
+      },
+    },
   };
 }
 
@@ -850,6 +855,11 @@ describe("pending cast hold", () => {
       waiting_for: buildManaPaymentWaitingFor(),
       has_pending_cast: true,
       pending_cast: buildPendingCast({ object_id: X }),
+      derived: {
+        stack_entry_details: {
+          [X]: { source_name: "Llanowar Elves", kind_label: "Spell", is_pending: true },
+        },
+      },
     });
     act(() => useGameStore.setState({ gameState: pending }));
     renderOverlay();
@@ -896,8 +906,16 @@ describe("pending cast hold", () => {
     const object = elves.inHand().params({ display_visible_to_viewer: true, incarnation: 4 }).build();
     const hand = stateWith(object);
     const pending = {
-      ...hand, has_pending_cast: true, waiting_for: buildManaPaymentWaitingFor(),
+      ...hand,
+      stack: [buildStackEntry({ id: X, source_id: X })],
+      has_pending_cast: true,
+      waiting_for: buildManaPaymentWaitingFor(),
       pending_cast: buildPendingCast({ object_id: X }),
+      derived: {
+        stack_entry_details: {
+          [X]: { source_name: "Llanowar Elves", kind_label: "Spell", is_pending: true },
+        },
+      },
     };
     act(() => useGameStore.setState({ gameState: pending }));
     renderOverlay();
