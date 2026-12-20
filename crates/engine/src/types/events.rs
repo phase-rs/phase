@@ -2846,10 +2846,6 @@ impl GameEvent {
         }
     }
 
-    /// CR 400.7 + CR 608.2h: a `PermanentTapped` event for `object_id`, stamped
-    /// with the incarnation of the permanent that is tapped now, so a later
-    /// "that permanent's controller" names this object even if it has left and
-    /// returned as a new one.
     /// CR 701.8a + CR 400.7: a `CreatureDestroyed` event for `object_id`,
     /// published after its destruction's move, stamped with the incarnation
     /// that move took off the battlefield.
@@ -2880,6 +2876,10 @@ impl GameEvent {
         }
     }
 
+    /// CR 400.7 + CR 608.2h: a `PermanentTapped` event for `object_id`, stamped
+    /// with the incarnation of the permanent that is tapped now, so a later
+    /// "that permanent's controller" names this object even if it has left and
+    /// returned as a new one.
     pub(crate) fn permanent_tapped(
         state: &super::game_state::GameState,
         object_id: ObjectId,

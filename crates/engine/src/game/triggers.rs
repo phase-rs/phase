@@ -6084,10 +6084,7 @@ fn reports_co_departure(
     event: &GameEvent,
 ) -> bool {
     match event {
-        GameEvent::CreatureDestroyed { object_id, .. }
-        | GameEvent::PermanentSacrificed { object_id, .. } => {
-            record.co_departed.contains(object_id)
-        }
+        GameEvent::CreatureDestroyed { object_id, .. } => record.co_departed.contains(object_id),
         _ => false,
     }
 }
@@ -6124,8 +6121,11 @@ impl DepartureWindowObserver {
             // part of the same simultaneous departure as the observer's (a board
             // wipe that destroys Jaws, Relentless Predator and a noncreature
             // artifact), a look-back trigger of the observer still sees it, even
-            // though the report comes after the observer's own departure.
-            return if reports_co_departure(&departure.record, event)
+            // though the report comes after the observer's own departure. Only a
+            // report after the observer's departure can be one; an earlier
+            // report names an earlier move.
+            return if idx >= departure.before_count
+                && reports_co_departure(&departure.record, event)
                 && self.admission.admits_in_instruction(event, state)
             {
                 WindowSight::Sees
@@ -10469,14 +10469,39 @@ fn collect_pending_triggers_with_collection(
         // (CR 603.10a's worked example). Because the group comes from the
         // producer rather than the shape of the accumulated event vector,
         // sequential departures within one resolution never cross-observe.
-        if let GameEvent::ZoneChanged {
-            object_id: moved_id,
-            from: Some(Zone::Battlefield),
-            record,
-            ..
-        } = event
-        {
-            for observer_id in record.co_departed.iter().copied() {
+        //
+        // CR 701.8a + CR 701.21a: a destruction or a sacrifice is reported by
+        // its own event after the move, so the co-departed observers see that
+        // report too (Jaws, Relentless Predator sacrificed with two Mind Stones
+        // to Kuldotha Forgemaster). The group is read from the moved
+        // incarnation's departure: its `ZoneChanged` in this buffer, else its
+        // per-turn row.
+        let co_departure: Option<(ObjectId, std::borrow::Cow<'_, [ObjectId]>)> = match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Battlefield),
+                record,
+                ..
+            } => Some((
+                *object_id,
+                std::borrow::Cow::Borrowed(&record.co_departed[..]),
+            )),
+            GameEvent::CreatureDestroyed {
+                object_id,
+                incarnation: Some(incarnation),
+                ..
+            }
+            | GameEvent::PermanentSacrificed {
+                object_id,
+                incarnation: Some(incarnation),
+                ..
+            } => reported_departure_co_departed(state, events, *object_id, *incarnation)
+                .map(|group| (*object_id, group)),
+            _ => None,
+        };
+        if let Some((moved_id, co_departed)) = co_departure {
+            let moved_id = &moved_id;
+            for observer_id in co_departed.iter().copied() {
                 // The departing object itself is handled by the `moved_id` block
                 // above; observers still on the battlefield are handled by the
                 // live scan. Only co-departed observers remain.
@@ -14784,6 +14809,44 @@ impl CoDepartureObserverIndex {
             .flatten()
             .map(move |&idx| &events[idx])
     }
+}
+
+/// CR 603.10a + CR 701.8a + CR 701.21a: the simultaneous-departure group of the
+/// move a destroy or sacrifice event reports: the incarnation's battlefield
+/// `ZoneChanged` in `events`, else its per-turn departure row. `None` when the
+/// group is empty.
+fn reported_departure_co_departed<'a>(
+    state: &GameState,
+    events: &'a [GameEvent],
+    object_id: ObjectId,
+    incarnation: u64,
+) -> Option<std::borrow::Cow<'a, [ObjectId]>> {
+    let identity = ObjectIncarnationRef::of(object_id, incarnation);
+    let in_buffer = events.iter().find_map(|event| match event {
+        GameEvent::ZoneChanged {
+            object_id: moved,
+            from: Some(Zone::Battlefield),
+            record,
+            ..
+        } if *moved == object_id
+            && record
+                .trigger_source_context
+                .as_ref()
+                .is_some_and(|context| context.identity.reference == identity) =>
+        {
+            Some(&record.co_departed[..])
+        }
+        _ => None,
+    });
+    let group = match in_buffer {
+        Some(group) if !group.is_empty() => std::borrow::Cow::Borrowed(group),
+        _ => std::borrow::Cow::Owned(
+            crate::types::game_state::exact_battlefield_departure_row(state, identity)?
+                .co_departed
+                .clone(),
+        ),
+    };
+    (!group.is_empty()).then_some(group)
 }
 
 /// CR 603.10a + CR 608.2h: The most recent battlefield-departure record of

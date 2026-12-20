@@ -17,7 +17,7 @@
 //! Stone (a noncreature artifact with a sacrifice cost), Ornithopter (an
 //! artifact creature), Smuggler's Copter (a Vehicle), Grizzly Bears (its crew),
 //! Liquimetal Coating (makes a land an artifact), Akroma's Vengeance (a wipe),
-//! Viscera Seer (a sacrifice outlet), and Mycosynth Lattice, Karn, Silver Golem,
+//! Viscera Seer and Kuldotha Forgemaster (sacrifice outlets), and Mycosynth Lattice, Karn, Silver Golem,
 //! Grist, the Hunger Tide and Come Back Wrong (a destroyed creature that returns
 //! as a noncreature artifact). The tests use public actions only (cast,
 //! activate and crew).
@@ -331,8 +331,8 @@ fn destroying_a_land_made_an_artifact_triggers() {
     assert_eq!(life(&runner, P1), 19, "Jaws dealt 1 damage to P1");
 }
 
-/// Which of the two permanents a test puts onto the battlefield first, which is
-/// the order Akroma's Vengeance moves them in.
+/// Whether Jaws or the Mind Stone(s) leave the battlefield first: the order a
+/// wipe or a sacrifice cost moves them in.
 #[derive(Clone, Copy, Debug)]
 enum WipeOrder {
     JawsFirst,
@@ -635,4 +635,120 @@ fn a_destroyed_creature_that_returns_as_a_noncreature_artifact_does_not_trigger(
         20,
         "an artifact creature was destroyed: no trigger"
     );
+}
+
+const KULDOTHA_FORGEMASTER: &str = "{T}, Sacrifice three artifacts: Search your library for an artifact card, put it onto the battlefield, then shuffle.";
+
+/// CR 701.21a + CR 603.10a: a sacrifice trigger looks back in time, so Jaws
+/// sacrificed in the same cost payment as two noncreature artifacts sees both.
+/// P0 casts Mycosynth Lattice, which makes Jaws an artifact, then pays Kuldotha
+/// Forgemaster's "Sacrifice three artifacts" with Jaws and two Mind Stones.
+/// Jaws deals 1 damage to P1 for each Mind Stone, whichever moves first.
+/// Reach guard: the ledger shows the departures in the order the test chose.
+fn sacrifice_jaws_with_two_mind_stones(order: WipeOrder) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(&[ManaType::Colorless; 6]));
+    let jaws = scenario
+        .add_creature(P0, "Jaws, Relentless Predator", 5, 5)
+        .as_legendary()
+        .with_subtypes(vec!["Shark"])
+        .from_oracle_text_with_keywords(&["Trample", "Haste"], JAWS)
+        .id();
+    let first_stone = mind_stone(&mut scenario, P0);
+    let second_stone = mind_stone(&mut scenario, P0);
+    let forgemaster = scenario
+        .add_creature(P0, "Kuldotha Forgemaster", 3, 5)
+        .as_artifact_creature()
+        .with_subtypes(vec!["Construct"])
+        .with_mana_cost(ManaCost::generic(5))
+        .from_oracle_text(KULDOTHA_FORGEMASTER)
+        .id();
+    let lattice = scenario
+        .add_artifact_to_hand_from_oracle(P0, "Mycosynth Lattice", MYCOSYNTH_LATTICE)
+        .with_mana_cost(ManaCost::generic(6))
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(lattice).resolve();
+    assert_settled(&runner);
+    assert!(
+        has_type(&runner, jaws, CoreType::Artifact),
+        "Lattice: Jaws is an artifact"
+    );
+    let search = runner.state().objects[&forgemaster]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.kind, AbilityKind::Activated))
+        .expect("Kuldotha Forgemaster's ability");
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: forgemaster,
+            ability_index: search,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Kuldotha Forgemaster");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                ..
+            }
+        ),
+        "{order:?}: Forgemaster asks for the sacrifice: {:?}",
+        runner.state().waiting_for
+    );
+    let chosen = match order {
+        WipeOrder::JawsFirst => vec![jaws, first_stone, second_stone],
+        WipeOrder::StoneFirst => vec![first_stone, second_stone, jaws],
+    };
+    runner
+        .act(GameAction::SelectCards {
+            cards: chosen.clone(),
+        })
+        .expect("sacrifice Jaws and both Mind Stones");
+    for _ in 0..12 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("resolve the top");
+            }
+            _ => break,
+        }
+    }
+
+    let departures: Vec<ObjectId> = runner
+        .state()
+        .zone_changes_this_turn
+        .iter()
+        .filter(|row| row.from_zone == Some(Zone::Battlefield))
+        .map(|row| row.object_id)
+        .collect();
+    assert_eq!(departures, chosen, "{order:?}: departure order");
+    for object in [jaws, first_stone, second_stone] {
+        assert_eq!(
+            zone(&runner, object),
+            Zone::Graveyard,
+            "{order:?}: sacrificed"
+        );
+    }
+    assert_settled(&runner);
+    assert_eq!(
+        life(&runner, P1),
+        18,
+        "{order:?}: one Jaws trigger per Mind Stone"
+    );
+    assert_eq!(life(&runner, P0), 20, "{order:?}: P0 takes none");
+}
+
+#[test]
+fn jaws_sacrificed_first_with_two_mind_stones_sees_both() {
+    sacrifice_jaws_with_two_mind_stones(WipeOrder::JawsFirst);
+}
+
+#[test]
+fn jaws_sacrificed_last_with_two_mind_stones_sees_both() {
+    sacrifice_jaws_with_two_mind_stones(WipeOrder::StoneFirst);
 }
