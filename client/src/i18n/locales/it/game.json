@@ -195,6 +195,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "Analisi del motore",
     "altKey": "Alt",
+    "pageKeys": "Pag ↑ / Pag ↓",
     "parse": "Analisi",
     "rulings": "Chiarimenti",
     "rulingCount_one": "{{count}} chiarimento",

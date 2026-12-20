@@ -195,6 +195,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "Engine-Parse",
     "altKey": "Alt",
+    "pageKeys": "Bild ↑ / Bild ↓",
     "parse": "Parse",
     "rulings": "Rulings",
     "rulingCount_one": "{{count}} Ruling",

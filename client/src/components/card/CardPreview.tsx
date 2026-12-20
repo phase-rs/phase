@@ -710,15 +710,19 @@ function CardPreviewInner({
   const viewportHeight = viewport.height;
   const gap = 20;
   const margin = 16;
+  const dockTop = "calc(env(safe-area-inset-top) + var(--game-top-overlay-offset, 0px) + 1rem)";
+  const topInset = dockSide && dockPosition !== "middle-right" && !position ? dockTop : `${margin}px`;
   const defaultDesktopStyle: React.CSSProperties =
     dockSide && dockPosition === "middle-right"
       ? {
           right: "calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px))",
-          top: `calc(50% - ${previewHeight / 2}px)`,
+          ...(infoPanelHeight
+            ? { top: "50%", translate: "0 -50%" }
+            : { top: `calc(50% - ${previewHeight / 2}px)` }),
         }
       : {
           right: "calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px))",
-          top: "calc(env(safe-area-inset-top) + var(--game-top-overlay-offset, 0px) + 1rem)",
+          top: dockTop,
         };
 
   useEffect(() => {
@@ -726,13 +730,13 @@ function CardPreviewInner({
     // top-right rail) by skipping the cursor-follow positioning entirely.
     if (
       typeof window === "undefined"
-      || position
+      || (position && !infoPanelHeight)
       || usesOverlay
-      || dockSide
+      || (dockSide && !position)
       || handOrigin
     ) return undefined;
 
-    pointerRef.current = lastPointerPosition;
+    pointerRef.current = position ?? lastPointerPosition;
 
     const applyPreviewPosition = () => {
       frameRef.current = null;
@@ -781,7 +785,7 @@ function CardPreviewInner({
     // as async rulings grow it). Toggling Alt off re-runs this effect (altHeld is
     // a dep) and restores cursor-follow — matching the user's "side"/"follow"
     // preference, since the `dockSide` early-return above already owns "side".
-    if (!altHeld) {
+    if (!altHeld && !position) {
       window.addEventListener("mousemove", handlePointerMove);
     }
     schedulePositionUpdate();
@@ -792,7 +796,7 @@ function CardPreviewInner({
     // changing an image's intrinsic content does not reliably notify
     // ResizeObserver on every browser.
     const resizeObserver =
-      previewRef.current != null
+      previewRef.current != null && typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => schedulePositionUpdate())
         : null;
     if (resizeObserver && previewRef.current) resizeObserver.observe(previewRef.current);
@@ -812,6 +816,7 @@ function CardPreviewInner({
     dockSide,
     gap,
     handOrigin,
+    infoPanelHeight,
     usesOverlay,
     margin,
     position,
@@ -1204,6 +1209,7 @@ function CardPreviewInner({
             cardName={displayName}
             classLevel={classLevel}
             showInfoPanel={showInfoPanel}
+            maxPreviewHeight={`calc(100dvh - ${topInset} - ${margin}px)`}
             showFooter={showCardPreviewFooter}
             compactDesktop={handPreview}
             fittedWidth={handWidth}
@@ -1491,6 +1497,7 @@ function CardImagePreview({
   cardName,
   classLevel,
   showInfoPanel,
+  maxPreviewHeight,
   showFooter,
   compactDesktop,
   fittedWidth,
@@ -1508,6 +1515,7 @@ function CardImagePreview({
   cardName: string;
   classLevel?: number | null;
   showInfoPanel?: boolean;
+  maxPreviewHeight: string;
   showFooter?: boolean;
   compactDesktop?: boolean;
   fittedWidth?: number | null;
@@ -1540,6 +1548,14 @@ function CardImagePreview({
         ? "h-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] w-[max(clamp(308px,36.4vw,661px),min(61.2vh,34.4vw))] max-h-[45vw] max-w-[80vh]"
         : "max-h-[80vh] max-w-[42vw] w-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] md:max-w-[45vw]";
   const renderInfoPanel = showFooter && showInfoPanel;
+  // Reserve a few lines for the footer even on very short windows. Limit
+  // both dimensions together so the image can't be cropped by object-cover.
+  const infoFrameStyle: React.CSSProperties | undefined = renderInfoPanel ? {
+    width: "100%",
+    maxWidth: `calc(min(80vh, ${maxPreviewHeight} - 5rem) * ${isRotated ? "680 / 488" : "488 / 680"})`,
+    aspectRatio: isRotated ? "680 / 488" : "488 / 680",
+    containerType: "size",
+  } : undefined;
   const containerClass = fitted ? "" : renderInfoPanel
     ? mobileMode
       ? isRotated
@@ -1562,9 +1578,11 @@ function CardImagePreview({
           ? "absolute left-1/2 top-1/2 h-[clamp(266px,25.2vw,420px)] w-[clamp(190px,18vw,300px)] max-h-[66vh] max-w-[36vw] -translate-x-1/2 -translate-y-1/2 rotate-90 object-cover"
           : "absolute left-1/2 top-1/2 h-[max(clamp(308px,36.4vw,661px),min(61.2vh,34.4vw))] w-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] max-h-[80vh] max-w-[42vw] -translate-x-1/2 -translate-y-1/2 rotate-90 object-cover"
     : `h-full w-full object-cover transition-transform duration-200${flip180 ? " rotate-180" : ""}`;
-  const fittedImageStyle = fitted && isRotated
-    ? { width: fittedWidth * 488 / 680, height: fittedWidth }
-    : undefined;
+  const fittedImageStyle = renderInfoPanel && isRotated
+    ? { width: "100cqh", height: "100cqw", maxHeight: "none", maxWidth: "none" }
+    : fitted && isRotated
+      ? { width: fittedWidth * 488 / 680, height: fittedWidth }
+      : undefined;
 
   // Use effective spell cost from engine if available (reflects alt costs, reductions),
   // otherwise fall back to printed mana cost. When the user holds Ctrl to view the
@@ -1615,19 +1633,19 @@ function CardImagePreview({
 
   return (
     <div
-      className={`${containerClass} border border-gray-600 overflow-hidden shadow-2xl ${renderInfoPanel ? "rounded-t-[4%] rounded-b-lg bg-gray-900" : "rounded-[4%]"}`}
-      style={fitted ? { width: fittedWidth } : undefined}
+      className={`${containerClass} border border-gray-600 overflow-hidden shadow-2xl ${renderInfoPanel ? "flex flex-col rounded-t-[4%] rounded-b-lg bg-gray-900" : "rounded-[4%]"}`}
+      style={fitted ? { width: fittedWidth } : renderInfoPanel ? { maxHeight: maxPreviewHeight } : undefined}
     >
       <div
         data-hand-preview-frame={fitted || undefined}
-        className={`${frameClass} ${isRotated ? "" : "aspect-[488/680]"} relative rounded-[4%] overflow-hidden`}
-        style={fitted ? { aspectRatio: isRotated ? "680 / 488" : "488 / 680" } : undefined}
+        className={`${renderInfoPanel ? "mx-auto shrink-0" : frameClass} ${isRotated ? "" : "aspect-[488/680]"} relative rounded-[4%] overflow-hidden`}
+        style={fitted ? { aspectRatio: isRotated ? "680 / 488" : "488 / 680" } : infoFrameStyle}
       >
         {art.kind === "back" ? (
-          <CardBackFallback sleeve={art.sleeve} className={`${fitted ? "h-full w-full" : frameClass} rounded-[4%] border border-gray-600 shadow-2xl`} />
+          <CardBackFallback sleeve={art.sleeve} className={`${fitted || renderInfoPanel ? "h-full w-full" : frameClass} rounded-[4%] border border-gray-600 shadow-2xl`} />
         ) : isLoading ? (
           <div
-            className={`${fitted ? "h-full w-full" : frameClass} aspect-[488/680] animate-pulse rounded-[4%] bg-gray-700`}
+            className={`${fitted || renderInfoPanel ? "h-full w-full" : frameClass} aspect-[488/680] animate-pulse rounded-[4%] bg-gray-700`}
             aria-label={t("card.loading", { name: cardName })}
           />
         ) : !src ? (
@@ -1637,7 +1655,7 @@ function CardImagePreview({
             // collapses to a squat strip. The loading branch above compensates
             // the same way; this branch now carries the headline #6156 case
             // (`!src`), so it needs it too.
-            className={`${fitted ? "h-full w-full" : frameClass} ${isRotated ? "" : "aspect-[5/7]"} flex items-center justify-center rounded-[4%] border border-gray-600 bg-gray-800 p-4 text-center`}
+            className={`${fitted || renderInfoPanel ? "h-full w-full" : frameClass} ${isRotated ? "" : "aspect-[5/7]"} flex items-center justify-center rounded-[4%] border border-gray-600 bg-gray-800 p-4 text-center`}
             role="img"
             aria-label={cardName}
           >
@@ -1680,15 +1698,17 @@ function CardImagePreview({
         )}
       </div>
       {renderInfoPanel && obj && (
-        <CardInfoPanel
-          obj={obj}
-          altAvailable={altAvailable}
-          activateLabels={activateLabels}
-          gameReads={gameReads}
-        />
+        <PreviewInfoScroll key={obj.id} objectId={obj.id}>
+          <CardInfoPanel
+            obj={obj}
+            altAvailable={altAvailable}
+            activateLabels={activateLabels}
+            gameReads={gameReads}
+          />
+        </PreviewInfoScroll>
       )}
       {showFooter && backFaceHint && (
-        <div className="bg-gray-900/80 text-center py-1 text-[10px] text-gray-400">{backFaceHint}</div>
+        <div className="shrink-0 bg-gray-900/80 text-center py-1 text-[10px] text-gray-400">{backFaceHint}</div>
       )}
       {showFooter && !showInfoPanel && altAvailable && (
         <div className="bg-gray-900/80 text-center py-1 text-[10px] text-gray-400">{t("preview.altParsedAbilities")}</div>
@@ -1891,6 +1911,79 @@ type ActivateLabel = {
   loyalty: { amount: number; iconClasses: string | null; text: string } | null;
 };
 
+/** The pointer often has to stay on the permanent to keep its preview open. */
+function PreviewInfoScroll({ objectId, children }: { objectId: number; children: React.ReactNode }) {
+  const { t } = useTranslation("game");
+  const isPresent = useIsPresent();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [overflow, setOverflow] = useState(false);
+
+  useLayoutEffect(() => {
+    const panel = scrollRef.current!;
+    const content = panel.firstElementChild!;
+    const available = panel.parentElement!;
+    // Include the space taken by the paging hint when deciding whether it
+    // is still needed. Otherwise the hint can keep itself on screen.
+    const measure = () => setOverflow(panel.scrollHeight > available.clientHeight);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(available);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!isPresent || !overflow) return;
+    const panel = scrollRef.current!;
+    const pageSize = () => Math.max(1, panel.clientHeight - 16); // keep one line for context
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "PageDown" && event.key !== "PageUp") return;
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select, [role=dialog]"))) return;
+      event.preventDefault();
+      panel.scrollTop += event.key === "PageDown" ? pageSize() : -pageSize();
+    }
+    function onWheel(event: WheelEvent) {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (!panel.contains(target) && !target.closest(`[data-permanent-card="${objectId}"]`)) return;
+      // Keep the same wheel event from reaching the battlefield.
+      event.preventDefault();
+      event.stopPropagation();
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? pageSize()
+        : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
+      panel.scrollTop += event.deltaY * unit;
+    }
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("wheel", onWheel, true);
+    };
+  }, [isPresent, objectId, overflow]);
+
+  return (
+    <div className="flex min-h-0 flex-col">
+      <div
+        ref={scrollRef}
+        data-preview-info
+        data-card-hover
+        className={`thin-scrollbar min-h-0 overflow-y-auto overscroll-contain ${overflow && isPresent ? "pointer-events-auto" : ""}`}
+      >
+        {children}
+      </div>
+      {overflow && (
+        <kbd className="shrink-0 border-t border-gray-700 bg-gray-800 py-0.5 text-center text-[10px] text-gray-300">
+          {t("preview.pageKeys")}
+        </kbd>
+      )}
+    </div>
+  );
+}
+
 function CardInfoPanel({
   obj,
   altAvailable,
@@ -2002,9 +2095,9 @@ function CardInfoPanel({
   };
 
   return (
-    <div className="relative w-full border-t border-gray-600 bg-gray-900/95 px-3 py-2 text-xs text-gray-200">
+    <div className="relative flow-root w-full border-t border-gray-600 bg-gray-900/95 px-3 py-2 text-xs text-gray-200">
       {altAvailable && (
-        <div className="pointer-events-none absolute bottom-2 right-3 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-gray-300">
+        <div className="pointer-events-none float-right ml-2 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-gray-300">
           <kbd className="rounded border border-gray-600 bg-gray-800 px-1.5 py-0.5 font-mono text-[10px] leading-none text-gray-200 shadow-sm">
             {t("preview.altKey")}
           </kbd>

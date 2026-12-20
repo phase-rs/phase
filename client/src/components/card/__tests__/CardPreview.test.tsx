@@ -1586,6 +1586,63 @@ it.each(["modal", "compact"] as const)("paints the admitted face in the mobile %
   }
 });
 
+describe("battlefield preview scrolling", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("pages only overflowing info and keeps wheel input on the inspected permanent", () => {
+    // The test DOM has no layout. Trigger the same observation as a window resize.
+    let measure: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { measure = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const object = battlefieldObject();
+    useGameStore.setState({ gameState: gameStateWithObject(object) });
+    const { container, unmount } = render(
+      <>
+        <div data-permanent-card={object.id} />
+        <input />
+        <CardPreview cardName={object.name} objectId={object.id} dockSide />
+      </>,
+    );
+    const info = container.querySelector<HTMLElement>("[data-preview-info]")!;
+    expect(info).toBeInTheDocument();
+    Object.defineProperties(info, {
+      clientHeight: { value: 100 },
+      scrollHeight: { value: 350 },
+    });
+    const resize = (height: number) => {
+      Object.defineProperty(info.parentElement, "clientHeight", { value: height, configurable: true });
+      act(() => measure());
+    };
+    resize(120);
+    expect(screen.getByText("PgUp / PgDn")).toBeVisible();
+    const page = (key: string) => fireEvent.keyDown(window, { key, shiftKey: true });
+    expect(page("PageDown")).toBe(false);
+    expect(info.scrollTop).toBeGreaterThan(0);
+    expect(info.scrollTop).toBeLessThanOrEqual(100);
+    expect(page("PageUp")).toBe(false);
+    expect(info.scrollTop).toBe(0);
+    expect(fireEvent.keyDown(screen.getByRole("textbox"), { key: "PageDown" })).toBe(true);
+    expect(fireEvent.keyDown(window, { key: "PageDown", ctrlKey: true })).toBe(true);
+    const wheel = (target: Element) => fireEvent.wheel(target, { deltaY: 40, cancelable: true });
+    expect(wheel(document.body)).toBe(true);
+    expect(info.scrollTop).toBe(0);
+    const source = container.querySelector("[data-permanent-card]")!;
+    expect(wheel(source)).toBe(false);
+    expect(info.scrollTop).toBe(40);
+    resize(350);
+    expect(screen.queryByText("PgUp / PgDn")).toBeNull();
+    expect(page("PageDown")).toBe(true);
+    expect(wheel(source)).toBe(true);
+    resize(120);
+    unmount();
+    expect(page("PageUp")).toBe(true);
+  });
+});
+
 describe("responsive preview ceiling", () => {
   it("repositions an open desktop preview using the scaled face on resize and visible resume", () => {
     const width = Object.getOwnPropertyDescriptor(window, "innerWidth");

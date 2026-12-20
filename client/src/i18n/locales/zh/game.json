@@ -2606,6 +2606,7 @@
   "preview": {
     "activateCost": "起动 —— {{cost}}",
     "altKey": "Alt",
+    "pageKeys": "Page Up / Page Down",
     "altParsedAbilities": "Alt：已解析的异能",
     "attacking": {
       "battle": "正在攻击战役{{name}}",
