@@ -2988,6 +2988,8 @@ select.select-dark option {
   html:root [data-player-bar-layout]:has([data-gathered]) { padding-inline: 4px; }
   html:root [data-player-bar-layout]:has([data-gathered]) > .min-w-0 { padding-left: 4px; }
   html:root [data-player-bar-layout]:has([data-gathered]) .two-mains-track { margin-inline: 0; }
+  /* With no margin left between the one tile and the mode button, the tile's wider hit area must not reach into the button. */
+  html:root [data-player-bar-layout]:has([data-gathered]) .two-mains-track .two-mains-step::before { left: 0; right: 0; }
 }
 }
 @media (min-width: 64rem) and (pointer: coarse) {

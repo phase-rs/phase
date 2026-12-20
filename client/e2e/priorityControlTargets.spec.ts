@@ -77,7 +77,7 @@ async function loadControl(page: Page, seats = 2, logPanelLastChoice?: "open" | 
   const control = page.getByTestId("bar-mode-chip").filter({ visible: true });
   // A screen whose chip shows elsewhere waits for the board instead.
   if (chip) await expect(control).toBeVisible();
-  else await expect(page.locator("[data-phase-current='true']").first()).toBeAttached();
+  else await expect(page.locator(CURRENT).first()).toBeAttached();
   return control;
 }
 
@@ -190,7 +190,7 @@ test.describe("touch-tablet reach", () => {
         const undo = page.locator("[data-undo-button]");
         await expect(undo).toBeVisible();
         await expectReach44(undo);
-        const current = bar.locator('[data-phase-current="true"]:visible');
+        const current = bar.locator(CURRENT).filter({ visible: true });
         await expect(current).toHaveCount(1);
         await expect(current).toBeVisible();
         await expectReach44(current);
@@ -254,16 +254,17 @@ for (const [width, height] of [[1440, 900], [1920, 1080]] as const) {
   });
 }
 
-/** Every tick in the page, and how it sits on the tile that owns it. */
+/** The current step's tile: `data-phase-now` in the slim bar (its one marked tile), `data-phase-current` in the rail and stacked strips. */
+const CURRENT = "[data-phase-current='true'], [data-phase-now='true']";
+
+/** Every tick in the page, and whether it is painted on the tile that owns it. */
 const ticks = (page: Page) => page.locator(".phase-tick").evaluateAll((marks) => marks.map((mark) => {
-  const tile = mark.closest("[data-phase-current='true']");
-  const a = mark.getBoundingClientRect();
-  const b = tile?.getBoundingClientRect();
+  const tile = mark.closest("[data-phase-current='true'], [data-phase-now='true']");
   return {
     name: tile?.getAttribute("aria-label")?.split(".")[0] ?? "no tile",
-    size: `${Math.round(a.width)}x${Math.round(a.height)}`,
-    centred: !!b && Math.abs(a.left + a.width / 2 - b.left - b.width / 2) <= 1,
-    above: b ? Math.round(b.top - a.top) : null,
+    // The approved strip does not draw the tick (index.css: `.phase-tick { display: none }`, as on the approved 6183 build, whose
+    // stylesheet has the same rule): the one mark stays in the current tile, so the logic is the same, but nothing is painted.
+    drawn: getComputedStyle(mark).display !== "none",
   };
 }));
 
@@ -277,10 +278,10 @@ for (const { name, width, height, strip, railScale } of [
   test(`a combat step's one tick belongs to its tile in ${name}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await loadControl(page, 2, "closed", "BeginCombat", railScale);
-    const current = page.locator(strip).locator("[data-phase-current='true']").filter({ visible: true });
+    const current = page.locator(strip).locator(CURRENT).filter({ visible: true });
     await expect(current).toHaveCount(1);
     const label = (await current.getAttribute("aria-label"))!.split(".")[0];
-    await expect.poll(() => ticks(page)).toEqual([{ name: label, size: "12x4", centred: true, above: 5 }]);
+    await expect.poll(() => ticks(page)).toEqual([{ name: label, drawn: false }]);
     expect(await current.evaluate((tile) => tile.querySelectorAll(".phase-tick").length)).toBe(1);
   });
 }
@@ -298,7 +299,7 @@ for (const [width, height, fontSize, exactlyOne] of [[900, 740, 16, true], [900,
     // The breakpoint really moved: 64rem is 1024px only at a 16px default.
     expect(await page.evaluate(() => matchMedia("(width < 64rem)").matches)).toBe(width < 64 * fontSize);
     const placed = () => page.locator(".phase-tick").evaluateAll((marks) => marks.map((mark) =>
-      mark.closest("[data-phase-current='true']")?.checkVisibility() ?? false));
+      mark.closest(CURRENT)?.checkVisibility() ?? false));
     if (exactlyOne) await expect.poll(placed).toEqual([true]);
     else {
       await page.waitForTimeout(300);
@@ -334,7 +335,7 @@ test("the bar and the priority controls stay mounted while the inline stops give
     await expect(stops).toHaveCount(inline ? 11 : 0);
     await expect.poll(async () => (await ticks(page)).length).toBe(1);
     // The one tick is on the current tile that shows, not on the arrangement the resize hid.
-    const shown = bar.locator("[data-phase-current='true']").filter({ visible: true });
+    const shown = bar.locator(CURRENT).filter({ visible: true });
     await expect(shown).toHaveCount(1);
     await expect(shown.locator(".phase-tick")).toHaveCount(1);
     for (const node of [bar, chip, pass]) await expect(node).toHaveAttribute("data-same-node", "");

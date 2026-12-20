@@ -46,8 +46,11 @@ export function installReach(): void {
       }
       return [from, to] as const;
     };
-    const [x0, x1] = extent(rects.filter((r) => r.top <= cy && r.bottom > cy).map((r) => [r.left, r.right]), cx);
-    const [y0, y1] = extent(rects.filter((r) => r.left <= cx && r.right > cx).map((r) => [r.top, r.bottom]), cy);
+    // A finger lands on the screen only: a target's reach that runs on past the viewport is measured up to its edge.
+    const [rx0, rx1] = extent(rects.filter((r) => r.top <= cy && r.bottom > cy).map((r) => [r.left, r.right]), cx);
+    const [ry0, ry1] = extent(rects.filter((r) => r.left <= cx && r.right > cx).map((r) => [r.top, r.bottom]), cy);
+    const [x0, x1] = [Math.max(rx0, 0), Math.min(rx1, innerWidth)];
+    const [y0, y1] = [Math.max(ry0, 0), Math.min(ry1, innerHeight)];
     // Chromium hit-tests a 1x1px area, so a press a quarter pixel inside an end
     // can land on a neighbour that only touches it, or on the container behind.
     // Neither covers anything: accept the container, or a neighbour wholly past
