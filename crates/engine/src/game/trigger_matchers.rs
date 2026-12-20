@@ -8,7 +8,7 @@ use crate::types::ability::{
     rewrite_filter_props, AbilityTag, BlockerCountThreshold, CoinFlipResult, ControllerRef,
     DamageKindFilter, DestinationConstraint, DieResultFilter, EffectKind, FilterProp,
     ManaAbilityProducedFilter, OriginConstraint, PlayOriginQualifier, TargetFilter, TargetRef,
-    TriggerDefinition, TypedFilter,
+    TriggerDefinition, TypedFilter, ZoneChangeOccurrence,
 };
 use crate::types::events::{
     BoundActivationCost, ExertOrigin, GameEvent, PlayerActionKind, TriggeredAbilityOrigin,
@@ -1929,13 +1929,21 @@ fn zone_change_clause_matches(
     true
 }
 
-/// CR 603.6c + CR 603.10a: a single "from anywhere" arrival (including
-/// "other than" exclusions) observes the card in the destination. A named
-/// battlefield departure or a disjunction can have a different reading.
-fn grouped_graveyard_card_arrival(
+pub(crate) struct GroupedGraveyardTrigger<'a> {
+    pub(crate) origin: OriginConstraint,
+    destination: Option<&'a Zone>,
+    constraint: &'a DestinationConstraint,
+    pub(crate) filter: Option<&'a TargetFilter>,
+}
+
+/// CR 603.2c + CR 603.6c: one grouped event with a definite graveyard
+/// destination. A clause replaces all scalar matchers, including the origin.
+pub(crate) fn grouped_graveyard_trigger(
     def: &TriggerDefinition,
-) -> Option<(OriginConstraint, &DestinationConstraint, &TargetFilter)> {
-    if !super::triggers::grouped_graveyard_trigger(def) {
+) -> Option<GroupedGraveyardTrigger<'_>> {
+    if def.mode != TriggerMode::ChangesZoneAll
+        || !super::triggers::groups_simultaneous_occurrences(def)
+    {
         return None;
     }
     let (origin, destination, constraint, filter) = match def.zone_change_clauses.as_slice() {
@@ -1943,22 +1951,32 @@ fn grouped_graveyard_card_arrival(
             zone_change_origin(def, None),
             def.destination.as_ref(),
             &def.destination_constraint,
-            def.valid_card.as_ref()?,
+            def.valid_card.as_ref(),
         ),
         [clause] => (
             clause.origin.clone(),
             clause.destination.as_ref(),
             &clause.destination_constraint,
-            clause.valid_card.as_ref()?,
+            clause.valid_card.as_ref(),
         ),
         _ => return None,
     };
-    (matches!(
-        origin,
-        OriginConstraint::Any | OriginConstraint::NotEquals(_)
-    ) && destination == Some(&Zone::Graveyard)
-        && super::filter::filter_requires_card(filter))
-    .then_some((origin, constraint, filter))
+    let graveyard = match destination {
+        Some(zone) => *zone == Zone::Graveyard,
+        None => match constraint {
+            DestinationConstraint::Equals(zone) => *zone == Zone::Graveyard,
+            DestinationConstraint::OneOf(zones) => zones.as_slice() == [Zone::Graveyard],
+            DestinationConstraint::Any | DestinationConstraint::NotEquals(_) => false,
+        },
+    };
+    (graveyard && destination_matches_constraint(Zone::Graveyard, constraint)).then_some(
+        GroupedGraveyardTrigger {
+            origin,
+            destination,
+            constraint,
+            filter,
+        },
+    )
 }
 
 /// CR 603.2c: each admitted zone change supplies one card. A later change
@@ -1969,27 +1987,19 @@ pub(super) fn count_admitted_subjects(
     source_context: &TriggerSourceContext,
     events: &[GameEvent],
 ) -> Option<u32> {
-    if grouped_graveyard_card_arrival(def).is_some() {
+    // CR 603.6c + CR 603.10a: count only card arrivals observed in the
+    // destination. A named departure can have a different subject.
+    if grouped_graveyard_trigger(def).is_some_and(|group| {
+        matches!(
+            group.origin,
+            OriginConstraint::Any | OriginConstraint::NotEquals(_)
+        ) && group
+            .filter
+            .is_some_and(super::filter::filter_requires_card)
+    }) {
         return Some(usize_to_u32_saturating(events.len()));
     }
     count_trigger_subjects_in_batch(state, def.valid_card.as_ref(), source_context, events)
-}
-
-/// CR 603.2 + CR 603.2d: "for the first time" qualifies an event rather than
-/// limiting how often this ability may trigger on it. Explicit ceilings use
-/// MaxTimesPerTurn. Keep action-spent limits on their own ledger (CR 603.2h).
-pub(super) fn firing_constraint(
-    def: &TriggerDefinition,
-) -> Option<&crate::types::ability::TriggerConstraint> {
-    use crate::types::ability::{TriggerConstraint, TriggerLimitSpend};
-    def.constraint.as_ref().filter(|constraint| {
-        !matches!(
-            constraint,
-            TriggerConstraint::OncePerTurn {
-                spent_by: TriggerLimitSpend::Triggering
-            }
-        ) || grouped_graveyard_card_arrival(def).is_none()
-    })
 }
 
 /// CR 109.5 + CR 603.2c: look before the earliest member of this group,
@@ -2001,11 +2011,20 @@ pub(super) fn prior_graveyard_arrival(
     admitted: &[GameEvent],
     event_batch: &[GameEvent],
 ) -> bool {
-    if def.constraint.is_none() || firing_constraint(def).is_some() {
-        return false;
+    match def.zone_change_occurrence.unwrap_or_default() {
+        ZoneChangeOccurrence::Any => return false,
+        ZoneChangeOccurrence::FirstEachTurn => {}
     }
-    let (origin, constraint, filter) =
-        grouped_graveyard_card_arrival(def).expect("first-event arrival");
+    // Never admit a first event without a supported matcher and turn anchor.
+    let Some(GroupedGraveyardTrigger {
+        origin: OriginConstraint::Any,
+        destination,
+        constraint,
+        filter: Some(filter),
+    }) = grouped_graveyard_trigger(def)
+    else {
+        return true;
+    };
     #[expect(clippy::disallowed_methods, reason = "chronological turn ledger index")]
     let Some((first_event, first)) = admitted
         .iter()
@@ -2019,7 +2038,7 @@ pub(super) fn prior_graveyard_arrival(
         })
         .min_by_key(|(_, record)| record.turn_zone_change_index)
     else {
-        return false;
+        return true;
     };
 
     // CR 700.1 + CR 603.2c: a suppressed co-departure is part of this event,
@@ -2046,8 +2065,8 @@ pub(super) fn prior_graveyard_arrival(
         .any(|row| {
             row.to_zone == Zone::Graveyard
                 && zone_change_clause_matches(
-                    &origin,
-                    def.destination.as_ref(),
+                    &OriginConstraint::Any,
+                    destination,
                     constraint,
                     Some(filter),
                     &row.from_zone,

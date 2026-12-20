@@ -14167,6 +14167,7 @@ fn trigger_matchers_read_filter_population(
         expend_threshold: _,
         attack_target_filter: _,
         attack_declaration_ordinal: _,
+        zone_change_occurrence: _,
         // CR 509.3e: the blocker-count filter is a matcher like `valid_target`.
         blocker_count,
         player_actions: _,

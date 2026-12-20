@@ -8,7 +8,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
     ControllerRef, Effect, FilterProp, OriginConstraint, QuantityExpr, TargetFilter, TargetRef,
-    TriggerDefinition, TypeFilter,
+    TriggerDefinition, TypeFilter, ZoneChangeClause, ZoneChangeOccurrence,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -3765,6 +3765,14 @@ fn teysa_doubles_the_first_land_event_but_respects_sand_scouts_trigger_limit() {
             [CoreType::Land]
         );
         assert_teysa_triggers(&mut runner, &[sensation, sensation, scout]);
+        // CR 603.2c: the first event does not debit a firing ledger.
+        let source = &runner.state().objects[&sensation];
+        let key = source.trigger_definition_ref(&source.trigger_definitions[1]);
+        assert!(!runner.state().triggers_fired_this_turn.contains(&key));
+        assert!(!runner
+            .state()
+            .trigger_fire_counts_this_turn
+            .contains_key(&key));
         drain_to_optional_or_priority(&mut runner);
         let check_tokens = |runner: &GameRunner| {
             assert_settled(runner);
@@ -4012,37 +4020,85 @@ fn graveyard_arrival_uses_only_the_pinned_residence_and_requires_a_card() {
 
 #[test]
 fn graveyard_card_gate_requires_a_positive_noun_and_intrinsic_card() {
-    use engine::types::ability::{TriggerConstraint, TriggerLimitSpend, TypedFilter};
-    use engine::types::game_state::admit_graveyard_trigger_limits;
+    use engine::types::ability::TypedFilter;
 
-    // Isolate the typed filter in the public admission check: no event text
-    // can supply the Card noun for these synthetic compound filters.
-    let requires_card = |filter: TargetFilter| {
-        let mut def = TriggerDefinition::new(TriggerMode::ChangesZoneAll);
-        def.destination = Some(Zone::Graveyard);
-        def.batched = true;
-        def.valid_card = Some(filter);
-        def.description = Some("This ability triggers only once each turn.".into());
-        def.constraint = Some(TriggerConstraint::OncePerTurn {
-            spent_by: TriggerLimitSpend::Triggering,
-        });
-        admit_graveyard_trigger_limits(&serde_json::to_value(def).unwrap()).is_err()
-    };
+    // No printed card uses these compound filters. Vary only the subject of
+    // Titania's life gain, keeping a creature requirement in every case.
+    let db = shared_card_db().expect("integration card database");
+    let titania = &db
+        .get_face_by_name("Titania, Voice of Gaea")
+        .unwrap()
+        .triggers[0];
     let card = TargetFilter::Typed(TypedFilter::card());
-    let other = TargetFilter::Typed(TypedFilter::creature());
-    assert!(requires_card(TargetFilter::And {
-        filters: vec![other.clone(), card.clone()]
-    }));
-    assert!(requires_card(TargetFilter::Or {
-        filters: vec![card.clone(), card.clone()]
-    }));
-    assert!(!requires_card(TargetFilter::Or {
-        filters: vec![other, card.clone()]
-    }));
-    assert!(!requires_card(TargetFilter::Or { filters: vec![] }));
-    assert!(!requires_card(TargetFilter::Not {
-        filter: Box::new(card)
-    }));
+    let creature = TargetFilter::Typed(TypedFilter::creature());
+    let or_card = |other| TargetFilter::Or {
+        filters: vec![other, card.clone()],
+    };
+    for (noun, requires_card) in [
+        (card.clone(), true),
+        (or_card(card.clone()), true),
+        (or_card(creature.clone()), false),
+        (or_card(TargetFilter::Or { filters: vec![] }), false),
+        (
+            or_card(TargetFilter::Not {
+                filter: Box::new(card.clone()),
+            }),
+            false,
+        ),
+    ] {
+        for (name, graveyard_type) in [
+            ("Grizzly Bears", CoreType::Creature),
+            ("Forest", CoreType::Land),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let watcher = scenario.add_creature(P0, "Watcher", 2, 2).id();
+            let subject = scenario.add_real_card(P0, name, Zone::Library, db);
+            let summons = scenario.add_real_card(P0, "Soul Summons", Zone::Hand, db);
+            let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+            let mut runner = scenario.build();
+            add_mana(&mut runner, P0, ManaType::White, 2);
+            cast_until_resolved(&mut runner, summons, &[]);
+            assert_settled(&runner);
+            // CR 701.40a: both manifested cards are creatures before Murder.
+            assert_eq!(
+                runner.state().objects[&subject].card_types.core_types,
+                [CoreType::Creature]
+            );
+            let mut trigger = titania.clone();
+            trigger.valid_card = Some(TargetFilter::And {
+                filters: vec![creature.clone(), noun.clone()],
+            });
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&watcher)
+                .unwrap()
+                .push_printed_trigger(trigger);
+            let before = life(&runner, P0);
+            add_mana(&mut runner, P0, ManaType::Black, 3);
+            cast_until_resolved(&mut runner, murder, &[subject]);
+            assert!(runner.state().graveyard_of(P0).contains(&subject));
+            assert_eq!(
+                runner.state().objects[&subject].card_types.core_types,
+                [graveyard_type]
+            );
+            // CR 603.6c + CR 603.10: a mandatory card noun reads the
+            // graveyard face. The departure creature satisfies the other cases.
+            let fires = !requires_card || graveyard_type == CoreType::Creature;
+            assert_teysa_triggers(
+                &mut runner,
+                if fires {
+                    std::slice::from_ref(&watcher)
+                } else {
+                    &[]
+                },
+            );
+            drain_to_optional_or_priority(&mut runner);
+            assert_settled(&runner);
+            assert_eq!(life(&runner, P0), before + if fires { 2 } else { 0 });
+        }
+    }
 }
 
 fn assert_legacy_graveyard_limit_refused(wire: Value) {
@@ -4154,7 +4210,7 @@ fn legacy_graveyard_limit_is_rejected_on_either_board_and_stored_face() {
     let mut scenario = GameScenario::new();
     let scout = scenario.add_real_card(P0, "Sand Scout", Zone::Battlefield, db);
     let mdfc = scenario.add_real_card(P0, "Kazandu Mammoth", Zone::Hand, db);
-    scenario.add_real_card(P0, "Crawling Sensation", Zone::Battlefield, db);
+    let sensation = scenario.add_real_card(P0, "Crawling Sensation", Zone::Battlefield, db);
     let mut state = scenario.build().state().clone();
     let source = &state.objects[&scout];
     let key = source.trigger_definition_ref(&source.trigger_definitions[1]);
@@ -4163,6 +4219,12 @@ fn legacy_graveyard_limit_is_rejected_on_either_board_and_stored_face() {
         printed_occurrence: 1,
     };
     let arrival = source.base_trigger_definitions[1].clone();
+    let first = &state.objects[&sensation];
+    let first_origin = engine::types::ability::TriggerPrintedOrigin {
+        printed_ref: first.base_printed_ref.clone().unwrap(),
+        printed_occurrence: 1,
+    };
+    let first_arrival = first.base_trigger_definitions[1].clone();
     // A stored copy in slot zero, with a different display face and donor slot.
     let stored = state
         .objects
@@ -4171,8 +4233,8 @@ fn legacy_graveyard_limit_is_rejected_on_either_board_and_stored_face() {
         .back_face
         .as_mut()
         .unwrap();
-    stored.trigger_definitions = vec![arrival].into();
-    stored.trigger_printed_origins = vec![Some(origin)];
+    stored.trigger_definitions = vec![arrival, first_arrival].into();
+    stored.trigger_printed_origins = vec![Some(origin), Some(first_origin)];
     for spent in [false, true] {
         if spent {
             state.trigger_fire_counts_this_turn.insert(key.clone(), 1);
@@ -4190,6 +4252,26 @@ fn legacy_graveyard_limit_is_rejected_on_either_board_and_stored_face() {
                 spent.then_some(1)
             );
             for path in ["", "/payment_transaction/recovered/state"] {
+                for slot in [
+                    format!("objects/{}/base_trigger_definitions/1", sensation.0),
+                    format!("objects/{}/back_face/trigger_definitions/1", mdfc.0),
+                ] {
+                    let mut legacy = current.clone();
+                    let trigger = legacy.pointer_mut(&format!("{root}{path}/{slot}")).unwrap();
+                    assert_eq!(trigger["zone_change_occurrence"], "FirstEachTurn");
+                    assert!(trigger["constraint"].is_null());
+                    trigger
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("zone_change_occurrence");
+                    trigger.as_object_mut().unwrap().remove("description");
+                    trigger["constraint"] = if spent {
+                        serde_json::json!({"type":"OncePerTurn","spent_by":"Triggering"})
+                    } else {
+                        serde_json::json!({"type":"OncePerTurn"})
+                    };
+                    assert_legacy_graveyard_limit_refused(legacy);
+                }
                 for slot in [
                     format!("objects/{}/base_trigger_definitions/1", scout.0),
                     format!("objects/{}/back_face/trigger_definitions/0", mdfc.0),
@@ -4244,7 +4326,7 @@ fn legacy_graveyard_limit_is_scoped_to_the_same_definition_including_nested_gran
         .push_str(r#" It gains "This ability triggers only once each turn.""#);
     object.push_printed_trigger(first.clone());
     first.description = None;
-    object.push_printed_trigger(first);
+    object.push_printed_trigger(first.clone());
     let mut indicated = scout.clone();
     indicated.constraint = Some(TriggerConstraint::OncePerTurn {
         spent_by: TriggerLimitSpend::IndicatedAction,
@@ -4259,9 +4341,15 @@ fn legacy_graveyard_limit_is_scoped_to_the_same_definition_including_nested_gran
     let mut parent = scout.clone();
     *parent.execute.as_mut().unwrap().effect = Effect::CreateEmblem {
         statics: vec![],
-        triggers: vec![scout.clone()],
+        triggers: vec![scout.clone(), first],
     };
     object.push_printed_trigger(parent);
+    let mut genuine = scout.clone();
+    genuine.constraint = Some(TriggerConstraint::OncePerTurn {
+        spent_by: TriggerLimitSpend::Triggering,
+    });
+    genuine.zone_change_occurrence = Some(ZoneChangeOccurrence::Any);
+    object.push_printed_trigger(genuine);
     // Unknown heads do not borrow a sibling's restriction or the description's event.
     let mut unknown = scout.clone();
     unknown.constraint = Some(TriggerConstraint::OncePerTurn {
@@ -4279,6 +4367,37 @@ fn legacy_graveyard_limit_is_scoped_to_the_same_definition_including_nested_gran
     let current = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
     serde_json::from_value::<PersistedGameState>(current.clone())
         .expect("unrelated and first-event limits remain valid");
+    // Keep the parent and sibling current. The nested grant alone lacks
+    // the occurrence selector, including on a sparse clause-only wire.
+    let nested = format!(
+        "/state/objects/{}/base_trigger_definitions/5/execute/effect/triggers/1",
+        id.0
+    );
+    for clause in [
+        None,
+        Some(OriginConstraint::Equals(Zone::Graveyard)),
+        Some(OriginConstraint::OneOf(vec![Zone::Graveyard])),
+    ] {
+        let mut legacy = current.clone();
+        let trigger = legacy.pointer_mut(&nested).unwrap();
+        assert_eq!(trigger["zone_change_occurrence"], "FirstEachTurn");
+        trigger["zone_change_occurrence"] = Value::Null;
+        trigger["constraint"] = serde_json::json!({"type":"OncePerTurn"});
+        if let Some(constraint) = clause {
+            let group = ZoneChangeClause {
+                origin: OriginConstraint::Any,
+                destination: None,
+                destination_constraint: constraint,
+                valid_card: None,
+            };
+            trigger["zone_change_clauses"] = serde_json::json!([group]);
+            trigger["origin"] = serde_json::json!("Battlefield");
+            trigger["destination"] = serde_json::json!("Exile");
+            trigger.as_object_mut().unwrap().remove("valid_card");
+            trigger.as_object_mut().unwrap().remove("description");
+        }
+        assert_legacy_graveyard_limit_refused(legacy);
+    }
     scout.constraint = Some(TriggerConstraint::OncePerTurn {
         spent_by: TriggerLimitSpend::Triggering,
     });
@@ -4324,15 +4443,29 @@ fn doubler_reads_only_the_selected_graveyard_firing_ceiling() {
         .clone();
     assert_eq!(scout.valid_card, titania.valid_card);
     assert_eq!(titania.constraint, None);
-    for limit in [
-        None,
-        Some(TriggerConstraint::MaxTimesPerTurn { max: 2 }),
-        Some(TriggerConstraint::OncePerTurn {
-            spent_by: TriggerLimitSpend::Triggering,
-        }),
-        Some(TriggerConstraint::OncePerTurn {
-            spent_by: TriggerLimitSpend::IndicatedAction,
-        }),
+    let mut twice = titania.clone();
+    twice.constraint = Some(TriggerConstraint::MaxTimesPerTurn { max: 2 });
+    let mut action = titania.clone();
+    action.constraint = Some(TriggerConstraint::OncePerTurn {
+        spent_by: TriggerLimitSpend::IndicatedAction,
+    });
+    let mut once = titania.clone();
+    once.constraint = Some(TriggerConstraint::OncePerTurn {
+        spent_by: TriggerLimitSpend::Triggering,
+    });
+    once.zone_change_occurrence = Some(ZoneChangeOccurrence::Any);
+    // No printed source combines Sensation's first event and Scout's ceiling.
+    let mut combined = titania.clone();
+    combined.zone_change_occurrence = Some(ZoneChangeOccurrence::FirstEachTurn);
+    combined.constraint = scout.constraint.clone();
+    for (sibling, prior, firings) in [
+        (&titania, false, 2),
+        (&twice, false, 2),
+        (&action, false, 2),
+        (&once, false, 1),
+        (&once, true, 1),
+        (&combined, false, 1),
+        (&combined, true, 0),
     ] {
         for reverse in [false, true] {
             let mut scenario = GameScenario::new();
@@ -4342,17 +4475,37 @@ fn doubler_reads_only_the_selected_graveyard_firing_ceiling() {
             let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db);
             let summons = scenario.add_real_card(P0, "Soul Summons", Zone::Hand, db);
             let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+            let earlier = prior.then(|| {
+                (
+                    scenario.add_real_card(P0, "Forest", Zone::Battlefield, db),
+                    scenario.add_real_card(P0, "Stone Rain", Zone::Hand, db),
+                    scenario.add_real_card(P0, "Crawling Sensation", Zone::Hand, db),
+                )
+            });
             let mut runner = scenario.build();
+            if let Some((land, rain, sensation)) = earlier {
+                add_mana(&mut runner, P0, ManaType::Red, 3);
+                cast_until_resolved(&mut runner, rain, &[land]);
+                assert_settled(&runner);
+                assert!(runner.state().graveyard_of(P0).contains(&land));
+                add_mana(&mut runner, P0, ManaType::Green, 3);
+                cast_until_resolved(&mut runner, sensation, &[]);
+                assert_settled(&runner);
+                assert!(runner.state().battlefield.contains(&sensation));
+            }
             let source = runner.state_mut().objects.get_mut(&watcher).unwrap();
-            let mut sibling = titania.clone();
-            sibling.constraint = limit.clone();
-            let mut siblings = [scout.clone(), sibling];
+            let mut siblings = [scout.clone(), sibling.clone()];
             if reverse {
                 siblings.reverse();
             }
             for def in siblings {
                 source.push_printed_trigger(def);
             }
+            // CR 113.2c: the two printed slots have independent limits.
+            let scout_key =
+                source.trigger_definition_ref(&source.trigger_definitions[usize::from(reverse)]);
+            let sibling_key =
+                source.trigger_definition_ref(&source.trigger_definitions[usize::from(!reverse)]);
             add_mana(&mut runner, P0, ManaType::White, 2);
             cast_until_resolved(&mut runner, summons, &[]);
             assert_settled(&runner);
@@ -4364,11 +4517,38 @@ fn doubler_reads_only_the_selected_graveyard_firing_ceiling() {
             add_mana(&mut runner, P0, ManaType::Black, 3);
             cast_until_resolved(&mut runner, murder, &[forest]);
             assert!(runner.state().graveyard_of(P0).contains(&forest));
-            // CR 603.2d: Teysa adds one Titania firing. Scout stays at one.
-            assert_teysa_triggers(&mut runner, &[watcher; 3]);
+            assert_eq!(
+                runner.state().objects[&forest].card_types.core_types,
+                [CoreType::Land]
+            );
+            // CR 603.2d + CR 603.2h: Teysa adds a firing unless the
+            // selected ability has reached its own firing ceiling.
+            assert_teysa_triggers(&mut runner, &[watcher; 3][..=firings]);
+            let state = runner.state();
+            assert_eq!(
+                state.trigger_fire_counts_this_turn.get(&scout_key),
+                Some(&1)
+            );
+            if sibling == &once {
+                assert_eq!(
+                    state.triggers_fired_this_turn,
+                    std::collections::HashSet::from([sibling_key])
+                );
+            } else if sibling == &combined {
+                assert_eq!(
+                    state
+                        .trigger_fire_counts_this_turn
+                        .get(&sibling_key)
+                        .copied(),
+                    (firings == 1).then_some(1)
+                );
+            }
             drain_to_optional_or_priority(&mut runner);
             assert_sand_warriors(&runner, 1);
-            assert_eq!(life(&runner, P0), before + 4);
+            assert_eq!(
+                life(&runner, P0),
+                before + 2 * i32::try_from(firings).unwrap()
+            );
         }
     }
 }
@@ -4483,12 +4663,12 @@ fn copied_sensation_rejects_a_legacy_land_filter_after_the_first_arrival() {
         .count();
     assert_eq!(insects, 1);
 
-    // v0.119.0 stored Land and ownership but omitted Card on this trigger.
-    let printed = serde_json::to_value(printed).unwrap();
     assert_eq!(
-        printed["constraint"],
-        serde_json::json!({"type":"OncePerTurn"})
+        printed.zone_change_occurrence,
+        Some(ZoneChangeOccurrence::FirstEachTurn)
     );
+    assert_eq!(printed.constraint, None);
+    let printed = serde_json::to_value(printed).unwrap();
     assert_eq!(
         printed["valid_card"]["type_filters"],
         serde_json::json!(["Land", "Card"])
@@ -4501,19 +4681,29 @@ fn copied_sensation_rejects_a_legacy_land_filter_after_the_first_arrival() {
         "base_trigger_definitions/1",
         "trigger_definitions/1/definition",
     ] {
-        let mut legacy = current.clone();
-        let trigger = legacy
-            .pointer_mut(&format!("/state/objects/{}/{slot}", token.0))
-            .unwrap();
-        assert_eq!(*trigger, printed);
-        trigger["valid_card"]["type_filters"] = serde_json::json!(["Land"]);
-        assert_eq!(
-            legacy
-                .pointer(&format!("/state/objects/{}/{slot}", sensation.0))
-                .unwrap(),
-            &printed
-        );
-        assert_legacy_graveyard_limit_refused(legacy);
+        for card_noun in [true, false] {
+            let mut legacy = current.clone();
+            let trigger = legacy
+                .pointer_mut(&format!("/state/objects/{}/{slot}", token.0))
+                .unwrap();
+            assert_eq!(*trigger, printed);
+            trigger
+                .as_object_mut()
+                .unwrap()
+                .remove("zone_change_occurrence");
+            trigger["constraint"] = serde_json::json!({"type":"OncePerTurn"});
+            if !card_noun {
+                // v0.119.0 stored Land and ownership but omitted Card.
+                trigger["valid_card"]["type_filters"] = serde_json::json!(["Land"]);
+            }
+            assert_eq!(
+                legacy
+                    .pointer(&format!("/state/objects/{}/{slot}", sensation.0))
+                    .unwrap(),
+                &printed
+            );
+            assert_legacy_graveyard_limit_refused(legacy);
+        }
     }
 }
 
@@ -4662,6 +4852,10 @@ fn copied_sand_scout_limit_rejects_old_token_transient_and_departure_slots() {
                 definition["constraint"] = serde_json::json!({"type":"OncePerTurn"});
                 if without_card {
                     definition["valid_card"]["type_filters"] = serde_json::json!(["Land"]);
+                } else {
+                    // Without text the old Scout and Sensation limits have
+                    // the same wire shape, including on temporary copies.
+                    definition.as_object_mut().unwrap().remove("description");
                 }
                 assert_eq!(
                     legacy.pointer(&donor).unwrap(),
@@ -5134,6 +5328,103 @@ fn sensation_counts_lands_before_it_entered_this_turn() {
         assert_teysa_triggers(&mut runner, &expected);
         drain_to_optional_or_priority(&mut runner);
         assert_insects(&runner, expected.len());
+    }
+}
+
+// SHAPE — isolate the event qualifier from Sensation's other matcher
+// and effect reads to check pre-cast stability and the public parse report.
+#[test]
+fn first_zone_change_reaches_parse_details_and_requires_turn_history() {
+    use engine::game::coverage::build_parse_details_for_face;
+    use engine::game::quantity::trigger_definition_is_cast_stable_for_pre_cast;
+    use engine::types::ability::TypedFilter;
+    let db = shared_card_db().expect("integration card database");
+    let mut face = db.get_face_by_name("Crawling Sensation").unwrap().clone();
+    assert_eq!(
+        face.triggers[1].zone_change_occurrence,
+        Some(ZoneChangeOccurrence::FirstEachTurn)
+    );
+    let mut matcher = TriggerDefinition::new(TriggerMode::ChangesZoneAll);
+    matcher.batched = true;
+    matcher.destination = Some(Zone::Graveyard);
+    matcher.valid_card = Some(TargetFilter::Typed(TypedFilter::land()));
+    for (occurrence, expected, stable) in [
+        (
+            Some(ZoneChangeOccurrence::FirstEachTurn),
+            Some("first each turn"),
+            false,
+        ),
+        (Some(ZoneChangeOccurrence::Any), None, true),
+        (None, None, true),
+    ] {
+        face.triggers[1].zone_change_occurrence = occurrence;
+        let items = build_parse_details_for_face(&face);
+        assert_eq!(items.len(), 2);
+        let value = items[1]
+            .details
+            .iter()
+            .find(|(key, _)| key == "zone change occurrence");
+        assert_eq!(value.map(|(_, v)| v.as_str()), expected);
+        matcher.zone_change_occurrence = occurrence;
+        assert_eq!(
+            trigger_definition_is_cast_stable_for_pre_cast(&matcher),
+            stable
+        );
+    }
+}
+
+// No printed first-event observer uses these alternate matcher shapes.
+// Keep Sensation's token effect and vary only the event's subject or clause.
+#[test]
+fn sensation_first_event_uses_the_effective_clause_and_subject() {
+    use engine::types::ability::TypedFilter;
+    let db = shared_card_db().expect("integration card database");
+    let printed = &db.get_face_by_name("Crawling Sensation").unwrap().triggers[1];
+    let mut clause = printed.clone();
+    clause.zone_change_clauses = vec![ZoneChangeClause {
+        origin: OriginConstraint::Any,
+        destination: None,
+        destination_constraint: OriginConstraint::Equals(Zone::Graveyard),
+        valid_card: printed.valid_card.clone(),
+    }];
+    clause.origin = Some(Zone::Library);
+    clause.destination = Some(Zone::Exile);
+    clause.valid_card = Some(TargetFilter::Typed(TypedFilter::creature()));
+    let mut land = printed.clone();
+    land.valid_card = Some(TargetFilter::Typed(TypedFilter::land()));
+    for definition in [clause, land] {
+        for prior in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let watcher = scenario.add_creature(P0, "Watcher", 2, 2).id();
+            let [(first, rain), (second, next_rain)] = std::array::from_fn(|_| {
+                (
+                    scenario.add_real_card(P0, "Forest", Zone::Battlefield, db),
+                    scenario.add_real_card(P0, "Stone Rain", Zone::Hand, db),
+                )
+            });
+            let mut runner = scenario.build();
+            if prior {
+                add_mana(&mut runner, P0, ManaType::Red, 3);
+                cast_until_resolved(&mut runner, rain, &[first]);
+                assert_settled(&runner);
+                assert!(runner.state().graveyard_of(P0).contains(&first));
+            }
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&watcher)
+                .unwrap()
+                .push_printed_trigger(definition.clone());
+            add_mana(&mut runner, P0, ManaType::Red, 3);
+            cast_until_resolved(&mut runner, next_rain, &[second]);
+            assert!(runner.state().graveyard_of(P0).contains(&second));
+            // CR 603.2c: only the first matching arrival qualifies.
+            let expected = usize::from(!prior);
+            assert_teysa_triggers(&mut runner, &[watcher][..expected]);
+            drain_to_optional_or_priority(&mut runner);
+            assert_insects(&runner, expected);
+        }
     }
 }
 

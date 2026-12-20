@@ -2348,7 +2348,7 @@ fn counter_occurrence_scope(trig_def: &TriggerDefinition) -> CounterOccurrenceSc
 }
 
 /// CR 603.2c: Whether printed quantifiers group simultaneous event records.
-fn groups_simultaneous_occurrences(trig_def: &TriggerDefinition) -> bool {
+pub(super) fn groups_simultaneous_occurrences(trig_def: &TriggerDefinition) -> bool {
     if trig_def.mode == TriggerMode::DamageReceived {
         return match trig_def.damage_received_grouping {
             DamageReceivedGrouping::PerEvent | DamageReceivedGrouping::PerRecipient => false,
@@ -5233,7 +5233,7 @@ fn collect_matching_triggers_inner(
                     // "the last [type] counter is removed" class) are safe
                     // today — but re-check every reader before widening.
                     batched: fires_once_per_batch(trig_def),
-                    constraint: super::trigger_matchers::firing_constraint(trig_def).cloned(),
+                    constraint: trig_def.constraint.clone(),
                 });
             }
         }
@@ -9208,7 +9208,7 @@ fn collect_latched_batched_zone_triggers(
             causes: cause_axis_events(state, trigger_events.iter().cloned()),
             trigger_events,
             batched: true,
-            constraint: super::trigger_matchers::firing_constraint(&latched.definition).cloned(),
+            constraint: latched.definition.constraint.clone(),
         };
         record_trigger_fired_with_ref(
             state,
@@ -20226,13 +20226,6 @@ fn latched_relative_matches(
     }
 }
 
-/// CR 603.2c: the grouped event shared by graveyard arrivals and deaths.
-pub(crate) fn grouped_graveyard_trigger(def: &TriggerDefinition) -> bool {
-    def.mode == TriggerMode::ChangesZoneAll
-        && groups_simultaneous_occurrences(def)
-        && def.destination == Some(Zone::Graveyard)
-}
-
 /// CR 603.2d: whether `doubler` makes `trigger` trigger an additional time.
 /// `latched_source` is the trigger's event-time source authority
 /// (`control_change_doubling_authority`), when it has one.
@@ -20252,14 +20245,20 @@ fn doubler_applies(
     }
     // CR 101.2 + CR 603.2d: the admitted firing already fills the
     // printed ceiling. Only the selected ability can impose that ceiling.
-    if trigger.ability.triggered_definition().is_some_and(|def| {
-        def.constraint == Some(TriggerConstraint::MaxTimesPerTurn { max: 1 })
-            && grouped_graveyard_trigger(def)
-            && def
-                .valid_card
-                .as_ref()
-                .is_some_and(super::filter::filter_requires_card)
-    }) {
+    if trigger
+        .ability
+        .triggered_definition()
+        .is_some_and(|def| match def.constraint.as_ref() {
+            Some(TriggerConstraint::MaxTimesPerTurn { max: 1 }) => {
+                super::trigger_matchers::grouped_graveyard_trigger(def).is_some()
+            }
+            Some(TriggerConstraint::OncePerTurn {
+                spent_by: TriggerLimitSpend::Triggering,
+            }) => super::trigger_matchers::grouped_graveyard_trigger(def)
+                .is_some_and(|group| group.origin.is_any()),
+            _ => false,
+        })
+    {
         return false;
     }
     // Controller match: trigger source must be controlled by the doubler's controller
@@ -24974,7 +24973,7 @@ fn check_trigger_constraint_with_ref(
         }
     }
 
-    let constraint = match super::trigger_matchers::firing_constraint(trig_def) {
+    let constraint = match trig_def.constraint.as_ref() {
         Some(c) => c,
         None => return true, // No constraint — always fires
     };

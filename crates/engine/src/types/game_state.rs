@@ -40258,8 +40258,8 @@ pub fn admit_graveyard_trigger_limits(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// The old encoding shared one limit with first-event qualifiers. A first
-/// event needs the Card filter to use turn history instead of a firing count.
+/// The old encoding shared one firing limit with first-event qualifiers.
+/// Reject that ambiguity even if the description or subject was omitted.
 /// Walk nested grants and copy observations even inside current definitions.
 fn contains_legacy_graveyard_trigger_limit(value: &Value) -> bool {
     use super::ability::{TriggerConstraint, TriggerLimitSpend};
@@ -40274,12 +40274,18 @@ fn contains_legacy_graveyard_trigger_limit(value: &Value) -> bool {
             let legacy = Some(TriggerConstraint::OncePerTurn {
                 spent_by: TriggerLimitSpend::Triggering,
             });
-            (["mode", "constraint", "destination", "batched", "valid_card"]
-                .iter()
-                .all(|key| object.contains_key(*key))
+            (object.contains_key("mode")
+                && object.contains_key("constraint")
                 && <TriggerDefinition as Deserialize>::deserialize(value).is_ok_and(|def| {
                     if def.constraint != legacy {
                         return false;
+                    }
+                    let group = crate::game::trigger_matchers::grouped_graveyard_trigger(&def);
+                    if group
+                        .as_ref()
+                        .is_some_and(|arrival| arrival.origin.is_any())
+                    {
+                        return def.zone_change_occurrence.is_none();
                     }
                     let Some(description) = def.description.as_deref() else {
                         return false;
@@ -40293,10 +40299,10 @@ fn contains_legacy_graveyard_trigger_limit(value: &Value) -> bool {
                             && has_grouped_graveyard_card_head(&head.to_lowercase())
                             && has_grouped_graveyard_card_head(&lower);
                     }
-                    if !crate::game::triggers::grouped_graveyard_trigger(&def) {
+                    let Some(group) = group else {
                         return false;
-                    }
-                    if def.valid_card.as_ref().is_some_and(filter_requires_card) {
+                    };
+                    if group.filter.is_some_and(filter_requires_card) {
                         explicit
                     } else {
                         // A missing Card is incompatible for either kind of limit.
