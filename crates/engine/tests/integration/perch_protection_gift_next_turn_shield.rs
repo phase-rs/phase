@@ -96,9 +96,10 @@ fn table() -> Table {
     }
 }
 
-/// Casts `spell` through the public pipeline, answering a gift prompt with `gift` (to P1) and
-/// a target prompt with `target`, and passes priority until the stack is empty.
-fn cast(runner: &mut GameRunner, spell: ObjectId, gift: Gift, target: Option<TargetRef>) {
+/// Casts `spell` through the public pipeline, answering a gift prompt with `gift` (the sole
+/// opponent, P1, is the recipient) and a target prompt with `target`, and passes priority until
+/// the stack is empty. Returns whether the gift was offered.
+fn cast(runner: &mut GameRunner, spell: ObjectId, gift: Gift, target: Option<TargetRef>) -> bool {
     let card_id = runner.state().objects[&spell].card_id;
     runner
         .act(GameAction::CastSpell {
@@ -108,16 +109,15 @@ fn cast(runner: &mut GameRunner, spell: ObjectId, gift: Gift, target: Option<Tar
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("the spell is castable");
+    let mut gift_offered = false;
     for _ in 0..100 {
         let action = match &runner.state().waiting_for {
             WaitingFor::OptionalCostChoice { origin, .. } => {
                 assert_eq!(*origin, AdditionalCostOrigin::Gift, "the gift prompt");
+                gift_offered = true;
                 GameAction::DecideOptionalCost {
                     index: gift.index(),
                 }
-            }
-            WaitingFor::ChooseGiftRecipient { .. } => {
-                GameAction::ChooseGiftRecipient { opponent: P1 }
             }
             WaitingFor::TargetSelection { .. } => GameAction::SelectTargets {
                 targets: vec![target.clone().expect("a declared target")],
@@ -126,7 +126,7 @@ fn cast(runner: &mut GameRunner, spell: ObjectId, gift: Gift, target: Option<Tar
             WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
                 GameAction::PassPriority
             }
-            WaitingFor::Priority { .. } => return,
+            WaitingFor::Priority { .. } => return gift_offered,
             other => panic!("unexpected prompt while casting: {other:?}"),
         };
         runner.act(action).expect("the cast advances");
@@ -292,7 +292,8 @@ fn promised_gift_phases_out_and_shields_until_the_casters_next_turn() {
         .expect("the cast is cancelled");
     assert_eq!(runner.state().objects[&bolt].zone, Zone::Hand);
 
-    // CR 119.7 + CR 119.8: the life-loss and life-gain parts of Blood Tithe have no effect.
+    // CR 119.8: P0 can't lose life, so Blood Tithe takes none, and P1 gains life equal to the
+    // life lost this way: 0.
     blood_tithe_moves_life_by(runner, table.blood_tithes[0], (0, 0));
 
     // P1's regular turn.
@@ -305,8 +306,8 @@ fn promised_gift_phases_out_and_shields_until_the_casters_next_turn() {
     blood_tithe_moves_life_by(runner, table.blood_tithes[1], (0, 0));
 }
 
-/// CR 611.2a + CR 502.1: the shield ends and P0's permanents phase in as P0's next turn begins;
-/// on P1's following turn Blood Tithe drains P0 again.
+/// CR 611.2a + CR 502.1: the shield ends and P0's permanents phase in during P0's next untap
+/// step; on P1's following turn Blood Tithe drains P0 again.
 #[test]
 fn the_shield_lapses_on_the_casters_next_turn() {
     let mut table = table();
@@ -337,7 +338,10 @@ fn the_shield_lapses_on_the_casters_next_turn() {
 #[test]
 fn without_the_gift_only_the_birds_are_created() {
     let mut table = table();
-    cast(&mut table.runner, table.perch, Gift::Declined, None);
+    assert!(
+        cast(&mut table.runner, table.perch, Gift::Declined, None),
+        "reach guard: the gift was offered"
+    );
     let runner = &table.runner;
     assert_eq!(runner.state().objects[&table.perch].zone, Zone::Exile);
     assert_eq!(

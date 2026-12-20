@@ -16163,9 +16163,11 @@ fn leading_duration_conjunct_cut_leaves_other_shapes_alone() {
             .map(|chunk| chunk.text)
             .collect()
     };
-    // Perch Protection's clause minus its "until your next turn, " window: no
-    // earlier arm cuts this ", and <subject> …" conjunct, so only the
-    // leading-duration recognizer could, and it must not without a window.
+    // Synthetic: Perch Protection's clause minus its "until your next turn, "
+    // window. Perch Protection is the nearest printed card, and the only one that
+    // prints "phase out, and …". No earlier arm cuts this ", and <subject> …"
+    // conjunct, so only the leading-duration recognizer could, and it must not
+    // without a window.
     assert_eq!(
         texts("all permanents you control phase out, and your life total can't change"),
         vec!["all permanents you control phase out, and your life total can't change"]
