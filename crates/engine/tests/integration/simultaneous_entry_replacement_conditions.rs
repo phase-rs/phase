@@ -400,10 +400,10 @@ fn dust_animus_ignores_co_arriving_lands_kept_by_a_dig() {
 
 /// CR 701.21a + CR 614.12 + CR 614.13a (F1): P0 controls Land Equilibrium and
 /// zero lands; P1 controls zero lands and casts Genesis Ultimatum from artifact
-/// mana, keeping Forest then Hinterland Harbor. Land Equilibrium forces P1 to
-/// sacrifice the newly entered Forest (P1's only land) — Harbor's entry
-/// condition must not narrow the sacrifice pool — and Hinterland Harbor still
-/// enters tapped before its own Land Equilibrium sacrifice.
+/// mana, keeping Forest then Hinterland Harbor. Land Equilibrium makes P1
+/// sacrifice a land for each of them, so both arriving lands are sacrificed —
+/// Harbor's entry condition must not narrow the sacrifice pool — and Hinterland
+/// Harbor still enters tapped.
 #[test]
 fn land_equilibrium_still_forces_sacrificing_co_arriving_forest_with_check_land() {
     let db = crate::support::shared_card_db().unwrap();
@@ -511,7 +511,7 @@ fn land_equilibrium_still_forces_sacrificing_co_arriving_forest_with_check_land(
                     player_id,
                 } if *object_id == forest && *player_id == P1
             )),
-            "{label}: CR 701.21a — Forest is P1's only land and MUST be sacrificed to Land Equilibrium"
+            "{label}: CR 701.21a — Forest must be sacrificed to Land Equilibrium: P1 controls only the two arriving lands and sacrifices one for each"
         );
         let harbor_lki_tapped = events
             .iter()

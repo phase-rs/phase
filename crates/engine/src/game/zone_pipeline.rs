@@ -3019,11 +3019,13 @@ fn deliver_batch(
 /// CR 616.1: whether `move_arranged_batch_then` admits a request group to the
 /// staged common-approval lifecycle.
 ///
-/// This gate admits only Graveyard moves and positioned Library moves; exempt
-/// causes remain excluded. Component-family children may enter through
+/// This gate admits Graveyard moves, positioned Library moves, and groups of two
+/// or more cards that all enter the battlefield (Genesis Ultimatum), whose entry
+/// replacements are decided before any of them enters (CR 614.12). Exempt causes
+/// remain excluded. Component-family children may enter through
 /// `move_arranged_batch_then`; other linked child families retain legacy delivery.
-/// This is not the admission policy of `deliver_staged_change_zone_batch`, which
-/// also admits Battlefield entries such as Twilight's Call and Devour cohorts.
+/// Targeted and mass `ChangeZone` entries such as Twilight's Call are staged by
+/// `deliver_staged_change_zone_batch` instead.
 fn staged_batch_admission(state: &GameState, reqs: &[ZoneMoveRequest]) -> bool {
     !reqs.is_empty()
         && reqs
