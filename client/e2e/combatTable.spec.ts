@@ -35,7 +35,13 @@ const database = {
 type Scene = "priority" | "attack" | "block";
 // Enough opposing creatures that a four-seat table cannot draw them all at a
 // readable size on a laptop or tablet, while a 2560 table still can.
-const CROWD = 30;
+// At 1440x900 the empty-hand fan drops the bottom band, leaving a 4-seat split
+// pane ~451px wide and ~275px tall for creatures. The 44px fitted-face floor makes
+// a 4:3 face ~59px wide, so 5-6 fit per line; 42 cards need at least 7 wrapped
+// lines = 7*44 + 6*12 = 380px (~105px past the lane), so the counted pile is
+// forced. At 2560x1440 the scaled panes fit ~824px x ~496px, where 42 faces fit in
+// 4-5 lines (~212-268px), so the all-visible assertion still holds.
+const CROWD = 42;
 const ids = (seat: number, duplicate = false, crowd = 8) =>
   Array.from({ length: (seat === 0 ? 8 : crowd) + Number(duplicate) }, (_, index) => 100 + seat * 100 + index);
 function object(id: number, owner: number, key: keyof typeof database, overrides: Record<string, unknown> = {}) {

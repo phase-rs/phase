@@ -1,7 +1,19 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { ABILITY_CHOICE_RING_CLASS, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
-import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { AnimatePresence, motion, useIsPresent } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
@@ -54,6 +66,76 @@ const EMPTY_STORM_COUNTS: Record<string, number> = {};
 
 interface MobileHandDrawerProps {
   interactionDisabled?: boolean;
+}
+
+/** The drawer's backdrop and panel. Once the drawer starts closing they take no pointer,
+ *  focus or accessibility tree entry, so a control behind the exiting drawer can be tapped
+ *  at once instead of being swallowed by the leftover backdrop. */
+function MobileHandDrawerSurface({
+  panelRef,
+  titleId,
+  onKeyDown,
+  onBackdropDismiss,
+  children,
+}: {
+  panelRef: RefObject<HTMLDivElement | null>;
+  titleId: string;
+  onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+  onBackdropDismiss: () => void;
+  children: ReactNode;
+}) {
+  const isPresent = useIsPresent();
+  return (
+    <>
+      <motion.div
+        className={`fixed inset-0 bg-black/60 ${isPresent ? "" : "pointer-events-none"}`}
+        style={{ zIndex: GAME_Z.mobileHandBackdrop }}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.2 }}
+        aria-hidden="true"
+        inert={!isPresent}
+        onPointerDown={() => {
+          if (isPresent) onBackdropDismiss();
+        }}
+      />
+
+      {/* Covers the board until closed, so it is a modal dialog; that also
+          keeps Enter/Space on its controls instead of the game shortcuts. */}
+      <motion.div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-hidden={isPresent ? undefined : true}
+        inert={!isPresent}
+        data-hand-drawer-state={isPresent ? "open" : "closing"}
+        tabIndex={-1}
+        onKeyDown={onKeyDown}
+        className={`fixed inset-x-0 top-0 bottom-0 flex flex-col border-t border-white/10 bg-[#0b1020]/96 backdrop-blur-md ${isPresent ? "" : "pointer-events-none"}`}
+        style={{
+          zIndex: GAME_Z.mobileHandDrawer,
+          paddingTop: "env(safe-area-inset-top)",
+          paddingBottom: "env(safe-area-inset-bottom)",
+        }}
+        initial={{ y: "100%" }}
+        animate={{ y: 0 }}
+        exit={{ y: "100%" }}
+        transition={{ type: "spring", damping: 28, stiffness: 300 }}
+        drag="y"
+        dragConstraints={{ top: 0, bottom: 0 }}
+        dragElastic={{ top: 0, bottom: 0.4 }}
+        onDragEnd={(_, info) => {
+          if (isPresent && (info.offset.y > 120 || info.velocity.y > 600)) {
+            onBackdropDismiss();
+          }
+        }}
+      >
+        {children}
+      </motion.div>
+    </>
+  );
 }
 
 export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDrawerProps) {
@@ -244,45 +326,12 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
       {({ onKeyDown }) => (
         <AnimatePresence>
           {isOpen && (
-            <>
-              <motion.div
-                className="fixed inset-0 bg-black/60"
-                style={{ zIndex: GAME_Z.mobileHandBackdrop }}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
-                onPointerDown={() => setOpen(false)}
-              />
-
-              {/* Covers the board until closed, so it is a modal dialog; that also
-                  keeps Enter/Space on its controls instead of the game shortcuts. */}
-              <motion.div
-                ref={panelRef}
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby={titleId}
-                tabIndex={-1}
-                onKeyDown={onKeyDown}
-                className="fixed inset-x-0 top-0 bottom-0 flex flex-col border-t border-white/10 bg-[#0b1020]/96 backdrop-blur-md"
-                style={{
-                  zIndex: GAME_Z.mobileHandDrawer,
-                  paddingTop: "env(safe-area-inset-top)",
-                  paddingBottom: "env(safe-area-inset-bottom)",
-                }}
-                initial={{ y: "100%" }}
-                animate={{ y: 0 }}
-                exit={{ y: "100%" }}
-                transition={{ type: "spring", damping: 28, stiffness: 300 }}
-                drag="y"
-                dragConstraints={{ top: 0, bottom: 0 }}
-                dragElastic={{ top: 0, bottom: 0.4 }}
-                onDragEnd={(_, info) => {
-                  if (info.offset.y > 120 || info.velocity.y > 600) {
-                    setOpen(false);
-                  }
-                }}
-              >
+            <MobileHandDrawerSurface
+              panelRef={panelRef}
+              titleId={titleId}
+              onKeyDown={onKeyDown}
+              onBackdropDismiss={() => setOpen(false)}
+            >
                 <div className="flex shrink-0 flex-col gap-2 px-4 pt-3 pb-2">
                   <div className="flex items-center justify-between">
                     <span id={titleId} className="text-sm font-semibold text-white/80">
@@ -352,8 +401,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                     );
                   })}
                 </div>
-              </motion.div>
-            </>
+            </MobileHandDrawerSurface>
           )}
         </AnimatePresence>
       )}
