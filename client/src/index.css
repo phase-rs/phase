@@ -3106,8 +3106,9 @@ html[data-strip="1"] [data-player-bar-slot]::before {
   border-radius: 0;
 }
 html[data-strip="1"] [data-player-bar-slot]::after {
-  left: calc(max(var(--hand-piles-reserve, 0px), var(--strip-centre) - var(--strip-w) / 2) + 6px * var(--k));
-  right: calc(max(var(--corner-hand-reserve, 0px), 100% - var(--strip-centre) - var(--strip-w) / 2) + 6px * var(--k));
+  /* An accent, not a rule across the strip: the line runs only as far as the phase panel (the row), its ends fading out. */
+  left: max(var(--hand-piles-reserve, 0px), calc(var(--strip-centre) - var(--strip-hug, 9999px) / 2));
+  right: max(var(--corner-hand-reserve, 0px), calc(100% - var(--strip-centre) - var(--strip-hug, 9999px) / 2));
   height: calc(2px * var(--k)); bottom: calc(var(--player-bar-height) - 2px * var(--k));
   background: color-mix(in srgb, var(--strip-who) 55%, transparent);
   border-radius: 0;
