@@ -29,11 +29,10 @@ function decisionIdentity(game: ReturnType<typeof useGameStore.getState>) {
   const ids = viewer?.interactionIds?.length ? viewer.interactionIds
     : viewer?.opportunities?.map((opportunity) => opportunity.interactionId) ?? [];
   const windowId = derived.priority_window_identity;
-  // A viewer without an answerable slot may only have the transition count.
-  const revision = !ids.length && windowId === undefined ? derived.state_revision : undefined;
-  if (!ids.length && windowId === undefined && revision === undefined) return null;
+  // A preference such as a phase stop raises state_revision without changing
+  // the decision; the prompt identity and rewind count identify it instead.
   return JSON.stringify([
-    derived.waiting_for_identity, windowId, ids, revision,
+    derived.waiting_for_identity, windowId, ids,
     // The restored projection already has new IDs before the separate
     // rewind notice arrives. Without them, a rewind invalidates the press.
     viewer?.interactionIds?.length ? null : game.rewindCount,
@@ -141,37 +140,12 @@ function reject(press: Activation) {
   cancelling = undefined;
 }
 
-function onNativeEnd(event: MouseEvent) {
-  if (event === cancelling) return;
-  const target = event.target instanceof Element ? event.target : null;
-  // The picture queues its own events. Only the corresponding dispatch to
-  // the live seat (or a native capture routing past the copy) ends a press.
-  if (target?.closest("[data-seat-hold]")) return;
-  const click = event.type === "click";
-  const compatible = click && !("pointerId" in event);
-  if (compatible && event.detail === 0) return;
-  const surface = target?.closest<HTMLElement>("[data-play-surface]");
-  if (compatible && !surface) return;
-  const compatibilityRelease = () => {
-    const control = target?.closest(PRESS_TARGET);
-    const key = control && destinations.get(control);
-    const pending = [...active.values()].filter(({ released, live, seatId }) =>
-      released && (live ? live.content.parentElement === surface : seatId === surface?.dataset.playSurface));
-    if (!pending.length) return undefined;
-    // An unmatched release cannot authorize a replacement control.
-    return uniqueRelease(pending.filter((candidate) => candidate.destination === key)) ?? null;
-  };
-  const press = compatible ? compatibilityRelease() : active.get((event as PointerEvent).pointerId ?? 0);
-  if (press === undefined) return;
-  if (press === null) {
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    return;
-  }
+function endPress(press: Activation, event: MouseEvent, target: Element | null) {
   if (event.type === "pointercancel") {
     forget(press);
     return;
   }
+  const click = event.type === "click";
   const live = press.live;
   // An uncaptured drag may legitimately end off the card. Validate the
   // source in that case; a click must always land on the original control.
@@ -202,6 +176,36 @@ function onNativeEnd(event: MouseEvent) {
   }
 }
 
+function onNativeEnd(event: MouseEvent) {
+  if (event === cancelling) return;
+  const target = event.target instanceof Element ? event.target : null;
+  // The picture queues its own events. Only the corresponding dispatch to
+  // the live seat (or a native capture routing past the copy) ends a press.
+  if (target?.closest("[data-seat-hold]")) return;
+  const click = event.type === "click";
+  const compatible = click && !("pointerId" in event);
+  if (compatible && event.detail === 0) return;
+  const surface = target?.closest<HTMLElement>("[data-play-surface]");
+  if (compatible && !surface) return;
+  const compatibilityRelease = () => {
+    const control = target?.closest(PRESS_TARGET);
+    const key = control && destinations.get(control);
+    const pending = [...active.values()].filter(({ released, live, seatId }) =>
+      released && (live ? live.content.parentElement === surface : seatId === surface?.dataset.playSurface));
+    if (!pending.length) return undefined;
+    // An unmatched release cannot authorize a replacement control.
+    return uniqueRelease(pending.filter((candidate) => candidate.destination === key)) ?? null;
+  };
+  const press = compatible ? compatibilityRelease() : active.get((event as PointerEvent).pointerId ?? 0);
+  if (press === undefined) return;
+  if (press === null) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return;
+  }
+  endPress(press, event, target);
+}
+
 function watchWindow() {
   if (listeners) return;
   listeners = new AbortController();
@@ -222,8 +226,15 @@ function watchWindow() {
   window.addEventListener("click", onNativeEnd, options);
 }
 
+export interface SeatActivationTracker {
+  finish(event: PointerEvent): boolean;
+  cancel(id: number): boolean;
+  cancelStale(): void;
+  dispose(): void;
+}
+
 /** Both direct and replayed presses cross this listener before the control's handlers. */
-export function trackSeatActivations(content: HTMLElement) {
+export function trackSeatActivations(content: HTMLElement): SeatActivationTracker {
   const down = (event: PointerEvent) => {
     const seat = content.parentElement;
     const control = event.target instanceof Element && event.target.closest(PRESS_TARGET);
@@ -256,6 +267,15 @@ export function trackSeatActivations(content: HTMLElement) {
   content.addEventListener("pointerdown", down, true);
   content.addEventListener("dblclick", doubleClick, true);
   return {
+    finish(event: PointerEvent) {
+      if (event.type !== "pointerup" && event.type !== "pointercancel") return false;
+      const press = active.get(event.pointerId ?? 0);
+      const live = press?.live;
+      if (!press || !live || live.content !== content) return false;
+      // The live control stands in for the picture the release was aimed at.
+      endPress(press, event, live.origin.control);
+      return true;
+    },
     cancel(id: number) {
       const press = active.get(id);
       if (press?.live?.content !== content) return false;

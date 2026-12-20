@@ -1,6 +1,6 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
 
-import { COPIED_SURFACES, PRESS_TARGET, pressIdentity, type PressIdentity, seatAuthority, trackSeatActivations, uniqueRelease } from "./seatActivation.ts";
+import { COPIED_SURFACES, PRESS_TARGET, pressIdentity, type PressIdentity, seatAuthority, type SeatActivationTracker, trackSeatActivations, uniqueRelease } from "./seatActivation.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 
 /** A control that undoes the zoom of its seat and of a fitted row: shrinking cards to fit must not shrink what a player taps. */
@@ -94,12 +94,26 @@ const PAINTED_DATA = /^data-(tap-through|battlefield-row|tap-angle|card-foil|foi
 export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, enabled: boolean, seatIds: string, quietAt = ""): void {
   const relaxRef = useRef<() => void>(() => {});
   const idsRef = useRef(seatIds);
+  const activationsRef = useRef<SeatActivationTracker | null>(null);
 
+  // The guard belongs to the mounted content, not to a fitting trial: switching
+  // fitting off must not cancel a press the player is still holding.
   useLayoutEffect(() => {
     const content = contentRef.current;
     if (!content) return;
     const activations = trackSeatActivations(content);
-    if (!enabled) return activations.dispose;
+    activationsRef.current = activations;
+    return () => {
+      activations.dispose();
+      if (activationsRef.current === activations) activationsRef.current = null;
+    };
+  }, [contentRef]);
+
+  useLayoutEffect(() => {
+    const content = contentRef.current;
+    const activations = activationsRef.current;
+    if (!content || !activations) return;
+    if (!enabled) return;
     // The zoom is also published as --seat-zoom, so a control that must keep its size (the compact command launcher) can undo it.
     const setZoom = (zoom: string) => {
       content.style.zoom = zoom;
@@ -331,6 +345,11 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         }
         // Whose event it is, and what it says of the gesture, is settled in the order events arrive, replayed yet or not.
         const gesture = gestureOf(event);
+        // A press that started on the live seat has no gesture here; its
+        // release still ends the guard's press without replaying anything.
+        if (!gesture && (event.type === "pointerup" || event.type === "pointercancel")) {
+          activations.finish(event as PointerEvent);
+        }
         if (gesture && event.type === "pointerup") gesture.released = true;
         if (gesture && (event.type === "click" || event.type === "contextmenu" || event.type === "pointercancel")) current.delete(gesture.id);
         if (settled) replay(mouse, gesture);
@@ -520,7 +539,6 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       cancelAnimationFrame(frame);
       cancelAnimationFrame(resizeFrame);
       release();
-      activations.dispose();
       setZoom("");
     };
   }, [contentRef, enabled]);

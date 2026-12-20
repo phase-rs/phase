@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlayerArea } from "../PlayerArea.tsx";
 import { useFitSeatZoom } from "../useFitSeatZoom.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import type { InteractionId } from "../../../adapter/generated/interaction";
@@ -20,9 +21,9 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
  * The fit's scheduling, on a stand-in seat. The test DOM lays nothing out, so each element reports the rectangle in its
  * `data-rect` ("x,y,width,height"), and a card placed past its row's right edge is a seat that does not fit.
  */
-function Seat({ strayLand }: { strayLand: boolean }) {
+function Seat({ strayLand, enabled = true }: { strayLand: boolean; enabled?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
-  useFitSeatZoom(ref, true, "1,2");
+  useFitSeatZoom(ref, enabled, "1,2");
   return (
     <div data-play-surface="0" data-rect="0,0,200,200">
       <div ref={ref} data-testid="content">
@@ -38,9 +39,9 @@ function Seat({ strayLand }: { strayLand: boolean }) {
 }
 
 /** The opponent's pane as the board mounts it: rows built from the store's state. */
-function Pane() {
+function Pane({ splitOverview = true }: { splitOverview?: boolean } = {}) {
   const gameState = useGameStore((s) => s.gameState);
-  return <PlayerArea playerId={1} mode="focused" splitOverview battlefieldView={buildPlayerBattlefieldView(gameState, 1, false)} />;
+  return <PlayerArea playerId={1} mode="focused" splitOverview={splitOverview} battlefieldView={buildPlayerBattlefieldView(gameState, 1, false)} />;
 }
 
 /** The engine's turn and its tally of steps begun that turn (`steps_started_this_turn`). */
@@ -77,6 +78,129 @@ describe("useFitSeatZoom", () => {
     const copy = container.querySelector("[data-seat-hold] [data-swing-original]");
     expect(copy).not.toBeNull();
     expect(copy?.hasAttribute("data-permanent-card")).toBe(false);
+  });
+
+  it("keeps a held press when fitting is switched off and back on", async () => {
+    const { getByTestId, rerender } = render(<Seat strayLand={false} enabled />);
+    await pass(5000);
+    const content = getByTestId("content");
+    const button = content.querySelector("button")!;
+    const seen: string[] = [];
+    button.addEventListener("pointercancel", () => seen.push("pointercancel"));
+    button.addEventListener("click", (event) => seen.push(`click:${event.defaultPrevented}`));
+    button.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 41, bubbles: true, cancelable: true }));
+    rerender(<Seat strayLand={false} enabled={false} />);
+    rerender(<Seat strayLand={false} enabled />);
+    button.dispatchEvent(new PointerEvent("pointerup", { pointerId: 41, bubbles: true, cancelable: true }));
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+    button.dispatchEvent(click);
+    expect(seen).toEqual(["click:false"]);
+    expect(click.defaultPrevented).toBe(false);
+  });
+
+  it("cancels a held press when the content unmounts with fitting off", () => {
+    const { getByTestId, unmount } = render(<Seat strayLand={false} enabled={false} />);
+    const button = getByTestId("content").querySelector("button")!;
+    const cancelled = vi.fn();
+    button.addEventListener("pointercancel", cancelled);
+    button.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 42, bubbles: true, cancelable: true }));
+    unmount();
+    expect(cancelled).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 42 }));
+  });
+
+  it.each([
+    ["state revision", "accepted", true],
+    ["new prompt", "rejected", false],
+    ["replaced control", "rejected", false],
+  ] as const)(
+    "validates a guarded click when the update changes the %s: %s",
+    async (change, _outcome, acceptedExpected) => {
+      const state = gameStateFactory.withPlayers(0, 1).declareAttackers({ player: 1 }).build();
+      const withPrompt = (identity: string, revision: number) => ({
+        ...state,
+        derived: { ...state.derived, waiting_for_identity: identity, state_revision: revision },
+      });
+      const original = useGameStore.getState();
+      const viewer = { ...recommendedPassView("pass"), interactionIds: [], opportunities: [] };
+      const initial = withPrompt("prompt", 1);
+      useGameStore.setState({ gameState: initial, waitingFor: initial.waiting_for, viewerInteraction: viewer });
+      try {
+        const { getByTestId } = render(<Seat strayLand={false} />);
+        await pass(5000);
+        const content = getByTestId("content");
+        const button = content.querySelector("button")!;
+        const activated = vi.fn();
+        button.addEventListener("click", activated);
+        button.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 43, bubbles: true, cancelable: true }));
+        let target = button;
+        if (change === "replaced control") {
+          const replacement = button.cloneNode(true) as HTMLButtonElement;
+          button.replaceWith(replacement);
+          target = replacement;
+          target.addEventListener("click", activated);
+        } else {
+          const next = withPrompt(change === "new prompt" ? "other" : "prompt", change === "state revision" ? 2 : 1);
+          act(() => {
+            useGameStore.setState({ gameState: next });
+          });
+        }
+        target.dispatchEvent(new PointerEvent("pointerup", { pointerId: 43, bubbles: true, cancelable: true }));
+        const click = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+        const accepted = target.dispatchEvent(click);
+        expect(activated).toHaveBeenCalledTimes(acceptedExpected ? 1 : 0);
+        expect(accepted).toBe(acceptedExpected);
+        await pass(1100);
+      } finally {
+        useGameStore.setState(original, true);
+      }
+    },
+  );
+
+  it("guards clicks on a seat whose fitting is off: valid accepted, stale rejected", async () => {
+    const land = gameObjectFactory.land().named("Glade").onBattlefield().ownedBy(1).withId(7).build();
+    const state = gameStateFactory.withPlayers(0, 1).withObjects(land).declareAttackers({ player: 1 }).build();
+    const withIdentity = (identity: string) => ({
+      ...state,
+      derived: { ...state.derived, waiting_for_identity: identity },
+    });
+    const original = useGameStore.getState();
+    const collapseLands = usePreferencesStore.getState().collapseLands;
+    const initial = withIdentity("prompt");
+    useGameStore.setState({ gameState: initial, waitingFor: initial.waiting_for, viewerInteraction: null });
+    usePreferencesStore.setState({ collapseLands: "on" });
+    try {
+      const { container } = render(<Pane splitOverview={false} />);
+      const button = container.querySelector<HTMLButtonElement>("[data-zone-summary] button")!;
+      expect(button).not.toBeNull();
+      const press = (pointerId: number) =>
+        button.dispatchEvent(new PointerEvent("pointerdown", { pointerId, bubbles: true, cancelable: true }));
+      const lift = (pointerId: number) =>
+        button.dispatchEvent(new PointerEvent("pointerup", { pointerId, bubbles: true, cancelable: true }));
+      const click = () => button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+      act(() => {
+        press(45);
+        lift(45);
+      });
+      let accepted = false;
+      act(() => {
+        accepted = click();
+      });
+      expect(accepted).toBe(true);
+      act(() => {
+        press(46);
+        lift(46);
+        useGameStore.setState({ gameState: withIdentity("other") });
+      });
+      act(() => {
+        accepted = click();
+      });
+      expect(accepted).toBe(false);
+      await pass(1100);
+    } finally {
+      usePreferencesStore.setState({ collapseLands });
+      useGameStore.setState(original, true);
+    }
   });
 
   it("fits again when a card changes rows and the counts stay the same", async () => {
@@ -275,6 +399,36 @@ describe("useFitSeatZoom", () => {
     afterEach(() => {
       vi.unstubAllGlobals();
     });
+
+    it.each(["unchanged", "replaced"] as const)(
+      "finishes a press released on the picture with the control %s, leaving nothing active",
+      async (controlChange) => {
+        vi.stubGlobal("PointerEvent", Touch);
+        const { container, getByTestId } = render(<Seat strayLand />);
+        await pass(5000);
+        const content = getByTestId("content");
+        const original = content.querySelector("button")!;
+        const seen: string[] = [];
+        for (const type of ["pointerup", "click", "pointercancel"]) original.addEventListener(type, () => seen.push(type));
+        original.dispatchEvent(new Touch("pointerdown", { pointerId: 44, bubbles: true, cancelable: true }));
+        content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+        await pass(910);
+        const hold = container.querySelector<HTMLElement>("[data-seat-hold]")!;
+        expect(hold).not.toBeNull();
+        let live = original;
+        if (controlChange === "replaced") {
+          live = original.cloneNode(true) as HTMLButtonElement;
+          original.replaceWith(live);
+        }
+        hold.querySelector("button")!.dispatchEvent(new Touch("pointerup", { pointerId: 44, bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+        hold.querySelector("button")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1, clientX: 5, clientY: 5 }));
+        expect(seen).toEqual(controlChange === "replaced" ? ["pointercancel"] : []);
+        // A following press with the same pointer ID must not call off the old control.
+        live.dispatchEvent(new Touch("pointerdown", { pointerId: 44, bubbles: true, cancelable: true }));
+        expect(seen).toEqual(controlChange === "replaced" ? ["pointercancel"] : []);
+        window.dispatchEvent(new Touch("pointercancel", { pointerId: 44 }));
+      },
+    );
 
     it("replays a mouse drag across another control without transferring the click", async () => {
       const { hold, live, seen } = await setup();
