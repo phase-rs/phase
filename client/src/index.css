@@ -3233,3 +3233,8 @@ html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-step
   html[data-strip="1"] [data-slim-hand-band] [data-flex-zone="playerHandRow"],
   html[data-strip="1"] [data-player-bar-slot] { transition: none; }
 }
+
+/* The tightest fit: each mode button's 44px box is mostly empty to the right of its icon (the icon sits against the left edge), and
+   scaled with the row that is 78px of box for a 50px icon, which put the pair's boxes 19px past the strip. Trim the unused part
+   (the target stays 60px wide) so the row fits its frame. */
+html[data-strip="1"] [data-density="5"] [data-testid="priority-mode-chips"] > button { width: 34px; }
