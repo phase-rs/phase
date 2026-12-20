@@ -990,6 +990,35 @@ describe("commit-owned cast and arrival", () => {
     }
   });
 
+  it.each([
+    ["before it leaves the stack", 0],
+    ["in flight", 48],
+  ])("ends a Remand return on the next frame when the drawer is closed %s", (_when, travelledMs) => {
+    const { events, close } = mountRemandDrawerReturn(300);
+    try {
+      commitPresentedState(events);
+      const arc = castArcs().at(-1);
+      expect(arc?.board.layer).toBe("drawer");
+      const flight = document.querySelector<HTMLElement>('[data-board-card-flight="stack-transfer"]')!;
+      const nextFrame = () => { act(() => { vi.advanceTimersToNextFrame(); }); };
+      const leaveAt = Math.max(performance.now(), arc?.board.timing?.leaveAtMs ?? 0);
+      nextFrame();
+      while (travelledMs > 0 && performance.now() < leaveAt + travelledMs) nextFrame();
+      expect(flight).toBeInTheDocument();
+      expect(flight.style.transform.startsWith("translate(40px, 270px)")).toBe(travelledMs === 0);
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+
+      act(() => { useUiStore.setState({ mobileHandOpen: false }); });
+      expect(arc?.board.waitForAim?.()).toBe(false);
+      nextFrame();
+
+      expect(flight).not.toBeInTheDocument();
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(false);
+    } finally {
+      close();
+    }
+  });
+
   it("keeps a return to an opponent's row on its clipped board layer even with the viewer's drawer open", () => {
     layer.supported = true;
     // Lightning Bolt controlled by seat 0, returned to its owner seat 1 by Remand.

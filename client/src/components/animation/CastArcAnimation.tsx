@@ -111,9 +111,11 @@ export function CastArcAnimation({
         onComplete();
         return;
       }
-      const destination = board.aim() ?? lastDestination;
+      const aimed = board.aim();
+      const waiting = !aimed && board.waitForAim?.() === true;
+      const destination = aimed ?? (waiting ? lastDestination : null);
       if (!destination) {
-        if (board.waitForAim?.()) {
+        if (waiting) {
           // Hold at the origin only before the first destination is painted.
           began = undefined;
           paint(origin, 0, now);
