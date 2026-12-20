@@ -609,9 +609,9 @@ fn attacker_damage_division(state: &GameState, attacking_player: PlayerId) -> Op
     if *player != attacking_player {
         return None;
     }
-    // An as-though-unblocked mode (card text, e.g. Lone Wolf: "You may have this
-    // creature assign its combat damage as though it weren't blocked."; no CR rule
-    // governs it) is a choice whose damage can reach the defending player.
+    // CR 609.4: an as-though-unblocked mode (e.g. Lone Wolf: "You may have this
+    // creature assign its combat damage as though it weren't blocked.") is a choice
+    // whose damage can reach the defending player.
     if !matches!(
         assignment_modes.as_slice(),
         [CombatDamageAssignmentMode::Normal]
