@@ -97,9 +97,10 @@ pub struct StackTargetDisplay {
     pub target: TargetRef,
     pub label: String,
     /// CR 400.7 + CR 608.2b: whether this slot still names the announced
-    /// object. False once the targeted object became a new object (its
-    /// announcement pin no longer matches the live incarnation), so a display
-    /// mounted after the change does not draw an arrow to the returned object.
+    /// object. False only when the announced object pin is stale — the
+    /// positional announcement pin, as `stack_entry_counted_targets` uses; not
+    /// a resolution-legality check. Player targets, unpinned targets and the
+    /// flatten fallback stay current.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub current: bool,
 }
@@ -5047,39 +5048,52 @@ fn combat_damage_label(sub_step: CombatDamageSubStep) -> String {
     }
 }
 
-fn stack_entry_targets(state: &GameState, entry: &StackEntry) -> Vec<StackTargetDisplay> {
-    let targets: Vec<(TargetRef, bool)> = match &entry.kind {
-        StackEntryKind::KeywordAction { action } => action
-            .targets()
-            .into_iter()
-            .map(|target| (target, true))
-            .collect(),
-        _ => effective_stack_ability(state, entry)
-            .ability
-            .map(|ability| {
-                let declared = declared_target_entries_in_chain(ability);
+/// CR 115.9b + CR 400.7 + CR 608.2b: each declared target of a stack entry,
+/// paired with whether its positional announcement pin still names the live
+/// object (the same check `stack_entry_counted_targets` uses; not a
+/// resolution-legality check). Equip's chosen creature carries its pin on the
+/// keyword-action payload; Crew, Saddle and Station declare no target. An
+/// ordinary entry that declared no target falls back to the targets it holds,
+/// all marked current. Shared by `stack_entry_targets` and the stack grouping
+/// key so the two surfaces cannot disagree on target currency.
+pub(crate) fn stack_entry_target_currency(
+    state: &GameState,
+    entry: &StackEntry,
+) -> Vec<(TargetRef, bool)> {
+    let declared = match &entry.kind {
+        StackEntryKind::KeywordAction { action } => action.declared_target_entries(),
+        StackEntryKind::Spell { .. }
+        | StackEntryKind::ActivatedAbility { .. }
+        | StackEntryKind::TriggeredAbility { .. }
+        | StackEntryKind::CombatDamage { .. } => {
+            let Some(ability) = effective_stack_ability(state, entry).ability else {
+                return Vec::new();
+            };
+            let declared = declared_target_entries_in_chain(ability);
+            if declared.is_empty() {
                 // An entry that declared no target shows what it holds.
-                if declared.is_empty() {
-                    flatten_targets_in_chain(ability)
-                        .into_iter()
-                        .map(|target| (target, true))
-                        .collect()
-                } else {
-                    declared
-                        .into_iter()
-                        .map(|entry| {
-                            // CR 400.7 + CR 608.2b: a target whose announced
-                            // incarnation is no longer the live object names a
-                            // new object; player and unpinned targets are current.
-                            let current = entry.pin.is_none_or(|pin| pin.is_current(state));
-                            (entry.target, current)
-                        })
-                        .collect()
-                }
-            })
-            .unwrap_or_default(),
+                return flatten_targets_in_chain(ability)
+                    .into_iter()
+                    .map(|target| (target, true))
+                    .collect();
+            }
+            declared
+        }
     };
-    targets
+    declared
+        .into_iter()
+        .map(|entry| {
+            // CR 400.7 + CR 608.2b: a target whose announced incarnation is no
+            // longer the live object names a new object; player and unpinned
+            // targets are current.
+            let current = entry.pin.is_none_or(|pin| pin.is_current(state));
+            (entry.target, current)
+        })
+        .collect()
+}
+
+fn stack_entry_targets(state: &GameState, entry: &StackEntry) -> Vec<StackTargetDisplay> {
+    stack_entry_target_currency(state, entry)
         .into_iter()
         .map(|(target, current)| StackTargetDisplay {
             label: target_label(state, &target),
@@ -8420,6 +8434,66 @@ mod tests {
         assert!(
             wire_targets[1].get("current").is_none(),
             "only the stale slot emits `current`, got {wire_targets}"
+        );
+    }
+
+    /// CR 702.6a + CR 400.7: Equip's chosen creature carries its own
+    /// announcement pin; the equipment source staying live does not keep the
+    /// target current after the creature becomes a new object.
+    #[test]
+    fn stack_equip_target_turns_stale_when_the_creature_becomes_a_new_incarnation() {
+        let mut state = GameState::new_two_player(42);
+        let equipment = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Bonesplitter".to_string(),
+            Zone::Battlefield,
+        );
+        let creature = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let entry_id = ObjectId(9_001);
+        state.stack.push_back(StackEntry {
+            id: entry_id,
+            source_id: equipment,
+            controller: PlayerId(0),
+            kind: StackEntryKind::KeywordAction {
+                action: KeywordAction::equip(&state.objects[&equipment], &state.objects[&creature]),
+            },
+        });
+
+        let before = derive_views(&state, Some(PlayerId(0)));
+        let slot = &before.stack_entry_details[&entry_id].targets[0];
+        assert_eq!(slot.target, TargetRef::Object(creature));
+        assert_eq!(slot.label, "Grizzly Bears");
+        assert!(slot.current, "the announced creature incarnation is live");
+        let wire = serde_json::to_value(&before).expect("the derived views serialize");
+        assert!(
+            wire["stack_entry_details"][entry_id.0.to_string()]["targets"][0]
+                .get("current")
+                .is_none(),
+            "a current Equip target omits `current` on the wire"
+        );
+
+        state.objects.get_mut(&creature).unwrap().bump_incarnation();
+
+        let after = derive_views(&state, Some(PlayerId(0)));
+        let slot = &after.stack_entry_details[&entry_id].targets[0];
+        assert_eq!(slot.target, TargetRef::Object(creature));
+        assert_eq!(slot.label, "Grizzly Bears");
+        assert!(
+            !slot.current,
+            "the equipment's live pin must not stand in for the stale creature pin"
+        );
+        let wire = serde_json::to_value(&after).expect("the derived views serialize");
+        assert_eq!(
+            wire["stack_entry_details"][entry_id.0.to_string()]["targets"][0]["current"],
+            serde_json::json!(false),
         );
     }
 
