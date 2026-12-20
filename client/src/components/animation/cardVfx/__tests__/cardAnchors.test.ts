@@ -21,6 +21,7 @@ import {
   measureCardPose,
   measureDrawHand,
   measureDrawHandCard,
+  measureQuietRemovalCardPose,
   measureSurface,
   ownNode,
   provisionalNode,
@@ -87,6 +88,24 @@ describe("zone-scoped anchors", () => {
     expect(zoneSurface("Hand", X, 0)).toBe(drawerCard);
     expect(sourceElement(CAST, X)).toBe(drawerCard);
     expect(isDrawerHandCard(drawerCard)).toBe(true);
+  });
+
+  it("F3: clips a drawer card's quiet-removal anchor to the drawer grid", () => {
+    const drawer = mount({ "data-draw-drawer-hand": "0" }, { left: 0, top: 400, width: 400, height: 300 });
+    const card = mount(
+      { "data-draw-hand-card": String(X), "data-object-id": String(X) },
+      { left: 40, top: 322, width: 63, height: 88 },
+      drawer,
+    );
+    useUiStore.setState({ mobileHandOpen: true });
+    // Fully on screen, but only its bottom 10 px shows inside the drawer grid.
+    expect(measureQuietRemovalCardPose(card, ORIGIN, "Hand", ORIGIN)).toBeNull();
+
+    // 48 px of the card (54%) shows inside the grid: enough to depart from it.
+    layOut(card, { left: 40, top: 360, width: 63, height: 88 });
+    expect(measureQuietRemovalCardPose(card, ORIGIN, "Hand", ORIGIN)).toEqual({
+      x: 40 + 63 / 2, y: 360 + 88 / 2, w: 63, h: 88, angleDeg: 0,
+    });
   });
 
   it("V3-5a: one id in four zones resolves to each route's own zone node", () => {

@@ -56,7 +56,7 @@ function states(): { pre: GameState; post: GameState } {
   return { pre, post };
 }
 
-function mobileDrawerHandCard() {
+function mobileDrawerHandCard(rect: DOMRect = CARD_RECT) {
   const drawer = document.createElement("div");
   drawer.setAttribute("data-draw-drawer-hand", "0");
   drawer.style.zIndex = String(GAME_Z.mobileHandDrawer);
@@ -67,9 +67,9 @@ function mobileDrawerHandCard() {
   const cardEl = document.createElement("div");
   cardEl.setAttribute("data-draw-hand-card", String(X));
   cardEl.setAttribute("data-object-id", String(X));
-  Object.defineProperty(cardEl, "offsetWidth", { configurable: true, value: CARD_RECT.width });
-  Object.defineProperty(cardEl, "offsetHeight", { configurable: true, value: CARD_RECT.height });
-  cardEl.getBoundingClientRect = () => CARD_RECT;
+  Object.defineProperty(cardEl, "offsetWidth", { configurable: true, value: rect.width });
+  Object.defineProperty(cardEl, "offsetHeight", { configurable: true, value: rect.height });
+  cardEl.getBoundingClientRect = () => rect;
   drawer.append(cardEl);
   document.body.append(drawer);
   return cardEl;
@@ -126,6 +126,72 @@ describe("Classic quiet removal anchored on a mobile drawer card", () => {
       expect(box!.style.width).toBe(`${CARD_RECT.width}px`);
       expect(box!.style.height).toBe(`${CARD_RECT.height}px`);
       expect(drawerCard.isConnected).toBe(true);
+    } finally {
+      unmount();
+      useAnimationStore.getState().clearQueue();
+      if (run) await act(async () => { await run; });
+    }
+  });
+
+  it("does not anchor Bottled Cloister's hand exile on a drawer card with only a sliver inside the grid", async () => {
+    // Fully on screen, but scrolled so only 10 px shows inside the drawer grid.
+    const sliver = new DOMRect(40, 322, 63, 88);
+    mobileDrawerHandCard(sliver);
+    const pile = document.createElement("div");
+    pile.setAttribute("data-exile-pile", "0");
+    pile.getBoundingClientRect = () => new DOMRect(300, 100, 80, 120);
+    document.body.append(pile);
+    useUiStore.setState({ mobileHandOpen: true });
+    const { pre, post } = states();
+    const steps = normalizeEvents(cloisterExile(), { quietRemovalPresentation: "classic" });
+    act(() => {
+      useGameStore.setState({ gameState: pre, lastCommittedSeq: 0 });
+    });
+    const { container, unmount } = render(<AnimationOverlay containerRef={containerRef} />);
+    let run: Promise<void> | undefined;
+    try {
+      await act(async () => {
+        run = director.play({ steps, snapshotSeq: 1, state: post });
+      });
+
+      const box = container.querySelector<HTMLElement>('[data-quiet-removal="exile"]');
+      expect(box).not.toBeNull();
+      // Falls back to the exile pile and stays below the drawer.
+      expect(box!.style.zIndex).toBe("45");
+      expect(box!.style.zIndex).not.toBe(String(GAME_Z.mobileHandDrawer + 1));
+      expect(box!.style.left).toBe("300px");
+      expect(box!.style.top).toBe("104px");
+      expect(box!.style.left).not.toBe(`${sliver.left}px`);
+    } finally {
+      unmount();
+      useAnimationStore.getState().clearQueue();
+      if (run) await act(async () => { await run; });
+    }
+  });
+
+  it("keeps departing above the drawer for a drawer card at least 40% visible inside the grid", async () => {
+    const partial = new DOMRect(40, 360, 63, 88);
+    mobileDrawerHandCard(partial);
+    useUiStore.setState({ mobileHandOpen: true });
+    const { pre, post } = states();
+    const steps = normalizeEvents(cloisterExile(), { quietRemovalPresentation: "classic" });
+    act(() => {
+      useGameStore.setState({ gameState: pre, lastCommittedSeq: 0 });
+    });
+    const { container, unmount } = render(<AnimationOverlay containerRef={containerRef} />);
+    let run: Promise<void> | undefined;
+    try {
+      await act(async () => {
+        run = director.play({ steps, snapshotSeq: 1, state: post });
+      });
+
+      const box = container.querySelector<HTMLElement>('[data-quiet-removal="exile"]');
+      expect(box).not.toBeNull();
+      expect(box!.style.zIndex).toBe(String(GAME_Z.mobileHandDrawer + 1));
+      expect(box!.style.left).toBe(`${partial.left}px`);
+      expect(box!.style.top).toBe(`${partial.top}px`);
+      expect(box!.style.width).toBe(`${partial.width}px`);
+      expect(box!.style.height).toBe(`${partial.height}px`);
     } finally {
       unmount();
       useAnimationStore.getState().clearQueue();

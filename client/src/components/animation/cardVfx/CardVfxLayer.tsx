@@ -134,8 +134,8 @@ function skipsQuietRemoval(removal: NonNullable<CardFlightSpec["removal"]>) {
     || usePreferencesStore.getState().animationSpeedMultiplier <= 0;
 }
 
-/** Tracks a quiet removal's face wait from the moment it is offered, so a
- *  cancel settles the departure before any cue starts. */
+/** Tracks a quiet removal from the moment it is offered until its pending
+ *  start settles, so a cancel settles the departure before any cue starts. */
 function trackQuietOffer(
   snapshotSeq: number,
   removal: NonNullable<CardFlightSpec["removal"]>,
@@ -171,8 +171,10 @@ interface PendingStart {
   rest: BoardSurface | null | undefined;
   /** The loaded face, while the rest still loads. */
   image: HTMLImageElement | null;
-  /** Stops the quiet offer's cancellation tail once the face wait is over. */
+  /** Stops the quiet offer's cancellation tail once the whole start settles. */
   untrackOffer?: () => void;
+  /** Whether the quiet offer was cancelled before the start could proceed. */
+  offerCancelled?: () => boolean;
 }
 
 /** Where a shatter breaks, as fractions of the card: somewhere central. */
@@ -400,6 +402,11 @@ class CardVfxController {
     const pending = this.takePending(objectId, token);
     if (!pending) return;
     pending.rest?.surface.dispose();
+    if (pending.offerCancelled?.()) {
+      // Covered events still run; the quiet flight's own Classic does not.
+      runAll(pending.classics.slice(1));
+      return;
+    }
     if (pending.spec.draw && drawCancelled(pending.spec.draw)) return;
     runAll(pending.classics);
   }
@@ -508,18 +515,10 @@ class CardVfxController {
       this.start(scene, spec, presentedMs, from, null, null, [classic]);
       return;
     }
+    // The quiet offer stays tracked until the whole start settles, including
+    // its battlefield tile, so a cancel during the tile wait still lands it.
     const offer = spec.removal ? trackQuietOffer(spec.snapshotSeq, spec.removal) : null;
     let token = 0;
-    const settleCancelledOffer = () => {
-      offer?.untrack();
-      if (!offer?.cancelled()) return false;
-      const pending = this.takePending(objectId, token);
-      if (!pending) return true;
-      pending.rest?.surface.dispose();
-      // Covered events still run; the quiet flight's own Classic does not.
-      runAll(pending.classics.slice(1));
-      return true;
-    };
     token = this.requestFace(
       face,
       "normal",
@@ -545,7 +544,7 @@ class CardVfxController {
       classics: [classic],
       rest: tile ? undefined : null,
       image: null,
-      ...(offer && { untrackOffer: offer.untrack }),
+      ...(offer && { untrackOffer: offer.untrack, offerCancelled: offer.cancelled }),
     };
     this.pending.set(objectId, waiting);
     if (!tile) return;
@@ -960,6 +959,12 @@ class CardVfxController {
     }
     const pending = this.takePending(objectId, token);
     if (!pending) return;
+    if (pending.offerCancelled?.()) {
+      pending.rest?.surface.dispose();
+      // Covered events still run; the quiet flight's own Classic does not.
+      runAll(pending.classics.slice(1));
+      return;
+    }
     if (pending.spec.removal && skipsQuietRemoval(pending.spec.removal)) {
       pending.rest?.surface.dispose();
       pending.spec.removal.onLanded?.();

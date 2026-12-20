@@ -270,6 +270,8 @@ test("an always-mounted board cue spans exactly the board as the log docks, clos
   // Below the docking width the log sits under the board: the board spans the window again.
   await page.setViewportSize({ width: 900, height: 700 });
   const log = page.getByRole("region", { name: "Game log panel", exact: true });
+  // The page takes clicks before the saved game arrives: judge the loaded board, with the log still open.
+  await expect(page.locator("[data-game-board-column]").getByRole("region", { name: "Battlefield", exact: true }).first()).toBeVisible();
   await expect(log).toBeVisible();
   await expectUndocked(page);
   await expectPublished(page);
