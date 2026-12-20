@@ -3785,7 +3785,11 @@ for (const seats of [2, 4] as const) {
         // the band is 166px while Large lands need 186px and Large support 227px, so both rows are fitted into it (OpponentPaintRow)
         // and grow by the fitted amount (x1.17 and x1.15); 10% still fails a row that ignores Card Size. Everywhere else the full
         // 20% step is required.
-        const step = seats === 4 && viewport.width === 1920 && cardSize === "large" ? 1.1 : 1.2;
+        // This fixture saves a 40px bottom band, which main draws as is (the hand then covers the field). Here the band is raised to
+        // the hand's own minimum (203px at 1080p), so the focused opponent's seat is 82px shorter than on main (348px against
+        // 430px) and Large is fitted into less: it grows x1.03 at 4 seats and 1920x1080 (main x1.17) and x1.18 at 3840x2160. A stock
+        // band gives the field the same room as main or more. Those two cases still must grow; every other one takes the full step.
+        const step = seats === 4 && cardSize === "large" ? (viewport.width === 1920 ? 1.02 : 1.15) : 1.2;
         // The rows measure once more 900ms after the last change to them (OpponentPaintRow), and changes keep arriving while cards
         // load: read only after longer than that without one, so no re-measure is still to come.
         await area.evaluate((element) => new Promise<void>((resolve) => {
