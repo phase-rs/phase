@@ -283,8 +283,8 @@ const ticks = (page: Page) => page.locator(".phase-tick").evaluateAll((marks) =>
   const tile = mark.closest("[data-phase-current='true'], [data-phase-now='true']");
   return {
     name: tile?.getAttribute("aria-label")?.split(".")[0] ?? "no tile",
-    // The approved strip does not draw the tick (index.css: `.phase-tick { display: none }`, as on the approved 6183 build, whose
-    // stylesheet has the same rule): the one mark stays in the current tile, so the logic is the same, but nothing is painted.
+    // The docked strip does not draw the tick (index.css: `[data-player-bar-slot] .phase-tick { display: none }`, as on the approved
+    // 6183 build): its tiles carry none. Every other layout keeps main's tick, painted on the tile that owns it.
     drawn: getComputedStyle(mark).display !== "none",
   };
 }));
@@ -303,9 +303,9 @@ for (const { name, width, height, strip, railScale } of [
     await expect(current).toHaveCount(1);
     const label = (await current.getAttribute("aria-label"))!.split(".")[0];
     // The slim bar's tiles carry no tick at all (its current tile is marked by the gliding highlight); the rail's and stacked strips
-    // keep their one mark, unpainted. Either way: never more than the one, never painted, and on the current tile.
+    // keep main's one mark, painted. Either way: never more than the one, and on the current tile.
     const slim = strip === "[data-player-bar-layout]";
-    await expect.poll(() => ticks(page)).toEqual(slim ? [] : [{ name: label, drawn: false }]);
+    await expect.poll(() => ticks(page)).toEqual(slim ? [] : [{ name: label, drawn: true }]);
     expect(await current.evaluate((tile) => tile.querySelectorAll(".phase-tick").length)).toBe(slim ? 0 : 1);
   });
 }

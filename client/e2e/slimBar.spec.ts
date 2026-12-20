@@ -24,7 +24,7 @@ const island = {
   oracle_text: "({T}: Add {U}.)",
 };
 
-function stateWithHand(cards: number, seats = 2, libraryCards = 0) {
+function stateWithHand(cards: number, seats = 2, libraryCards = 0, seat0: Record<string, unknown> = {}) {
   const ids = Array.from({ length: cards }, (_, index) => index + 1);
   // Cards to draw, so a game that is played on does not end at the first draw.
   const libraries = Array.from({ length: seats }, (_, seat) => Array.from({ length: libraryCards }, (_, index) => cards + 1 + seat * libraryCards + index));
@@ -43,7 +43,7 @@ function stateWithHand(cards: number, seats = 2, libraryCards = 0) {
   return {
     ...native,
     objects, battlefield: [], stack: [], exile: [], command_zone: [], next_object_id: cards + seats * libraryCards + 1,
-    players: Array.from({ length: seats }, (_, seat) => ({ ...native.players[0], id: seat, hand: seat === 0 ? ids : [], library: libraries[seat], graveyard: [] })),
+    players: Array.from({ length: seats }, (_, seat) => ({ ...native.players[0], id: seat, hand: seat === 0 ? ids : [], library: libraries[seat], graveyard: [], ...(seat === 0 ? seat0 : {}) })),
     seat_order: Array.from({ length: seats }, (_, seat) => seat),
     format_config: seats === 2 ? native.format_config : { ...(native.format_config as object), format: "FreeForAll", min_players: 2, max_players: seats },
     phase: "PreCombatMain", active_player: 0, priority_player: 0,
@@ -52,27 +52,29 @@ function stateWithHand(cards: number, seats = 2, libraryCards = 0) {
 }
 
 
-async function load(page: Page, width: number, height: number, log: "open" | "closed", cards = 7, seats = 2, motion: "reduce" | "no-preference" = "reduce", libraryCards = 0, previewDelayMs = 0) {
+async function load(page: Page, width: number, height: number, log: "open" | "closed", cards = 7, seats = 2, motion: "reduce" | "no-preference" = "reduce", libraryCards = 0, previewDelayMs = 0, prefs: Record<string, unknown> = {}, seat0: Record<string, unknown> = {}) {
   await page.setViewportSize({ width, height });
   await page.emulateMedia({ reducedMotion: motion });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest, island } }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ logPanelLastChoice, cardPreviewHoverDelayMs }) => {
+  await page.addInitScript(({ logPanelLastChoice, cardPreviewHoverDelayMs, prefs }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
+    const { version = 41, ...saved } = prefs;
     localStorage.setItem("phase-preferences", JSON.stringify({
-      version: 41,
+      version,
       state: {
         language: "en", animationSpeedMultiplier: 0, boardBackground: "none", nativeEngineEnabled: false,
         logPanelLastChoice, priorityPassingMode: "FullControl",
         cardPreviewHoverDelayMs,
         dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true,
+        ...saved,
       },
     }));
-  }, { logPanelLastChoice: log, cardPreviewHoverDelayMs: previewDelayMs });
+  }, { logPanelLastChoice: log, cardPreviewHoverDelayMs: previewDelayMs, prefs });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(cards, seats, libraryCards)));
+  await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(cards, seats, libraryCards, seat0)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.locator("[data-hand-card]")).toHaveCount(cards);
 }
@@ -632,23 +634,41 @@ for (const [width, height] of [[744, 1133], [1024, 768], [1920, 1080], [3840, 21
 }
 
 // A popover is portaled to the page, so it must go when a wider slot takes its
-// trigger away.
-test("the compact stop popover closes when the bar widens past it", async ({ page }) => {
-  await load(page, 1024, 768, "closed");
-  const bar = page.locator("[data-player-bar-layout]");
-  // Only the collapsed bar has a popover of steps now (main's); open it and widen past it.
-  const more = bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true });
-  test.skip((await more.count()) === 0, "the bar fits every step at this width, so there is no popover to close");
-  await more.click();
-  await expect(page.getByRole("dialog")).toBeVisible();
-  const stop = page.getByRole("dialog").getByRole("button").nth(4);
-  const name = (await stop.getAttribute("aria-label"))!;
-  await stop.focus();
-  await page.setViewportSize({ width: 2200, height: 1080 });
-  await expect(bar).toHaveAttribute("data-player-bar-layout", "full");
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  // The focus goes to the same step's control on the bar, not to the page.
-  await expect(bar.getByRole("button", { name, exact: true }).filter({ visible: true })).toBeFocused();
+// trigger away. At 1024px with the log open the steps are all behind the one tile (a touch screen: the fit that needs it).
+test.describe("the steps tile and its menu when the bar widens", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test("the stop popover closes when the bar widens past it, and the steps come back", async ({ page }) => {
+    await load(page, 1024, 768, "open");
+    const bar = page.locator("[data-player-bar-layout]");
+    const more = bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true });
+    // No skip: this fit must gather the steps, or the test is not testing what it says.
+    await expect(more).toHaveCount(1);
+    await expect(bar.locator("[data-gathered]")).toHaveCount(1);
+    await more.click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    const stop = page.getByRole("dialog").getByRole("button").nth(4);
+    const name = (await stop.getAttribute("aria-label"))!;
+    await stop.focus();
+    await page.setViewportSize({ width: 2200, height: 1080 });
+    await expect(bar).toHaveAttribute("data-player-bar-layout", "full");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    // Widening gives the steps back: not one tile, and the step's name is shown again.
+    await expect(bar.locator("[data-gathered]")).toHaveCount(0);
+    await expect(bar).not.toHaveAttribute("data-bare", "");
+    // The focus goes to the same step's control on the bar, not to the page.
+    await expect(bar.getByRole("button", { name, exact: true }).filter({ visible: true })).toBeFocused();
+  });
+
+  test("the focus stays on the bar when the steps tile itself goes", async ({ page }) => {
+    await load(page, 1024, 768, "open");
+    const bar = page.locator("[data-player-bar-layout]");
+    const more = bar.getByRole("button", { name: /^Show more bar details$/ }).filter({ visible: true });
+    await expect(more).toHaveCount(1);
+    await more.focus();
+    await page.setViewportSize({ width: 2200, height: 1080 });
+    await expect(bar.locator("[data-gathered]")).toHaveCount(0);
+    expect(await page.evaluate(() => document.activeElement?.closest("[data-player-bar-layout]") != null), "focus is on the bar").toBe(true);
+  });
 });
 
 // A turn cycle changes the step name, who the table waits on and what the action
@@ -1430,3 +1450,83 @@ for (const [width, height, touch] of [[1024, 768, true], [1366, 1024, false], [1
     });
   });
 }
+
+// The most the layout editor lets a player give the piles (200%) and the action rail leaves the bar ~165px with the log open at 1024px:
+// the row must still hold its life total, the steps tile and both mode buttons inside its box.
+const piles200 = { version: 43, flexLayout: { activePreset: "custom", widgets: {}, opponentHudByTableSize: {}, scales: { playerPiles: 2 } } };
+for (const [width, height, touch] of [[1024, 768, true], [1024, 768, false], [1024, 1366, true], [1366, 768, true]] as const) test.describe(`${width}x${height} ${touch ? "touch" : "mouse"} piles at 200%`, () => {
+  test.use({ hasTouch: touch, isMobile: touch });
+  test("no control of the bar leaves its box with the log open", async ({ page }) => {
+    await load(page, width, height, "open", 7, 2, "reduce", 0, 0, piles200);
+    const row = page.locator("[data-player-bar-layout]");
+    await expect(row).toBeVisible();
+    await page.waitForTimeout(600);
+    expect(await page.evaluate(() => {
+      const bar = document.querySelector("[data-player-bar-layout]")!;
+      const clip = bar.querySelector(".min-w-0")!.getBoundingClientRect();
+      const out: string[] = [];
+      bar.querySelectorAll("*").forEach((el) => {
+        if (el.closest(".two-mains-sizer") || el.closest(".sr-only") || el.classList.contains("two-mains-fade")) return;
+        if (!(el as HTMLElement).checkVisibility({ visibilityProperty: true, opacityProperty: true })) return;
+        if ((el.children.length > 0 && el.tagName !== "svg") || (el.closest("svg") && el.tagName !== "svg")) return;
+        const box = el.getBoundingClientRect();
+        if (box.width < 1 || box.height < 1) return;
+        if (box.right > clip.right + 0.5 || box.left < clip.left - 0.5) out.push(`${el.getAttribute("aria-label") || el.getAttribute("data-testid") || el.tagName} ${Math.round(box.left)}..${Math.round(box.right)} in ${Math.round(clip.left)}..${Math.round(clip.right)}`);
+      });
+      return out;
+    })).toEqual([]);
+  });
+});
+
+test("the bar cannot be dragged past the board's edge at the docked log", async ({ page }) => {
+  await load(page, 1366, 768, "open");
+  const bar = page.locator("[data-player-bar-layout]");
+  await page.waitForTimeout(600);
+  await page.keyboard.press("Control+Shift+L");
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  await expect.poll(async () => {
+    const box = (await bar.boundingBox())!;
+    return box.y >= 0 && box.y + box.height <= page.viewportSize()!.height + 0.5;
+  }).toBe(true);
+  for (const [dx, dy] of [[3000, 0], [-3000, 0], [3000, 1500]]) {
+    const home = (await bar.boundingBox())!;
+    const grip = { x: home.x + home.width / 2, y: home.y + 2 };
+    await page.mouse.move(grip.x, grip.y);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + dx, grip.y + dy, { steps: 12 });
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    const { column, row } = await page.evaluate(() => ({
+      column: document.querySelector("[data-game-board-column]")!.getBoundingClientRect().toJSON() as { left: number; right: number },
+      row: document.querySelector("[data-player-bar-layout]")!.getBoundingClientRect().toJSON() as { left: number; right: number },
+    }));
+    expect(row.right, `right edge after ${dx},${dy}`).toBeLessThanOrEqual(column.right + 0.5);
+    expect(row.left, `left edge after ${dx},${dy}`).toBeGreaterThanOrEqual(column.left - 0.5);
+  }
+});
+
+test.describe("the priority menu's close keeps the keyboard where it was put", () => {
+  test("Escape returns the focus to the chip and leaves it there after the fade", async ({ page }) => {
+    await load(page, 1440, 900, "closed", 7, 2, "no-preference");
+    const chip = page.getByTestId("priority-mode-chips").getByRole("button").first();
+    await chip.focus();
+    await chip.press("Enter");
+    await expect(page.getByRole("menu")).toBeVisible();
+    await expect(page.getByRole("menuitemradio", { checked: true })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    // Past the 150ms fade the copy of the menu is gone: nothing may have taken the focus on its way out.
+    await page.waitForTimeout(400);
+    await expect(chip).toBeFocused();
+  });
+});
+
+test.describe("the +N badges tile is a finger's target", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test("it reaches 44px where badges go behind it", async ({ page }) => {
+    await load(page, 1024, 768, "open", 7, 2, "reduce", 0, 0, {}, { poison_counters: 3, energy: 4, speed: 2, player_counters: { Rad: 2, Experience: 3 } });
+    const more = page.getByTestId("bar-more-badges").filter({ visible: true });
+    await expect(more).toHaveCount(1);
+    await expectReach44(more);
+  });
+});

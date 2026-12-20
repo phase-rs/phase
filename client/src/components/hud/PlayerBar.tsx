@@ -248,6 +248,8 @@ export function PlayerBar({
   // After the steps are gathered, a bar still too narrow (a rail saved at 200% leaves ~240px) loses the step name and the turn dot:
   // the one steps tile (marked current) and its menu still say which step it is.
   const [bare, setBare] = useState(false);
+  // Past that, the avatar goes too (a rail and the piles both saved at 200% with the log open leave the row ~165px at 1024).
+  const [tiny, setTiny] = useState(false);
   const manaTotal = useGameStore((s) => s.gameState?.players[playerId]?.mana_pool.mana.length ?? 0);
   // How many pips the pool shows (units of one kind share a pip).
   const pipGroups = useGameStore((s) => groupManaPoolUnits(s.gameState?.players[playerId]?.mana_pool.mana ?? NO_MANA).length);
@@ -259,7 +261,7 @@ export function PlayerBar({
   // unchanged arrangement; re-entering `full` then finds the widest fit again.
   // The arrangement includes what is folded: folding narrows the row too, and
   // reading that as a shrink would unfold and fold it for ever.
-  const arrangement = `${layout}:${capStep}:${fold}:${density}:${stripCountChip ? 1 : 0}:${gathered ? 1 : 0}:${bare ? 1 : 0}`;
+  const arrangement = `${layout}:${capStep}:${fold}:${density}:${stripCountChip ? 1 : 0}:${gathered ? 1 : 0}:${bare ? 1 : 0}:${tiny ? 1 : 0}`;
   const prevArrangementRef = useRef(arrangement);
   // The closed steps the player opened in place.
   // A render counter, not a value the layout reads: the slot-resize handler
@@ -279,6 +281,7 @@ export function PlayerBar({
     setDensity(0);
     setGathered(false);
     setBare(false);
+    setTiny(false);
     setLayout((current) => nextBarLayout(current, false, true));
     bumpMeasureRevision((revision) => revision + 1);
   }, []);
@@ -363,6 +366,10 @@ export function PlayerBar({
       setBare(true);
       return;
     }
+    if (overflowing && bare && !tiny) {
+      setTiny(true);
+      return;
+    }
     if (refocusMoreRef.current) {
       refocusMoreRef.current = false;
       if (document.activeElement === document.body) {
@@ -436,6 +443,12 @@ export function PlayerBar({
       const width = slotContentWidth(widthSource);
       if (!force && width === lastWidth) return;
       lastWidth = width;
+      // A control that had the keyboard (or an open step menu that did) may leave with the old fit: the one tile that gathered
+      // the steps, a group tile. Note it now; the new fit's own control for the same step takes the focus below.
+      const active = document.activeElement;
+      const heldFocus = active instanceof HTMLElement && active !== document.body
+        && (contentRef.current?.contains(active) || active.closest("[data-popover-menu]") !== null)
+        ? active : null;
       // A resize callback runs after layout and before paint, but React would schedule these updates after the paint:
       // the first frame at a new width would show the old fit. Flushing makes the whole ladder settle before that frame.
       snapGlideRef.current = true;
@@ -445,11 +458,15 @@ export function PlayerBar({
           setCapStep(0);
           setFold(0);
           setDensity(0);
+          setGathered(false);
+          setBare(false);
+          setTiny(false);
           bumpMeasureRevision((revision) => revision + 1);
         });
       } finally {
         snapGlideRef.current = false;
       }
+      if (heldFocus && (!heldFocus.isConnected || document.activeElement === document.body)) shownPhaseControl(heldFocus)?.focus();
     };
     const onWindowResize = () => remeasure(true);
     window.addEventListener("resize", onWindowResize);
@@ -509,6 +526,7 @@ export function PlayerBar({
         data-hud-plate=""
         data-player-bar-layout={layout}
         data-bare={bare ? "" : undefined}
+        data-tiny={tiny ? "" : undefined}
         className="two-mains-row relative flex w-full min-w-0 max-w-full items-center px-3"
       >
         <span aria-hidden className="two-mains-fade" />

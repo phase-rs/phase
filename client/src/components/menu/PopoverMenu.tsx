@@ -373,6 +373,9 @@ export function PopoverMenu({
             ref={menuRef}
             data-popover-menu=""
             data-state={open ? "open" : "closing"}
+            // The fade-out shows a fresh copy of the menu: it takes no focus and no pointer (a selected item's focus-on-mount would
+            // otherwise pull the keyboard back into a menu that is closing, and into nothing when the copy leaves).
+            inert={!open}
             role={variant}
             aria-label={ariaLabel}
             tabIndex={variant === "dialog" ? -1 : undefined}

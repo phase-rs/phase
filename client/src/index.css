@@ -3002,6 +3002,13 @@ html:root:has(.two-mains-modes [data-testid="priority-mode-chips"]) [role="menu"
   html:root [data-player-bar-layout]:has([data-gathered]) .two-mains-track { margin-inline: 0; }
   /* The last rung (a rail saved at 200%): the step's name and the turn dot step aside. */
   html:root [data-player-bar-layout][data-bare] :is(.two-mains-who, .two-mains-step-slot) { display: none; }
+  /* Past that, the avatar steps aside too: the life total stays, with the steps tile and both modes. */
+  html:root [data-player-bar-layout][data-tiny] .two-mains-avatar { display: none; }
+  /* On a tall screen the row is scaled up (k > 1); this fit has no room for that, and the 44px targets need none. */
+  html:root [data-player-bar-layout][data-tiny] { --k: 1; }
+  html:root [data-player-bar-layout][data-tiny] .two-mains-steps { padding-left: 0; }
+  html:root [data-player-bar-layout][data-tiny] .two-mains-left [data-hud-target] { padding-inline: calc(2px * var(--k)); }
+  html:root [data-player-bar-layout][data-tiny] :is(.two-mains-left, .two-mains-right, .two-mains-steps) { gap: calc(4px * var(--k)); }
   /* With no margin left between the one tile and the mode button, the tile's wider hit area must not reach into the button. */
   html:root [data-player-bar-layout]:has([data-gathered]) .two-mains-track .two-mains-step::before { left: 0; right: 0; }
 }
@@ -3043,6 +3050,21 @@ html:root:has(.two-mains-modes [data-testid="priority-mode-chips"]) [role="menu"
 @media (min-width: 64rem) {
   html:root :is([data-density="2"], [data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-left [data-hud-target] { padding: calc(2px * var(--k)) calc(6px * var(--k)) calc(2px * var(--k)) calc(2px * var(--k)); gap: calc(5px * var(--k)); }
   html:root :is([data-density="3"], [data-density="4"], [data-density="5"]) .two-mains-left [data-hud-target] { padding: calc(1px * var(--k)) calc(4px * var(--k)) calc(1px * var(--k)) calc(1px * var(--k)); gap: calc(4px * var(--k)); }
+}
+
+/* A finger's 44px for the two controls the strip added whose drawn box is smaller: the "+N" badges tile (24px) and the life
+   capsule when the seat is a legal target (about 22px). The box stays; a centred pseudo-element takes the touch. The densest fit
+   zooms the badge row, so its size is divided back out. */
+@media (min-width: 64rem) and (pointer: coarse) {
+  html:root [data-plate-badges] { --hit-zoom: 1; }
+  html:root [data-density="5"] [data-plate-badges] { --hit-zoom: calc(var(--k) * 0.46); }
+  html:root [data-testid="bar-more-badges"],
+  html:root .two-mains-left button[data-hud-target] { position: relative; }
+  html:root [data-testid="bar-more-badges"]::before,
+  html:root .two-mains-left button[data-hud-target]::before { content: ""; position: absolute; }
+  /* Insets, not a centred box: the 24x28 badge (inside its 1px border) grows to 44x44, the capsule by 12px above and below. */
+  html:root [data-testid="bar-more-badges"]::before { inset: calc(-11px / var(--hit-zoom, 1)) calc(-9px / var(--hit-zoom, 1)); }
+  html:root .two-mains-left button[data-hud-target]::before { inset: calc(-12px / var(--hit-zoom, 1)) 0; }
 }
 
 /* Strip dividers: a hairline between the life, mana, badge, step and mode groups. The ones inside the life
@@ -3126,10 +3148,12 @@ html:root [data-player-bar-slot]::after {
 }
 html:root:has([data-turn-mine]) { --strip-line: rgb(52 211 153 / 0.45); }
 html:root:not(:has([data-turn-mine])) { --strip-line: rgb(251 113 133 / 0.3); }
-/* Nothing leaves the strip when the step changes: the amber tick that arcs 26px above the bar is not drawn (the current-step
+/* (Only the docked strip: a layout without it keeps main's tick and flash.)
+   Nothing leaves the strip when the step changes: the amber tick that arcs 26px above the bar is not drawn (the current-step
    pill already marks the step and glides inside the bar), and the step flash stays inside the tile instead of ringing out of it. */
-html:root .phase-tick { display: none; }
-html:root .phase-tile-flash { animation: strip-step-flash 420ms ease-out; }
+html:root [data-player-bar-slot] .phase-tick { display: none; }
+html:root [data-player-bar-slot] .phase-tile-flash { animation: strip-step-flash 420ms ease-out; }
+@media (prefers-reduced-motion: reduce) { html:root [data-player-bar-slot] .phase-tile-flash { animation: none; } }
 @keyframes strip-step-flash {
   0% { box-shadow: inset 0 0 0 999px rgb(255 255 255 / 0.2); }
   100% { box-shadow: inset 0 0 0 999px rgb(255 255 255 / 0); }
