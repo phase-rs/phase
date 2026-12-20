@@ -3280,6 +3280,8 @@ fn record_kicker_answer(
 /// CR 601.2b + CR 601.2f: the aggregate payment bit can identify the kicker
 /// only on an ordinary transaction with no other additions or retained work.
 /// Called after kicker_declaration has established prompt ownership and history.
+/// An effective keyword additional cost suppresses the preview even after its
+/// offer has been declined.
 fn ordinary_kicker_route(state: &GameState, p: &PendingCast) -> bool {
     use crate::types::game_state::SpellAlternativeCostElection::{Declined, Undecided};
     let spell = &state.objects[&p.object_id];
@@ -18440,13 +18442,16 @@ pub(super) fn pay_and_push_with_lock(
     )
 }
 
+/// Classifies the payment mode from effective keywords and eligible resources.
+/// A mode can be present even when the total has no mana those resources can pay.
 fn available_tap_payment(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
     casting_variant: CastingVariant,
 ) -> Option<ConvokeMode> {
-    // CR 702.51a: Convoke lets players tap creatures to reduce mana cost.
+    // CR 702.51a: Convoke lets players tap untapped creatures to pay matching
+    // colored or generic mana in the spell's total cost.
     // CR 702.126a: Improvise lets players tap artifacts to pay generic mana.
     // Check for Convoke, Waterbend, or Improvise keyword on the spell.
     // CR 702.102b: derive the pre-payment fused hint from the casting variant so a
@@ -26502,6 +26507,8 @@ mod tests {
                 continue;
             }
             if name == "Inspiring Statuary" && owner == P1 {
+                // Synthetic Assist check. This models the grant in Yume, Chronicler of
+                // Valor while the current card data applies Assist to Yume itself.
                 let mut fork = state.clone();
                 fork.objects
                     .get_mut(&id)

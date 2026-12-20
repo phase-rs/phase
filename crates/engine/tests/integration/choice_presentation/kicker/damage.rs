@@ -177,20 +177,28 @@ fn damage_blight_in_flight() {
 }
 
 #[test]
-fn damage_live_assist() {
+fn damage_with_injected_assist() {
     let (r, id, _, _) = clean(BURST, false);
     let p = offer(&r, id).1;
     assert_eq!(p.assist_state, AssistState::NotOffered);
     assert_eq!(p.cost, price("{R}"));
     assert!(p.additional_cost_queue.is_empty());
-    // CR 702.132a: only the kicked total has generic mana P1 can help pay.
-    check_fork(&r, "live Assist", Declaration, |s| {
-        s.objects
-            .get_mut(&id)
-            .unwrap()
-            .keywords
-            .push(Keyword::Assist);
-    });
+    // Synthetic projection fixture. Yume, Chronicler of Valor is the nearest printed
+    // grant, but the current card data applies Assist to Yume itself.
+    // CR 702.132a: with Assist injected here, only the kicked total has generic mana
+    // a helper can pay.
+    check_fork(
+        &r,
+        "injected Assist on the kicked branch",
+        Declaration,
+        |s| {
+            s.objects
+                .get_mut(&id)
+                .unwrap()
+                .keywords
+                .push(Keyword::Assist);
+        },
+    );
 }
 
 #[test]

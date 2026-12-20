@@ -1008,7 +1008,7 @@ const abradeModes = modalCast("abrade", "Abrade", ["Red"], ["Mountain", "Mountai
 
 test.describe("coarse Peek beside a stacked choice", () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
-  test("the right edge of Kick this spell pays the kicker instead of peeking", async ({ page }) => {
+  test("tapping the right edge of Kick this spell removes the button and leaves Peek inactive", async ({ page }) => {
     const panics = await load(page, modalCast("burst lightning", "Burst Lightning", ["Red"], Array(5).fill("Mountain")));
     const kick = page.getByRole("button", { name: "Kick this spell", exact: true });
     const decline = page.getByRole("button", { name: "Continue without kicking", exact: true });
