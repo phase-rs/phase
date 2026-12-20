@@ -707,10 +707,11 @@ fn resolution_cast_is_possible(
         })
 }
 
-/// CR 608.2d: whether the immediate free cast `ability` describes could cast
-/// `card` right now, with the instruction's cap frozen as the cast will read
-/// it. The optional-effect offer uses this so an impossible cast is never
-/// offered and declining routes the card to its not-cast instruction.
+/// CR 608.2d: whether the immediate resolution cast `ability` describes could
+/// cast `card` right now, with the instruction's cap frozen as the cast will
+/// read it. Covers both free and paid (`FullCost`/`Alternative`) immediate
+/// casts; used by optional-effect feasibility probes and the paid single-card
+/// offer so an impossible cast is never offered.
 pub(crate) fn immediate_resolution_cast_is_possible(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -1441,6 +1442,16 @@ pub fn resolve(
         if paid_alternative_cost.is_some()
             && (additional_cost.is_some() || mana_spend_permission.is_some())
         {
+            return Ok(());
+        }
+        // CR 608.2d + CR 305.9: A player can't choose an option that's illegal or
+        // impossible. A land is never cast as a spell, a spell with no legal target
+        // or under a casting prohibition/restriction cannot be cast — so no offer
+        // opens, the instruction casts nothing, and the chained "If you don't"
+        // directive runs from the decline path. Probe on the same resolution-cast
+        // projection the cast itself uses; paying the cost is judged at accept
+        // (this does not test mana affordability, matching every paid offer).
+        if !immediate_resolution_cast_is_possible(state, ability, target_ids[0]) {
             return Ok(());
         }
         // Mint before publishing the offer. The ID is cleanup authority, not a
@@ -3578,16 +3589,17 @@ mod tests {
     use crate::game::zones::create_object;
     use crate::types::ability::{
         CardPlayMode, CastFromZoneDriver, CastPermissionConstraint, Comparator, ControllerRef,
-        Effect, EffectOutcomeSignal, FilterProp, LibraryPosition, ObjectScope, PtStat,
+        Effect, EffectOutcomeSignal, FilterProp, LibraryPosition, ObjectScope, PtStat, PtValue,
         PtValueScope, QuantityExpr, QuantityRef, ResolutionCastWindow, TargetChoiceTiming,
         TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
     };
     use crate::types::actions::GameAction;
-    use crate::types::card::LayoutKind;
-    use crate::types::card_type::CoreType;
+    use crate::types::card::{CardFace, LayoutKind};
+    use crate::types::card_type::{CardType, CoreType, Supertype};
     use crate::types::counter::CounterMatch;
     use crate::types::game_state::{ExileLink, ExileLinkKind, WaitingFor};
     use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
+    use crate::types::mana::ManaCostShard;
     use crate::types::player::PlayerId;
 
     fn make_test_state() -> GameState {
@@ -6562,6 +6574,291 @@ mod tests {
             source,
             PlayerId(0),
         )
+    }
+
+    /// Printed instant/sorcery face built from its verbatim Oracle text (runs
+    /// the real parser, not a hand-written stub ability).
+    fn printed_spell_face(
+        name: &str,
+        instant: bool,
+        mana_cost: ManaCost,
+        oracle_text: &str,
+    ) -> CardFace {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            oracle_text,
+            name,
+            &[],
+            &[if instant { "Instant" } else { "Sorcery" }.to_string()],
+            &[],
+        );
+        CardFace {
+            name: name.to_string(),
+            mana_cost,
+            card_type: CardType {
+                core_types: vec![if instant {
+                    CoreType::Instant
+                } else {
+                    CoreType::Sorcery
+                }],
+                ..Default::default()
+            },
+            oracle_text: Some(oracle_text.to_string()),
+            keywords: parsed.extracted_keywords,
+            abilities: parsed.abilities,
+            triggers: parsed.triggers,
+            static_abilities: parsed.statics,
+            replacements: parsed.replacements,
+            ..Default::default()
+        }
+    }
+
+    /// Printed basic land Island face with its verbatim Oracle text.
+    fn printed_island_face() -> CardFace {
+        let oracle_text = "({T}: Add {U}.)";
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            oracle_text,
+            "Island",
+            &[],
+            &["Land".to_string()],
+            &["Island".to_string()],
+        );
+        CardFace {
+            name: "Island".to_string(),
+            mana_cost: ManaCost::NoCost,
+            card_type: CardType {
+                supertypes: vec![Supertype::Basic],
+                core_types: vec![CoreType::Land],
+                subtypes: vec!["Island".to_string()],
+            },
+            oracle_text: Some(oracle_text.to_string()),
+            abilities: parsed.abilities,
+            triggers: parsed.triggers,
+            static_abilities: parsed.statics,
+            replacements: parsed.replacements,
+            ..Default::default()
+        }
+    }
+
+    /// Printed Grizzly Bears: a 2/2 vanilla creature.
+    fn printed_grizzly_bears_face() -> CardFace {
+        CardFace {
+            name: "Grizzly Bears".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Green],
+                generic: 1,
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["Bear".to_string()],
+                ..Default::default()
+            },
+            power: Some(PtValue::Fixed(2)),
+            toughness: Some(PtValue::Fixed(2)),
+            ..Default::default()
+        }
+    }
+
+    fn add_printed_face_in_zone(
+        state: &mut GameState,
+        owner: PlayerId,
+        card_id: CardId,
+        face: &CardFace,
+        zone: Zone,
+    ) -> ObjectId {
+        let id = create_object(state, card_id, owner, face.name.clone(), zone);
+        crate::game::printed_cards::apply_card_face_to_object(
+            state.objects.get_mut(&id).expect("just created"),
+            face,
+        );
+        id
+    }
+
+    /// CR 608.2d + CR 305.9: the paid during-resolution offer never opens for a
+    /// printed land — Island is never cast as a spell — while the same shape
+    /// opens for printed Shock, which has a legal target (player P1). Reverting
+    /// the feasibility probe makes the Island case open `CastOffer`.
+    #[test]
+    fn paid_during_resolution_offer_is_not_opened_for_land() {
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_100),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let island_face = printed_island_face();
+        let island = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_101),
+            &island_face,
+            Zone::Graveyard,
+        );
+        let grant = paid_during_resolution_grant(source, island);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::CastOffer { .. }),
+            "CR 305.9: a land card must never open a paid resolution cast offer, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            state.objects[&island].zone,
+            Zone::Graveyard,
+            "the uncastable land stays in the graveyard"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::CastFromZone,
+                    source_id,
+                    ..
+                } if *source_id == source
+            )),
+            "reach guard: the resolver entered the paid branch and emitted EffectResolved"
+        );
+
+        // Paired positive: printed Shock (instant, {R}) has a legal target, so
+        // the identical paid during-resolution shape opens the offer.
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_102),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let shock_face = printed_spell_face(
+            "Shock",
+            true,
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            },
+            "Shock deals 2 damage to any target.",
+        );
+        let shock = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_103),
+            &shock_face,
+            Zone::Graveyard,
+        );
+        let grant = paid_during_resolution_grant(source, shock);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+        assert!(
+            matches!(
+                &state.waiting_for,
+                WaitingFor::CastOffer {
+                    player,
+                    kind: crate::types::game_state::CastOfferKind::GraveyardPaidCast { hit_card, .. },
+                } if *player == PlayerId(0) && *hit_card == shock
+            ),
+            "reach guard: a legal printed spell must open the paid offer, got {:?}",
+            state.waiting_for
+        );
+    }
+
+    /// CR 608.2d: a targeted spell with no legal target is not offered; adding
+    /// the printed Grizzly Bears gives printed Murder a legal target, so the
+    /// same shape opens the offer. Reverting the feasibility probe makes the
+    /// empty-board case open `CastOffer`.
+    #[test]
+    fn paid_during_resolution_offer_is_not_opened_for_spell_without_legal_targets() {
+        let murder_face = printed_spell_face(
+            "Murder",
+            true,
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+                generic: 1,
+            },
+            "Destroy target creature.",
+        );
+
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_110),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let murder = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_111),
+            &murder_face,
+            Zone::Graveyard,
+        );
+        let grant = paid_during_resolution_grant(source, murder);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::CastOffer { .. }),
+            "CR 608.2d: a spell with no legal target must not open the offer, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            state.objects[&murder].zone,
+            Zone::Graveyard,
+            "the unoffered Murder stays in the graveyard"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::CastFromZone,
+                    source_id,
+                    ..
+                } if *source_id == source
+            )),
+            "reach guard: the resolver entered the paid branch and emitted EffectResolved"
+        );
+
+        // Paired positive: the only change is printed Grizzly Bears on the
+        // battlefield, which gives Murder a legal creature target.
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_112),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let murder = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_113),
+            &murder_face,
+            Zone::Graveyard,
+        );
+        let bears_face = printed_grizzly_bears_face();
+        let _bears = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(1),
+            CardId(9_114),
+            &bears_face,
+            Zone::Battlefield,
+        );
+        let grant = paid_during_resolution_grant(source, murder);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+        assert!(
+            matches!(
+                &state.waiting_for,
+                WaitingFor::CastOffer {
+                    player,
+                    kind: crate::types::game_state::CastOfferKind::GraveyardPaidCast { hit_card, .. },
+                } if *player == PlayerId(0) && *hit_card == murder
+            ),
+            "reach guard: with a legal creature target Murder opens the paid offer, got {:?}",
+            state.waiting_for
+        );
     }
 
     /// CR 608.2c + CR 611.2a (row 6.1): the paid during-resolution mint

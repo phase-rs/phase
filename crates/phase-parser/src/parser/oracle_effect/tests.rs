@@ -50267,6 +50267,712 @@ fn paid_chosen_target_cast_is_during_resolution_for_each_supported_zone() {
     }
 }
 
+/// CR 608.2g + CR 608.2d: the bare paid "you may cast that card / it / the
+/// exiled card." whose referent a prior clause of the same resolution exiled is
+/// cast as the granting ability resolves (DuringResolution) and is mandatory
+/// (no redundant OptionalEffectChoice). Pinned over the three-card printed
+/// class (Chandra, Torch of Defiance; Vaan, Street Thief; Evolving Door) with
+/// verbatim full-card Oracle text.
+#[test]
+fn bare_paid_same_chain_exile_anaphor_casts_resolve_during_resolution() {
+    fn assert_paid_during_resolution_cast(
+        def: &AbilityDefinition,
+        expected_target: TargetFilter,
+        card: &str,
+    ) {
+        let Effect::CastFromZone {
+            target,
+            without_paying_mana_cost,
+            mode,
+            cast_transformed,
+            alt_ability_cost,
+            constraint,
+            duration,
+            driver,
+            mana_spend_permission,
+            additional_cost,
+            cast_cost_modifier,
+        } = &*def.effect
+        else {
+            panic!("{card}: expected CastFromZone, got {:?}", def.effect);
+        };
+        assert_eq!(*target, expected_target, "{card}: cast target");
+        assert!(!*without_paying_mana_cost, "{card}: the cast is paid");
+        assert_eq!(*mode, Cast, "{card}: cast mode");
+        assert!(!*cast_transformed, "{card}: not cast transformed");
+        assert!(alt_ability_cost.is_none(), "{card}: no alternative cost");
+        assert!(constraint.is_none(), "{card}: no constraint");
+        assert!(duration.is_none(), "{card}: no lingering duration");
+        assert_eq!(
+            *driver, DuringResolution,
+            "{card}: CR 608.2g — cast as the granting ability resolves"
+        );
+        assert!(
+            mana_spend_permission.is_none(),
+            "{card}: pays the printed cost with normal mana"
+        );
+        assert!(additional_cost.is_none(), "{card}: no additional cost");
+        assert!(cast_cost_modifier.is_none(), "{card}: no cost modifier");
+        assert!(
+            !def.optional,
+            "{card}: CR 608.2d — the paid resolution offer carries the may; no redundant OptionalEffectChoice"
+        );
+    }
+
+    // Chandra, Torch of Defiance — "[+1]: Exile the top card of your library.
+    // You may cast that card. If you don't, Chandra deals 2 damage to each opponent."
+    let chandra = parse_oracle_text(
+        "[+1]: Exile the top card of your library. You may cast that card. If you don't, Chandra deals 2 damage to each opponent.\n[+1]: Add {R}{R}.\n[−3]: Chandra deals 4 damage to target creature.\n[−7]: You get an emblem with \"Whenever you cast a spell, this emblem deals 5 damage to any target.\"",
+        "Chandra, Torch of Defiance",
+        &[],
+        &["Planeswalker".to_string()],
+        &["Chandra".to_string()],
+    );
+    let chandra_ability = chandra
+        .abilities
+        .iter()
+        .position(|ability| {
+            ability.cost == Some(AbilityCost::Loyalty { amount: 1 })
+                && matches!(&*ability.effect, Effect::ExileTop { .. })
+        })
+        .map(|index| &chandra.abilities[index])
+        .expect("Chandra: the +1 exile-top loyalty ability must parse");
+    let mut chandra_casts = Vec::new();
+    collect_cast_from_zone_defs(chandra_ability, &mut chandra_casts);
+    assert_eq!(
+        chandra_casts.len(),
+        1,
+        "Chandra: reach guard — exactly one CastFromZone in the ability chain, got {chandra_casts:?}"
+    );
+    let chandra_cast = &chandra_casts[0];
+    assert_paid_during_resolution_cast(chandra_cast, TargetFilter::ParentTarget, "Chandra");
+    let chandra_damage = chandra_cast
+        .sub_ability
+        .as_deref()
+        .expect("Chandra: the decline branch must chain under the cast");
+    assert!(
+        matches!(
+            &*chandra_damage.effect,
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 2 },
+                player_filter: PlayerFilter::Opponent,
+                ..
+            }
+        ),
+        "Chandra: expected 2 damage to each opponent, got {:?}",
+        chandra_damage.effect
+    );
+    assert!(
+        matches!(
+            chandra_damage.condition.as_ref(),
+            Some(AbilityCondition::Not { condition })
+                if matches!(
+                    condition.as_ref(),
+                    AbilityCondition::EffectOutcome {
+                        signal: crate::types::ability::EffectOutcomeSignal::OptionalEffectPerformed,
+                    }
+                )
+        ),
+        "Chandra: the damage branch must be gated on Not(OptionalEffectPerformed), got {:?}",
+        chandra_damage.condition
+    );
+    for ability in &chandra.abilities {
+        crate::parser::test_support::assert_no_unimplemented(ability);
+    }
+
+    // Vaan, Street Thief — the combat-damage trigger's "exile ... You may cast
+    // it. If you don't, create a Treasure token."
+    let vaan = parse_oracle_text(
+        "Whenever one or more Scouts, Pirates, and/or Rogues you control deal combat damage to a player, exile the top card of that player's library. You may cast it. If you don't, create a Treasure token.\nWhenever you cast a spell you don't own, put a +1/+1 counter on each Scout, Pirate, and Rogue you control.",
+        "Vaan, Street Thief",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Scout".to_string()],
+    );
+    let mut vaan_casts = Vec::new();
+    for ability in &vaan.abilities {
+        collect_cast_from_zone_defs(ability, &mut vaan_casts);
+        crate::parser::test_support::assert_no_unimplemented(ability);
+    }
+    for trigger in &vaan.triggers {
+        if let Some(execute) = trigger.execute.as_deref() {
+            collect_cast_from_zone_defs(execute, &mut vaan_casts);
+            crate::parser::test_support::assert_no_unimplemented(execute);
+        }
+    }
+    assert_eq!(
+        vaan_casts.len(),
+        1,
+        "Vaan: reach guard — exactly one CastFromZone in the card, got {vaan_casts:?}"
+    );
+    let vaan_cast = &vaan_casts[0];
+    assert_paid_during_resolution_cast(vaan_cast, TargetFilter::ParentTarget, "Vaan");
+    let vaan_trigger = vaan
+        .triggers
+        .iter()
+        .position(|trigger| {
+            trigger
+                .execute
+                .as_deref()
+                .is_some_and(|execute| matches!(&*execute.effect, Effect::ExileTop { .. }))
+        })
+        .map(|index| &vaan.triggers[index])
+        .expect("Vaan: the damage trigger must root on ExileTop");
+    let vaan_prerequisite = vaan_trigger
+        .execute
+        .as_deref()
+        .and_then(|execute| execute.sub_ability.as_deref())
+        .expect("Vaan: the trigger must chain from ExileTop to the cast");
+    assert!(
+        matches!(&*vaan_prerequisite.effect, Effect::CastFromZone { .. }),
+        "Vaan: reach guard — the prior ExileTop clause must be in the same chain as the cast, got {:?}",
+        vaan_prerequisite.effect
+    );
+    let vaan_treasure = vaan_cast
+        .sub_ability
+        .as_deref()
+        .expect("Vaan: the decline branch must chain under the cast");
+    assert!(
+        matches!(&*vaan_treasure.effect, Effect::Token { name, .. } if name == "Treasure"),
+        "Vaan: expected a Treasure token on decline, got {:?}",
+        vaan_treasure.effect
+    );
+    assert!(
+        matches!(
+            vaan_treasure.condition.as_ref(),
+            Some(AbilityCondition::Not { condition })
+                if matches!(
+                    condition.as_ref(),
+                    AbilityCondition::EffectOutcome {
+                        signal: crate::types::ability::EffectOutcomeSignal::OptionalEffectPerformed,
+                    }
+                )
+        ),
+        "Vaan: the Treasure branch must be gated on Not(OptionalEffectPerformed), got {:?}",
+        vaan_treasure.condition
+    );
+
+    // Evolving Door — "Exile that card, then shuffle. You may cast the exiled
+    // card." The "the exiled card" anaphor binds the Exiled-caused tracked set.
+    let evolving_door = parse_oracle_text(
+        "{1}, {T}, Sacrifice a creature: Count the colors of the sacrificed creature, then search your library for a creature card that's exactly that many colors plus one. Exile that card, then shuffle. You may cast the exiled card. Activate only as a sorcery.",
+        "Evolving Door",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    let mut door_casts = Vec::new();
+    for ability in &evolving_door.abilities {
+        collect_cast_from_zone_defs(ability, &mut door_casts);
+    }
+    for trigger in &evolving_door.triggers {
+        if let Some(execute) = trigger.execute.as_deref() {
+            collect_cast_from_zone_defs(execute, &mut door_casts);
+        }
+    }
+    assert_eq!(
+        door_casts.len(),
+        1,
+        "Evolving Door: reach guard — exactly one CastFromZone in the card, got {door_casts:?}"
+    );
+    let door_cast = &door_casts[0];
+    assert_paid_during_resolution_cast(
+        door_cast,
+        TargetFilter::TrackedSetFiltered {
+            id: TrackedSetId(0),
+            filter: Box::new(TargetFilter::Any),
+            caused_by: Some(ThisWayCause::Exiled),
+        },
+        "Evolving Door",
+    );
+    let door_ability = evolving_door
+        .abilities
+        .first()
+        .expect("Evolving Door: the activated ability must parse");
+    assert!(
+        matches!(
+            &*door_ability.effect,
+            Effect::Unimplemented {
+                name,
+                description: Some(description),
+            } if name == "unrecognized_clause_head"
+                && description == "Count the colors of the sacrificed creature"
+        ),
+        "Evolving Door: coverage honesty — the pre-existing color-count head must remain Unimplemented, got {:?}",
+        door_ability.effect
+    );
+}
+
+/// CR 611.2a: a stated "this turn" duration keeps the paid same-chain cast as a
+/// lingering permission (Emry, Lurker of the Loch).
+#[test]
+fn durational_this_turn_same_chain_cast_stays_lingering() {
+    let emry = parse_oracle_text(
+        "Affinity for artifacts (This spell costs {1} less to cast for each artifact you control.)\nWhen Emry enters, mill four cards.\n{T}: Choose target artifact card in your graveyard. You may cast that card this turn. (You still pay its costs. Timing rules still apply.)",
+        "Emry, Lurker of the Loch",
+        &[],
+        &["Creature".to_string()],
+        &["Merfolk".to_string(), "Wizard".to_string()],
+    );
+    let mut casts = Vec::new();
+    for ability in &emry.abilities {
+        collect_cast_from_zone_defs(ability, &mut casts);
+    }
+    for trigger in &emry.triggers {
+        if let Some(execute) = trigger.execute.as_deref() {
+            collect_cast_from_zone_defs(execute, &mut casts);
+        }
+    }
+    assert_eq!(
+        casts.len(),
+        1,
+        "Emry: reach guard — exactly one CastFromZone in the card, got {casts:?}"
+    );
+    let cast = &casts[0];
+    let Effect::CastFromZone {
+        driver, duration, ..
+    } = &*cast.effect
+    else {
+        unreachable!("filtered above");
+    };
+    assert_eq!(
+        *driver,
+        CastFromZoneDriver::PER_OBJECT_LINGERING,
+        "Emry: CR 611.2a — a stated \"this turn\" duration means a lingering permission, not a during-resolution cast"
+    );
+    assert_eq!(
+        *duration,
+        Some(Duration::UntilEndOfTurn),
+        "Emry: the printed duration must reach the effect's duration slot"
+    );
+    assert!(
+        !cast.optional,
+        "Emry: the lingering grant's may is not a redundant resolution-time prompt"
+    );
+    let chosen_target = emry
+        .abilities
+        .iter()
+        .position(|ability| matches!(&*ability.effect, Effect::TargetOnly { .. }))
+        .map(|index| &emry.abilities[index])
+        .expect("Emry: reach guard — the {T} ability must root on the chosen-target clause");
+    assert!(
+        matches!(
+            chosen_target.sub_ability.as_deref().map(|sub| &*sub.effect),
+            Some(Effect::CastFromZone { .. })
+        ),
+        "Emry: reach guard — the lingering cast must chain under the chosen-target clause"
+    );
+}
+
+/// CR 608.2g + CR 607.2a (gate-exclusion shape; pre-existing engine lowering,
+/// out of scope): linked-exile "from among cards exiled with it" is not the
+/// bare same-chain-exile class because no prior clause of the trigger chain
+/// exiled the cards; current lowering stays lingering.
+#[test]
+fn linked_exile_paid_cast_stays_lingering() {
+    let kylox = parse_oracle_text(
+        "Collect evidence 6: This Vehicle becomes an artifact creature until end of turn.\nWhenever this Vehicle attacks, you may cast an instant or sorcery spell from among cards exiled with it. If that spell would be put into a graveyard, put it on the bottom of its owner's library instead.\nCrew 2",
+        "Kylox's Voltstrider",
+        &[],
+        &["Artifact".to_string()],
+        &["Vehicle".to_string()],
+    );
+    let mut casts = Vec::new();
+    for ability in &kylox.abilities {
+        collect_cast_from_zone_defs(ability, &mut casts);
+    }
+    for trigger in &kylox.triggers {
+        if let Some(execute) = trigger.execute.as_deref() {
+            collect_cast_from_zone_defs(execute, &mut casts);
+        }
+    }
+    assert_eq!(
+        casts.len(),
+        1,
+        "Kylox's Voltstrider: reach guard — exactly one CastFromZone in the card, got {casts:?}"
+    );
+    let cast = &casts[0];
+    let Effect::CastFromZone {
+        target,
+        without_paying_mana_cost,
+        driver,
+        ..
+    } = &*cast.effect
+    else {
+        unreachable!("filtered above");
+    };
+    assert_eq!(
+        *driver,
+        CastFromZoneDriver::PER_OBJECT_LINGERING,
+        "Kylox's Voltstrider: gate-exclusion shape — current lingering lowering stays"
+    );
+    assert!(!*without_paying_mana_cost, "Kylox's Voltstrider: paid cast");
+    assert!(
+        cast.optional,
+        "Kylox's Voltstrider: gate-exclusion shape — optional stays true"
+    );
+    assert!(
+        target.references_exiled_by_source(),
+        "Kylox's Voltstrider: the target must retain ExiledBySource, got {target:?}"
+    );
+    let attack_trigger = kylox
+        .triggers
+        .iter()
+        .position(|trigger| matches!(trigger.mode, crate::types::triggers::TriggerMode::Attacks))
+        .map(|index| &kylox.triggers[index])
+        .expect("Kylox's Voltstrider: the attack trigger must parse");
+    let execute = attack_trigger
+        .execute
+        .as_deref()
+        .expect("Kylox's Voltstrider: attack trigger body");
+    assert!(
+        matches!(&*execute.effect, Effect::CastFromZone { .. }),
+        "Kylox's Voltstrider: reach guard — the cast is the trigger chain root with no prior exile publisher, got {:?}",
+        execute.effect
+    );
+}
+
+/// CR 608.2g + CR 707.12 (gate-exclusion shape; pre-existing engine lowering,
+/// out of scope): "the copy" anaphor in a same-chain-exile cast is excluded
+/// structurally even though a prior clause exiled a card, so Kaervek the
+/// Punisher and Nashi, Moon's Legacy stay lingering.
+#[test]
+fn copy_spell_cast_anaphor_stays_lingering_in_same_chain_exile() {
+    let cases = [
+        (
+            "Kaervek, the Punisher",
+            "Whenever you commit a crime, exile up to one target black card from your graveyard and copy it. You may cast the copy. If you do, you lose 2 life. (Targeting opponents, anything they control, and/or cards in their graveyards is a crime. Copies of permanent spells become tokens.)",
+            &["Creature"][..],
+            &["Human", "Warlock"][..],
+        ),
+        (
+            "Nashi, Moon's Legacy",
+            "Menace, ward {1}\nWhenever Nashi attacks, exile up to one target legendary or Rat card from your graveyard and copy it. You may cast the copy. (You still pay its costs. A copy of a permanent spell becomes a token.)",
+            &["Creature"][..],
+            &["Rat", "Shaman"][..],
+        ),
+    ];
+    for (name, oracle, types, subtypes) in cases {
+        let types: Vec<String> = types.iter().map(|s| s.to_string()).collect();
+        let subtypes: Vec<String> = subtypes.iter().map(|s| s.to_string()).collect();
+        let parsed = parse_oracle_text(oracle, name, &[], &types, &subtypes);
+        let mut casts = Vec::new();
+        for ability in &parsed.abilities {
+            collect_cast_from_zone_defs(ability, &mut casts);
+        }
+        for trigger in &parsed.triggers {
+            if let Some(execute) = trigger.execute.as_deref() {
+                collect_cast_from_zone_defs(execute, &mut casts);
+            }
+        }
+        assert_eq!(
+            casts.len(),
+            1,
+            "{name}: reach guard — exactly one CastFromZone in the card, got {casts:?}"
+        );
+        let cast = &casts[0];
+        let Effect::CastFromZone {
+            target,
+            without_paying_mana_cost,
+            driver,
+            ..
+        } = &*cast.effect
+        else {
+            unreachable!("filtered above");
+        };
+        assert_eq!(
+            *driver,
+            CastFromZoneDriver::PER_OBJECT_LINGERING,
+            "{name}: gate-exclusion shape — copy cast stays lingering"
+        );
+        assert!(!*without_paying_mana_cost, "{name}: paid cast");
+        assert!(
+            cast.optional,
+            "{name}: gate-exclusion shape — optional stays true"
+        );
+        assert_eq!(
+            *target,
+            TargetFilter::ParentTarget,
+            "{name}: the copy anaphor keeps ParentTarget"
+        );
+
+        let mut node = parsed
+            .triggers
+            .iter()
+            .find_map(|trigger| trigger.execute.as_deref())
+            .expect("trigger body");
+        let mut saw_exile = false;
+        let mut saw_copy = false;
+        let mut saw_cast_after_both = false;
+        loop {
+            match &*node.effect {
+                Effect::ChangeZone {
+                    destination: Zone::Exile,
+                    ..
+                } => saw_exile = true,
+                Effect::CopySpell { .. } => saw_copy = true,
+                Effect::CastFromZone { .. } => {
+                    saw_cast_after_both = saw_exile && saw_copy;
+                    break;
+                }
+                _ => {}
+            }
+            match node.sub_ability.as_deref() {
+                Some(next) => node = next,
+                None => break,
+            }
+        }
+        assert!(
+            saw_cast_after_both,
+            "{name}: reach guard — a prior exile + CopySpell must precede the cast in the same chain (saw_exile={saw_exile}, saw_copy={saw_copy})"
+        );
+    }
+}
+
+/// CR 608.2g + CR 611.2a: an unmodeled "as long as ... remains exiled" duration
+/// (Fear of the Unknown) and the plural-pronoun permission (Princess Luna) both
+/// stay lingering.
+#[test]
+fn qualified_or_plural_same_chain_cast_stays_lingering() {
+    let fear = parse_oracle_text(
+        "Trample\nWhen you cast this spell, choose a playtest card you own from outside the game. Exile it. You may cast that card as long as it remains exiled. Mana of any type can be spent to cast that spell. (In a sealed event, outside the game is your sideboard.)",
+        "Fear of the Unknown",
+        &[],
+        &["Enchantment".to_string(), "Creature".to_string()],
+        &["Nightmare".to_string()],
+    );
+    let mut fear_casts = Vec::new();
+    for ability in &fear.abilities {
+        collect_cast_from_zone_defs(ability, &mut fear_casts);
+    }
+    for trigger in &fear.triggers {
+        if let Some(execute) = trigger.execute.as_deref() {
+            collect_cast_from_zone_defs(execute, &mut fear_casts);
+        }
+    }
+    assert_eq!(
+        fear_casts.len(),
+        1,
+        "Fear of the Unknown: reach guard — exactly one CastFromZone in the card, got {fear_casts:?}"
+    );
+    let fear_cast = &fear_casts[0];
+    let Effect::CastFromZone {
+        target: fear_target,
+        driver: fear_driver,
+        duration: fear_duration,
+        ..
+    } = &*fear_cast.effect
+    else {
+        unreachable!("filtered above");
+    };
+    assert_eq!(
+        *fear_driver,
+        CastFromZoneDriver::PER_OBJECT_LINGERING,
+        "Fear of the Unknown: duration-qualified cast stays lingering"
+    );
+    assert!(
+        fear_cast.optional,
+        "Fear of the Unknown: gate-exclusion shape — optional stays true"
+    );
+    assert!(
+        matches!(
+            fear_target,
+            TargetFilter::TrackedSetFiltered {
+                id,
+                filter,
+                caused_by: Some(ThisWayCause::Exiled),
+            } if *id == TrackedSetId(0) && matches!(**filter, TargetFilter::Any)
+        ),
+        "Fear of the Unknown: target must stay the Exiled-caused tracked set, got {fear_target:?}"
+    );
+    assert!(
+        fear_duration.is_none(),
+        "Fear of the Unknown: the unmodeled \"as long as ... remains exiled\" phrase leaves duration None at base"
+    );
+    let mut fear_node = fear
+        .triggers
+        .iter()
+        .find_map(|trigger| trigger.execute.as_deref())
+        .expect("Fear of the Unknown: trigger body");
+    let mut fear_saw_unimplemented = false;
+    let mut fear_saw_exile = false;
+    let mut fear_saw_cast_after_exile = false;
+    loop {
+        match &*fear_node.effect {
+            Effect::Unimplemented { .. } => fear_saw_unimplemented = true,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            } => fear_saw_exile = true,
+            Effect::CastFromZone { .. } => {
+                fear_saw_cast_after_exile = fear_saw_exile;
+                break;
+            }
+            _ => {}
+        }
+        match fear_node.sub_ability.as_deref() {
+            Some(next) => fear_node = next,
+            None => break,
+        }
+    }
+    assert!(
+        fear_saw_unimplemented && fear_saw_cast_after_exile,
+        "Fear of the Unknown: reach guard — a prior Unimplemented + exile clause must precede the cast in the same chain (saw_unimplemented={fear_saw_unimplemented}, saw_exile={fear_saw_exile})"
+    );
+
+    let luna = parse_oracle_text(
+        "Flying\nWhen this creature transforms into Princess Luna, choose up to six cards you own from outside the game with a moon in their art, then exile those cards. As long as those cards remain exiled, you may cast them, and your friends may cast them with your permission. (Gifts are appreciated.)",
+        "Princess Luna",
+        &[],
+        &["Creature".to_string()],
+        &["Alicorn".to_string()],
+    );
+    let mut luna_casts = Vec::new();
+    for ability in &luna.abilities {
+        collect_cast_from_zone_defs(ability, &mut luna_casts);
+    }
+    for trigger in &luna.triggers {
+        if let Some(execute) = trigger.execute.as_deref() {
+            collect_cast_from_zone_defs(execute, &mut luna_casts);
+        }
+    }
+    assert_eq!(
+        luna_casts.len(),
+        1,
+        "Princess Luna: reach guard — exactly one CastFromZone in the card, got {luna_casts:?}"
+    );
+    let luna_cast = &luna_casts[0];
+    let Effect::CastFromZone {
+        target: luna_target,
+        driver: luna_driver,
+        ..
+    } = &*luna_cast.effect
+    else {
+        unreachable!("filtered above");
+    };
+    assert_eq!(
+        *luna_driver,
+        CastFromZoneDriver::PER_OBJECT_LINGERING,
+        "Princess Luna: plural-pronoun cast stays lingering"
+    );
+    assert!(
+        luna_cast.optional,
+        "Princess Luna: gate-exclusion shape — optional stays true"
+    );
+    assert_eq!(
+        *luna_target,
+        TargetFilter::ParentTarget,
+        "Princess Luna: the plural-pronoun target keeps ParentTarget"
+    );
+    let mut luna_node = luna
+        .triggers
+        .iter()
+        .find_map(|trigger| trigger.execute.as_deref())
+        .expect("Princess Luna: trigger body");
+    let mut luna_saw_exile = false;
+    let mut luna_saw_cast_after_exile = false;
+    loop {
+        match &*luna_node.effect {
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            } => luna_saw_exile = true,
+            Effect::CastFromZone { .. } => {
+                luna_saw_cast_after_exile = luna_saw_exile;
+                break;
+            }
+            _ => {}
+        }
+        match luna_node.sub_ability.as_deref() {
+            Some(next) => luna_node = next,
+            None => break,
+        }
+    }
+    assert!(
+        luna_saw_cast_after_exile,
+        "Princess Luna: reach guard — a prior exile clause must precede the cast in the same chain"
+    );
+}
+
+/// CR 608.2g + CR 118.9: a free same-chain-exile cast ("without paying its mana
+/// cost") is already DuringResolution and stays so.
+#[test]
+fn free_same_chain_exile_cast_stays_during_resolution() {
+    let bring_to_light = parse_oracle_text(
+        "Converge — Search your library for a creature, instant, or sorcery card with mana value less than or equal to the number of colors of mana spent to cast this spell, exile that card, then shuffle. You may cast that card without paying its mana cost.",
+        "Bring to Light",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let mut casts = Vec::new();
+    for ability in &bring_to_light.abilities {
+        collect_cast_from_zone_defs(ability, &mut casts);
+        crate::parser::test_support::assert_no_unimplemented(ability);
+    }
+    assert_eq!(
+        casts.len(),
+        1,
+        "Bring to Light: reach guard — exactly one CastFromZone in the card, got {casts:?}"
+    );
+    let cast = &casts[0];
+    let Effect::CastFromZone {
+        target,
+        without_paying_mana_cost,
+        driver,
+        duration,
+        ..
+    } = &*cast.effect
+    else {
+        unreachable!("filtered above");
+    };
+    assert!(
+        *without_paying_mana_cost,
+        "Bring to Light: the cast is free"
+    );
+    assert_eq!(
+        *driver, DuringResolution,
+        "Bring to Light: reach guard — the free same-chain cast already resolves during resolution"
+    );
+    assert!(
+        duration.is_none(),
+        "Bring to Light: no lingering duration on the free cast"
+    );
+    assert_eq!(
+        *target,
+        TargetFilter::ParentTarget,
+        "Bring to Light: the free anaphor keeps ParentTarget"
+    );
+    let root = bring_to_light
+        .abilities
+        .first()
+        .expect("Bring to Light: the spell ability must parse");
+    let mut node = root;
+    let mut saw_exile = false;
+    let mut saw_cast = false;
+    loop {
+        match &*node.effect {
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            } => saw_exile = true,
+            Effect::CastFromZone { .. } => {
+                saw_cast = true;
+                break;
+            }
+            _ => {}
+        }
+        match node.sub_ability.as_deref() {
+            Some(next) => node = next,
+            None => break,
+        }
+    }
+    assert!(
+        saw_exile && saw_cast,
+        "Bring to Light: reach guard — a prior ChangeZone{{Exile}} must precede the cast in the same chain"
+    );
+}
+
 /// CR 701.20a + CR 608.2c + CR 122.6 + CR 614.1c: the WHOLE Wakanda Forever!
 /// card (verbatim Oracle text) parses to an honest, fully-supported AST — a
 /// reveal-six Dig whose FIRST keep routes a permanent to the battlefield with

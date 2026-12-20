@@ -7450,15 +7450,16 @@ impl ResolvedAbility {
         }
     }
 
-    /// Marks only the first source-ordered `if you do` gate in a suspended
-    /// continuation. A paid resolution-time cast completes one
-    /// optional instruction; later, independent optional instructions must not
-    /// inherit that result.
+    /// Marks the first source-ordered node whose condition reads
+    /// `OptionalEffectPerformed` in either polarity ("If you do" / "If you
+    /// don't") or a composite `And`/`Or` in a suspended continuation. A paid
+    /// resolution-time cast completes one optional instruction; later,
+    /// independent optional instructions must not inherit that result.
     pub fn set_first_optional_effect_performed_gate(&mut self, performed: bool) -> bool {
         if self
             .condition
             .as_ref()
-            .is_some_and(AbilityCondition::is_optional_effect_performed)
+            .is_some_and(AbilityCondition::reads_optional_effect_performed)
         {
             self.context.optional_effect_performed = performed;
             return true;
@@ -7476,18 +7477,20 @@ impl ResolvedAbility {
     }
 
     /// CR 608.2c: Does any node in this local ability chain carry an
-    /// `EffectOutcome { OptionalEffectPerformed }` ("if you do") gate? Mirrors the
+    /// `EffectOutcome { OptionalEffectPerformed }` gate, in either polarity
+    /// ("If you do" / "If you don't") or a composite `And`/`Or`? Mirrors the
     /// traversal of [`Self::set_optional_effect_performed_recursive`] (self →
     /// sub-ability → else-branch). Used at the paid during-resolution cast-commit
     /// point to gate the retroactive latch: only a stashed continuation carrying
     /// such a rider (Conduit of Worlds' "If you do, you can't cast additional
-    /// spells this turn") is stamped, so the shared cast-finalize path does not
-    /// misfire on a during-resolution cast without an "if you do" rider (Cascade,
-    /// Discover) or on a normal hand cast.
+    /// spells this turn"; Chandra, Torch of Defiance's and Vaan, Street Thief's
+    /// "If you don't, …") is stamped, so the shared cast-finalize path does not
+    /// misfire on a during-resolution cast without an optional-effect rider
+    /// (Cascade, Discover) or on a normal hand cast.
     pub fn has_optional_effect_performed_gate(&self) -> bool {
         self.condition
             .as_ref()
-            .is_some_and(AbilityCondition::is_optional_effect_performed)
+            .is_some_and(AbilityCondition::reads_optional_effect_performed)
             || self
                 .child_links()
                 .any(|(_, child)| child.has_optional_effect_performed_gate())
@@ -8510,6 +8513,78 @@ mod tests {
                 .context
                 .optional_effect_performed
         );
+    }
+
+    /// CR 608.2c: "If you don't" is the negated optional-effect-performed gate
+    /// (Chandra, Torch of Defiance; Vaan, Street Thief). The cast-commit latch
+    /// must stamp the first source-ordered gate that reads the signal in either
+    /// polarity or inside a composite, while a later independent gate stays
+    /// untouched and a non-optional `EffectOutcome` signal is never a gate.
+    #[test]
+    fn first_optional_effect_gate_latches_negated_and_composite_gates() {
+        let positive = AbilityCondition::EffectOutcome {
+            signal: EffectOutcomeSignal::OptionalEffectPerformed,
+        };
+        let negated = AbilityCondition::Not {
+            condition: Box::new(positive.clone()),
+        };
+        let unrelated_quantity = AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Fixed { value: 1 },
+            comparator: Comparator::EQ,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        };
+        let composite = AbilityCondition::And {
+            conditions: vec![negated, unrelated_quantity],
+        };
+
+        for root_condition in [
+            AbilityCondition::Not {
+                condition: Box::new(positive.clone()),
+            },
+            composite,
+        ] {
+            let mut first = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0));
+            first.condition = Some(root_condition);
+            let mut second = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0));
+            second.condition = Some(positive.clone());
+            first.sub_ability = Some(Box::new(second));
+
+            assert!(
+                first.has_optional_effect_performed_gate(),
+                "reach guard: the chain carries a gate that reads OptionalEffectPerformed"
+            );
+            assert!(first.set_first_optional_effect_performed_gate(true));
+            assert!(first.context.optional_effect_performed);
+            assert!(
+                !first
+                    .sub_ability
+                    .as_ref()
+                    .expect("second independent gate exists")
+                    .context
+                    .optional_effect_performed,
+                "the first causal gate consumes the latch; a later independent gate stays untouched"
+            );
+        }
+
+        for non_reading in [
+            AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::Guessed {
+                    outcome: GuessOutcome::Correct,
+                },
+            },
+            AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::RevealUntilMatched,
+            },
+        ] {
+            let mut ability = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0));
+            ability.condition = Some(non_reading);
+            assert!(
+                !ability.has_optional_effect_performed_gate(),
+                "a different EffectOutcome signal is not an optional-effect-performed gate"
+            );
+            assert!(!ability.set_first_optional_effect_performed_gate(true));
+            assert!(!ability.context.optional_effect_performed);
+        }
     }
 
     #[test]
