@@ -115,7 +115,7 @@ interface OpponentHandCardProps {
 }
 
 function OpponentHandCard({ id, index, rotation, arcOffset, y, marginLeft, card }: OpponentHandCardProps) {
-  const flightHidden = useFlightVeil(id);
+  const flightHidden = useFlightVeil(id, "Hand");
 
   return (
     <motion.div
