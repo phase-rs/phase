@@ -14715,9 +14715,9 @@ fn zone_change_record_matches_property(
         }
 
         // CR 700.9 + CR 603.10a: The attachment check reads `record.attachments`,
-        // which `zones::capture_attachment_snapshot` fills per moved object.
-        // Attachments that left earlier in the same batch are missing here,
-        // as they are for `EnchantedBy` and `EquippedBy`.
+        // as `EnchantedBy` and `EquippedBy` do. A batch observed by
+        // `zones::capture_batch_departures` keeps the attachments that left
+        // earlier in that batch.
         // An attachment that is both an Aura and an Equipment is recorded with one kind.
         FilterProp::Modified => {
             // The context authority also rejects records from zones other than the battlefield.
