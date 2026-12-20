@@ -25,7 +25,6 @@ import { organizeCards } from "../../modal/cardChoice/gridSelection.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { hasUnclippedAnchor, hasVisibleCardAnchor, type PresentingBounds, visibleRect } from "../../../utils/visibleRect.ts";
 import { playerStruckSelectors } from "../../../utils/objectAnchorSelector.ts";
-import { hasUnclippedAnchor, hasVisibleCardAnchor, type PresentingBounds, visibleRect } from "../../../utils/visibleRect.ts";
 import { resolvePileSeat } from "../../../viewmodel/gameStateView.ts";
 import type { CardFlightRoute, FlightDestination } from "./cardFlightSpecs.ts";
 
@@ -453,12 +452,6 @@ const reviewHandSelector = (ownerId: PlayerId) =>
   `[data-mulligan-panel="open"] [data-draw-review-hand="${ownerId}"]`;
 const drawerHandSelector = (ownerId: PlayerId) => `[data-draw-drawer-hand="${ownerId}"]`;
 const fanHandSelector = (ownerId: PlayerId) => `[data-draw-hand="${ownerId}"]`;
-
-/** Whether `el` is a card in the mobile hand drawer, which paints above the
- *  board's overlays. */
-export function isDrawerHandCard(el: HTMLElement): boolean {
-  return el.closest("[data-draw-drawer-hand]") !== null;
-}
 
 /** Whether `el` is a card in the mobile hand drawer, which paints above the
  *  board's overlays. */

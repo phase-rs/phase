@@ -524,11 +524,9 @@ class CardVfxController {
       "normal",
       spec.owningStepMs,
       (image) => {
-        if (settleCancelledOffer()) return;
         this.finishPending(objectId, token, image);
       },
       () => {
-        if (settleCancelledOffer()) return;
         this.fallBack(objectId, token);
       },
     );
