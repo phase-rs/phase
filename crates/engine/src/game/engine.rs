@@ -8757,11 +8757,19 @@ pub(crate) fn record_answer_receipt(state: &mut GameState, action: &GameAction) 
                 player, proposal, ..
             },
         ) => {
-            use super::period_confirm::{ShortenBoard, ShortenRuns};
-            let runs = ShortenRuns {
-                live: shorten_run_to(state, proposal, *player, *place, ShortenBoard::Live),
-                verdict: shorten_run_to(state, proposal, *player, *place, ShortenBoard::Verdict),
+            use super::period_confirm::{ShortenBoard, ShortenRun, ShortenRuns};
+            let verdict = shorten_run_to(state, proposal, *player, *place, ShortenBoard::Verdict);
+            // CR 732.2c: only an admitted Shorten is taken, so only it is performed on the game.
+            let live = if verdict.refused_at(*place) == Some(true) {
+                proposal
+                    .period
+                    .receipts
+                    .shorten_runs(revision, *player)
+                    .map_or_else(|| ShortenRun::new(*player), |runs| runs.live.clone())
+            } else {
+                shorten_run_to(state, proposal, *player, *place, ShortenBoard::Live)
             };
+            let runs = ShortenRuns { live, verdict };
             state.edit_waiting_for(|waiting| {
                 if let Some(receipts) = answer_receipts(waiting) {
                     receipts.record_shorten_run(revision, runs);
