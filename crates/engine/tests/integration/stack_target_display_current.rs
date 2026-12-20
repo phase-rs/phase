@@ -5,6 +5,7 @@
 
 use engine::game::derived_views::{derive_views, ClientGameStateRef};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::stack::stack_display_groups;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -17,14 +18,20 @@ use engine::types::zones::Zone;
 
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
 const FLICKER: &str = "Exile two target artifacts, creatures, and/or lands you control, then return those cards to the battlefield under your control.";
-// Exercise Ephemerate's blink without its separate rebound ability.
-const BLINK: &str =
-    "Exile target creature you control, then return it to the battlefield under its owner's control.";
 
 fn free_spell(s: &mut GameScenario, p: PlayerId, name: &str, text: &str) -> ObjectId {
     s.add_spell_to_hand_from_oracle(p, name, true, text)
         .with_mana_cost(ManaCost::zero())
         .id()
+}
+
+fn ephemerate(s: &mut GameScenario, player: PlayerId) -> ObjectId {
+    let db = crate::support::shared_card_db().expect("committed printed-card fixture");
+    s.add_real_card(player, "Ephemerate", Zone::Hand, db)
+}
+
+fn white_mana() -> ManaUnit {
+    ManaUnit::new(ManaType::White, ObjectId(0), false, vec![])
 }
 
 fn priority(r: &mut GameRunner, player: PlayerId) {
@@ -166,7 +173,8 @@ fn redirect_makes_the_returned_creature_current_again() {
         "Lightning Bolt",
         "Lightning Bolt deals 3 damage to any target.",
     );
-    let blink = free_spell(&mut s, P1, "Ephemerate", BLINK);
+    let blink = ephemerate(&mut s, P1);
+    s.with_mana_pool(P1, vec![white_mana()]);
     // Redirect can choose a new target even when Bolt's old target is illegal.
     let redirect = free_spell(
         &mut s,
@@ -227,15 +235,13 @@ fn equip_target_goes_stale_when_its_creature_returns() {
         )
         .with_subtypes(vec!["Equipment"])
         .id();
-    let blink = free_spell(&mut s, P0, "Ephemerate", BLINK);
+    let blink = ephemerate(&mut s, P0);
     s.with_mana_pool(
         P0,
-        vec![ManaUnit::new(
-            ManaType::Colorless,
-            ObjectId(0),
-            false,
-            vec![],
-        )],
+        vec![
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            white_mana(),
+        ],
     );
     let mut r = s.build();
 
@@ -301,7 +307,8 @@ fn stale_activation_does_not_group_with_two_current_activations_at_the_same_id()
             "Sacrifice a creature: This enchantment deals 1 damage to any target.",
         )
         .id();
-    let blink = free_spell(&mut s, P1, "Ephemerate", BLINK);
+    let blink = ephemerate(&mut s, P1);
+    s.with_mana_pool(P1, vec![white_mana()]);
     let mut r = s.build();
 
     let stale = bombard(&mut r, bombardment, bears, fodder[0]);
