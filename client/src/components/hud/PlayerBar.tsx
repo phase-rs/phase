@@ -427,7 +427,6 @@ export function PlayerBar({
     const widthSource = slot ?? frame;
     let lastWidth = slotContentWidth(widthSource);
     let disposed = false;
-    let resizeFrame = 0;
     // `force` is for the window listener: it fires for height-only changes and
     // for a viewport the slot follows indirectly, so it must not rely on the
     // width guard. The observer keeps the guard: re-rendering the bar must not
@@ -456,12 +455,7 @@ export function PlayerBar({
     const observer =
       typeof ResizeObserver === "undefined" || slot === null
         ? null
-        : new ResizeObserver(() => {
-          // The flush below changes the bar, which can resize the observed slot in this same delivery (the browser's "ResizeObserver
-          // loop completed with undelivered notifications"). So the refit runs in the next frame's animation callbacks, before that
-          // frame is painted; only the frame in which the slot resized is painted with the old fit.
-          resizeFrame ||= requestAnimationFrame(() => { resizeFrame = 0; if (!disposed) remeasure(); });
-        });
+        : new ResizeObserver(() => remeasure());
     if (observer !== null && slot !== null) observer.observe(slot);
     // A badge, mana pip or counter can appear or disappear without this
     // component re-rendering (each one owns its own store subscription). Any
@@ -491,7 +485,6 @@ export function PlayerBar({
     });
     return () => {
       disposed = true;
-      cancelAnimationFrame(resizeFrame);
       window.removeEventListener("resize", onWindowResize);
       observer?.disconnect();
       mutations?.disconnect();
