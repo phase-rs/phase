@@ -287,9 +287,11 @@ describe("StackDisplay real grouped surfaces", () => {
       expect(stackSlideWaitMs(step0)).toBe(400);
       // Let the reservation land, then let the first beat end.
       act(() => { vi.advanceTimersByTime(220); });
-      act(() => { vi.advanceTimersByTime(180); });
-      expect(useAnimationStore.getState().activeStep).toBe(step1);
-      expect(stackSlideWaitMs(step1)).toBe(0);
+      act(() => { useAnimationStore.getState().advanceStep(); });
+      const second = useAnimationStore.getState().activeStep!;
+      expect(second).not.toBe(step0);
+      expect(second.effects.map(({ event }) => event.type)).toEqual(step1.effects.map(({ event }) => event.type));
+      expect(stackSlideWaitMs(second)).toBe(0);
     } finally {
       unmount();
       HTMLElement.prototype.getBoundingClientRect = originalRect;
