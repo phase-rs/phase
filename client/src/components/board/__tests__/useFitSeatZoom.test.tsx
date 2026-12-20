@@ -100,6 +100,26 @@ describe("useFitSeatZoom", () => {
     expect(click.defaultPrevented).toBe(false);
   });
 
+  it("still guards a held press after fitting is switched off and back on", async () => {
+    const { getByTestId, rerender } = render(<Seat strayLand={false} enabled />);
+    await pass(5000);
+    const content = getByTestId("content");
+    const button = content.querySelector("button")!;
+    button.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 48, bubbles: true, cancelable: true }));
+    rerender(<Seat strayLand={false} enabled={false} />);
+    rerender(<Seat strayLand={false} enabled />);
+    const clone = button.cloneNode(true) as HTMLButtonElement;
+    button.replaceWith(clone);
+    const clicked = vi.fn();
+    clone.addEventListener("click", clicked);
+    clone.dispatchEvent(new PointerEvent("pointerup", { pointerId: 48, bubbles: true, cancelable: true }));
+    // The press is still guarded after the toggle, not merely forgotten.
+    const click = clone.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    expect(click).toBe(false);
+    expect(clicked).not.toHaveBeenCalled();
+    await pass(1100);
+  });
+
   // As PlayerArea mounts it: fitting turns on in the commit that first renders the content.
   it("guards and fits content that mounts after the hook", async () => {
     const { getByTestId, rerender, unmount } = render(<Seat strayLand enabled={false} mounted={false} />);

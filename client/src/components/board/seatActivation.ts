@@ -270,10 +270,15 @@ export function trackSeatActivations(content: HTMLElement): SeatActivationTracke
     finish(event: PointerEvent) {
       if (event.type !== "pointerup" && event.type !== "pointercancel") return false;
       const press = active.get(event.pointerId ?? 0);
-      const live = press?.live;
-      if (!press || !live || live.content !== content) return false;
+      if (!press) return false;
+      const live = press.live;
+      // A rejected press still holds its pointer until the finger lifts, here over the picture.
+      const owned = live
+        ? live.content === content
+        : press.seatId !== undefined && press.seatId === content.parentElement?.dataset.playSurface;
+      if (!owned) return false;
       // The live control stands in for the picture the release was aimed at.
-      endPress(press, event, live.origin.control);
+      endPress(press, event, live ? live.origin.control : null);
       return true;
     },
     cancel(id: number) {
