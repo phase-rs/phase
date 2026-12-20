@@ -189,7 +189,7 @@ for (const [width, height] of [[1024, 768], [1024, 1366]] as const) {
     for (const control of [
       page.getByTestId("bar-manual"),
       page.locator('[data-player-bar-layout] [aria-label^="Priority control"]'),
-      page.locator('[data-player-bar-layout] button[data-phase-current="true"]').filter({ visible: true }),
+      page.locator('[data-player-bar-layout] button[data-phase-now="true"]').filter({ visible: true }),
     ]) {
       await expect.poll(() => control.evaluate((node) => {
         const box = node.getBoundingClientRect();
@@ -223,7 +223,7 @@ for (const [width, height, log, seats] of [
     await expect.poll(clickable).toEqual([true]);
     const bar = page.locator("[data-player-bar-layout]");
     // The current step is its own button at every width (the track is no longer one opener).
-    const current = bar.locator('button[data-phase-current="true"]:visible');
+    const current = bar.locator('button[data-phase-now="true"]:visible');
     await expect(current).toHaveCount(1);
     await expect(current).toBeVisible();
     await current.click({ trial: true });
@@ -433,7 +433,7 @@ test.describe("the bar's controls on a touch tablet", () => {
         await expectReach44(bar.getByTestId("bar-mode-chip"));
         await expectReach44(bar.getByTestId("bar-manual"));
         // Undo must leave the real current-phase tile visible and unobstructed.
-        const current = bar.locator('[data-phase-current="true"]:visible');
+        const current = bar.locator('[data-phase-now="true"]:visible');
         await expect(current).toHaveCount(1);
         await expect(current).toBeVisible();
         await expect(current).toHaveAttribute("aria-label", /ombat/);
@@ -657,7 +657,7 @@ for (const [width, height, log, touch] of [[1440, 900, "open", false], [1366, 10
       };
       const row = document.querySelector('[data-testid="action-rail-status-row"]')!;
       const status = row.querySelector('[role="status"]')!;
-      const current = document.querySelector('[data-player-bar-layout] button[data-phase-current="true"]')
+      const current = document.querySelector('[data-player-bar-layout] button[data-phase-now="true"]')
         ?? document.querySelector('[data-player-bar-layout] button[aria-label^="Current phase:"]');
       return {
         // Below 1500px and on touch the row's phase track is one button whose label names the step.
@@ -1047,8 +1047,12 @@ for (const [width, height, touch] of [
     // The unboxed row is content-sized now: it must fit its slot and scale with the chrome, not hold a fixed 800/970 box.
     expect(read.bar).toBeGreaterThan(0);
     expect(read.bar).toBeLessThanOrEqual(read.slot + 1);
-    const rowZoom = touch ? 1 : width < 1500 ? 0.8 : 1;
-    const expectedHeight = (touch ? 44 : 34) * rowZoom * read.scale;
+    // The row is 30px (a mouse) or 44px (a finger) times --k, which follows the screen's height: a mouse from 768px up to
+    // 2.9, a finger from 1000px up to 1.3. A finger on a screen up to 1000px tall has one pixel more, so the 44px reach
+    // of a step tile fits inside the strip that sits flush with the screen's bottom edge.
+    const expectedHeight = touch
+      ? 44 * Math.min(1.3, Math.max(1, height / 1000)) + (height <= 1000 ? 1 : 0)
+      : 30 * Math.min(2.9, Math.max(1, height / 768));
     test.info().annotations.push({ type: "bar, scale, room", description: `${read.bar}px, ${read.scale}, ${read.slot}px, ${read.height}px` });
     expect(Math.abs(read.height - expectedHeight)).toBeLessThanOrEqual(1);
   });
