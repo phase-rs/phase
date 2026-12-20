@@ -61,6 +61,9 @@ pub fn mark_saddled(
     } else {
         return;
     };
+    // CR 702.171c + CR 707.10: copies share one payment. Only a resolution
+    // that reports the riders consumes their pending report on the stack.
+    crate::game::stack::consume_shared_saddle_payment(state, source, &saddling_creatures);
     events.push(GameEvent::Saddled {
         mount_id,
         source: Some(source),

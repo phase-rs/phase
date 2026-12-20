@@ -3292,8 +3292,8 @@ pub enum KeywordAction {
     },
     /// CR 702.171a: this permanent becomes saddled until end of turn.
     /// CR 702.171c + CR 707.10: the riders are the creatures tapped to pay
-    /// for the original activation. The engine retains them for reporting
-    /// when the original or a copy first resolves.
+    /// for the original activation. The engine retains them until the
+    /// original or a copy reports the payment at resolution.
     Saddle {
         #[serde(alias = "mount_id", serialize_with = "serialize_keyword_pin")]
         source: ObjectIncarnationRef,

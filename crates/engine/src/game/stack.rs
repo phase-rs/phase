@@ -4754,10 +4754,9 @@ pub(super) fn report_mutate_merge(
 /// CR 702.171a + CR 307.5: Saddle requires an empty stack, so matching
 /// Saddle entries still on the stack can only share this activation.
 /// CR 702.171c + CR 707.10: the original activation is the only Saddle payment.
-/// The engine retains its existing resolution-time reporting. The first entry
-/// to resolve consumes the pending rider report. Each remaining entry can
-/// still grant the designation.
-fn consume_shared_saddle_payment(
+/// When the engine reports the riders at resolution, clear them from the
+/// remaining entries. Each entry can still grant the designation.
+pub(super) fn consume_shared_saddle_payment(
     state: &mut GameState,
     source: ObjectIncarnationRef,
     payers: &[ObjectId],
@@ -4900,7 +4899,6 @@ fn resolve_keyword_action(
             source,
             paid_creature_ids,
         } => {
-            consume_shared_saddle_payment(state, source, &paid_creature_ids);
             effects::saddle::mark_saddled(state, source, paid_creature_ids, events);
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::Saddle,

@@ -603,6 +603,21 @@ fn departed_mount_returned_payer() {
         .any(|event| matches!(event, GameEvent::Saddled { .. })));
 }
 
+fn saddle_with_bears(r: &mut GameRunner, mount: ObjectId, bears: ObjectId) {
+    r.act(Activation::Saddle.action(mount, None)).unwrap();
+    assert!(matches!(&r.state().waiting_for,
+        WaitingFor::SaddleMount { player: P0, mount_id, eligible_creatures, .. }
+            if *mount_id == mount && eligible_creatures.contains(&bears)));
+    r.act(Activation::Saddle.action(mount, Some(bears)))
+        .unwrap();
+    assert!(r.state().objects[&bears].tapped);
+    let first = r.state().stack[0].id;
+    resolve(r, first, [P0, P1]);
+    assert!(r.state().stack.is_empty());
+    assert!(r.state().objects[&mount].is_saddled);
+    assert_eq!(r.state().objects[&mount].saddled_by, [bears]);
+}
+
 // CR 702.26d + CR 702.171b: phasing preserves the already-saddled Mount.
 // CR 400.7: the returned Canyon Vaulter is a different creature from the one that paid.
 #[test]
@@ -622,19 +637,7 @@ fn already_saddled_phased_mount_retains_payment_history() {
     let mount_before = r.state().objects[&mount].incarnation;
     let rider_before = r.state().objects[&rider].incarnation;
 
-    r.act(Activation::Saddle.action(mount, None)).unwrap();
-    assert!(matches!(&r.state().waiting_for,
-        WaitingFor::SaddleMount { player: P0, mount_id, eligible_creatures, .. }
-            if *mount_id == mount && eligible_creatures.contains(&bears)));
-    r.act(Activation::Saddle.action(mount, Some(bears)))
-        .unwrap();
-    assert!(r.state().objects[&bears].tapped);
-    let first = r.state().stack[0].id;
-    resolve(&mut r, first, [P0, P1]);
-    assert!(r.state().stack.is_empty());
-    assert!(r.state().objects[&mount].is_saddled);
-    assert_eq!(r.state().objects[&mount].saddled_by, [bears]);
-
+    saddle_with_bears(&mut r, mount, bears);
     r.act(Activation::Saddle.action(mount, None)).unwrap();
     assert!(matches!(&r.state().waiting_for,
         WaitingFor::SaddleMount { player: P0, mount_id, eligible_creatures, .. }
@@ -1160,9 +1163,19 @@ fn checked_restore_rejects_v17_station_choice_without_resolving_source() {
     assert_eq!(err, MISSING_SOURCE);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopiedSaddle {
+    Unchanged,
+    PhaseOut,
+    Flicker,
+    FlickerAfterReport,
+    FlickerAfterSilentCopy,
+}
+
 // CR 707.10 + CR 702.171c: copying Saddle doesn't tap Canyon Vaulter again.
-fn check_copied_saddle(response: Response) {
+fn check_copied_saddle(case: CopiedSaddle) {
     use engine::types::ability::TargetRef;
+    use CopiedSaddle::*;
 
     let db = shared_card_db().expect("printed integration cards");
     let mut s = GameScenario::new();
@@ -1170,18 +1183,24 @@ fn check_copied_saddle(response: Response) {
     let mount = s.add_real_card(P0, "Drover Grizzly", Zone::Battlefield, db);
     let rider = s.add_real_card(P0, "Canyon Vaulter", Zone::Battlefield, db);
     let engine = s.add_real_card(P0, "Lithoform Engine", Zone::Battlefield, db);
-    let spell = match response {
-        Response::None => None,
-        Response::Flicker => Some(s.add_real_card(P0, "Ghostly Flicker", Zone::Hand, db)),
-        Response::PhaseOut => Some(s.add_real_card(P0, "Reality Ripple", Zone::Hand, db)),
-        Response::TakeControl => unreachable!(),
+    let spell = match case {
+        Unchanged => None,
+        PhaseOut => Some(s.add_real_card(P0, "Reality Ripple", Zone::Hand, db)),
+        Flicker | FlickerAfterReport | FlickerAfterSilentCopy => {
+            Some(s.add_real_card(P0, "Ghostly Flicker", Zone::Hand, db))
+        }
     };
+    let bears = (case == FlickerAfterSilentCopy)
+        .then(|| s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db));
     let island = s.add_basic_land(P0, ManaColor::Blue);
     for _ in 0..4 {
         s.add_basic_land(P0, ManaColor::Blue);
     }
     let mut r = s.build();
     let before = r.state().objects[&mount].incarnation;
+    if let Some(bears) = bears {
+        saddle_with_bears(&mut r, mount, bears);
+    }
     assert!(!r.state().objects[&rider].tapped);
     r.act(Activation::Saddle.action(mount, None)).unwrap();
     assert!(matches!(&r.state().waiting_for,
@@ -1231,41 +1250,71 @@ fn check_copied_saddle(response: Response) {
     assert_ne!(copy, original);
     assert_eq!(r.state().stack[1].kind, r.state().stack[0].kind);
 
-    let flicker = response == Response::Flicker;
-    if let Some(spell) = spell {
-        let land_before = r.state().objects[&island].incarnation;
-        if flicker {
-            r.cast(spell).target_objects(&[mount, island]).commit();
-        } else {
-            r.cast(spell).target_object(mount).commit();
-        }
-        resolve(&mut r, spell, [P0, P1]);
-        assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
-        assert_eq!(
-            r.state().objects[&island].incarnation != land_before,
-            flicker
-        );
-    }
-    assert_eq!(r.state().objects[&mount].zone, Zone::Battlefield);
-    assert_eq!(r.state().objects[&mount].incarnation != before, flicker);
-    assert_eq!(
-        r.state().objects[&mount].is_phased_out(),
-        response == Response::PhaseOut
-    );
-
-    let mut triggers = Vec::new();
+    // CR 117.3b: the active player gets priority again after the copy resolves.
+    let (respond_to, reporter, mount_id) = match case {
+        Unchanged => (copy, copy, Some(mount)),
+        PhaseOut | Flicker => (copy, copy, None),
+        FlickerAfterReport => (original, copy, Some(mount)),
+        FlickerAfterSilentCopy => (original, original, None),
+    };
+    let flicker = matches!(case, Flicker | FlickerAfterReport | FlickerAfterSilentCopy);
+    let report = GameEvent::Saddled {
+        mount_id,
+        source: Some(ObjectIncarnationRef::of(mount, before)),
+        creatures: vec![rider],
+    };
     for (entry, remaining) in [(copy, 1), (original, 0)] {
-        resolve(&mut r, entry, [P0, P1]);
+        if let Some(spell) = spell.filter(|_| entry == respond_to) {
+            let land_before = r.state().objects[&island].incarnation;
+            if flicker {
+                r.cast(spell).target_objects(&[mount, island]).commit();
+            } else {
+                r.cast(spell).target_object(mount).commit();
+            }
+            resolve(&mut r, spell, [P0, P1]);
+            assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
+            assert_eq!(
+                r.state().objects[&island].incarnation != land_before,
+                flicker
+            );
+            let permanent = &r.state().objects[&mount];
+            assert_eq!(permanent.zone, Zone::Battlefield);
+            assert_eq!(permanent.incarnation != before, flicker);
+            assert_eq!(permanent.is_phased_out(), case == PhaseOut);
+            assert!(!permanent.is_saddled);
+        }
+        let events = resolve(&mut r, entry, [P0, P1]);
+        let reports = events
+            .iter()
+            .filter(|e| matches!(e, GameEvent::Saddled { .. }));
+        assert!(
+            reports.eq((entry == reporter).then_some(&report)),
+            "{events:?}"
+        );
         if entry == copy {
             let saved =
                 serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
             let restored = restore(saved).expect("pending original Saddle after copy resolution");
             assert_eq!(restored.stack, r.state().stack);
+            assert_eq!(restored.stack[0].id, original);
+            let pending = (reporter == original).then_some(rider);
+            assert!(
+                matches!(&restored.stack[0].kind, StackEntryKind::KeywordAction {
+                action: KeywordAction::Saddle { source, paid_creature_ids }
+            } if *source == ObjectIncarnationRef::of(mount, before)
+                && paid_creature_ids.as_slice() == pending.as_slice())
+            );
+            if let Some(bears) = bears {
+                assert!(restored.objects[&mount].is_saddled);
+                assert_eq!(restored.objects[&mount].saddled_by, [bears, rider]);
+            }
             r = GameRunner::from_state(restored);
         }
-        if r.state().stack.len() > remaining {
+        if entry == reporter {
+            assert_eq!(r.state().stack.len(), remaining + 1);
             let trigger = r.state().stack.back().unwrap();
             assert_eq!(trigger.source_id, rider);
+            assert_eq!(trigger.controller, P0);
             let StackEntryKind::TriggeredAbility {
                 trigger_event: Some(event),
                 ..
@@ -1273,30 +1322,21 @@ fn check_copied_saddle(response: Response) {
             else {
                 panic!("expected Canyon Vaulter's triggered ability");
             };
-            assert_eq!(
-                event,
-                &GameEvent::Saddled {
-                    mount_id: (response == Response::None).then_some(mount),
-                    source: Some(ObjectIncarnationRef::of(mount, before)),
-                    creatures: vec![rider],
-                }
-            );
+            assert_eq!(event, &report);
             let id = trigger.id;
             resolve(&mut r, id, [P0, P1]);
-            triggers.push(entry);
         }
         assert_eq!(r.state().stack.len(), remaining);
     }
-    assert_eq!(
-        triggers,
-        [copy],
-        "one payment and one Canyon Vaulter trigger"
-    );
     let permanent = &r.state().objects[&mount];
-    assert_eq!(permanent.is_saddled, response == Response::None);
+    assert_eq!(permanent.zone, Zone::Battlefield);
+    assert_eq!(permanent.incarnation != before, flicker);
+    assert_eq!(permanent.is_phased_out(), case == PhaseOut);
+    assert_eq!(permanent.is_saddled, case == Unchanged);
     if flicker {
         assert!(permanent.saddled_by.is_empty());
         assert!(!permanent.has_keyword(&Keyword::Flying));
+        assert!(!r.state().objects[&rider].has_keyword(&Keyword::Flying));
     } else {
         assert_eq!(permanent.saddled_by, [rider]);
     }
@@ -1304,15 +1344,25 @@ fn check_copied_saddle(response: Response) {
 
 #[test]
 fn copied_saddle_unchanged() {
-    check_copied_saddle(Response::None);
+    check_copied_saddle(CopiedSaddle::Unchanged);
 }
 
 #[test]
 fn copied_saddle_after_flicker() {
-    check_copied_saddle(Response::Flicker);
+    check_copied_saddle(CopiedSaddle::Flicker);
 }
 
 #[test]
 fn copied_saddle_after_phase_out() {
-    check_copied_saddle(Response::PhaseOut);
+    check_copied_saddle(CopiedSaddle::PhaseOut);
+}
+
+#[test]
+fn copied_saddle_flicker_after_payment_report() {
+    check_copied_saddle(CopiedSaddle::FlickerAfterReport);
+}
+
+#[test]
+fn copied_saddle_flicker_after_silent_copy() {
+    check_copied_saddle(CopiedSaddle::FlickerAfterSilentCopy);
 }
