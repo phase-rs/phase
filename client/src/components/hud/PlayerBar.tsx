@@ -23,7 +23,6 @@ import { TwoMainsTrack, useStepLabel } from "../controls/TwoMainsTrack.tsx";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
-import { UnderAttackOverlay } from "./UnderAttackOverlay.tsx";
 import {
   type HudTone,
 } from "./HudPlate.tsx";

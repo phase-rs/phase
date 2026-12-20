@@ -36,7 +36,7 @@ function Row() {
 const observed: (() => void)[] = [];
 const animate = vi.fn((_frames: Keyframe[], _timing: KeyframeAnimationOptions) => ({}) as Animation);
 const cancel = vi.fn();
-const EASE = "cubic-bezier(0.4, 0, 0.2, 1)";
+const EASE = "cubic-bezier(0.2, 0, 0, 1)";
 
 /** Moves the game on to `steps` begun steps. */
 function step(steps: number, turn = 3) {
@@ -91,7 +91,7 @@ describe("useRowGlide", () => {
     act(() => observed.at(-1)!());
     const rowGlide = animate.mock.calls.find(([frames]) => frames[0].translate === "50px 0");
     expect(rowGlide?.[0]).toEqual([{ translate: "50px 0" }, { translate: "0px 0" }]);
-    expect(rowGlide?.[1]).toEqual({ duration: 320, easing: EASE });
+    expect(rowGlide?.[1]).toEqual({ duration: 240, easing: EASE });
   });
 
   it("moves the row at once at animation speed 0", () => {
@@ -111,7 +111,7 @@ describe("useRowGlide", () => {
     step(2);
     const slide = animate.mock.calls.find(([frames]) => frames[0].translate === "-40px 0");
     expect(slide?.[0]).toEqual([{ translate: "-40px 0" }, { translate: "0 0" }]);
-    expect(slide?.[1]).toEqual({ duration: 320, easing: EASE });
+    expect(slide?.[1]).toEqual({ duration: 240, easing: EASE });
   });
 
   it("snaps the row, its items and the turn-owner label at animation speed 0", () => {
@@ -143,9 +143,9 @@ describe("useRowGlide", () => {
       easing: timing.easing,
       fill: timing.fill,
     }))).toEqual([
-      { from: "-7px 0", to: "0 0", delay: 224, duration: 200, easing: EASE, fill: "backwards" },
-      { from: "7px 0", to: "0 0", delay: 249, duration: 200, easing: EASE, fill: "backwards" },
-      { from: "-7px 0", to: "0 0", delay: 274, duration: 200, easing: EASE, fill: "backwards" },
+      { from: "-7px 0", to: "0 0", delay: 168, duration: 200, easing: EASE, fill: "backwards" },
+      { from: "7px 0", to: "0 0", delay: 193, duration: 200, easing: EASE, fill: "backwards" },
+      { from: "-7px 0", to: "0 0", delay: 218, duration: 200, easing: EASE, fill: "backwards" },
     ]);
   });
 
@@ -162,7 +162,7 @@ describe("useRowGlide", () => {
       { clipPath: "inset(0 400px 0 480px round 12px 12px 0 0)" },
       { clipPath: "inset(0 480px 0 480px round 12px 12px 0 0)" },
     ]);
-    expect(close?.[1]).toEqual({ duration: 320, easing: EASE });
+    expect(close?.[1]).toEqual({ duration: 240, easing: EASE });
   });
 
   it("fades the turn-owner label in when its text changes", () => {

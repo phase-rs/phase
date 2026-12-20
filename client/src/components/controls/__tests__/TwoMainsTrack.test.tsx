@@ -38,18 +38,17 @@ describe("TwoMainsTrack", () => {
     vi.restoreAllMocks();
   });
 
-  it("shows every step as a tile, and names only the current one", () => {
+  it("shows every step as a tile, and marks only the current one", () => {
     draw();
     const tiles = within(track()).getAllByRole("button", { name: /^Phase stop:/ });
     expect(tiles.map((tile) => tile.getAttribute("data-phase"))).toEqual(PHASE_TILE_ORDER);
     expect(tiles.every((tile) => tile.querySelector("svg") !== null)).toBe(true);
-    // The current step carries its name, the others only their icon.
-    expect(within(track()).getAllByText("Main 1")).toHaveLength(1);
-    expect(within(track()).queryByText("Main 2")).toBeNull();
-    expect(within(track()).queryByText("Blockers")).toBeNull();
+    // One tile is marked current at a time; the bar's fixed name slot, not the tile, names it.
+    const current = () => within(track()).getAllByRole("button", { name: /^Phase stop:/ })
+      .filter((tile) => tile.getAttribute("data-phase-now") === "true").map((tile) => tile.getAttribute("data-phase"));
+    expect(current()).toEqual(["PreCombatMain"]);
     at("DeclareBlockers");
-    expect(within(screen.getByTestId("two-mains-combat")).getByText("Blockers")).toBeInTheDocument();
-    expect(within(track()).queryByText("Main 1")).toBeNull();
+    expect(current()).toEqual(["DeclareBlockers"]);
   });
 
   it("numbers an added combat and an added main phase once they begin", () => {

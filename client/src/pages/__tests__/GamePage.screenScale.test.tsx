@@ -92,7 +92,7 @@ it("drives the real board's saved row caps on mount, resize and visible resume, 
   expect(board).not.toBeNull();
   expect(board?.querySelector('[data-object-id="101"]')).not.toBeNull();
   const grid = board?.closest<HTMLElement>('[style*="grid-template-rows"]');
-  expect(grid?.style.gridTemplateRows).toBe("minmax(0,min(8%,calc(60px * var(--screen-scale, 1)))) 1fr minmax(0,max(var(--hand-band-floor, 0px),min(30%,calc(240px * var(--screen-scale, 1)))))");
+  expect(grid?.style.gridTemplateRows).toBe("minmax(0,min(8%,calc(60px * var(--screen-scale, 1)))) 1fr minmax(0,var(--hand-band-floor, 0px))");
   const scale = () => document.documentElement.style.getPropertyValue("--screen-scale");
   expect(Number(scale())).toBeCloseTo(4 / 3);
   act(() => { size(3840, 2160); window.dispatchEvent(new Event("resize")); });
