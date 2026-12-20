@@ -1271,7 +1271,8 @@ pub(crate) fn identity_projection_for_unseated_viewer(
 /// Every decision a shortcut publishes — its offer's shape, count and statement, where its take
 /// stops, a Shorten's verdict — reads only what this view, or its co-viewer form
 /// [`shared_hidden_view`], shows, since the live state holds cards its players cannot see
-/// (CR 401.2).
+/// (CR 401.2); whether a player can stop the loop, whether it is offered at all and whether it
+/// is a draw still read every player's cards (CR 104.4b, phase-rs/phase#12310).
 pub(crate) fn proposer_hidden_view(state: &GameState, proposer: PlayerId) -> GameState {
     proposer_hidden_view_as_of(state, state, proposer)
 }

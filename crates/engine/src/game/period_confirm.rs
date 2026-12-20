@@ -439,8 +439,8 @@ pub(crate) struct AnswerReceipts {
 }
 
 /// CR 732.2b + CR 401.2: a responder's two performances of the take: on the game, which a take
-/// adopts, and on the board the responder and the proposer can both see, which decides each
-/// place's verdict.
+/// adopts, and on the game with only what neither the responder nor the proposer can see
+/// blanked, which decides each place's verdict.
 #[derive(Debug, Clone)]
 pub(crate) struct ShortenRuns {
     pub(crate) live: ShortenRun,

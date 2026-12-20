@@ -238,8 +238,8 @@ impl LoopCertificate {
 /// do fit as its count, and that count is its whole promise: it measured no threshold, which is
 /// why the schema's `measured_repetition_bound` stays empty, and it crosses nothing.
 /// A DRAW OFFER NAMING A COUNT — an offer naming no winner whose certificate classifies no win —
-/// states the take it names, performed repetition by repetition and stopped where a card it
-/// shows its proposer makes the rest unpredictable (CR 732.2a).
+/// states the take it names, which stops where a card it shows its proposer or an outcome it
+/// draws leaves the rest unpredictable (CR 732.2a).
 /// The rules threshold and the offered count are separate answers, and this reads only the
 /// second.
 ///
