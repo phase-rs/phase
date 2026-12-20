@@ -3893,7 +3893,9 @@ pub(super) fn match_destroyed(
     // a crewed Vehicle was a creature on the battlefield (Jaws, Relentless
     // Predator's "noncreature artifact" must not match it), and a land made an
     // artifact by Liquimetal Coating was an artifact there. Only when no
-    // departure row is recorded does the live object answer.
+    // departure row is recorded does the live object answer. The terminal row is
+    // required to be the last row naming the object, so a destroy whose move was
+    // prevented (the object never left) never reads an earlier same-turn departure.
     match crate::types::game_state::terminal_battlefield_departure_row(state, *object_id) {
         Some(record) => {
             let ctx = super::filter::FilterContext::from_trigger_source(source_context);
