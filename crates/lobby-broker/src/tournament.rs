@@ -3030,8 +3030,8 @@ impl TournamentManager {
             .get(&pairing_id)
             .map_or(1, |h| h.generation.saturating_add(1));
         meta.hosted.insert(pairing_id, HostedMatch { generation });
-        // Only a pairing's first table is activity when it opens. A later
-        // table counts once an entrant sits down at it
+        // Only a pairing's first table is activity when it opens. Any table
+        // counts again once an entrant sits down at it
         // ([`Self::note_hosted_play`]), so tables nobody sits at cannot keep
         // an otherwise idle event from being abandoned.
         if generation == 1 {

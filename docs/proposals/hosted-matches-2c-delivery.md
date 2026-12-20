@@ -139,7 +139,7 @@ The sweep waits five seconds past a grace before acting on it, because a return 
 - The hosted sweep records attendance on each tick, so a held-back table waits until an entrant of the first has sat down, or that table is reclaimed.
 - A later table takes only a slot that no other event's first table is waiting for.
 
-A claim the allowance does not admit is refused, changes nothing, and may be repeated. Opening a pairing's first table counts as event activity (`begin_hosting`); a later table counts only once the hosted sweep first sees an entrant at it (`note_hosted_play`). So tables nobody sits at cannot keep an idle event from being abandoned, and a match being played on a reopened table keeps its event live. The planned timed backoff is built only as the claim cooldown above: there is no automatic timed re-host of a reclaimed pairing, which would host tables nobody asked for.
+A claim the allowance does not admit is refused, changes nothing, and may be repeated. Opening a pairing's first table counts as event activity (`begin_hosting`), and any table counts again once the hosted sweep first sees an entrant at it (`note_hosted_play`); opening a later table does not count. So tables nobody sits at cannot keep an idle event from being abandoned, and a match being played on a reopened table keeps its event live. The planned timed backoff is built only as the claim cooldown above: there is no automatic timed re-host of a reclaimed pairing, which would host tables nobody asked for.
 
 A pairing to be hosted again whose decks are then refused is kept as reclaimed, so it gets a table again only through a claim, not a replacement deck. Its decks were legal when it was first hosted, so this needs a deck to become unplayable between tables.
 
