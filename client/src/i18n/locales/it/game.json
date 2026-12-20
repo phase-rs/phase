@@ -732,6 +732,9 @@
     "exileLower": "esilio",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "Nessuna carta in {{zone}}",
+    "noFilterMatches": "Nessuna carta corrisponde a questo filtro",
+    "organizeGraveyard": "Organizza il cimitero",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} di {{count}})",
     "castFromZone": "Lancia da {{zone}}: {{name}}",
     "activateFromZone": "Attiva da {{zone}}: {{name}}",
     "viewCount": "Vedi {{count}}",
@@ -1594,6 +1597,8 @@
       "destinationTop": "in cima al tuo grimorio",
       "destinationBattlefield": "sul campo di battaglia",
       "destinationHand": "nella tua mano",
+      "titleGraveyardOrder": "Ordina le carte per il tuo cimitero",
+      "hintGraveyardOrder": "Disponi queste carte dal basso verso l’alto.",
       "titleSplit": "Dividi le carte rimanenti",
       "subtitleSplit_one": "Disponi le carte: {{count}} va in cima al tuo grimorio, le altre {{remaining}} vanno in fondo",
       "subtitleSplit_other": "Disponi le carte: {{count}} vanno in cima al tuo grimorio, le altre {{remaining}} vanno in fondo",
@@ -2249,6 +2254,25 @@
     "attachments": "Con {{names}}"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "Pagare il potenziamento {{cost}}?",
+      "multi": "Pagare il multipotenziamento {{cost}}?",
+      "kick": "Potenzia questa magia",
+      "without": "Continua senza potenziare",
+      "choose": "Scegli il potenziamento {{cost}}",
+      "skip": "Salta questo potenziamento",
+      "too": "Scegli anche il potenziamento {{cost}}",
+      "keep": "Mantieni solo il potenziamento {{cost}}",
+      "once": "Potenzia una volta",
+      "more_one": "Potenzia ancora una volta ({{count}} in totale)",
+      "more_few": "Potenzia ancora una volta ({{count}} in totale)",
+      "more_many": "Potenzia ancora una volta ({{count}} in totale)",
+      "more_other": "Potenzia ancora una volta ({{count}} in totale)",
+      "stop_one": "Fermati a {{count}}",
+      "stop_few": "Fermati a {{count}}",
+      "stop_many": "Fermati a {{count}}",
+      "stop_other": "Fermati a {{count}}"
+    },
     "replicate": {
       "title": "Pagare il costo di replicare?",
       "again": "Pagare di nuovo il costo di replicare? (Pagato {{times}} volte)",
@@ -2789,6 +2813,13 @@
     "keep": "Mantieni"
   },
   "separatePiles": {
+    "faceDown": "A faccia in giù",
+    "faceUp": "A faccia in su",
+    "chooseFaceDown": "Scegli la pila a faccia in giù",
+    "chooseFaceUp": "Scegli la pila a faccia in su",
+    "partitionLibrarySubtitle": "Dividi le carte in due pile. {{chooser}} ne sceglierà una.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "Un avversario",
     "chooserName": "Giocatore {{number}}",
     "partitionTitle": "Separa in due pile",
     "partitionSubtitle": "Separa le tue creature in due pile. {{chooser}} ne sceglierà una.",

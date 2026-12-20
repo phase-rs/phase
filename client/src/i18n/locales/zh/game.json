@@ -626,6 +626,8 @@
       "subtitleManaValueUpTo_other": "至多选择{{count}}张总法术力费用不超过{{value}}的牌置于{{destination}}",
       "title": "选择牌",
       "titleReorder": "重新排列牌",
+      "titleGraveyardOrder": "排列将进入你坟墓场的牌",
+      "hintGraveyardOrder": "将这些牌按从底到顶的顺序排列。",
       "titleSplit": "分配剩余的牌"
     },
     "discard": {
@@ -2299,6 +2301,25 @@
     "viewBoardThenTarget": "查看{{name}}的战场（再次点击以{{name}}为目标）"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "支付增幅费用 {{cost}}？",
+      "multi": "支付多重增幅费用 {{cost}}？",
+      "kick": "增幅此咒语",
+      "without": "不增幅，继续",
+      "choose": "选择 {{cost}} 增幅",
+      "skip": "跳过此增幅",
+      "too": "同时选择 {{cost}} 增幅",
+      "keep": "只保留 {{cost}} 增幅",
+      "once": "增幅一次",
+      "more_one": "再增幅一次（共 {{count}} 次）",
+      "more_few": "再增幅一次（共 {{count}} 次）",
+      "more_many": "再增幅一次（共 {{count}} 次）",
+      "more_other": "再增幅一次（共 {{count}} 次）",
+      "stop_one": "停在 {{count}} 次",
+      "stop_few": "停在 {{count}} 次",
+      "stop_many": "停在 {{count}} 次",
+      "stop_other": "停在 {{count}} 次"
+    },
     "replicate": {
       "title": "支付复诵费用？",
       "again": "再次支付复诵费用？（已支付{{times}}次）",
@@ -2791,12 +2812,19 @@
     "you": "你"
   },
   "separatePiles": {
+    "faceDown": "牌面朝下",
+    "faceUp": "牌面朝上",
+    "chooseFaceDown": "选择牌面朝下的一堆",
+    "chooseFaceUp": "选择牌面朝上的一堆",
+    "partitionLibrarySubtitle": "将这些牌分成两堆。{{chooser}}将选择其中一堆。",
+    "faceAria": "{{name}} — {{pile}}",
     "choosePileA": "选择牌堆 A",
     "choosePileB": "选择牌堆 B",
     "chooseSubtitle": "选择{{subject}}的其中一个牌堆。",
     "chooseSubtitleRemaining_one": "选择{{subject}}的其中一个牌堆。（此后还有{{count}}次分堆）",
     "chooseSubtitleRemaining_other": "选择{{subject}}的其中一个牌堆。（此后还有{{count}}次分堆）",
     "chooseTitle": "选择一个牌堆",
+    "opponentChooserName": "一位对手",
     "chooserName": "牌手 {{number}}",
     "empty": "（空）",
     "partitionInstruction": "{{chooser}}选择其中一个",
@@ -3068,6 +3096,9 @@
     "libraryLower": "牌库",
     "ninjutsuCommander": "指挥官忍术：{{name}}——点击以将一名未被阻挡的攻击者移回手牌，并将此指挥官横置放进战场且正进行攻击",
     "noCardsIn": "{{zone}}中没有牌",
+    "noFilterMatches": "没有符合筛选条件的牌",
+    "organizeGraveyard": "整理坟墓场",
+    "zoneTitleFiltered": "{{zone}}（{{shown}}/{{count}}）",
     "playFromTop": "从牌库顶使用{{name}}",
     "signatureSpell": "招牌咒语",
     "signatureSpellTitle": "招牌咒语：{{name}}",

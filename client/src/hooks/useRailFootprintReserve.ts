@@ -5,7 +5,7 @@ import { choosePlateSpot } from "./railPlateSpot.ts";
 /** What the action rail draws over the board. */
 const RAIL_PARTS =
   "[data-testid='turn-status-line'], button:not(.corner-action-offers button, .corner-action-fading button), .corner-action-offers, " +
-  ".corner-action-panel, [data-combat-phase-indicator]";
+  ".corner-action-panel, [data-combat-phase-indicator], [data-commander-home] [data-command-dock]";
 /** Clear board kept between a card and the rail. */
 const RAIL_GAP_PX = 8;
 /** Long enough for a card that is sliding into place to arrive. */

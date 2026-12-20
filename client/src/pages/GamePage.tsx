@@ -49,6 +49,7 @@ import type {
 import { useDraftStore } from "../stores/draftStore";
 import { loadActiveQuickDraft } from "../services/quickDraftPersistence";
 import type { DraftMatchResult } from "../services/quickDraftPersistence";
+import { useRailDragBounds } from "../hooks/useRailDragBounds.ts";
 import { useNudgeYieldsToOpponentRows } from "../hooks/useNudgeYieldsToOpponentRows.ts";
 import { useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResolvedGridRows.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
@@ -56,6 +57,7 @@ import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
+import { useMediaQuery } from "../hooks/useMediaQuery.ts";
 import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
 import { useDockRoom, useReachesRow } from "../hooks/useDockRoom.ts";
 import { useMeasuredChild } from "../hooks/useMeasuredChild.ts";
@@ -84,6 +86,7 @@ import { DebugCardContextMenu } from "../components/chrome/DebugCardContextMenu.
 import { DebugLibraryViewer } from "../components/chrome/DebugLibraryViewer.tsx";
 import { AttackTargetLines } from "../components/board/AttackTargetLines.tsx";
 import { BlockAssignmentLines } from "../components/board/BlockAssignmentLines.tsx";
+import { SharedArrowMeasurementsProvider } from "../hooks/useSharedArrowMeasurements.tsx";
 import { BlockRequirementBadges } from "../components/combat/BlockRequirementBadges.tsx";
 import { AttackRequirementBadges } from "../components/combat/AttackRequirementBadges.tsx";
 import { BlockerConstraintBadges } from "../components/combat/BlockerConstraintBadges.tsx";
@@ -94,8 +97,9 @@ import { CardReportDialog } from "../components/card/CardReportDialog.tsx";
 import { isFocusTargetAvailable } from "../components/ui/focusTarget.ts";
 import { ActionButton } from "../components/board/ActionButton.tsx";
 import { ActionRailStatusRow } from "../components/board/ActionRailStatusRow.tsx";
+import { CommanderRailTab } from "../components/board/CommanderRailTab.tsx";
 import { PriorityModeChip } from "../components/controls/PriorityModeChip.tsx";
-import { CombatPhaseIndicator, PhaseTick } from "../components/controls/PhaseStopBar.tsx";
+import { CombatPhaseIndicator, PhaseTickTrack } from "../components/controls/PhaseStopBar.tsx";
 import { MobilePhaseChip } from "../components/controls/MobilePhaseChip.tsx";
 import { MayTriggerAutoChoiceList } from "../components/board/MayTriggerAutoChoiceList.tsx";
 import { PriorityYieldList } from "../components/board/PriorityYieldList.tsx";
@@ -1073,10 +1077,12 @@ interface GamePageContentProps {
 /** The slim bar's narrowest arrangement that still shows every control, in HUD px. */
 const MIN_BAR_BESIDE_RAIL_PX = 265;
 
-/** What the narrow rail must not grow over: the player's cards, piles and commander. */
+/** What the narrow rail must not grow over: the player's cards and piles. The commander in the rail's home is part of the rail, not the board. */
 function railSurfaceSelector(playerId: number): string {
   const area = `[data-testid="player-area-${playerId}"]`;
-  return `${area} [data-permanent-card], ${area} [data-zone-summary], [data-command-dock="player"] [data-object-id], [data-command-dock="player"] button`;
+  return `${area} [data-permanent-card], ${area} [data-zone-summary], ` +
+    `[data-command-dock="player"] [data-object-id]:not([data-commander-home] *), ` +
+    `[data-command-dock="player"] button:not([data-commander-home] *)`;
 }
 
 /**
@@ -1097,7 +1103,9 @@ function railScaleClearingBoard(rail: HTMLElement, playerId: number): number {
   // and the panel's own box reach further than the buttons do.
   const controls = Array.from(
     rail.querySelectorAll("[data-mobile-action-right] button:not(.corner-action-offers button), [data-mobile-action-right] .corner-action-offers, " +
-      "[data-mobile-action-right] .corner-action-panel, [data-mobile-action-right] [data-testid='turn-status-line']"),
+      "[data-mobile-action-right] .corner-action-panel, [data-mobile-action-right] [data-testid='turn-status-line'], " +
+      // The commander's home grows with the rail too.
+      "[data-commander-home] > *"),
     (control) => control.getBoundingClientRect(),
   )
     .filter((control) => control.height > 0)
@@ -1169,6 +1177,9 @@ function GamePageContent({
   const dispatch = useGameDispatch();
   const isMobile = useIsMobile();
   const isCompactHeight = useIsCompactHeight();
+  // The query the rail strip's CSS reads (`max-lg:landscape`), so the copy that shows is the one with the
+  // tick at any default font size (`lg` is 64rem, which is 1024px only at a 16px default).
+  const railStripShown = useMediaQuery("(width < 64rem) and (orientation: landscape)");
   // The docked slim bar is the normal-height desktop HUD. Below `lg`, and on
   // compact-height desktops, the stacked HUD stays in the board.
   const slimBar = !isMobile && !isCompactHeight;
@@ -1275,6 +1286,9 @@ function GamePageContent({
     return () => setBoardChoiceLayerActive(false);
   }, [boardChoiceLayerActive, setBoardChoiceLayerActive]);
   const helpSheetOpen = useUiStore((s) => s.helpSheetOpen);
+  // While the layout is being edited the commander in the rail's home is part of what the
+  // player grabs to move the rail, so its own card gesture stands down.
+  const flexEditMode = useUiStore((s) => s.flexEditMode);
   const setHelpSheetOpen = useUiStore((s) => s.setHelpSheetOpen);
   const dismissedFlowHelpNudge = usePreferencesStore((s) => s.dismissedFlowHelpNudge);
   const dismissedSandboxToolsNudge = usePreferencesStore((s) => s.dismissedSandboxToolsNudge);
@@ -1761,6 +1775,7 @@ function GamePageContent({
   // scale moves the reserve with it. Zero below `lg` and for a spectator (who
   // has no action buttons), so mobile geometry is unchanged.
   const reservesRail = !isMobile && !isSpectatorMode;
+  const railDragBounds = useRailDragBounds(reservesRail);
   useLayoutEffect(() => {
     const page = containerRef.current;
     if (!page || !reservesRail) return;
@@ -2109,7 +2124,6 @@ function GamePageContent({
       )}
 
       <DebugModeBanner />
-      <PhaseTick />
 
       {/* Full-screen board layout — CSS Grid with 3 rows: opp hand, battlefield, player hand.
           Board choices lift the grid above normal HUD rails, but must stay below
@@ -2232,6 +2246,7 @@ function GamePageContent({
             playerHud={slimBar ? undefined : playerHud}
             commandUnderPilesFor={opponentDockPlayerId}
             commandReserve={commandReserve}
+            commandInRail={slimBar && !isSpectatorMode}
             onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
             onViewZone={handleViewZone}
             tableWashHost={tableWashHost}
@@ -2376,6 +2391,7 @@ function GamePageContent({
         flexZone="actionRail"
         scaleKey="actionRail"
         maxScale={railMaxScale}
+        releaseLimits={railDragBounds}
         resizeCorner="bl"
         // The rail spans the middle of tablet boards. Only its actual controls
         // and its tooltip triggers (`.group`) should intercept pointer input; Flex
@@ -2389,7 +2405,7 @@ function GamePageContent({
         }}
       >
         {slimBar && !isSpectatorMode && (
-          // First, and outside data-mobile-action-right: growing upward from
+          // Outside data-mobile-action-right: growing upward from
           // the fixed bottom moves no existing chip, action or first-run hint,
           // nor does it change the hint's independently measured footprint.
           // Empty means display:none, so there is no unused row or flex gap.
@@ -2400,6 +2416,20 @@ function GamePageContent({
             data-player-hud-side-host=""
             className="pointer-events-none flex w-0 flex-col items-end empty:hidden"
           />
+        )}
+        {/* The commander's home sits under the side controls' host: Undo arriving there grows
+            the rail upward from its fixed bottom and never moves the commander. */}
+        {slimBar && !isSpectatorMode && <CommanderRailTab />}
+        {slimBar && !isSpectatorMode && (
+          <div
+            data-commander-home=""
+            data-tap-through
+            // Reconnecting: the board is out of date, so the commander takes no input of any kind.
+            inert={isReconnecting}
+            className={`pointer-events-none flex w-full justify-end empty:hidden ${flexEditMode ? "[&_*]:!pointer-events-none" : "[&>*]:[pointer-events:var(--tap-through-events,auto)]"}`}
+          >
+            <CommandDock playerId={perspectivePlayerId} isMirrored={false} inactive={flexEditMode || isReconnecting} railHome />
+          </div>
         )}
         {!isSpectatorMode && (
           <div
@@ -2435,9 +2465,12 @@ function GamePageContent({
           {railNudge === "sandbox" && !railNudgeYields && <SandboxToolsNudge />}
           {railNudge === "report" && !railNudgeYields && <ReportCardNudge />}
           {/* Combat steps live on the slim bar (or beside the stacked plate on a
-              short desktop); only landscape phones keep this copy in the rail. */}
+              short desktop); only landscape phones keep this copy in the rail.
+              On a short screen the strip hides itself (its steps are the status
+              row's chip), so only a strip that shows carries the tick. */}
           <div data-tap-through className="hidden max-lg:landscape:block">
-            <CombatPhaseIndicator />
+            {/* Where the slim bar is on (a larger default font can show both), its strip keeps the tick. */}
+            <PhaseTickTrack enabled={railStripShown && !isCompactHeight && !slimBar}><CombatPhaseIndicator /></PhaseTickTrack>
           </div>
           {isSpectatorMode ? (
             <div data-tap-through className="flex flex-row items-center gap-1.5">
@@ -2712,8 +2745,10 @@ function GamePageContent({
           <UnActionsHost />
 
           {/* Combat SVG overlays: blocker assignments + attack target arrows */}
-          <BlockAssignmentLines effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout} />
-          <AttackTargetLines effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout} />
+          <SharedArrowMeasurementsProvider>
+            <BlockAssignmentLines />
+            <AttackTargetLines />
+          </SharedArrowMeasurementsProvider>
           {/* Per-attacker "needs N blockers" badges (menace / "blocked by N or more").
               Self-gates: renders nothing unless the local player is assigning blockers
               to attackers that carry a minimum-blocker requirement. */}
@@ -4666,13 +4701,24 @@ function SpellbookDraftModal() {
 
 // ── Optional Cost Choice Modal ──────────────────────────────────────────
 
-function OptionalCostModal() {
+export function OptionalCostModal() {
+  const derived = useGameStore((s) => s.gameState?.derived);
+  const opportunity = useGameStore((s) => s.viewerInteraction?.opportunities[0]?.interactionId);
+  const presentation = derived?.choice_presentation;
   const dispatch = useGameDispatch();
   const waitingFor = useGameStore((s) => s.waitingFor);
 
   if (waitingFor?.type !== "OptionalCostChoice") return null;
 
-  return <OptionalCostModalContent waitingFor={waitingFor} dispatch={dispatch} />;
+  return (
+    <OptionalCostModalContent
+      key={presentation?.interaction_id ?? opportunity ?? derived?.waiting_for_identity}
+      waitingFor={waitingFor}
+      presentation={presentation}
+      opportunity={opportunity}
+      dispatch={dispatch}
+    />
+  );
 }
 
 // ── Defiler Payment Modal ────────────────────────────────────────────

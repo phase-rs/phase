@@ -366,6 +366,15 @@ impl<T> LazyBoxedVec<T> {
         self.0.get_or_insert_with(Box::default).push(value);
     }
 
+    pub fn pop(&mut self) -> Option<T> {
+        let list = self.0.as_mut()?;
+        let item = list.pop();
+        if list.is_empty() {
+            self.0 = None;
+        }
+        item
+    }
+
     pub fn remove(&mut self, index: usize) -> T {
         let list = self.0.as_mut().expect("remove from an empty LazyBoxedVec");
         let removed = list.remove(index);
@@ -2787,6 +2796,10 @@ pub struct ZoneChangeRecord {
     /// with no source says the live departure supplied no attachment copy donor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub departure_copy: Option<DepartureCopyObservation>,
+    /// CR 400.2 + CR 723.4: The hand owner's event-time turn controller,
+    /// or the owner itself. The arrival record supplies the other audience seat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pile_hand_controller: Option<PlayerId>,
     /// CR 208.1: Power as of the zone change.
     pub power: SnapshotPt,
     /// CR 208.1: Toughness as of the zone change.
@@ -3026,6 +3039,8 @@ struct ZoneChangeRecordWire {
     trigger_source_context: Option<TriggerSourceContext>,
     #[serde(default)]
     departure_copy: Option<DepartureCopyObservation>,
+    #[serde(default)]
+    pile_hand_controller: Option<PlayerId>,
     power: Option<i32>,
     toughness: Option<i32>,
     #[serde(default)]
@@ -3091,6 +3106,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             trigger_definitions,
             trigger_source_context,
             departure_copy,
+            pile_hand_controller,
             power,
             toughness,
             base_power,
@@ -3132,6 +3148,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             trigger_definitions,
             trigger_source_context,
             departure_copy,
+            pile_hand_controller,
             power: power.into(),
             toughness: toughness.into(),
             base_power: base_power.into(),
@@ -4018,6 +4035,7 @@ impl ZoneChangeRecord {
             trigger_definitions: Vec::new(),
             trigger_source_context: None,
             departure_copy: None,
+            pile_hand_controller: None,
             power: (None).into(),
             toughness: (None).into(),
             base_power: (None).into(),
@@ -7493,6 +7511,8 @@ impl PendingZoneChangeDelivery {
 pub struct LibraryReorderOperation {
     pub(crate) members: Vec<ObjectId>,
     pub(crate) libraries: Vec<(PlayerId, Vec<ObjectId>)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) bottom_placement: Option<(PlayerId, Vec<ObjectIncarnationRef>)>,
 }
 
 /// CR 614.12b + CR 614.1c + CR 614.13: Resume state for a multi-target
@@ -10798,6 +10818,35 @@ impl PendingBatchDeliveries {
             return Err("staged batch attempted is not the delivery cohort".to_string());
         }
 
+        if !staged.deferred_library_shuffles.is_empty()
+            && staged.stage != BatchDeliveryStage::Delivering
+        {
+            return Err("staged library shuffles require a delivery in progress".to_string());
+        }
+        let expected_shuffles: Vec<_> = members
+            .iter()
+            .enumerate()
+            .filter(|(index, member)| {
+                staged.stage == BatchDeliveryStage::Delivering
+                    && ((*index < staged.cursor
+                        && member.state == StagedBatchMemberState::Terminal
+                        && member.terminal == Some(ZoneMoveCompletion::Moved))
+                        || (*index == staged.cursor
+                            && self.paused_current.as_ref().is_some_and(|paused| {
+                                paused.member == member.identity
+                                    && paused.terminal_completion_after_resume()
+                                        == ZoneMoveCompletion::Moved
+                                    && Some(&paused.expected_event)
+                                        == member.approved_event.as_ref()
+                            })))
+            })
+            .filter_map(|(_, member)| staged.library_shuffle_obligation(member))
+            .collect();
+        if staged.deferred_library_shuffles != expected_shuffles {
+            return Err(
+                "deferred library shuffles do not match outstanding member obligations".into(),
+            );
+        }
         self.validate_staged_stage(staged)?;
         self.validate_staged_terminals_match_group(staged)?;
         self.validate_change_zone_population_performer(staged)?;
@@ -10840,7 +10889,10 @@ impl PendingBatchDeliveries {
                 if legacy_unarranged_sba {
                     return Ok(());
                 }
-                let groups = crate::game::zone_pipeline::staged_arrangement_groups(staged);
+                let groups = crate::game::zone_pipeline::staged_arrangement_groups(
+                    staged,
+                    self.completion.as_ref(),
+                );
                 for arrangement in &staged.arrangements {
                     let inherited = self
                         .component_delivery_parent
@@ -11091,9 +11143,13 @@ impl PendingBatchDeliveries {
                 StagedBatchMemberState::Unconsulted => {
                     member.request.cause == PendingBatchZoneChangeCause::MergedComponentRouting
                 }
-                StagedBatchMemberState::PreventedWithChild
-                | StagedBatchMemberState::Terminal
-                | StagedBatchMemberState::Abandoned => false,
+                StagedBatchMemberState::Terminal => {
+                    member.terminal == Some(ZoneMoveCompletion::Moved)
+                        && member.approved_library_shuffle().is_some()
+                }
+                StagedBatchMemberState::PreventedWithChild | StagedBatchMemberState::Abandoned => {
+                    false
+                }
             };
             if !approved
                 || drains.is_empty()
@@ -11483,15 +11539,9 @@ impl PendingBatchDeliveries {
                 matches!(
                     member.state,
                     StagedBatchMemberState::Approved | StagedBatchMemberState::Terminal
-                ) && matches!(
-                    member.approved_event.as_ref(),
-                    Some(ProposedEvent::ZoneChange {
-                        to: Zone::Library,
-                        library_placement: Some(position),
-                        library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
-                        ..
-                    }) if **position == arrangement.position
-                )
+                ) && arrangement
+                    .position
+                    .matches_event(member.approved_event.as_ref())
             }
         };
         if let Some(member) = staged
@@ -11529,7 +11579,11 @@ impl PendingBatchDeliveries {
     ) -> Result<(), String> {
         // CR 401.4 + CR 401.7: the same position contract the producer groups;
         // one predicate keeps a parked arrangement a savable state.
-        if !arrangement.position.is_owner_arrangeable() {
+        if arrangement
+            .position
+            .library_position()
+            .is_some_and(|position| !position.is_owner_arrangeable())
+        {
             return Err("a staged arrangement groups an unsupported library position".to_string());
         }
         if arrangement.batch.arranger.is_some() {
@@ -11568,16 +11622,9 @@ impl PendingBatchDeliveries {
                             member.state,
                             StagedBatchMemberState::Approved | StagedBatchMemberState::Terminal
                         ) && member.owner == arrangement.batch.owner
-                            && matches!(
-                                member.approved_event.as_ref(),
-                                Some(ProposedEvent::ZoneChange {
-                                    to: Zone::Library,
-                                    library_placement: Some(position),
-                                    library_shuffle:
-                                        crate::types::ability::LibraryShuffleMode::PerObject,
-                                    ..
-                                }) if **position == arrangement.position
-                            )
+                            && arrangement
+                                .position
+                                .matches_event(member.approved_event.as_ref())
                     })
                     .map(|member| member.identity)
                     .collect();
@@ -11765,9 +11812,27 @@ pub struct StagedBatchDelivery {
     /// admission to this owner's approval sweep, not inline delivery.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replacement_destructions: Vec<(ObjectIncarnationRef, PendingZoneChangeDelivery)>,
+    /// CR 608.2f + CR 614.6: Shuffles requested during delivery, applied
+    /// after every approved sibling has delivered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred_library_shuffles: Vec<StagedLibraryShuffle>,
     /// Derived lookup only. Cache warmth is neither persisted nor game state.
     #[serde(skip)]
     pub destruction_member_index: Option<HashMap<ObjectIncarnationRef, usize>>,
+}
+
+impl StagedBatchDelivery {
+    pub(crate) fn library_shuffle_obligation(
+        &self,
+        member: &StagedBatchMember,
+    ) -> Option<StagedLibraryShuffle> {
+        // CR 608.2f + CR 614.6: a staged population settles library shuffles
+        // after its members, so the shuffle cannot invalidate another occurrence.
+        if self.members.len() < 2 {
+            return None;
+        }
+        member.approved_library_shuffle()
+    }
 }
 
 impl PartialEq for StagedBatchDelivery {
@@ -11781,6 +11846,7 @@ impl PartialEq for StagedBatchDelivery {
             arrangement_cursor,
             population_devour_snapshot,
             replacement_destructions,
+            deferred_library_shuffles,
             destruction_member_index: _,
         } = self;
         *stage == other.stage
@@ -11791,7 +11857,25 @@ impl PartialEq for StagedBatchDelivery {
             && *arrangement_cursor == other.arrangement_cursor
             && *population_devour_snapshot == other.population_devour_snapshot
             && *replacement_destructions == other.replacement_destructions
+            && *deferred_library_shuffles == other.deferred_library_shuffles
     }
+}
+
+/// CR 608.2f + CR 614.6: A lexical capture used while delivering one
+/// staged member. Its rider frame can be handed back to the owner on a pause.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StagedLibraryShuffleCapture {
+    pub(crate) source: StagedLibraryShuffle,
+    pub(crate) rider_frame: Option<PostReplacementFrameId>,
+    pub(crate) rider_dispatch: Option<super::resolution::IdentifiedPostReplacementDispatch>,
+    pub(crate) rider_applied: HashSet<AppliedReplacementKey>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedLibraryShuffle {
+    pub member: ObjectIncarnationRef,
+    pub player: PlayerId,
+    pub count: std::num::NonZeroUsize,
 }
 
 /// Renders what `PartialEq` compares; the lookup cache is neither.
@@ -11806,6 +11890,7 @@ impl std::fmt::Debug for StagedBatchDelivery {
             arrangement_cursor,
             population_devour_snapshot,
             replacement_destructions,
+            deferred_library_shuffles,
             destruction_member_index: _,
         } = self;
         formatter
@@ -11818,6 +11903,7 @@ impl std::fmt::Debug for StagedBatchDelivery {
             .field("arrangement_cursor", arrangement_cursor)
             .field("population_devour_snapshot", population_devour_snapshot)
             .field("replacement_destructions", replacement_destructions)
+            .field("deferred_library_shuffles", deferred_library_shuffles)
             .finish()
     }
 }
@@ -11899,7 +11985,8 @@ pub struct StagedBatchMember {
     /// CR 701.8a + CR 614.5: exact outer approval and its applied replacements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_outer: Option<ProposedEvent>,
-    /// CR 616.1: approved replacement work retained until member delivery.
+    /// CR 616.1: approved replacement work. A deferred library shuffle
+    /// retains its rider definition through batch settlement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_post_replacement: Option<PostReplacementDrainStack>,
     /// CR 616.1 + CR 101.4: the decision this member's consultation parked,
@@ -11914,6 +12001,95 @@ pub struct StagedBatchMember {
 }
 
 impl StagedBatchMember {
+    pub(crate) fn approved_move_shuffles_library(&self) -> bool {
+        matches!(
+            self.approved_event,
+            Some(ProposedEvent::ZoneChange {
+                to: Zone::Library,
+                library_placement: None,
+                library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
+                ..
+            })
+        )
+    }
+
+    pub(crate) fn approved_library_shuffle(&self) -> Option<StagedLibraryShuffle> {
+        use crate::types::ability::{
+            Effect, LibraryShuffleMode, PostReplacementContinuation, TargetFilter,
+        };
+
+        let event = self.approved_event.as_ref()?;
+        let ProposedEvent::ZoneChange {
+            object_id,
+            to: Zone::Library,
+            library_placement,
+            library_shuffle,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        if *object_id != self.identity.object_id
+            || event.applied_set().is_empty()
+            || (library_placement.is_some()
+                && *library_shuffle != LibraryShuffleMode::TerminalShuffle)
+        {
+            return None;
+        }
+
+        let mut count = usize::from(self.approved_move_shuffles_library());
+        if let Some(drains) = &self.approved_post_replacement {
+            for drain in drains.drains() {
+                let Some(rider) = drain.ready_continuation() else {
+                    continue;
+                };
+                let matches_library = |effect: &Effect, controller: PlayerId, source_is_member| {
+                    let Effect::Shuffle { target } = effect else {
+                        return false;
+                    };
+                    match target {
+                        TargetFilter::Controller => controller == self.owner,
+                        TargetFilter::Owner => source_is_member,
+                        TargetFilter::SpecificPlayer { id } => *id == self.owner,
+                        _ => false,
+                    }
+                };
+                match rider {
+                    PostReplacementContinuation::Template(ability) => {
+                        let controller = drain.controller.unwrap_or(self.owner);
+                        let mut step = Some(ability.as_ref());
+                        while let Some(ability) = step {
+                            count += usize::from(
+                                ability.condition.is_none()
+                                    && matches_library(&ability.effect, controller, true),
+                            );
+                            step = ability.sub_ability.as_deref();
+                        }
+                    }
+                    PostReplacementContinuation::Resolved(ability) => {
+                        let mut step = Some(ability.as_ref());
+                        while let Some(ability) = step {
+                            count += usize::from(
+                                ability.condition.is_none()
+                                    && matches_library(
+                                        &ability.effect,
+                                        ability.controller,
+                                        ability.source_id == self.identity.object_id,
+                                    ),
+                            );
+                            step = ability.sub_ability.as_deref();
+                        }
+                    }
+                }
+            }
+        }
+        Some(StagedLibraryShuffle {
+            member: self.identity,
+            player: self.owner,
+            count: std::num::NonZeroUsize::new(count)?,
+        })
+    }
+
     /// CR 701.8a + CR 614.6: only a retained outer approval supplies
     /// destruction, including the existing inner-prevention contract.
     pub(crate) fn completed_destruction(&self) -> Option<(ObjectId, Option<ObjectId>)> {
@@ -11990,17 +12166,71 @@ pub enum StagedMemberOutcome {
     Prevented,
 }
 
-/// CR 401.4: one private owner/position arrangement group derived
-/// from final approvals. `Top`, `Bottom`, and domain-gated `NthFromTop`
-/// positions are grouped. Numbered groups exclude library-origin removals and
-/// competing grouped positions in that library; other positions stay on the
-/// ordinary per-member placement path.
+/// CR 401.4 + CR 404.3: the destination whose owner orders an approved block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StagedArrangementPlacement {
+    Library(LibraryPosition),
+    Graveyard(GraveyardArrival),
+}
+
+/// Keeps the established library-position save representation intact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GraveyardArrival {
+    Graveyard,
+}
+
+impl StagedArrangementPlacement {
+    pub(crate) fn library_position(&self) -> Option<&LibraryPosition> {
+        match self {
+            Self::Library(position) => Some(position),
+            Self::Graveyard(_) => None,
+        }
+    }
+
+    pub(crate) fn matches_event(&self, event: Option<&ProposedEvent>) -> bool {
+        self.matches_destination(event)
+            && !matches!(
+                (self, event),
+                (
+                    Self::Library(_),
+                    Some(ProposedEvent::ZoneChange {
+                        library_shuffle: crate::types::ability::LibraryShuffleMode::TerminalShuffle,
+                        ..
+                    })
+                )
+            )
+    }
+
+    pub(crate) fn matches_destination(&self, event: Option<&ProposedEvent>) -> bool {
+        match self {
+            Self::Library(expected) => matches!(
+                event,
+                Some(ProposedEvent::ZoneChange {
+                    to: Zone::Library,
+                    library_placement: Some(position),
+                    ..
+                }) if **position == *expected
+            ),
+            Self::Graveyard(_) => matches!(
+                event,
+                Some(ProposedEvent::ZoneChange {
+                    to: Zone::Graveyard,
+                    ..
+                })
+            ),
+        }
+    }
+}
+
+/// CR 401.4 + CR 404.3: One owner's ordered group from the final approvals.
+/// Numbered library groups exclude library-origin removals and competing
+/// fixed positions. Those members use ordinary per-member placement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedLibraryArrangement {
-    /// `Top`, `Bottom`, or `NthFromTop` admitted by `staged_arrangement_groups`.
-    pub position: LibraryPosition,
-    /// Reused vocabulary: `owner` is the library owner, `arranger: None`
-    /// means CR 401.4 owner arranging, and `members` holds the final order for
+    pub position: StagedArrangementPlacement,
+    /// CR 401.4 + CR 404.3: `owner` owns the arriving cards and arranges
+    /// them. `members` holds the final order for
     /// `Derived`/`Submitted` and the offered order for `Offered`/`Awaiting`.
     pub batch: MassLibraryOrderBatch,
     pub status: StagedArrangementStatus,
@@ -12649,6 +12879,7 @@ pub enum PausedZonePublication {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BatchCompletion {
+    PrivateLibraryPiles,
     /// CR 701.6a + CR 608.2f: every physical victim was countered before
     /// consultation. This one group owns all of their terminal reports.
     CounterDelivery {
@@ -12675,7 +12906,9 @@ pub enum BatchCompletion {
     /// object to enchant, and its proposed Battlefield→Graveyard move settled.
     /// The completion event waits for any replacement choice without carrying
     /// redundant move data.
-    ReturnAsAuraNoTargetComplete { source_id: ObjectId },
+    ReturnAsAuraNoTargetComplete {
+        source_id: ObjectId,
+    },
     /// CR 701.44a + CR 701.44b + CR 614.1 + CR 616.1: an explore's last move
     /// settled (a land's hand delivery, or a nonland card's paused graveyard
     /// move). Publish the completion, then run `then`, the disposition's own
@@ -12711,7 +12944,9 @@ pub enum BatchCompletion {
     },
     /// CR 406.3 + CR 608.2c: The successful pile's replacement-aware return to
     /// library settled; emit the original effect's completion exactly once.
-    ExileFaceDownPileReturnComplete { source_id: ObjectId },
+    ExileFaceDownPileReturnComplete {
+        source_id: ObjectId,
+    },
     /// CR 614.1 + CR 616.1 + CR 611.2a: A `CastFromZone` current-zone-to-Exile
     /// batch settled. Keep the resolved ability and its two target partitions
     /// so the permission is recorded only after the exile delivery, while
@@ -12758,11 +12993,15 @@ pub enum BatchCompletion {
     },
     /// CR 701.57a + CR 616.1: A no-hit Discover's randomized bottom batch has
     /// settled, so the discover resolution completes exactly once.
-    DiscoverBottomComplete { source_id: ObjectId },
+    DiscoverBottomComplete {
+        source_id: ObjectId,
+    },
     /// CR 701.57a + CR 616.1: A Discover that found a card has finished placing
     /// every miss after its cast/hand decision. Its resolution event waits for
     /// that batch.
-    DiscoverPlacementComplete { source_id: ObjectId },
+    DiscoverPlacementComplete {
+        source_id: ObjectId,
+    },
     /// CR 701.57a + CR 616.1: A declined Discover's miss batch settled; carry
     /// the printed hit-to-hand instruction through its own replacement-aware
     /// delivery before the Discover completion tail.
@@ -12810,7 +13049,9 @@ pub enum BatchCompletion {
     },
     /// CR 614.1 + CR 616.1: A PutOnTopOrBottom object's Library delivery has settled, so
     /// its chained resolution tail may run exactly once.
-    TopOrBottomComplete { player: PlayerId },
+    TopOrBottomComplete {
+        player: PlayerId,
+    },
     /// CR 401.4 + CR 614.1 + CR 616.1 + CR 608.2c: The selected non-Library
     /// cards have settled through their replaceable Library deliveries. Reorder
     /// the cards that began in their libraries and then run the one resolution
@@ -13076,7 +13317,9 @@ pub enum BatchCompletion {
     /// selected card has entered, continue with the once-after-all-searches
     /// tail; the tail retains its `PlayerFilter::PerformedActionThisWay` ledger
     /// and therefore shuffles only players who actually searched.
-    LibrarySearchDeliverySettled { resume: LibrarySearchDeliveryResume },
+    LibrarySearchDeliverySettled {
+        resume: LibrarySearchDeliveryResume,
+    },
     /// CR 701.23a + CR 616.1: The primary pile of a split search has settled.
     /// Route the second, destination-uniform pile through its own replacement-
     /// aware batch, then settle the shared search visibility exactly once.
@@ -13097,7 +13340,9 @@ pub enum BatchCompletion {
     /// CR 701.42 + CR 616.1: both selected meld referents have completed their
     /// simultaneous exile attempts. The typed context survives any replacement
     /// ordering pauses so physical-pair validation runs exactly once afterward.
-    MeldExile { context: MeldSelection },
+    MeldExile {
+        context: MeldSelection,
+    },
     /// CR 701.42 + CR 508.4: the meld result's battlefield entry paused on an
     /// as-enters replacement. Finish result layers/combat placement and emit the
     /// resolution marker exactly once after delivery.
@@ -13109,7 +13354,9 @@ pub enum BatchCompletion {
     /// CR 400.6 + CR 614.5: finish a redirected meld instruction after the
     /// second physical card has completed its independently replaceable move,
     /// carrying the originating event's applied-set through every pause.
-    MeldRedirect { source_id: ObjectId },
+    MeldRedirect {
+        source_id: ObjectId,
+    },
     /// CR 701.17a + CR 603.2c + CR 616.1: a mill batch settled. One `Milled`
     /// event is emitted per card that actually left the library, after the whole
     /// batch has been delivered. A CR 616.1 per-card ordering choice parks the
@@ -14152,6 +14399,9 @@ pub enum PendingCounterAddition {
         /// CR 614.16 provenance; inert until the eligibility gate lands.
         #[serde(default)]
         cause: CounterCause,
+        /// CR 702.43a: keyword origin carried into the proposed placement; see `CounterPlacement::Object::ability_tag`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ability_tag: Option<crate::types::ability::AbilityTag>,
     },
     Player {
         actor: PlayerId,
@@ -19346,6 +19596,51 @@ pub struct PileResult {
     pub pile_a: im::Vector<ObjectId>,
     /// CR 700.3a: `eligible \ pile_a`, derived by the partition handler.
     pub pile_b: im::Vector<ObjectId>,
+}
+
+/// CR 700.3: Frozen controller and library for a private partition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PileResolutionContext {
+    pub controller: PlayerId,
+    pub library_owner: PlayerId,
+    pub source_id: ObjectId,
+}
+
+/// CR 608.2d: The role being filled by a pile election.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PileElectionPurpose {
+    Separator,
+    Chooser,
+}
+
+/// CR 701.20e: The current separator's private look at exact library occurrences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PileLook {
+    pub looker: PlayerId,
+    pub cards: Vec<ObjectIncarnationRef>,
+}
+
+/// CR 700.3: State carried across the prompts of a private library partition.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PrivateLibraryPiles {
+    pub context: PileResolutionContext,
+    pub reveal_anchor: ObjectId,
+    pub cards: Vec<ObjectIncarnationRef>,
+    pub look: Option<PileLook>,
+    pub substitute_for: Option<PlayerId>,
+    pub partition: Option<PileResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_audience: Option<Vec<PlayerId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_submitter: Option<PlayerId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_chooser: Option<PlayerId>,
+    pub face_up: Vec<ObjectIncarnationRef>,
+    pub bottom_hand: Option<im::Vector<ObjectId>>,
+    pub chooser: super::ability::PileChooser,
+    pub source: PileSource,
+    pub chosen: Box<super::ability::AbilityDefinition>,
+    pub other: Box<super::ability::AbilityDefinition>,
 }
 
 /// CR 118.9: Identifies which keyword ability granted an alternative casting
@@ -26459,6 +26754,66 @@ impl GameState {
         Ok(())
     }
 
+    /// CR 702.43a + CR 614.1a: refuse a save holding a modular dies-transfer
+    /// ability whose keyword origin was never recorded (see
+    /// [`PersistedRestoreError::LegacyModularTriggerNotRestorable`]).
+    /// Read-only: an in-place repair would bypass `stack::edit_stack_entry`'s
+    /// journaled authority, and a placement already proposed from such an
+    /// ability cannot be attributed. Identified by the synthesized shape
+    /// ([`crate::database::synthesis::is_modular_dies_transfer_effect`]), the
+    /// only producer of which stamps `AbilityTag::Modular`. The refusal applies
+    /// whether or not a modular-origin replacement is on the battlefield at
+    /// save time: one can begin to apply before the trigger resolves (a Zabaz
+    /// entering, a copy effect), and this check runs before rehydration.
+    /// Saved trigger *definitions* are not refused: the persisted decode
+    /// restores their origin (`migrate_legacy_modular_trigger_origins`), so
+    /// only abilities already triggered reach this check untagged.
+    fn refuse_legacy_untagged_modular_trigger(&self) -> Result<(), PersistedRestoreError> {
+        use crate::database::synthesis::is_modular_dies_transfer_effect;
+
+        let untagged = |ability: &ResolvedAbility| {
+            ability.context.ability_tag.is_none()
+                && is_modular_dies_transfer_effect(&ability.effect)
+        };
+        // Root nodes only: the synthesized definition has no sub or else
+        // ability, and a copy of the trigger is its own root carrier.
+        let mut found = None;
+        self.for_each_loop_ability_carrier(&mut |source_id, ability| {
+            if found.is_none() && untagged(ability) {
+                found = Some(source_id);
+            }
+        });
+        let staged = self
+            .persisted_staged_copy_entries()
+            .filter_map(|entry| entry.ability().map(|ability| (entry.source_id, ability)));
+        let optional = self
+            .resolution_stack
+            .iter()
+            .filter_map(|frame| match frame {
+                ResolutionFrame::OptionalEffect(frame) => {
+                    Some((frame.ability.source_id, &*frame.ability))
+                }
+                _ => None,
+            });
+        let continuations = self
+            .resolution_stack
+            .ability_continuations()
+            .map(|pending| (pending.chain.source_id, &*pending.chain));
+        let found = found.or_else(|| {
+            staged
+                .chain(optional)
+                .chain(continuations)
+                .find(|(_, ability)| untagged(ability))
+                .map(|(source_id, _)| source_id)
+        });
+        match found {
+            Some(object_id) => {
+                Err(PersistedRestoreError::LegacyModularTriggerNotRestorable { object_id })
+            }
+            None => Ok(()),
+        }
+    }
+
     /// The stack entries of `RepeatFor` staged copies (CR 707.10), which are
     /// not yet on the stack.
     fn persisted_staged_copy_entries(&self) -> impl Iterator<Item = &StackEntry> + '_ {
@@ -27133,6 +27488,9 @@ pub enum PersistedRestoreError {
     LegacyTriggerPlacementNotRestorable,
     #[error("RESTORE_INCOMPATIBLE_ESCAPE_ENTRY: This saved game was paused while a permanent cast with Escape was entering. The earlier version could apply both counter amounts. Load a save from before the cast or start a new game.")]
     LegacyEscapeEntryNotRestorable,
+    /// CR 702.43a + CR 614.1a: a save written before the Modular dies trigger carried its keyword origin (`AbilityTag::Modular`) holds a modular triggered ability (on the stack, waiting to be put there, or resolving) without it. A replacement that applies only to "a modular triggered ability" (Zabaz, the Glimmerwasp) cannot see it, so loading would place the wrong number of counters. Saved Modular trigger definitions (a token or Clone copy of a Modular creature included) are not a reason for this error: the persisted decode restores their origin.
+    #[error("RESTORE_INCOMPATIBLE_MODULAR_TRIGGER: This saved game contains a modular triggered ability from {object_id:?} made by an earlier version of the game that did not record that it is a modular ability. Effects that change what modular abilities do could not see it, so the game cannot be continued. Load a save from before that permanent died or start a new game.")]
+    LegacyModularTriggerNotRestorable { object_id: ObjectId },
     /// CR 701.61a: an older writer offered a different player's graveyard
     /// cards for a cost that must be paid from the payer's graveyard.
     #[error("RESTORE_INCOMPATIBLE_GRAVEYARD_COST_CHOICE: This saved game was paused while paying a cost with cards from your graveyard, but the choice includes cards outside your graveyard. Load a save from before the card choice or start a new game.")]
@@ -27890,6 +28248,7 @@ impl PersistedGameState {
             .map_err(PersistedRestoreError::UnsupportedFormat)?;
         // Check pending work before terminal-rest recovery can consume it.
         state.refuse_unresolvable_persisted_stack()?;
+        state.refuse_legacy_untagged_modular_trigger()?;
         state.refuse_unbound_announced_this_ability()?;
         state.refuse_unreadable_granted_ability_donor()?;
         refuse_incomplete_departed_attachment_copies(&state)?;
@@ -27900,6 +28259,7 @@ impl PersistedGameState {
             .and_then(|transaction| transaction.recovered.as_deref())
         {
             refuse_incomplete_departed_attachment_copies(&checkpoint.state)?;
+            checkpoint.state.refuse_legacy_untagged_modular_trigger()?;
             refuse_unbindable_replacement_explore(&checkpoint.state)?;
             checkpoint.state.refuse_unbound_announced_this_ability()?;
             checkpoint.state.refuse_unreadable_granted_ability_donor()?;
@@ -30834,6 +31194,9 @@ pub enum WaitingFor {
     SeparatePilesChooseOpponent {
         /// The controller making the choice.
         player: PlayerId,
+        /// Which role the elected player will perform. Absent for legacy partitions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purpose: Option<PileElectionPurpose>,
         /// Non-eliminated opponents eligible to be chosen.
         candidates: Vec<PlayerId>,
         /// The revealed card pool to be partitioned.
@@ -30874,8 +31237,9 @@ pub enum WaitingFor {
         /// pile shapes are visible to later subjects (CR 101.4b) and the
         /// chooser can resolve each in turn.
         completed: im::Vector<PileResult>,
-        /// CR 700.3: The player who will choose one pile per subject.
-        chooser: PlayerId,
+        /// CR 700.3: The seat or role that will choose one pile per subject.
+        #[serde(deserialize_with = "deserialize_pile_chooser_role")]
+        chooser: PileChooserRole,
         /// CR 608.2c: Sub-effect applied to each chosen pile, once per
         /// object, with the subject rebound as controller.
         chosen_pile_effect: Box<super::ability::AbilityDefinition>,
@@ -36547,7 +36911,11 @@ declare_game_state! {
     /// CR 400.6 + CR 702.89a: lexical simultaneous-destruction reconciliation.
     /// Consumed before publishing a pause; neither serialized nor compared.
     #[serde(skip)]
-    pub(crate) replacement_destructions: Option<ReplacementDestructionConsult>,
+    pub(crate) replacement_destructions: Option<Box<ReplacementDestructionConsult>>,
+    /// CR 608.2f + CR 614.6: Active staged deliveries hold their own shuffles
+    /// until all simultaneously approved moves have delivered.
+    #[serde(skip)]
+    pub(crate) staged_library_shuffle_captures: LazyBoxedVec<Option<StagedLibraryShuffleCapture>>,
     /// CR 614.12a + CR 707.9 + CR 603.2: the park. Entry occurrences whose
     /// collection is deferred, written by every producer that pauses an entry:
     /// an as-enters continuation's bracket, a mid-entry choice's capture
@@ -38616,6 +38984,15 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_look_player: Option<PlayerId>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_library_piles: Option<Box<PrivateLibraryPiles>>,
+
+    /// CR 701.20a: Durable identity-only publications from face-up library piles.
+    /// Unlike ordinary positional library knowledge, these facts never unhide a slot.
+    #[serde(default, skip_serializing_if = "stack_bound_reveals_is_empty")]
+    pub(crate) unindexed_library_pile_reveals: Box<BTreeMap<ObjectId, Vec<ObjectIncarnationRef>>>,
+
+
     /// ObjectIds of objects moved by the most recent zone-change effect.
     /// Used by AbilityCondition::ZoneChangedThisWay to gate sub_abilities on
     /// whether the parent effect moved an object matching a type filter.
@@ -39657,13 +40034,20 @@ const SERIALIZED_TRIGGER_DEFINITION_CORE_FIELDS: &[&str] = &[
     "condition",
 ];
 
+/// Structural recognizer for a serialized `TriggerDefinition`: every core
+/// field it always writes is present. Shared by the legacy trigger-definition
+/// migrations, which then narrow by mode or typed shape.
+fn is_serialized_trigger_definition(object: &serde_json::Map<String, serde_json::Value>) -> bool {
+    SERIALIZED_TRIGGER_DEFINITION_CORE_FIELDS
+        .iter()
+        .all(|field| object.contains_key(*field))
+}
+
 fn is_serialized_exploited_trigger_definition(
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> bool {
     object.get("mode").and_then(serde_json::Value::as_str) == Some("Exploited")
-        && SERIALIZED_TRIGGER_DEFINITION_CORE_FIELDS
-            .iter()
-            .all(|field| object.contains_key(*field))
+        && is_serialized_trigger_definition(object)
 }
 
 pub(crate) fn contains_ambiguous_serialized_exploited_trigger_definition(
@@ -39719,6 +40103,95 @@ fn migrate_legacy_exploited_trigger_roles(value: &mut serde_json::Value) {
         | serde_json::Value::Number(_)
         | serde_json::Value::String(_) => {}
     }
+}
+
+/// CR 702.43a: restores the keyword origin (`AbilityTag::Modular`) on every
+/// saved Modular dies-transfer `TriggerDefinition` written before the origin
+/// existed, wherever the save carries one.
+///
+/// CR 707.2 + CR 111.1: a copy acquires the original's rules text, so a token
+/// copy (Quasiduplicate on Arcbound Hybrid) or a Clone that copied a Modular
+/// creature carries its own dies-transfer definition — on the token's base,
+/// in a layer-1 `CopyValues` payload, in last-known copiable values, in
+/// zone-change records, in a payment checkpoint's nested state. Card-data
+/// rehydration refreshes only non-token printed objects, so without this an
+/// older save loads those copies with a definition that "a modular triggered
+/// ability" replacement (Zabaz, the Glimmerwasp) cannot see. After this
+/// migration a legacy non-token Modular permanent's base definitions equal its
+/// card face, so rehydration leaves its base-set generation unchanged.
+///
+/// A definition is migrated rather than refused (unlike an in-flight
+/// ability, see `PersistedGameState::refuse_legacy_untagged_modular_trigger`):
+/// its keyword origin is fully determined by its shape, which
+/// [`crate::database::synthesis::is_modular_dies_transfer_trigger`] — the
+/// synthesis idempotency predicate — recognizes, and the stamp is the one the
+/// sole producer (`synthesize_modular`) writes. Nothing has been proposed
+/// from a definition yet, so no placement needs attributing. Idempotent; a
+/// definition that already records an origin is left alone. A candidate that
+/// does not decode as a `TriggerDefinition` is left untouched for the full
+/// decode to report.
+fn migrate_legacy_modular_trigger_origins(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(values) => {
+            for value in values {
+                migrate_legacy_modular_trigger_origins(value);
+            }
+        }
+        serde_json::Value::Object(object) => {
+            if is_untagged_serialized_modular_dies_transfer_trigger(object) {
+                if let Some(execute) = object
+                    .get_mut("execute")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    execute.insert(
+                        "ability_tag".to_string(),
+                        serde_json::to_value(super::ability::AbilityTag::Modular)
+                            .expect("a unit ability tag serializes"),
+                    );
+                }
+            }
+            for value in object.values_mut() {
+                migrate_legacy_modular_trigger_origins(value);
+            }
+        }
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
+    }
+}
+
+/// A serialized `TriggerDefinition` whose `execute` records no keyword origin
+/// and whose typed shape is the Modular dies transfer. The JSON checks
+/// (`ChangesZone` mode, a `PutCounter` body) are cheap necessary conditions
+/// that keep the typed decode off every other definition; the typed predicate
+/// stays the authority.
+fn is_untagged_serialized_modular_dies_transfer_trigger(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    if !is_serialized_trigger_definition(object)
+        || object.get("mode").and_then(serde_json::Value::as_str) != Some("ChangesZone")
+    {
+        return false;
+    }
+    let Some(execute) = object.get("execute").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    if !execute
+        .get("ability_tag")
+        .is_none_or(serde_json::Value::is_null)
+        || execute
+            .get("effect")
+            .and_then(|effect| effect.get("type"))
+            .and_then(serde_json::Value::as_str)
+            != Some("PutCounter")
+    {
+        return false;
+    }
+    serde_json::from_value::<TriggerDefinition>(serde_json::Value::Object(object.clone()))
+        .is_ok_and(|definition| {
+            crate::database::synthesis::is_modular_dies_transfer_trigger(&definition)
+        })
 }
 
 /// Rejects a snapshot that still carries the removed `deferred_spell_delivery` record.
@@ -41091,6 +41564,7 @@ fn visit_batch_completion_chains<'a>(
             .map_or(Ok(()), |inner| visit_batch_completion_chains(inner, f)),
         BatchCompletion::CounterDelivery { .. }
         | BatchCompletion::RecordInstructionZoneResult { .. }
+        | BatchCompletion::PrivateLibraryPiles
         | BatchCompletion::PublishPausedZoneResult { .. }
         | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
         | BatchCompletion::CloakExileDeliveryComplete { .. }
@@ -42178,6 +42652,7 @@ impl GameStateDecode {
         reject_legacy_pending_shortcut_take(&value)?;
         migrate_legacy_batched_zone_change_trigger_fired(&mut value)?;
         migrate_legacy_unrecognized_static_conditions(&mut value);
+        migrate_legacy_modular_trigger_origins(&mut value);
         migrate_legacy_pending_cast_timing(&mut value);
         migrate_legacy_remove_counters_choice(&mut value);
         flag_legacy_unmarked_placement_queue(&mut value);
@@ -42225,6 +42700,7 @@ impl GameStateDecode {
         validate_trigger_firing_coherence(&state)?;
         validate_owed_spell_final_part_coherence(&state)?;
         validate_return_result_occurrence_coherence(&state)?;
+        crate::game::effects::separate_piles::private_library::validate_restored_authority(&state)?;
         reject_zero_bound_shortcut_offer(&state)?;
         reject_dangling_state_handles(&state, &state_handles)?;
         #[cfg(debug_assertions)]
@@ -42301,6 +42777,9 @@ impl GameStateDecode {
                 frame.validate(&state)?;
             }
             validate_return_result_occurrence_coherence(&state)?;
+            crate::game::effects::separate_piles::private_library::validate_restored_authority(
+                &state,
+            )?;
         }
         // The CR 732.2a bound check IS hosted on both decode entry points, because they
         // are genuinely two ingresses: `decode_persisted_resolution_state` above
@@ -48363,6 +48842,10 @@ impl GameState {
         occurrence: ObjectIncarnationRef,
         destination: Zone,
     ) {
+        self.unindexed_library_pile_reveals.retain(|_, revealed| {
+            revealed.retain(|identity| *identity != occurrence);
+            !revealed.is_empty()
+        });
         let (controller, owner) = self
             .objects
             .get(&occurrence.object_id)
@@ -49708,6 +50191,7 @@ impl GameState {
             replacement_may_cost_paused: false,
             staged_population_parent: None,
             replacement_destructions: None,
+            staged_library_shuffle_captures: LazyBoxedVec::default(),
             deferred_entry_events: Vec::new(),
             unsettled_entry_batch_events: Vec::new(),
             pending_token_battlefield_entry: None,
@@ -49957,6 +50441,8 @@ impl GameState {
             last_parent_target_missing_reason: None,
             private_look_ids: Vec::new(),
             private_look_player: None,
+            private_library_piles: None,
+            unindexed_library_pile_reveals: Default::default(),
             last_zone_changed_ids: Vec::new(),
             last_put_at_library_position_arrived: false,
             exile_rider_countered_ids: Vec::new(),
@@ -52628,6 +53114,7 @@ impl GameState {
                 }
                 | GameEvent::ZoneChanged { .. }
                 | GameEvent::GameStarted
+                | GameEvent::LibraryPileDisclosed(_)
                 | GameEvent::HiddenSearchViewed { .. }
                 | GameEvent::TurnStarted { .. }
                 | GameEvent::ExtraTurnCreated { .. }
@@ -52815,6 +53302,7 @@ impl GameState {
                 trigger_definitions,
                 trigger_source_context,
                 departure_copy: _,
+                pile_hand_controller: _,
                 power: _,
                 toughness: _,
                 base_power: _,
@@ -53019,6 +53507,7 @@ impl GameState {
                     record_entered_incarnation(record, f);
                 }
                 GameEvent::GameStarted
+                | GameEvent::LibraryPileDisclosed(_)
                 | GameEvent::HiddenSearchViewed { .. }
                 | GameEvent::TurnStarted { .. }
                 | GameEvent::ExtraTurnCreated { .. }
@@ -53211,6 +53700,7 @@ impl GameState {
                     trigger_source_context_incarnations(saga, incarnations, grant_generations);
                 }
                 GameEvent::GameStarted
+                | GameEvent::LibraryPileDisclosed(_)
                 | GameEvent::HiddenSearchViewed { .. }
                 | GameEvent::TurnStarted { .. }
                 | GameEvent::ExtraTurnCreated { .. }
@@ -53755,7 +54245,11 @@ impl GameState {
                 present.entry(object_id).or_default().push(*incarnation);
             });
         }
-        for rows in self.stack_bound_reveals.values() {
+        for rows in self
+            .stack_bound_reveals
+            .values()
+            .chain(self.unindexed_library_pile_reveals.values())
+        {
             for reference in rows {
                 present
                     .entry(reference.object_id)
@@ -54147,7 +54641,11 @@ impl GameState {
                 *incarnation = canonical(object_id, *incarnation);
             });
         }
-        for rows in self.stack_bound_reveals.values_mut() {
+        for rows in self
+            .stack_bound_reveals
+            .values_mut()
+            .chain(self.unindexed_library_pile_reveals.values_mut())
+        {
             for reference in rows.iter_mut() {
                 rank_incarnation(reference);
             }
@@ -54295,6 +54793,7 @@ impl GameState {
             modal_modes_chosen_this_game: _,
             attacker_declarations_this_turn: _,
             stack_bound_reveals: _,
+            unindexed_library_pile_reveals: _,
             triggers_fired_this_turn: _,
             trigger_fire_counts_this_turn: _,
             triggers_fired_this_turn_per_opponent: _,
@@ -54346,6 +54845,9 @@ impl GameState {
             // and `is_loop_comparable` requires them empty.
             unsettled_entry_batch_events: _,
             pending_attack_trigger_events: _,
+            // An active pile owns a private, exact-incarnation look, and is not sampled.
+            // See `is_loop_comparable`.
+            private_library_piles: _,
             // The hero-event batch is likewise excluded by `is_loop_comparable`.
             pending_hero_event: _,
             // NOT CARRIED AT A SAMPLE — layer-derived control changes awaiting
@@ -54446,6 +54948,7 @@ impl GameState {
             // object or incarnation id, so it is out of this class.
             staged_population_parent: _,
             replacement_destructions: _,
+            staged_library_shuffle_captures: _,
             pending_token_battlefield_entry: _,
             layers_dirty: _,
             layers_read_current_step: _,
@@ -54906,6 +55409,7 @@ impl GameState {
     /// settled Priority position (CR 104.4b + CR 732.2a).
     pub(crate) fn is_loop_comparable(&self) -> bool {
         self.resolution_stack.is_empty()
+            && self.private_library_piles.is_none()
             && self.pending_die_roll_instruction.is_none()
             && self.payment_transaction.is_none()
             && self.pending_cast.is_none()
@@ -55858,6 +56362,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         replacement_may_cost_paused: _,
         staged_population_parent: _,
         replacement_destructions: _,
+        staged_library_shuffle_captures: _,
         deferred_entry_events: _,
         unsettled_entry_batch_events: _,
         pending_token_battlefield_entry: _,
@@ -56103,6 +56608,8 @@ fn _gamestate_partition_is_total(s: &GameState) {
         last_parent_target_missing_reason: _,
         private_look_ids: _,
         private_look_player: _,
+        private_library_piles: _,
+        unindexed_library_pile_reveals: _,
         last_zone_changed_ids: _,
         last_put_at_library_position_arrived: _,
         exile_rider_countered_ids: _,
@@ -56873,6 +57380,8 @@ impl PartialEq for GameState {
             && self.last_revealed_ids == other.last_revealed_ids
             && self.private_look_ids == other.private_look_ids
             && self.private_look_player == other.private_look_player
+            && self.private_library_piles == other.private_library_piles
+            && self.unindexed_library_pile_reveals == other.unindexed_library_pile_reveals
             && self.last_zone_changed_ids == other.last_zone_changed_ids
             && self.exile_rider_countered_ids == other.exile_rider_countered_ids
             && self.last_vote_ballots == other.last_vote_ballots
@@ -57196,6 +57705,29 @@ mod active_search_provenance_tests {
         });
         assert!(serde_json::from_value::<ActiveSearchDecisionControls>(decision).is_err());
     }
+}
+
+/// CR 608.2d: A partition can precede election of the player who chooses a pile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "player")]
+pub enum PileChooserRole {
+    Seat(PlayerId),
+    Opponent,
+}
+
+fn deserialize_pile_chooser_role<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<PileChooserRole, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Role(PileChooserRole),
+        LegacySeat(PlayerId),
+    }
+    Ok(match Wire::deserialize(deserializer)? {
+        Wire::Role(role) => role,
+        Wire::LegacySeat(player) => PileChooserRole::Seat(player),
+    })
 }
 
 /// Default pile source is Battlefield (backward-compatible with pre-existing
@@ -78283,6 +78815,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 population_devour_snapshot: None,
                 asking: None,
                 replacement_destructions: Vec::new(),
+                deferred_library_shuffles: Vec::new(),
                 destruction_member_index: None,
             }),
             pre_entry_battlefield: None,
@@ -87428,6 +87961,7 @@ mod pending_counter_cause_backcompat_tests {
                 counter_type: CounterType::Plus1Plus1,
                 count: 1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             PendingCounterAddition::Player {
                 actor: PlayerId(0),
@@ -87486,6 +88020,44 @@ mod pending_counter_cause_backcompat_tests {
             .remove("cause");
         let legacy: PendingCounterMove = serde_json::from_value(wire).expect("legacy move loads");
         assert_eq!(legacy.cause, CounterCause::Other);
+
+        // CR 702.43a: the queued keyword origin is absent from an origin-less
+        // save, serializes flat when stamped, round-trips, and a pre-origin
+        // save (no `ability_tag` key) loads as `None`.
+        let untagged = PendingCounterAddition::Object {
+            actor: PlayerId(0),
+            object_id: ObjectId(1),
+            counter_type: CounterType::Plus1Plus1,
+            count: 1,
+            cause: CounterCause::ResolvingEffect,
+            ability_tag: None,
+        };
+        let wire = serde_json::to_value(&untagged).unwrap();
+        assert!(wire["Object"].get("ability_tag").is_none());
+        let tagged = PendingCounterAddition::Object {
+            actor: PlayerId(0),
+            object_id: ObjectId(1),
+            counter_type: CounterType::Plus1Plus1,
+            count: 1,
+            cause: CounterCause::ResolvingEffect,
+            ability_tag: Some(crate::types::ability::AbilityTag::Modular),
+        };
+        let mut wire = serde_json::to_value(&tagged).unwrap();
+        // Reach-guard: a fresh stamped save carries the origin key.
+        assert_eq!(
+            wire["Object"]["ability_tag"],
+            serde_json::json!({"type": "Modular"})
+        );
+        let roundtrip: PendingCounterAddition =
+            serde_json::from_value(wire.clone()).expect("tagged addition loads");
+        assert_eq!(roundtrip, tagged);
+        wire["Object"]
+            .as_object_mut()
+            .expect("variant payload is an object")
+            .remove("ability_tag");
+        let legacy: PendingCounterAddition =
+            serde_json::from_value(wire).expect("pre-origin addition loads");
+        assert_eq!(legacy, untagged);
     }
 }
 
@@ -89456,5 +90028,226 @@ pub(crate) mod pass_turn_recurrence_loop_tests {
             loop_states_equal(&once, &live.normalize_for_loop_sample()),
             "the sample form carries the same eligibility"
         );
+    }
+}
+
+#[cfg(test)]
+mod legacy_modular_trigger_restore_tests {
+    use super::*;
+    use crate::game::triggers::{PendingTrigger, PendingTriggerContext};
+    use crate::types::ability::{
+        AbilityTag, Effect, ObjectScope, QuantityRef, TypeFilter, TypedFilter,
+    };
+
+    const HYBRID: ObjectId = ObjectId(41);
+
+    /// CR 702.43a: the synthesized Modular dies-transfer body.
+    fn modular_transfer() -> Effect {
+        Effect::PutCounter {
+            counter_type: CounterType::Plus1Plus1,
+            count: QuantityExpr::Ref {
+                qty: QuantityRef::CountersOn {
+                    scope: ObjectScope::Source,
+                    counter_type: Some(CounterType::Plus1Plus1),
+                },
+            },
+            target: TargetFilter::Typed(TypedFilter::creature().with_type(TypeFilter::Artifact)),
+        }
+    }
+
+    /// A Battlegrowth-shaped "put a +1/+1 counter on target creature" body.
+    fn single_counter() -> Effect {
+        Effect::PutCounter {
+            counter_type: CounterType::Plus1Plus1,
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Typed(TypedFilter::creature()),
+        }
+    }
+
+    fn pending(effect: Effect, tag: Option<AbilityTag>) -> PendingTrigger {
+        let mut ability = ResolvedAbility::new(effect, Vec::new(), HYBRID, PlayerId(0));
+        ability.context.ability_tag = tag;
+        PendingTrigger::ordinary(HYBRID, PlayerId(0), None, Box::new(ability), 0)
+    }
+
+    fn with_pending_trigger(pending: PendingTrigger) -> GameState {
+        let mut state = GameState::new_two_player(7);
+        state.pending_trigger = Some(Box::new(pending));
+        state
+    }
+
+    #[test]
+    fn untagged_modular_trigger_waiting_to_be_put_on_the_stack_is_refused() {
+        let state = with_pending_trigger(pending(modular_transfer(), None));
+        assert_eq!(
+            state.refuse_legacy_untagged_modular_trigger(),
+            Err(PersistedRestoreError::LegacyModularTriggerNotRestorable { object_id: HYBRID })
+        );
+    }
+
+    #[test]
+    fn untagged_modular_trigger_in_an_ordering_group_is_refused() {
+        let mut state = GameState::new_two_player(7);
+        state.pending_trigger_order = Some(PendingTriggerOrder {
+            groups: vec![TriggerOrderGroup {
+                controller: PlayerId(0),
+                triggers: vec![PendingTriggerContext::single(pending(
+                    modular_transfer(),
+                    None,
+                ))],
+                ordered: false,
+            }],
+            resume_after_ordering: None,
+        });
+        assert_eq!(
+            state.refuse_legacy_untagged_modular_trigger(),
+            Err(PersistedRestoreError::LegacyModularTriggerNotRestorable { object_id: HYBRID })
+        );
+    }
+
+    #[test]
+    fn tagged_modular_trigger_is_kept() {
+        let state = with_pending_trigger(pending(modular_transfer(), Some(AbilityTag::Modular)));
+        assert_eq!(state.refuse_legacy_untagged_modular_trigger(), Ok(()));
+    }
+
+    #[test]
+    fn untagged_non_modular_counter_trigger_is_kept() {
+        let state = with_pending_trigger(pending(single_counter(), None));
+        assert_eq!(state.refuse_legacy_untagged_modular_trigger(), Ok(()));
+    }
+
+    /// A serialized "when this dies, you may `effect`" trigger definition in
+    /// the shape `synthesize_modular` writes, with `tag` as its keyword origin
+    /// (`None` is how a writer from before `AbilityTag::Modular` saved it).
+    fn dies_trigger_definition(effect: Effect, tag: Option<AbilityTag>) -> serde_json::Value {
+        use crate::types::ability::{AbilityDefinition, AbilityKind};
+        use crate::types::triggers::TriggerMode;
+
+        let mut execute = AbilityDefinition::new(AbilityKind::Spell, effect).optional();
+        execute.ability_tag = tag;
+        let definition = TriggerDefinition::new(TriggerMode::ChangesZone)
+            .origin(Zone::Battlefield)
+            .destination(Zone::Graveyard)
+            .valid_card(TargetFilter::SelfRef)
+            .execute(execute);
+        serde_json::to_value(definition).expect("a trigger definition serializes")
+    }
+
+    /// CR 702.43a + CR 707.2 + CR 111.1: every persisted carrier of a Modular
+    /// dies-transfer definition written before its keyword origin existed —
+    /// live and base definitions, a token's back face, a layer-1 copy payload,
+    /// last-known copiable values, zone-change records and a payment
+    /// checkpoint's nested state — gets `AbilityTag::Modular` back, while
+    /// non-Modular definitions, tagged ones and in-flight abilities are left
+    /// byte-identical.
+    #[test]
+    fn legacy_modular_origin_migration_visits_every_persisted_definition_carrier() {
+        let legacy = || dies_trigger_definition(modular_transfer(), None);
+        // Reach: the legacy definition records no origin, and is a definition
+        // the shape authority recognizes.
+        let untagged = legacy();
+        assert!(untagged["execute"]
+            .get("ability_tag")
+            .is_none_or(serde_json::Value::is_null));
+        assert!(
+            crate::database::synthesis::is_modular_dies_transfer_trigger(
+                &serde_json::from_value::<TriggerDefinition>(untagged.clone())
+                    .expect("the legacy definition decodes")
+            )
+        );
+
+        let fixed_count = dies_trigger_definition(single_counter(), None);
+        let tagged = dies_trigger_definition(modular_transfer(), Some(AbilityTag::Modular));
+        let mut in_flight =
+            ResolvedAbility::new(modular_transfer(), Vec::new(), HYBRID, PlayerId(0));
+        in_flight.context.ability_tag = None;
+        let in_flight = serde_json::to_value(in_flight).expect("a resolved ability serializes");
+        let mut exploited = TriggerDefinition::new(crate::types::triggers::TriggerMode::Exploited);
+        exploited.description = Some("exploited".to_string());
+        let exploited =
+            serde_json::to_value(exploited).expect("an exploited definition serializes");
+
+        let mut tree = serde_json::json!({
+            "objects": {
+                "1": {
+                    "trigger_definitions": [{ "definition": legacy() }],
+                    "base_trigger_definitions": [legacy()],
+                    "back_face": { "base_triggers": [legacy()] }
+                }
+            },
+            "transient_continuous_effects": [{
+                "modifications": [{
+                    "type": "CopyValues",
+                    "values": { "trigger_definitions": [legacy()] }
+                }]
+            }],
+            "lki_copiable_values": { "7": { "trigger_definitions": [legacy()] } },
+            "zone_change_record": {
+                "trigger_definitions": [{ "definition": legacy() }],
+                "trigger_source_context": {
+                    "trigger_entries": [{ "definition": legacy() }]
+                }
+            },
+            "payment_transaction": {
+                "recovered": {
+                    "state": {
+                        "objects": { "2": { "base_trigger_definitions": [legacy()] } }
+                    }
+                }
+            },
+            "decoys": {
+                "fixed_count": fixed_count.clone(),
+                "tagged": tagged.clone(),
+                "in_flight": in_flight.clone(),
+                "exploited": exploited.clone()
+            }
+        });
+
+        migrate_legacy_modular_trigger_origins(&mut tree);
+
+        let modular = serde_json::to_value(AbilityTag::Modular).expect("a tag serializes");
+        assert_eq!(modular, serde_json::json!({ "type": "Modular" }));
+        for pointer in [
+            "/objects/1/trigger_definitions/0/definition",
+            "/objects/1/base_trigger_definitions/0",
+            "/objects/1/back_face/base_triggers/0",
+            "/transient_continuous_effects/0/modifications/0/values/trigger_definitions/0",
+            "/lki_copiable_values/7/trigger_definitions/0",
+            "/zone_change_record/trigger_definitions/0/definition",
+            "/zone_change_record/trigger_source_context/trigger_entries/0/definition",
+            "/payment_transaction/recovered/state/objects/2/base_trigger_definitions/0",
+        ] {
+            let definition = tree
+                .pointer(pointer)
+                .unwrap_or_else(|| panic!("fixture contains {pointer}"));
+            assert_eq!(
+                definition["execute"]["ability_tag"], modular,
+                "{pointer} gets its Modular origin back"
+            );
+            // The migrated definition is exactly the one the current writer saves.
+            assert_eq!(definition, &tagged, "{pointer}");
+        }
+        assert_eq!(tree["decoys"]["fixed_count"], fixed_count);
+        assert_eq!(tree["decoys"]["tagged"], tagged);
+        assert_eq!(tree["decoys"]["in_flight"], in_flight);
+        assert_eq!(tree["decoys"]["exploited"], exploited);
+
+        // The shared structural recognizer still admits an Exploited
+        // definition for its own migration, and a Modular one only for this.
+        let object = |value: &serde_json::Value| value.as_object().cloned().expect("an object");
+        assert!(is_serialized_exploited_trigger_definition(&object(
+            &exploited
+        )));
+        assert!(!is_serialized_exploited_trigger_definition(&object(
+            &untagged
+        )));
+        assert!(is_serialized_trigger_definition(&object(&untagged)));
+        assert!(!is_serialized_trigger_definition(&object(&in_flight)));
+
+        // Idempotent.
+        let once = tree.clone();
+        migrate_legacy_modular_trigger_origins(&mut tree);
+        assert_eq!(tree, once);
     }
 }

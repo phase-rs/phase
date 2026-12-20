@@ -732,6 +732,9 @@
     "exileLower": "exilio",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "No hay cartas en {{zone}}",
+    "noFilterMatches": "Ninguna carta coincide con este filtro",
+    "organizeGraveyard": "Organizar el cementerio",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} de {{count}})",
     "castFromZone": "Lanzar desde {{zone}}: {{name}}",
     "activateFromZone": "Activar desde {{zone}}: {{name}}",
     "viewCount": "Ver {{count}}",
@@ -1594,6 +1597,8 @@
       "destinationTop": "en la parte superior de tu biblioteca",
       "destinationBattlefield": "en el campo de batalla",
       "destinationHand": "en tu mano",
+      "titleGraveyardOrder": "Ordena las cartas para tu cementerio",
+      "hintGraveyardOrder": "Ordena estas cartas de abajo arriba.",
       "titleSplit": "Reparte las cartas restantes",
       "subtitleSplit_one": "Ordena las cartas: {{count}} va a la parte superior de tu biblioteca; las otras {{remaining}} van al fondo",
       "subtitleSplit_other": "Ordena las cartas: {{count}} van a la parte superior de tu biblioteca; las otras {{remaining}} van al fondo",
@@ -2249,6 +2254,25 @@
     "attachments": "Con {{names}}"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "¿Pagar el estímulo {{cost}}?",
+      "multi": "¿Pagar el multiestímulo {{cost}}?",
+      "kick": "Estimular este hechizo",
+      "without": "Continuar sin estimular",
+      "choose": "Elegir el estímulo {{cost}}",
+      "skip": "Omitir este estímulo",
+      "too": "Elegir también el estímulo {{cost}}",
+      "keep": "Mantener solo el estímulo {{cost}}",
+      "once": "Estimular una vez",
+      "more_one": "Estimular una vez más ({{count}} en total)",
+      "more_few": "Estimular una vez más ({{count}} en total)",
+      "more_many": "Estimular una vez más ({{count}} en total)",
+      "more_other": "Estimular una vez más ({{count}} en total)",
+      "stop_one": "Parar en {{count}}",
+      "stop_few": "Parar en {{count}}",
+      "stop_many": "Parar en {{count}}",
+      "stop_other": "Parar en {{count}}"
+    },
     "replicate": {
       "title": "¿Pagar el coste de reproducir?",
       "again": "¿Volver a pagar el coste de reproducir? (Pagado {{times}} veces)",
@@ -2789,6 +2813,13 @@
     "keep": "Conservar"
   },
   "separatePiles": {
+    "faceDown": "Boca abajo",
+    "faceUp": "Boca arriba",
+    "chooseFaceDown": "Elegir boca abajo",
+    "chooseFaceUp": "Elegir boca arriba",
+    "partitionLibrarySubtitle": "Separa las cartas en dos montones. {{chooser}} elegirá uno.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "Un oponente",
     "chooserName": "Jugador {{number}}",
     "partitionTitle": "Separar en dos montones",
     "partitionSubtitle": "Separa tus criaturas en dos montones. {{chooser}} elegirá uno.",
