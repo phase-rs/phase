@@ -434,8 +434,33 @@ pub(crate) struct AnswerReceipts {
     declared: Vec<PerformedReach>,
     /// Repetitions the offer's declarations spent, summed; no revision change resets it.
     declared_spent: u32,
-    /// CR 732.2b: per responder, the one forward performance every place they name is read from.
-    shortened: Vec<ShortenRun>,
+    /// CR 732.2b: per responder, the forward performances every place they name is read from.
+    shortened: Vec<ShortenRuns>,
+}
+
+/// CR 732.2b + CR 401.2: a responder's two performances of the take: on the game, which a take
+/// adopts, and on the board the responder and the proposer can both see, which decides each
+/// place's verdict.
+#[derive(Debug, Clone)]
+pub(crate) struct ShortenRuns {
+    pub(crate) live: ShortenRun,
+    pub(crate) verdict: ShortenRun,
+}
+
+/// Which of a responder's [`ShortenRuns`] an ask extends.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ShortenBoard {
+    Live,
+    Verdict,
+}
+
+impl ShortenRuns {
+    pub(crate) fn on(&self, board: ShortenBoard) -> &ShortenRun {
+        match board {
+            ShortenBoard::Live => &self.live,
+            ShortenBoard::Verdict => &self.verdict,
+        }
+    }
 }
 
 /// CR 732.2b + CR 732.2c: a take to place `p` is the first `p` repetitions of a longer take, so one
@@ -629,12 +654,17 @@ impl AnswerReceipts {
         self.declared_spent >= crate::game::engine::MAX_SHORTCUT_CYCLES
     }
 
-    /// `seat`'s run at `revision`, if one was performed there.
-    pub(crate) fn shorten_run(&self, revision: u64, seat: PlayerId) -> Option<&ShortenRun> {
+    /// `seat`'s runs at `revision`, if they were performed there.
+    pub(crate) fn shorten_runs(&self, revision: u64, seat: PlayerId) -> Option<&ShortenRuns> {
         self.at(revision)?
             .shortened
             .iter()
-            .find(|run| run.seat == seat)
+            .find(|runs| runs.live.seat == seat)
+    }
+
+    /// `seat`'s run on the game at `revision`, if one was performed there.
+    pub(crate) fn shorten_run(&self, revision: u64, seat: PlayerId) -> Option<&ShortenRun> {
+        Some(&self.shorten_runs(revision, seat)?.live)
     }
 
     pub(crate) fn shorten_refused(
@@ -643,14 +673,17 @@ impl AnswerReceipts {
         seat: PlayerId,
         place: u32,
     ) -> Option<bool> {
-        self.shorten_run(revision, seat)?.refused_at(place)
+        self.shorten_runs(revision, seat)?.verdict.refused_at(place)
     }
 
-    pub(crate) fn record_shorten_run(&mut self, revision: u64, run: ShortenRun) {
-        let runs = &mut self.at_mut(revision).shortened;
-        match runs.iter_mut().find(|held| held.seat == run.seat) {
-            Some(held) => *held = run,
-            None => runs.push(run),
+    pub(crate) fn record_shorten_run(&mut self, revision: u64, runs: ShortenRuns) {
+        let held_runs = &mut self.at_mut(revision).shortened;
+        match held_runs
+            .iter_mut()
+            .find(|held| held.live.seat == runs.live.seat)
+        {
+            Some(held) => *held = runs,
+            None => held_runs.push(runs),
         }
     }
 }
@@ -1570,6 +1603,23 @@ struct FrameEnd {
     /// repetition at which the run answered a prompt otherwise.
     reanswered: Option<Reanswered>,
     judging: std::cell::RefCell<Judging>,
+    /// CR 401.2 + CR 732.2a: on a take's re-performed repetition, what it does about the cards
+    /// hidden from its holder at its start.
+    reveal: std::cell::RefCell<Option<Reveal>>,
+}
+
+/// CR 401.2 + CR 732.2a: what a take's re-performed repetition does about the cards hidden from
+/// its holder at its start.
+#[derive(Clone, Debug)]
+pub(crate) enum Reveal {
+    /// Notes `last`, the last beat at whose top one of `hidden` (read at beat 0) became visible
+    /// to the holder.
+    Watch {
+        hidden: Option<BTreeSet<ObjectId>>,
+        last: Option<usize>,
+    },
+    /// Stops at the holder's first priority at the top of this beat or a later one.
+    StopAfter(usize),
 }
 
 /// CR 732.2a: a declaration, walked or taken, changes a statement only from the first repetition
@@ -1754,6 +1804,7 @@ impl FrameEnd {
             statement: None,
             reanswered: None,
             judging: Default::default(),
+            reveal: Default::default(),
         }
     }
 
@@ -3321,6 +3372,39 @@ fn replay_cycle_judged(
     let mut stacked: BTreeSet<ObjectId> = replay.stack.iter().map(|entry| entry.id).collect();
     let mut pushed = 0;
     for beat in 0.. {
+        if let Some(reveal) = end.reveal.borrow_mut().as_mut() {
+            match reveal {
+                Reveal::Watch { hidden, last } => {
+                    let hidden = hidden.get_or_insert_with(|| {
+                        crate::game::visibility::hidden_from(replay, end.holder)
+                    });
+                    // CR 401.2: shown to the holder. CR 800.4a: a card whose owner left the game
+                    // leaves it with them, which shows the holder nothing.
+                    let shown: BTreeSet<ObjectId> =
+                        crate::game::visibility::shown(replay, end.holder, hidden)
+                            .into_iter()
+                            .filter(|id| {
+                                replay.objects.get(id).is_some_and(|object| {
+                                    !replay.eliminated_players.contains(&object.owner)
+                                })
+                            })
+                            .collect();
+                    if !shown.is_empty() {
+                        hidden.retain(|id| !shown.contains(id));
+                        *last = Some(beat);
+                    }
+                }
+                // CR 732.2a: the shortcut ends at the holder's first priority after the last
+                // card it could not predict is shown.
+                Reveal::StopAfter(from) => {
+                    if beat >= *from
+                        && matches!(replay.waiting_for, WaitingFor::Priority { player } if player == end.holder)
+                    {
+                        return Err(OfferRefusal::RepetitionDiverged);
+                    }
+                }
+            }
+        }
         if let Some(judge) = judge.as_mut() {
             judge.walk(replay, end)?;
         }
@@ -6033,6 +6117,9 @@ pub(crate) struct MandatoryReading {
     pub(crate) certificate: Option<OutcomeCertificate>,
     /// The count the span's offer names, read only for a period offered.
     pub(crate) offered: OfferedCount,
+    /// CR 104.4b + CR 732.4: whether the period's certified instructed departure relieves a
+    /// counter writer, whose growth on the cards it mills the two cycles cannot predict.
+    pub(crate) relieves_writer: bool,
     /// How the second cycle ended.
     second: CycleEnd,
 }
@@ -6125,20 +6212,31 @@ impl MandatoryReading {
 pub(crate) struct OfferedCount {
     choices: Vec<DrawnResult>,
     unforceable: bool,
+    /// Whether the period's second cycle shows its holder a card hidden from it at that cycle's
+    /// start.
+    reveals: bool,
 }
 
 impl OfferedCount {
     /// CR 104.4b + CR 608.2d: `WithoutEnd`, a draw, unless an outcome may open a choice that stops
     /// the loop; an optional action's prompt is never a proof point.
+    ///
+    /// The only site that can choose `WithoutEnd`: `offer_draw`, which it feeds, is the only
+    /// caller of `build_shortcut_schema` or `build_shortcut_schema_within` whose count is not a
+    /// fixed one.
     pub(crate) fn count(
         &self,
         frame: &GameState,
         span: NamedSpan,
         delta: &ResourceVector,
     ) -> crate::analysis::decision_template::IterationCount {
-        if an_outcome_may_stop(&self.choices, self.unforceable, |drawn| {
-            forced_outcome_proof(frame, span, drawn)
-        }) {
+        // CR 732.2a: a repetition that shows its holder a card it could not look at (CR 401.2,
+        // CR 402.3, CR 406.3, CR 708.5) has no predictable result past that card.
+        if self.reveals
+            || an_outcome_may_stop(&self.choices, self.unforceable, |drawn| {
+                forced_outcome_proof(frame, span, drawn)
+            })
+        {
             crate::analysis::decision_template::IterationCount::Fixed(
                 crate::game::engine::repetition_budget(
                     frame,
@@ -6153,22 +6251,40 @@ impl OfferedCount {
     }
 }
 
-/// CR 104.4b + CR 732.5: the mandatory span `span` replayed for two cycles from `frame` itself,
-/// not from its holder's view: the engine, not a player, declares the draw or the win, and an out
-/// in any player's hand that is legal only mid-period is a way to stop the loop.
-pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<MandatoryReading> {
+/// Which board a mandatory reading replays its span from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ReadOn {
+    /// The game itself.
+    Game,
+    /// The view of the holder of priority at the frame ([`replay_base`]).
+    Holder,
+}
+
+/// The mandatory span `span` replayed for two cycles from `frame` on the board `on` names. On
+/// `ReadOn::Game` it is the engine's reading of the game, whose draw or win no player declares
+/// (CR 104.4b, CR 104.2a, CR 732.4) and where an out in any player's hand that is legal only
+/// mid-period is a way to stop the loop (CR 732.5); on `ReadOn::Holder` it is the holder's, the
+/// reading an offer publishes (CR 732.2a, CR 401.2).
+pub(crate) fn mandatory_reading(
+    frame: &GameState,
+    span: NamedSpan,
+    on: ReadOn,
+) -> Option<MandatoryReading> {
     use crate::types::game_state::{LoopDecision, LoopDecisionProfile, PriorityOut};
     let WaitingFor::Priority { player: holder } = frame.waiting_for else {
         return None;
     };
     let items = period_items(play_trace::span_entries(frame, span)?, span, frame);
-    let out = PriorityOut::at(frame);
+    let mut replay = match on {
+        ReadOn::Game => without_standing_passes(frame.clone()),
+        ReadOn::Holder => replay_base(frame, holder),
+    };
+    let out = PriorityOut::at(&replay);
     #[cfg(feature = "test-support")]
     crate::game::perf_counters::record_play_trace(|counters| counters.confirm_drives += 1);
     let _probe = SimulationProbeGuard::enter();
     let outcomes = OutcomesAdmitted::enter();
     outcomes.follow_writes();
-    let mut replay = without_standing_passes(frame.clone());
     let end = FrameEnd::of(&replay, holder, span.reach);
     replay_cycle(
         &mut replay,
@@ -6197,6 +6313,11 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
         return None;
     }
     let s2 = replay;
+    let hidden = crate::game::visibility::hidden_from(&s1, holder);
+    let reveals = frames
+        .iter()
+        .chain(std::iter::once(&s2))
+        .any(|frame| !crate::game::visibility::shown(frame, holder, &hidden).is_empty());
     let certificate = outcomes.certificate(&s2, &events);
     let mut profile = LoopDecisionProfile::of_window(
         [&s1.loop_decision_marks_with(out)],
@@ -6219,7 +6340,8 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
         profile.members.remove(&LoopDecision::Random);
     }
     let delta = period_delta(&s1, &s2);
-    let loss = relieved_period_delta(&s1, &s2, delta.clone(), holder).1;
+    let (_, loss, departure) = relieved_period_delta(&s1, &s2, delta.clone(), holder);
+    let relieves_writer = departure.is_some_and(|departure| !departure.relieved_writes.is_empty());
     let fallers: Vec<PlayerId> = seats(&s2)
         .into_iter()
         .filter(|seat| delta.life.get(seat).copied().unwrap_or(0) < 0)
@@ -6256,7 +6378,9 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
         offered: OfferedCount {
             choices,
             unforceable,
+            reveals,
         },
+        relieves_writer,
         second,
     })
 }
@@ -6296,6 +6420,23 @@ impl Outcomes {
     fn is_refused(&self) -> bool {
         *self == Outcomes::Refused
     }
+
+    /// CR 705.1 + CR 706.1: whether the every-option proof of a period read as `profile` under
+    /// `certificate` admits random outcomes.
+    pub(crate) fn of(
+        profile: &crate::types::game_state::LoopDecisionProfile,
+        certificate: Option<&OutcomeCertificate>,
+    ) -> Self {
+        if certificate.is_some()
+            || profile
+                .members
+                .contains(&crate::types::game_state::LoopDecision::Random)
+        {
+            Outcomes::Admitted
+        } else {
+            Outcomes::Refused
+        }
+    }
 }
 
 /// CR 603.3b + CR 732.2a: the every-option proof of the mandatory span `span` for the period read
@@ -6307,15 +6448,7 @@ pub(crate) fn span_option_proof(
     profile: &crate::types::game_state::LoopDecisionProfile,
     certificate: Option<&OutcomeCertificate>,
 ) -> (Outcomes, OptionProof) {
-    let outcomes = if certificate.is_some()
-        || profile
-            .members
-            .contains(&crate::types::game_state::LoopDecision::Random)
-    {
-        Outcomes::Admitted
-    } else {
-        Outcomes::Refused
-    };
+    let outcomes = Outcomes::of(profile, certificate);
     let proof = play_trace::order_proof(state, span.start, outcomes).unwrap_or_else(|| {
         let _admitted = (outcomes == Outcomes::Admitted).then(OutcomesAdmitted::enter);
         decision_points(state, span, certificate)
@@ -6926,7 +7059,10 @@ impl<'a> Repetition<'a> {
         // CR 732.2a: holder's-view runs are never judged; their frame is the reference's. A live
         // repetition is judged where the period's departures are certified or the take has a
         // statement.
-        let judged = self.run.0.judged.is_some() || self.run.0.statement.is_some();
+        // A repetition performed to its holder's priority after its last reveal is not judged:
+        // that stop may lie past the judge's divergence.
+        let judged = (self.run.0.judged.is_some() || self.run.0.statement.is_some())
+            && !matches!(*self.run.0.reveal.borrow(), Some(Reveal::StopAfter(_)));
         let judging = match (self.frame, judged) {
             (Frame::Live, true) => Judging::Against {
                 reference: self.reference(state, index),
@@ -6959,6 +7095,7 @@ impl<'a> Repetition<'a> {
         let library = library_ids(&view);
         let run = FrameEnd {
             judging: std::cell::RefCell::new(Judging::Reference(None)),
+            reveal: Default::default(),
             ..self.run.0.clone()
         };
         let end = with_outcomes_set_aside(|| {
@@ -7004,6 +7141,12 @@ impl<'a> Repetition<'a> {
 pub(crate) struct TakeRun(FrameEnd);
 
 impl TakeRun {
+    /// Sets what the run's next repetitions do about the cards hidden from its holder, returning
+    /// what it was.
+    pub(crate) fn reveal(&self, reveal: Option<Reveal>) -> Option<Reveal> {
+        std::mem::replace(&mut *self.0.reveal.borrow_mut(), reveal)
+    }
+
     /// CR 603.3d + CR 732.2a: the run answers each target point the offer published as it stated,
     /// and its judged repetitions move what `statement` states through the period's
     /// `stated_until`, until `declared` answers a prompt otherwise than the period's record.
@@ -8074,7 +8217,8 @@ pub fn mandatory_reading_for_tests(
     state: &GameState,
     span: NamedSpan,
 ) -> Option<(bool, crate::types::game_state::LoopDecisionProfile)> {
-    mandatory_reading(state, span).map(|reading| (reading.certificate.is_some(), reading.profile))
+    mandatory_reading(state, span, ReadOn::Game)
+        .map(|reading| (reading.certificate.is_some(), reading.profile))
 }
 
 /// The count an offer of the mandatory span `span` at `state` names.
@@ -8083,7 +8227,8 @@ pub fn mandatory_offered_count_for_tests(
     state: &GameState,
     span: NamedSpan,
 ) -> Option<crate::analysis::decision_template::IterationCount> {
-    mandatory_reading(state, span).map(|reading| reading.offered.count(state, span, &reading.delta))
+    mandatory_reading(state, span, ReadOn::Holder)
+        .map(|reading| reading.offered.count(state, span, &reading.delta))
 }
 
 /// CR 608.1: one cycle of the span `state`'s trace last offered, replayed from `state` as its

@@ -1698,6 +1698,52 @@ mod tests {
         );
     }
 
+    /// CR 732.2a: a draw offer whose repetitions show its proposer a card names a count, and the
+    /// AI declares that count: the generator emits it beside the decline and the policy prefers it.
+    #[test]
+    fn a_draw_offer_naming_a_count_is_declared() {
+        const OFFERED: u32 = 1_000;
+        let config = create_config(AiDifficulty::VeryEasy, Platform::Native);
+        let state = offer_state_from(
+            P0,
+            None,
+            LoopCertificate {
+                win_kind: None,
+                ..cert()
+            },
+            ShortcutDecisionSchema {
+                iteration_count: IterationCount::Fixed(OFFERED),
+                deliverable_capacity: OFFERED,
+                headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
+                ..Default::default()
+            },
+        );
+        assert!(
+            !schema_of(&state).is_bounded(),
+            "REACH-GUARD: no threshold measured"
+        );
+        assert_both_candidates_reach_the_scorer(&state, &config);
+
+        let session = AiSession::arc_from_game(&state);
+        let scored = score_candidates_with_session(&state, P0, &config, &session);
+        let score_of = |wanted: &GameAction| {
+            scored
+                .iter()
+                .find(|(a, _)| a == wanted)
+                .map(|(_, s)| *s)
+                .unwrap_or_else(|| panic!("{wanted:?} is not scored: {scored:?}"))
+        };
+        let declare_score = score_of(&GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(OFFERED),
+            template: None,
+        });
+        let decline_score = score_of(&GameAction::DeclineShortcut);
+        assert!(
+            declare_score - decline_score > NUDGE_MAX,
+            "declare = {declare_score}, decline = {decline_score}"
+        );
+    }
+
     /// An offer whose period's plays were not read keeps its mana: a count adding red mana for 3
     /// of the proposer's life scores while the proposer survives it, as does the same period
     /// draining P1, and the count that kills the proposer is refused as an elimination.

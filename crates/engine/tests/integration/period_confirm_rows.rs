@@ -2276,6 +2276,13 @@ fn lives(state: &GameState) -> Vec<i32> {
     state.players.iter().map(|p| p.life).collect()
 }
 
+/// The sources of `state`'s stack entries by name, bottom first.
+fn stack_sources(state: &GameState) -> Vec<&str> {
+    (state.stack.iter())
+        .map(|entry| state.objects[&entry.source_id].name.as_str())
+        .collect()
+}
+
 /// The first repetition the standing offer's statement no longer describes, read through the
 /// period's serialized shape.
 fn stated_until(state: &GameState) -> Option<u64> {
@@ -17154,7 +17161,7 @@ fn a_shuffle_back_ends_a_liliana_take_segment_and_the_next_is_measured_afresh() 
 /// Swamp Liliana mills, so the offer stands; the repetition that mills Emrakul, the Aeons Torn
 /// ("When Emrakul is put into a graveyard from anywhere, its owner shuffles their graveyard into
 /// their library.") puts both triggers on the stack together, an order P0 chooses that the
-/// accepted sequence never answered, so the take stops before it.
+/// accepted sequence never answered, so the take is performed to that order and P0 is asked it.
 #[test]
 fn a_counter_writer_beside_a_shuffle_back_stops_the_take_before_it() {
     let Some(db) = shared_card_db() else { return };
@@ -17173,15 +17180,28 @@ fn a_counter_writer_beside_a_shuffle_back_stops_the_take_before_it() {
         let (state, split) = taken_split(&runner, 15);
         assert_eq!(split, (depth as u32 / 2, depth, 0), "{depth}");
         assert_eq!(
-            state.players[0].library.index_of(&placed[0]),
-            Some(0),
-            "{depth}: Emrakul is the top card"
+            state.objects[&placed[0]].zone,
+            Zone::Graveyard,
+            "{depth}: Emrakul is milled"
         );
         assert_eq!(slogurk(&state) - before, depth as u32, "{depth}");
         assert!(
-            matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+            matches!(&state.waiting_for, WaitingFor::OrderTriggers { player: P0, triggers }
+                if triggers.len() == 2),
             "{depth}: {:?}",
             state.waiting_for
+        );
+        let answered =
+            crate::wba_loop_firewall_interposition::answer_terminal_beat(&state, "trigger order");
+        assert!(
+            matches!(answered.waiting_for, WaitingFor::Priority { player: P0 }),
+            "{depth}: {:?}",
+            answered.waiting_for
+        );
+        assert_eq!(
+            stack_sources(&answered).len() - stack_sources(&state).len(),
+            2,
+            "{depth}: both triggers are stacked"
         );
     }
 }
@@ -17246,7 +17266,9 @@ fn a_gaeas_blessing_or_an_anger_milled_by_liliana_is_performed() {
 /// card leaves your graveyard, Syr Konrad deals 1 damage to each opponent.") under P0 damages P1 2
 /// a repetition, as offered, and 1 more for each creature card milled, which the holder's view
 /// never shows. A Grizzly Bears at offer depth 0 is milled in repetition 1, so a take of 9 commits
-/// none; over all Swamps it commits 9 and P1 dies.
+/// none and performs repetition 1 until the Bears is public, Gravecrawler leaving P0's graveyard
+/// having dealt P1 1 and Konrad's trigger for the Bears waiting at P0's priority; over all Swamps
+/// it commits 9 and P1 dies.
 #[test]
 fn a_syr_konrad_liliana_take_stops_before_the_repetition_milling_a_creature_card() {
     let Some(db) = shared_card_db() else { return };
@@ -17266,7 +17288,8 @@ fn a_syr_konrad_liliana_take_stops_before_the_repetition_milling_a_creature_card
     assert_eq!(depths, [Some(0), Some(5), Some(9)]);
     let (state, split) = taken_split(&runner, 9);
     assert_eq!(split, (0, 0, 0));
-    assert_eq!(lives(&state), [20, 18]);
+    assert_eq!(lives(&state), [20, 17]);
+    assert_eq!(stack_sources(&state).last(), Some(&"Syr Konrad, the Grim"));
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority { player: P0 }
@@ -18428,10 +18451,11 @@ fn a_concession_by_a_seat_the_period_does_not_use_withdraws_the_offer() {
 /// card leaves your graveyard, Syr Konrad deals 1 damage to each opponent.") under P0 deals P1 2 a
 /// repetition, as offered, and 1 more for each creature card Liliana mills, which the holder's-view
 /// replay never shows. A Grizzly Bears at offer depth 4 is milled in repetition 3, so a take of 9
-/// commits 2 and P1 goes 18 to 14. At offer depth 16 it is milled in repetition 9, where its
-/// damage kills P1 at 2 before the recorded sacrifice does; that repetition is not the offered
-/// one, so the take commits 8 and P1 stays at 2. Over all Swamps it commits 9 and P1 dies; with
-/// Bears at every depth it commits none.
+/// commits 2 and performs repetition 3 until the Bears is public: Gravecrawler leaving P0's
+/// graveyard takes P1 from 14 to 13, and Konrad's trigger for the Bears waits at P0's priority. At
+/// offer depth 16 it is milled in repetition 9 likewise, after 8 committed, P1 going 2 to 1. Over
+/// all Swamps it commits 9 and P1 dies; with Bears at every depth it commits none and performs
+/// repetition 1 to its first Bears.
 #[test]
 fn a_konrad_take_stops_before_a_hidden_creature_cards_damage() {
     let Some(db) = shared_card_db() else { return };
@@ -18463,32 +18487,37 @@ fn a_konrad_take_stops_before_a_hidden_creature_cards_damage() {
         }
         let (state, taken) = committed_take(&runner, 9);
         assert_eq!(taken, committed, "{leg}");
-        assert_eq!(lives(&state), [20, 18 - 2 * committed as i32], "{leg}");
         if committed == 9 {
+            assert_eq!(lives(&state), [20, 0], "{leg}");
             assert!(state.game_end.is_some(), "{leg}: P1 dies");
         } else {
+            // CR 603.3: Konrad's trigger for the Bears waits on the stack at P0's priority.
+            assert_eq!(lives(&state), [20, 17 - 2 * committed as i32], "{leg}");
+            assert_eq!(
+                stack_sources(&state).last(),
+                Some(&"Syr Konrad, the Grim"),
+                "{leg}"
+            );
             assert!(
                 matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
                 "{leg}"
             );
-            assert!(
-                (placed.iter()).all(|id| state.objects[id].zone == Zone::Library),
-                "{leg}: no Bears milled"
-            );
+            assert_eq!(state.objects[&placed[0]].zone, Zone::Graveyard, "{leg}");
         }
     }
 }
 
 /// CR 732.2a + CR 732.2c: on three seats, Syr Konrad, the Grim under P0 deals each opponent 2 a
 /// repetition, as offered, so P1 at 6 is predicted to leave in repetition 3; the Grizzly Bears at
-/// offer depth 4 is milled in that repetition, so it diverges and the take ends before it.
+/// offer depth 4 is milled in that repetition, so it diverges and the take ends at P0's priority
+/// once the Bears is public, Konrad's trigger for it on the stack.
 #[test]
 fn a_konrad_divergence_where_a_seat_is_predicted_to_leave_ends_the_take_before_it() {
     let Some(db) = shared_card_db() else { return };
     for (library, committed, end) in [
-        (bears(&[4]), 2, [20, 2, 14]),
+        (bears(&[4]), 2, [20, 1, 13]),
         (vec![], 9, [20, 0, 0]),
-        (bears(&[0]), 0, [20, 6, 18]),
+        (bears(&[0]), 0, [20, 5, 17]),
     ] {
         let leg = format!("{library:?}");
         let (mut runner, pair, placed, _) = board_l_in(
@@ -18535,6 +18564,11 @@ fn a_konrad_divergence_where_a_seat_is_predicted_to_leave_ends_the_take_before_i
                 matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
                 "{leg}"
             );
+            assert_eq!(
+                stack_sources(&state).last(),
+                Some(&"Syr Konrad, the Grim"),
+                "{leg}"
+            );
         }
     }
 }
@@ -18545,9 +18579,10 @@ fn a_konrad_divergence_where_a_seat_is_predicted_to_leave_ends_the_take_before_i
 /// dies and 1 for each creature card Liliana mills, which the counted offer charges at up to 2 a
 /// repetition. The Grizzly Bears milled in repetition 3 costs P0 1 within that charge, so a take of
 /// 6 commits 6 and P0 goes 19 to 12; over all Swamps to 13, where the same proposal with its
-/// charge lowered to 1 commits none, the first repetition's −1 being outside its stated −3..−2.
-/// With Konrad under P0 too, the Bears' damage to P1 is outside the charge, which bounds the
-/// proposer's life only, so the counted take commits none.
+/// charge lowered to 1 commits no whole repetition, the first repetition's −1 being outside its
+/// stated −3..−2, and performs the first until its two milled Swamps are public. With Konrad under
+/// P0 too, the Bears' damage to P1 is outside the charge, which bounds the proposer's life only,
+/// so the counted take commits 2 and performs repetition 3 until the Bears is public.
 #[test]
 fn an_opposing_konrads_hidden_damage_is_within_a_counted_takes_charge() {
     let Some(db) = shared_card_db() else { return };
@@ -18555,7 +18590,7 @@ fn an_opposing_konrads_hidden_damage_is_within_a_counted_takes_charge() {
     for (p0, offered_at, library, committed, end) in [
         (&[][..], [19, 20], bears(&[4]), 6, [12, 20]),
         (&[][..], [19, 20], vec![], 6, [13, 20]),
-        (konrad, [19, 18], bears(&[4]), 0, [19, 18]),
+        (konrad, [19, 18], bears(&[4]), 2, [17, 13]),
         (konrad, [19, 18], vec![], 6, [13, 6]),
     ] {
         let leg = format!("{p0:?} {library:?}");
@@ -18618,10 +18653,12 @@ fn an_opposing_konrads_hidden_damage_is_within_a_counted_takes_charge() {
                 "{leg}: Gravecrawler's death and two hidden mills"
             );
             period.hidden_charge = 1;
+            let library = |runner: &GameRunner| runner.state().players[0].library.len();
+            let before = library(&lowered);
             let taken = last_repetition(&accept(&mut lowered));
             assert_eq!(
-                (taken, lives(lowered.state())),
-                (0, offered_at.to_vec()),
+                (taken, lives(lowered.state()), before - library(&lowered)),
+                (0, offered_at.to_vec(), 2),
                 "{leg}: lowered charge"
             );
         }
@@ -19815,8 +19852,9 @@ fn a_shorten_resumed_after_a_refused_place_is_answered_as_a_fresh_ask() {
 
 /// CR 603.2 + CR 732.2a: Narcomoeba ("When this card is put into your graveyard from your library,
 /// you may put it onto the battlefield.") and Creeping Chill ("When Creeping Chill is put into your
-/// graveyard from your library, you may exile it. ...") ask their controller at resolution, which
-/// no recorded answer covers, so the take stops before the repetition that mills them.
+/// graveyard from your library, you may exile it. ...") ask their controller at resolution
+/// (CR 603.5), which no recorded answer covers, so the take performs the repetition that mills
+/// them until they are public and stops at P0's priority with their triggers on the stack.
 #[test]
 fn an_optional_own_trigger_milled_by_liliana_stays_a_decision_window() {
     let Some(db) = shared_card_db() else { return };
@@ -19840,7 +19878,8 @@ fn an_optional_own_trigger_milled_by_liliana_stays_a_decision_window() {
         let delivered: Vec<u32> = records.iter().map(|take| take.delivered).collect();
         assert_eq!(delivered, [9], "{card}");
         let state = runner.state();
-        assert_eq!(state.objects[&placed[0]].zone, Zone::Library, "{card}");
+        assert_eq!(state.objects[&placed[0]].zone, Zone::Graveyard, "{card}");
+        assert_eq!(stack_sources(state).last(), Some(&card), "{card}");
         assert!(
             matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
             "{card}"
@@ -19924,8 +19963,8 @@ fn narcomoeba_offered(
 /// your library, you may put it onto the battlefield.") asks from the graveyard it moved to, where
 /// its controller may remember the answer for the same card. A Liliana the Repentant take answers
 /// a later Narcomoeba's may with a stored decline; a stored accept puts it onto the battlefield,
-/// firing Liliana beyond the holder's-view replay, so the take stops before the repetition that
-/// mills it, as it does with no stored answer.
+/// firing Liliana beyond the holder's-view replay, so the take performs the repetition that mills
+/// it until it is public, its trigger waiting at P0's priority, as it does with no stored answer.
 #[test]
 fn a_liliana_take_answers_a_milled_narcomoeba_with_the_stored_same_card_answer() {
     let Some(db) = shared_card_db() else { return };
@@ -19938,8 +19977,9 @@ fn a_liliana_take_answers_a_milled_narcomoeba_with_the_stored_same_card_answer()
     let before = library(runner.state());
     take(&mut runner, 15);
     let after = runner.state();
-    assert_eq!(before - library(after), 24);
-    assert_eq!(after.objects[&planted].zone, Zone::Library);
+    assert_eq!(before - library(after), 26);
+    assert_eq!(after.objects[&planted].zone, Zone::Graveyard);
+    assert_eq!(stack_sources(after).last(), Some(&"Narcomoeba"));
     assert!(matches!(
         after.waiting_for,
         WaitingFor::Priority { player: P0 }
@@ -19955,7 +19995,8 @@ fn a_liliana_take_answers_a_milled_narcomoeba_with_the_stored_same_card_answer()
     let (mut runner, [_, planted], _) = narcomoeba_offered(db, None);
     take(&mut runner, 15);
     let after = runner.state();
-    assert_eq!(after.objects[&planted].zone, Zone::Library);
+    assert_eq!(after.objects[&planted].zone, Zone::Graveyard);
+    assert_eq!(stack_sources(after).last(), Some(&"Narcomoeba"));
     assert!(matches!(
         after.waiting_for,
         WaitingFor::Priority { player: P0 }
@@ -20211,7 +20252,7 @@ fn a_board_that_changes_a_hidden_firings_cost_is_not_offered() {
 /// take's first three repetitions beside Syr Konrad, the Grim ("... or a creature card is put into
 /// a graveyard from anywhere other than the battlefield, ... Syr Konrad deals 1 damage to each
 /// opponent."); the first moves P1's life past the holder's-view replay, so a take of 9 commits
-/// none.
+/// none and performs repetition 1 until that Bears is public.
 #[test]
 fn a_liliana_window_of_equal_counts_stops_at_its_first_creature_card() {
     let Some(db) = shared_card_db() else { return };
@@ -20223,7 +20264,8 @@ fn a_liliana_window_of_equal_counts_stops_at_its_first_creature_card() {
     );
     let (state, committed) = committed_take(&runner, 9);
     assert_eq!(committed, 0);
-    assert_eq!(lives(&state), [20, 18]);
+    assert_eq!(lives(&state), [20, 17]);
+    assert_eq!(stack_sources(&state).last(), Some(&"Syr Konrad, the Grim"));
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority { player: P0 }
@@ -20232,8 +20274,10 @@ fn a_liliana_window_of_equal_counts_stops_at_its_first_creature_card() {
 
 /// CR 603.2c + CR 732.2a: beside Syr Konrad, the Grim, Grizzly Bears at offer depths 8 and 9 are
 /// milled together in repetition 5, and one at depth 0 in repetition 1. Each repetition costs P1
-/// 2, as offered, and each Bears 1 more, so a take of 9 commits none, and without the Bears at
-/// depth 0 a take of 7 commits the 4 repetitions before the pair's, P1 going 18 to 10.
+/// 2, as offered, and each Bears 1 more, so a take of 9 commits none and performs repetition 1
+/// until its Bears is public, and without the Bears at depth 0 a take of 7 commits the 4
+/// repetitions before the pair's, P1 going 18 to 10, and performs the pair's until they are public,
+/// Gravecrawler leaving P0's graveyard taking P1 to 9.
 #[test]
 fn two_creature_cards_milled_together_stop_the_take_at_their_repetition() {
     let Some(db) = shared_card_db() else { return };
@@ -20246,7 +20290,8 @@ fn two_creature_cards_milled_together_stop_the_take_at_their_repetition() {
     );
     let (state, committed) = committed_take(&runner, 9);
     assert_eq!(committed, 0);
-    assert_eq!(lives(&state), [20, 18]);
+    assert_eq!(lives(&state), [20, 17]);
+    assert_eq!(stack_sources(&state).last(), Some(&"Syr Konrad, the Grim"));
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority { player: P0 }
@@ -20256,7 +20301,12 @@ fn two_creature_cards_milled_together_stop_the_take_at_their_repetition() {
     assert!(drive_board_l(&mut runner, pair), "sibling: offered");
     let (state, split) = taken_split(&runner, 7);
     assert_eq!(split, (4, 5, 3), "sibling");
-    assert_eq!(lives(&state), [20, 10], "sibling");
+    assert_eq!(lives(&state), [20, 9], "sibling");
+    assert_eq!(
+        stack_sources(&state)[stack_sources(&state).len() - 2..],
+        ["Syr Konrad, the Grim", "Syr Konrad, the Grim"],
+        "sibling"
+    );
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority { player: P0 }
@@ -20266,7 +20316,8 @@ fn two_creature_cards_milled_together_stop_the_take_at_their_repetition() {
 /// CR 603.2c + CR 732.2a: a Syr Konrad, the Grim under each player; each creature card milled
 /// fires both. P0 at 19 is offered 6 (a repetition costs P0 1 visibly and 2 for its hidden milled
 /// cards, CR 401.2); a Grizzly Bears at offer depth 0 moves both lives past the holder's-view
-/// replay in repetition 1, so a take of 6 commits none.
+/// replay in repetition 1, so a take of 6 commits none and performs repetition 1 until the Bears is
+/// public, both Konrads' triggers for it waiting at P0's priority.
 #[test]
 fn a_syr_konrad_under_each_player_stops_the_take_at_a_milled_creature_card() {
     let Some(db) = shared_card_db() else { return };
@@ -20279,7 +20330,11 @@ fn a_syr_konrad_under_each_player_stops_the_take_at_a_milled_creature_card() {
     );
     let (state, committed) = committed_take(&runner, 6);
     assert_eq!(committed, 0);
-    assert_eq!(lives(&state), [19, 18]);
+    assert_eq!(lives(&state), [19, 17]);
+    assert_eq!(
+        stack_sources(&state)[stack_sources(&state).len() - 2..],
+        ["Syr Konrad, the Grim", "Syr Konrad, the Grim"]
+    );
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority { player: P0 }
@@ -20294,9 +20349,10 @@ fn a_syr_konrad_under_each_player_stops_the_take_at_a_milled_creature_card() {
 /// CR 120.3a + CR 732.2a: beside Syr Konrad, the Grim, Exquisite Blood ("Whenever an opponent
 /// loses life, you gain that much life.") gains P0 what each of Konrad's firings costs P1, +2/−2 a
 /// repetition. A Grizzly Bears milled fires Konrad once more than the holder's-view replay, and
-/// Exquisite Blood with it, so a take stops before the first repetition that mills one: Bears at
-/// offer depths 0 and 2 leave a take of 7 committing none, Bears at 4 and 6 a take of 6 committing
-/// 2, and over all Swamps a take of 6 commits 6.
+/// Exquisite Blood with it, so a take stops in the first repetition that mills one, once that Bears
+/// is public, Gravecrawler leaving P0's graveyard having moved 1 more: Bears at offer depths 0 and
+/// 2 leave a take of 7 committing none, Bears at 4 and 6 a take of 6 committing 2, and over all
+/// Swamps a take of 6 commits 6.
 #[test]
 fn a_hidden_firings_life_consequence_stops_the_take() {
     let Some(db) = shared_card_db() else { return };
@@ -20315,7 +20371,7 @@ fn a_hidden_firings_life_consequence_stops_the_take() {
         );
         let (state, taken) = committed_take(&runner, count);
         assert_eq!(taken, committed, "{depths:?}");
-        let moved = 2 * committed as i32;
+        let moved = 2 * committed as i32 + i32::from(!depths.is_empty());
         assert_eq!(lives(&state), [22 + moved, 18 - moved], "{depths:?}");
         assert!(
             matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
@@ -20350,8 +20406,10 @@ fn repetition_walks(runner: &GameRunner, count: u32) -> Vec<(Option<u32>, usize)
 /// control triggers, that ability triggers an additional time.") beside Syr Konrad, the Grim
 /// doubles Konrad's and Liliana's triggers, so a repetition mills four cards and each Grizzly
 /// Bears milled costs P1 2 past the holder's-view replay: the Bears at offer depth 0 is milled in
-/// repetition 1 and a take of 7 commits none. Without Annie Joins Up the Bears at offer depth 2
-/// is milled in repetition 2, so a take of 2 commits 1 and P1 goes 38 to 36.
+/// repetition 1, so a take of 7 commits none and performs repetition 1 until both its mills are
+/// public, P1 going 36 to 32. Without Annie Joins Up the Bears at offer depth 2 is milled in
+/// repetition 2, so a take of 2 commits 1, P1 going 38 to 36, and performs repetition 2 until the
+/// Bears is public, P1 at 35 with Konrad's trigger for it on the stack.
 #[test]
 fn a_doubled_firing_on_a_milled_creature_card_stops_the_take() {
     let Some(db) = shared_card_db() else { return };
@@ -20370,7 +20428,8 @@ fn a_doubled_firing_on_a_milled_creature_card_stops_the_take() {
     );
     let (state, committed) = committed_take(&runner, 7);
     assert_eq!(committed, 0);
-    assert_eq!(lives(&state), [20, 36]);
+    assert_eq!(lives(&state), [20, 32]);
+    assert!(state.stack.is_empty());
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority { player: P0 }
@@ -20384,7 +20443,8 @@ fn a_doubled_firing_on_a_milled_creature_card_stops_the_take() {
     );
     let (state, committed) = committed_take(&runner, 2);
     assert_eq!(committed, 1);
-    assert_eq!(lives(&state), [20, 36]);
+    assert_eq!(lives(&state), [20, 35]);
+    assert_eq!(stack_sources(&state).last(), Some(&"Syr Konrad, the Grim"));
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority { player: P0 }
@@ -20395,7 +20455,9 @@ fn a_doubled_firing_on_a_milled_creature_card_stops_the_take() {
 /// ability of a permanent you control to trigger, that ability triggers an additional time.")
 /// makes Liliana's trigger resolve twice a repetition, four cards milled, while each Grizzly Bears
 /// still triggers Syr Konrad, the Grim once, 1 past the holder's-view replay. Both Bears sets hold
-/// offer depth 0, so a take of 9 commits none; over all Swamps it commits 9 and P1 dies.
+/// offer depth 0, so a take of 9 commits none and performs repetition 1 until its second mill is
+/// public, Gravecrawler and the Bears having dealt P1 1 each; over all Swamps it commits 9 and P1
+/// dies.
 #[test]
 fn two_mills_in_one_repetition_stop_the_take_at_a_creature_card() {
     let Some(db) = shared_card_db() else { return };
@@ -20415,7 +20477,8 @@ fn two_mills_in_one_repetition_stop_the_take_at_a_creature_card() {
         );
         let (state, committed) = committed_take(&runner, 9);
         assert_eq!(committed, 0, "{depths:?}");
-        assert_eq!(lives(&state), [20, 18], "{depths:?}");
+        assert_eq!(lives(&state), [20, 16], "{depths:?}");
+        assert!(state.stack.is_empty(), "{depths:?}");
         assert!(
             matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
             "{depths:?}"

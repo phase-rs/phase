@@ -1,5 +1,5 @@
 use crate::game::object_reads::Reader;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::game::game_object::ObjectIncarnationRefExt;
@@ -1267,6 +1267,11 @@ pub(crate) fn identity_projection_for_unseated_viewer(
 /// departure certificate reads. This wrapper is structurally incapable of that strip: it
 /// clones and then applies leaves through an `ObjectId`-keyed map that no `GameState`
 /// journal is reachable from.
+///
+/// Every decision a shortcut publishes — its offer's shape, count and statement, where its take
+/// stops, a Shorten's verdict — reads only what this view, or its co-viewer form
+/// [`shared_hidden_view`], shows, since the live state holds cards its players cannot see
+/// (CR 401.2).
 pub(crate) fn proposer_hidden_view(state: &GameState, proposer: PlayerId) -> GameState {
     proposer_hidden_view_as_of(state, state, proposer)
 }
@@ -1279,8 +1284,59 @@ pub(crate) fn proposer_hidden_view_as_of(
     state: &GameState,
     proposer: PlayerId,
 ) -> GameState {
+    hidden_view(projection_source, state, proposer, None)
+}
+
+/// CR 401.2 + CR 400.2 + CR 732.2a: [`proposer_hidden_view`] blanking only what `sharer` may not
+/// look at either: the proposal tells `sharer` what the proposer's choices use (CR 732.2a).
+pub(crate) fn shared_hidden_view(
+    state: &GameState,
+    proposer: PlayerId,
+    sharer: PlayerId,
+) -> GameState {
+    hidden_view(state, state, proposer, Some(sharer))
+}
+
+/// CR 400.2 + CR 406.3 + CR 708.5: the objects `viewer` may not look at in `state`.
+pub(crate) fn hidden_from(state: &GameState, viewer: PlayerId) -> BTreeSet<ObjectId> {
+    identity_projection_for_viewer(state, viewer)
+        .into_iter()
+        .filter_map(|(obj_id, projection)| match projection {
+            IdentityProjection::Hidden | IdentityProjection::FaceDownRedacted => Some(obj_id),
+            IdentityProjection::FaceDownRevealed => None,
+        })
+        .collect()
+}
+
+/// CR 401.2: the objects of `hidden` that `state` holds and `viewer` may look at there.
+pub(crate) fn shown(
+    state: &GameState,
+    viewer: PlayerId,
+    hidden: &BTreeSet<ObjectId>,
+) -> BTreeSet<ObjectId> {
+    let now = hidden_from(state, viewer);
+    hidden
+        .iter()
+        .filter(|obj_id| state.objects.contains_key(obj_id) && !now.contains(obj_id))
+        .copied()
+        .collect()
+}
+
+fn hidden_view(
+    projection_source: &GameState,
+    state: &GameState,
+    proposer: PlayerId,
+    sharer: Option<PlayerId>,
+) -> GameState {
+    let shared = sharer.map(|sharer| hidden_from(projection_source, sharer));
     let mut view = state.clone();
     for (obj_id, projection) in identity_projection_for_viewer(projection_source, proposer) {
+        if shared
+            .as_ref()
+            .is_some_and(|shared| !shared.contains(&obj_id))
+        {
+            continue;
+        }
         match projection {
             IdentityProjection::Hidden => hide_card(&mut view, obj_id),
             IdentityProjection::FaceDownRedacted => {

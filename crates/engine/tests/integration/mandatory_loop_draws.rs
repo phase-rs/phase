@@ -5945,33 +5945,44 @@ fn a_relieved_mill_observer_beside_other_life_motion_is_refused() {
     );
 }
 
-/// CR 603.2 + CR 122.1a + CR 104.4b: Ajani's Pridemate ("Whenever you gain life, put a +1/+1
-/// counter on this creature.") under P1 grows by one for each of Glowing One's gains and nothing
-/// reads its counters, so its growth moves no player toward losing and the mandatory mill loop is
-/// a draw on either library.
+/// CR 104.4b + CR 732.4: a mandatory loop is a draw only when it repeats a sequence of events
+/// with no way to stop. Slogurk, the Overslime ("Whenever a land card is put into your graveyard
+/// from anywhere, put a +1/+1 counter on Slogurk.") beside Shalai and Hallar ("Whenever one or more
+/// +1/+1 counters are put on a creature you control, Shalai and Hallar deals that much damage to
+/// target opponent."), or Ajani's Pridemate ("Whenever you gain life, put a +1/+1 counter on this
+/// creature.") beside Glowing One ("Deathtouch / Whenever this creature deals combat damage to a
+/// player, they get four rad counters. / Whenever a player mills a nonland card, you gain 1
+/// life."), grows on the cards Altar of the Brood mills from P1's library, which the two cycles
+/// read cannot show; so with P0 holding no out the loop is played on, not ruled a draw.
 #[test]
-fn a_relieved_mill_observer_whose_gain_only_grows_its_counters_is_a_draw() {
-    for library in [BOLTS_AND_SWAMPS, SIXTY_SWAMPS] {
-        let leg = format!("{library:?}");
+fn a_forced_loop_is_not_drawn_on_a_relieved_counter_writer() {
+    for (cards, library) in [
+        (
+            &["Slogurk, the Overslime", "Shalai and Hallar"][..],
+            BOLTS_ON_SWAMPS,
+        ),
+        (
+            &["Slogurk, the Overslime", "Shalai and Hallar"],
+            SIXTY_BOLTS,
+        ),
+        (&["Glowing One", "Ajani's Pridemate"], BOLTS_AND_SWAMPS),
+        (&["Glowing One", "Ajani's Pridemate"], SIXTY_SWAMPS),
+    ] {
+        let leg = format!("{cards:?} on {library:?}");
         let board = Board {
-            p1_cards: &["Glowing One", "Ajani's Pridemate"],
+            p1_cards: cards,
             p1_library: library,
             ..ALTAR_MILL
         };
-        let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 120) else {
+        let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 21) else {
             return;
         };
         assert!(
-            played.state().library_of(P1).len() < 60,
-            "{leg}: reach: Altar milled P1"
+            played.state().players[1].graveyard.len() >= 2
+                && played.replays.iter().any(|&(_, _, replays)| replays > 0),
+            "{leg}: reach: Altar milled P1 and a period was replayed"
         );
-        if library == BOLTS_AND_SWAMPS {
-            assert!(
-                played.counters_on("Ajani's Pridemate", CounterType::Plus1Plus1) > 0,
-                "{leg}: reach: the Pridemate grew"
-            );
-        }
-        assert_eq!(played.terminal, Terminal::GameOver(None), "{leg}");
+        assert_eq!(played.terminal, Terminal::BeatsExhausted, "{leg}");
     }
 }
 
@@ -6132,6 +6143,15 @@ const BOLTS_ON_SWAMPS: (usize, &[&str]) = (60, &{
     names
 });
 
+/// Sixty cards in P1's library: three Lightning Bolts on top, then Swamps.
+const THREE_BOLTS_ON_SWAMPS: (usize, &[&str]) = (60, &{
+    let mut names = ["Swamp"; 60];
+    names[0] = "Lightning Bolt";
+    names[1] = "Lightning Bolt";
+    names[2] = "Lightning Bolt";
+    names
+});
+
 /// P0's `Fixed(n)` at `offered`, accepted by P1: the board after and the repetitions the take
 /// committed, after asserting it gave P0 priority (CR 732.2a).
 fn committed_take(offered: &GameState, n: u32, leg: &str) -> (GameState, u32) {
@@ -6166,84 +6186,284 @@ fn named_counters(state: &GameState, name: &str, kind: CounterType) -> u32 {
     .unwrap_or(0)
 }
 
-/// How many Lightning Bolts stand on top of P1's library.
-fn bolts_on_top(state: &GameState) -> usize {
-    (state.players[1].library.iter())
-        .take_while(|id| state.objects[*id].name == "Lightning Bolt")
-        .count()
+/// The cards `state` holds at `ids`, by name.
+fn names_of<'a>(state: &GameState, ids: impl IntoIterator<Item = &'a ObjectId>) -> Vec<String> {
+    ids.into_iter()
+        .map(|id| state.objects[id].name.clone())
+        .collect()
 }
 
-/// CR 732.2a + CR 603.2c + CR 401.2: Slogurk, the Overslime ("Whenever a land card is put into
+/// The source of the top entry of `state`'s stack, by name.
+fn top_of_stack(state: &GameState) -> Option<&str> {
+    let entry = state.stack.last()?;
+    Some(state.objects[&entry.source_id].name.as_str())
+}
+
+/// CR 732.2a + CR 401.2 + CR 603.2c: Slogurk, the Overslime ("Whenever a land card is put into
 /// your graveyard from anywhere, put a +1/+1 counter on Slogurk.") under P1 grows by one for each
-/// land card Altar of the Brood mills, three a repetition. Shalai and Hallar ("Whenever one or
-/// more +1/+1 counters are put on a creature you control, Shalai and Hallar deals that much damage
-/// to target opponent.") or Simic Ascendancy ("... put that many growth counters on this
-/// enchantment.") beside it fires on that growth, which the holder's-view replay, milling blank
-/// nonland cards, never shows; so a take stops before the first repetition that mills a Swamp.
-/// With twelve Bolts on top, three are milled before the offer, and a take of 10 commits the three
-/// Bolt repetitions. Slogurk alone is relieved and never stops a take.
+/// land card Altar of the Brood ("Whenever another permanent you control enters, each opponent
+/// mills a card.") mills, three a repetition. Shalai and Hallar ("Whenever one or more +1/+1
+/// counters are put on a creature you control, Shalai and Hallar deals that much damage to target
+/// opponent.") or Simic Ascendancy ("Whenever one or more +1/+1 counters are put on a creature you
+/// control, put that many growth counters on this enchantment.") beside it fires on that growth.
+/// P0 cannot see P1's library, so the offer is the same on every library order, names a count, and
+/// is no draw; a take is performed until the first milled Swamp is public and stops at P0's next
+/// priority, Slogurk's trigger on the stack. Slogurk alone never stops a take.
 #[test]
-fn a_take_stops_before_a_counter_writers_growth_fires_a_trigger_the_replay_did_not() {
-    for reader in [Some("Shalai and Hallar"), Some("Simic Ascendancy"), None] {
-        for (name, library) in [
-            ("12 Bolts on Swamps", BOLTS_ON_SWAMPS),
-            ("all Bolts", SIXTY_BOLTS),
-            ("all Swamps", SIXTY_SWAMPS),
-            ("alternating", BOLTS_AND_SWAMPS),
-        ] {
-            let leg = format!("{reader:?} on {name}");
-            let cards: &'static [&'static str] = match reader {
-                Some("Shalai and Hallar") => &["Slogurk, the Overslime", "Shalai and Hallar"],
-                Some(_) => &["Slogurk, the Overslime", "Simic Ascendancy"],
-                None => &["Slogurk, the Overslime"],
-            };
-            let board = Board {
-                p1_cards: cards,
-                p0_out: true,
-                ..ALTAR_MILL
-            };
-            let Some(offered) = offered_mill_loop(board, library) else {
-                return;
-            };
-            if library == BOLTS_ON_SWAMPS {
-                assert_eq!(bolts_on_top(&offered), 9, "{leg}: reach");
-            }
-            let (taken, committed) = committed_take(&offered, 10, &leg);
-            let swamps_milled =
-                in_graveyard(&taken, P1, "Swamp") - in_graveyard(&offered, P1, "Swamp");
-            let grown = named_counters(&taken, "Slogurk, the Overslime", CounterType::Plus1Plus1)
-                - named_counters(&offered, "Slogurk, the Overslime", CounterType::Plus1Plus1);
-            let expected = match (reader, library) {
-                (None, _) | (_, SIXTY_BOLTS) => 10,
-                (_, BOLTS_ON_SWAMPS) => 3,
-                _ => 0,
-            };
-            assert_eq!(committed, expected, "{leg}");
+fn a_take_reveals_the_card_that_diverges_it_before_it_stops() {
+    let shalai: &'static [&'static str] = &["Slogurk, the Overslime", "Shalai and Hallar"];
+    let board = |cards: &'static [&'static str]| Board {
+        p1_cards: cards,
+        p0_out: true,
+        ..ALTAR_MILL
+    };
+    let slogurk = |state: &GameState| {
+        named_counters(state, "Slogurk, the Overslime", CounterType::Plus1Plus1)
+    };
+    let lives = |state: &GameState| (state.players[0].life, state.players[1].life);
+    let mut offers = Vec::new();
+    for (name, library) in [
+        ("12 Bolts on Swamps", BOLTS_ON_SWAMPS),
+        ("3 Bolts on Swamps", THREE_BOLTS_ON_SWAMPS),
+        ("all Bolts", SIXTY_BOLTS),
+    ] {
+        let Some(offered) = offered_mill_loop(board(shalai), library) else {
+            return;
+        };
+        offers.push((name, offered));
+    }
+
+    // (a) CR 401.2: the published offer is a function of the public board.
+    let public = |state: &GameState| {
+        let seen = filter_state_for_viewer(state, P1);
+        let graveyards: Vec<Vec<String>> = (seen.players.iter())
+            .map(|player| names_of(&seen, player.graveyard.iter()))
+            .collect();
+        (graveyards, lives(&seen), slogurk(&seen))
+    };
+    let (_, reference) = &offers[0];
+    for (name, offered) in &offers {
+        assert_eq!(
+            in_graveyard(offered, P1, "Lightning Bolt"),
+            3,
+            "{name}: reach"
+        );
+        assert!(
+            matches!(offered.waiting_for, WaitingFor::LoopShortcut { .. }),
+            "{name}: reach: {:?}",
+            offered.waiting_for
+        );
+        for seat in [P0, P1] {
             assert_eq!(
-                offered.players[1].library.len() - taken.players[1].library.len(),
-                3 * committed as usize,
-                "{leg}"
+                filter_state_for_viewer(offered, seat).waiting_for,
+                filter_state_for_viewer(reference, seat).waiting_for,
+                "{name} to {seat:?}"
             );
-            assert_eq!(grown as usize, swamps_milled, "{leg}");
-            if reader.is_some() {
-                assert_eq!(swamps_milled, 0, "{leg}");
-                assert_eq!(taken.players[0].life, offered.players[0].life, "{leg}");
-                assert_eq!(
-                    named_counters(
-                        &taken,
-                        "Simic Ascendancy",
-                        CounterType::Generic("growth".into())
-                    ),
-                    named_counters(
-                        &offered,
-                        "Simic Ascendancy",
-                        CounterType::Generic("growth".into())
-                    ),
-                    "{leg}"
-                );
+        }
+        assert_eq!(public(offered), public(reference), "{name}");
+    }
+
+    // (a′) CR 732.2a: a repetition that mills P1's hidden library has no predictable result past
+    // the card it shows, so the offer names a count and declaring "without end" is refused.
+    for (name, offered) in &offers {
+        assert!(
+            matches!(offered_count(offered), IterationCount::Fixed(_)),
+            "{name}: {:?}",
+            offered_count(offered)
+        );
+        let mut declared = offered.clone();
+        apply(&mut declared, P0, DECLARE_WITHOUT_END)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        assert!(
+            priority_to(&declared, P0),
+            "{name}: {:?}",
+            declared.waiting_for
+        );
+    }
+
+    // (e) CR 732.2b: a Shorten is decided on what P1 and P0 can see, which shows P1 no choice.
+    for (name, offered) in &offers {
+        let (proposed, _) = admitted(offered, P0, declare(IterationCount::Fixed(10)), name);
+        for place in [1, 4, 9] {
+            let mut shortened = proposed.clone();
+            match apply(&mut shortened, P1, shorten_at(place)) {
+                Err(EngineError::InvalidAction(message))
+                    if message.contains(
+                        engine::game::engine::ShortenRefusal::NoDifferentChoice.reason(),
+                    ) => {}
+                other => panic!("{name} at {place}: {other:?}"),
             }
         }
     }
+
+    // (f) The AI proposer declares the offered count.
+    for (name, offered) in &offers {
+        let declares: Vec<GameAction> = legal_actions(offered)
+            .into_iter()
+            .filter(|action| matches!(action, GameAction::DeclareShortcut { .. }))
+            .collect();
+        assert_eq!(
+            declares,
+            vec![declare(offered_count(offered).clone())],
+            "{name}"
+        );
+    }
+
+    // (b) + (c) CR 732.2a: a take is performed up to P0's first priority after the card that
+    // diverges it is public, and no further.
+    let simic = offered_mill_loop(
+        board(&["Slogurk, the Overslime", "Simic Ascendancy"]),
+        BOLTS_ON_SWAMPS,
+    )
+    .expect("the board builds");
+    let growth = |state: &GameState| {
+        named_counters(
+            state,
+            "Simic Ascendancy",
+            CounterType::Generic("growth".into()),
+        )
+    };
+    let (_, all_bolts) = &offers[2];
+    let bolts_library = names_of(all_bolts, all_bolts.players[1].library.iter());
+    for (name, offered, committed, milled, damages) in [
+        (offers[0].0, &offers[0].1, 3, 10, true),
+        (offers[1].0, &offers[1].1, 0, 1, false),
+        ("Simic on 12 Bolts on Swamps", &simic, 3, 10, false),
+    ] {
+        let (taken, taken_count) = committed_take(offered, 10, name);
+        let library = names_of(offered, offered.players[1].library.iter());
+        let diverges = (library.iter().zip(&bolts_library))
+            .position(|(card, bolt)| card != bolt)
+            .expect("the library is not all Bolts");
+        let taken_cards = names_of(
+            &taken,
+            (taken.players[1].graveyard.iter()).skip(offered.players[1].graveyard.len()),
+        );
+        assert_eq!(
+            taken_cards[..diverges],
+            bolts_library[..diverges],
+            "{name}: (b)"
+        );
+        assert!(taken_cards.len() > diverges, "{name}: (b) {taken_cards:?}");
+        assert_eq!(
+            (taken_count, taken_cards.len()),
+            (committed, milled),
+            "{name}"
+        );
+        assert_eq!(
+            taken_cards.last().map(String::as_str),
+            Some("Swamp"),
+            "{name}"
+        );
+        assert_eq!(
+            top_of_stack(&taken),
+            Some("Slogurk, the Overslime"),
+            "{name}"
+        );
+        assert_eq!(slogurk(&taken), slogurk(offered), "{name}");
+        assert_eq!(lives(&taken), lives(offered), "{name}");
+        assert_eq!(growth(&taken), growth(offered), "{name}");
+        if damages {
+            // CR 405.5: passing resolves Slogurk's counter, and then Shalai and Hallar's damage.
+            let mut after = taken.clone();
+            for _ in 0..8 {
+                if lives(&after) != lives(&taken) {
+                    break;
+                }
+                let WaitingFor::Priority { player } = after.waiting_for else {
+                    panic!("{name}: {:?}", after.waiting_for);
+                };
+                apply(&mut after, player, GameAction::PassPriority)
+                    .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            }
+            assert_eq!(slogurk(&after), slogurk(&taken) + 1, "{name}");
+            assert_eq!(
+                lives(&after),
+                (taken.players[0].life - 1, taken.players[1].life),
+                "{name}"
+            );
+        }
+    }
+
+    // (f) The AI's declaration is taken to the same stop.
+    let (_, offered) = &offers[0];
+    let (proposed, _) = admitted(
+        offered,
+        P0,
+        declare(offered_count(offered).clone()),
+        "AI declaration",
+    );
+    let (taken, events) = admitted(
+        &proposed,
+        P1,
+        GameAction::RespondToShortcut {
+            response: ShortcutResponse::Accept,
+        },
+        "AI declaration",
+    );
+    assert!(priority_to(&taken, P0), "{:?}", taken.waiting_for);
+    assert_eq!(
+        (
+            repetitions(&events),
+            taken.players[1].graveyard.len() - offered.players[1].graveyard.len()
+        ),
+        (3, 10)
+    );
+
+    // (d) Slogurk alone reads no growth, so nothing diverges.
+    let alone = offered_mill_loop(board(&["Slogurk, the Overslime"]), BOLTS_ON_SWAMPS)
+        .expect("the board builds");
+    assert_eq!(committed_take(&alone, 10, "Slogurk alone").1, 10);
+}
+
+/// CR 732.1b + CR 401.2: Altar of the Brood ("Whenever another permanent you control enters, each
+/// opponent mills a card.") mills P1's library of Swamps three a repetition, and Slogurk, the
+/// Overslime ("Whenever a land card is put into your graveyard from anywhere, put a +1/+1 counter
+/// on Slogurk.") grows by one for each. Every repetition that mills shows P0 a card, so it is
+/// performed; once the library is empty a repetition shows nothing, and the rest of the take is
+/// applied, ending where performing every repetition ends.
+#[test]
+fn a_take_applies_its_repetitions_after_the_last_reveal() {
+    let board = Board {
+        p1_cards: &["Slogurk, the Overslime"],
+        p0_out: true,
+        ..ALTAR_MILL
+    };
+    let Some(offered) = offered_mill_loop(board, SIXTY_SWAMPS) else {
+        return;
+    };
+    let library = offered.players[1].library.len();
+    assert!(library > 0, "reach: P1's library is not empty at the offer");
+    let (taken, (committed, milled_performing), records) =
+        crate::loop_shortcut::taken_both_ways(&offered, |state| {
+            take_repetition_captures();
+            arm_repetition_capture();
+            let (taken, committed) = committed_take(state, 30, "Slogurk on Swamps");
+            *state = taken;
+            let milled: usize = (take_repetition_captures().iter())
+                .map(|capture| {
+                    capture.start.players[1].library.len() - capture.end.players[1].library.len()
+                })
+                .sum();
+            (committed, milled)
+        });
+    assert_eq!(committed, 30);
+    assert!(
+        records.iter().any(|take| take.applied > 0),
+        "reach: the take applies repetitions: {records:?}"
+    );
+    assert_eq!(milled_performing, library);
+    assert!(taken.players[1].library.is_empty());
+    assert_eq!(
+        names_of(&taken, taken.players[1].graveyard.iter()),
+        vec!["Swamp".to_string(); 60]
+    );
+    assert_eq!(
+        named_counters(&taken, "Slogurk, the Overslime", CounterType::Plus1Plus1),
+        60
+    );
+    assert_eq!((taken.players[0].life, taken.players[1].life), (20, 20));
+    assert!(priority_to(&taken, P0), "{:?}", taken.waiting_for);
 }
 
 /// CR 603.2 + CR 401.2 + CR 119.3: beside Glowing One ("Whenever a player mills a nonland card,
@@ -6366,33 +6586,38 @@ fn a_life_reader_beside_a_relieved_mill_observer_is_offered_and_taken() {
     assert_eq!((committed, keywords(&taken)), (10, (true, true)));
 }
 
-/// CR 732.2a + CR 119.3: Sanguine Bond ("Whenever you gain life, target opponent loses that much
-/// life.") beside Glowing One under P1 drains P0, the proposer, for each nonland card milled, so
-/// the offer is counted; with twelve Bolts on top the take stops at the first Swamp repetition,
-/// and a counted take that stops commits none. On all Bolts it commits its whole count.
+/// CR 732.2a + CR 119.3 + CR 401.2: Sanguine Bond ("Whenever you gain life, target opponent loses
+/// that much life.") beside Glowing One under P1 drains P0, the proposer, for each nonland card
+/// milled, so the offer is counted; with twelve Bolts on top the take stops in the first Swamp
+/// repetition, and a counted take that stops keeps its whole repetitions and performs the stopped
+/// one until the Swamps it mills are public. On all Bolts it commits its whole count.
 #[test]
-fn a_counted_take_a_divergence_stops_commits_none() {
+fn a_counted_take_a_divergence_stops_commits_its_prefix() {
     let board = Board {
         p1_cards: &["Glowing One", "Sanguine Bond"],
         p0_out: true,
         ..ALTAR_MILL
     };
-    for (leg, library, committed) in [
-        ("12 Bolts on Swamps", BOLTS_ON_SWAMPS, 0),
-        ("all Bolts", SIXTY_BOLTS, 5),
+    for (leg, library, committed, milled) in [
+        ("12 Bolts on Swamps", BOLTS_ON_SWAMPS, 3, 12),
+        ("all Bolts", SIXTY_BOLTS, 5, 15),
     ] {
         let Some(offered) = offered_mill_loop(board, library) else {
             return;
         };
         assert_eq!(offered_count(&offered), &IterationCount::Fixed(5), "{leg}");
         let (taken, taken_count) = committed_take(&offered, 5, leg);
-        assert_eq!(taken_count, committed, "{leg}");
-        if committed == 0 {
-            assert_eq!(
-                (taken.players[0].life, taken.players[1].life),
-                (offered.players[0].life, offered.players[1].life),
-                "{leg}"
-            );
+        let taken_cards: Vec<&str> = (taken.players[1].graveyard.iter())
+            .skip(offered.players[1].graveyard.len())
+            .map(|id| taken.objects[id].name.as_str())
+            .collect();
+        assert_eq!(
+            (taken_count, taken_cards.len()),
+            (committed, milled),
+            "{leg}"
+        );
+        if library == BOLTS_ON_SWAMPS {
+            assert_eq!(taken_cards.last(), Some(&"Swamp"), "{leg}");
         }
     }
 }

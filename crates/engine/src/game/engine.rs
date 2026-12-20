@@ -4350,8 +4350,9 @@ fn mandatory_outcome(
     }
 }
 
-/// CR 104.4b + CR 104.2a + CR 603.3b: what the authoritative reading of the mandatory span
-/// `span` decides; `proof` keeps the every-option proof when one is asked.
+/// CR 104.4b + CR 104.2a + CR 603.3b: what the mandatory span `span` decides: the engine's own
+/// outcome on its reading of the game, else what its holder's reading offers; `proof` keeps the
+/// every-option proof when one is asked.
 fn decide_mandatory_span(
     state: &GameState,
     span: super::play_trace::NamedSpan,
@@ -4360,45 +4361,34 @@ fn decide_mandatory_span(
         super::period_confirm::OptionProof,
     )>,
 ) -> MandatoryDecision {
+    use super::period_confirm::{mandatory_reading, ReadOn};
     use super::play_trace::Witnessed;
     use crate::analysis::loop_check::CountedTake;
-    let Some(reading) = super::period_confirm::mandatory_reading(state, span) else {
+    let Some(game) = mandatory_reading(state, span, ReadOn::Game) else {
         return MandatoryDecision::Keep(Witnessed::Refused);
     };
+    if let Some(outcome) = referee_outcome(state, span, proof, &game) {
+        return outcome;
+    }
+    // CR 732.2a + CR 401.2: an offer publishes only what its holder can see.
+    let Some(mut reading) = mandatory_reading(state, span, ReadOn::Holder) else {
+        return MandatoryDecision::Keep(Witnessed::Refused);
+    };
+    // CR 104.4b + CR 732.5: whether a player can stop the loop reads every player's outs.
+    reading.profile = game.profile;
+    // CR 704.5a + CR 732.2a: a loss period moves a player toward losing, so its holder may
+    // shortcut it.
+    if !has_no_loss_axis(&reading.loss) {
+        return MandatoryDecision::Keep(Witnessed::Breakable);
+    }
     let proved = reading.profile.clone();
     let certificate = reading.certificate.as_ref();
-    let prove = || {
-        proof
-            .get_or_init(|| {
-                super::period_confirm::span_option_proof(state, span, &proved, certificate)
-            })
-            .1
-    };
-    if !has_no_loss_axis(&reading.loss) {
-        // A choice named before the every-option proof stays named after it, so the proof is
-        // asked only when none is.
-        let profile = if CountedTake::Performs
-            .naming_the_choice(&reading.profile)
-            .is_performs()
-        {
-            reading.profile.with_option_proof(prove)
-        } else {
-            reading.profile
-        };
-        // CR 104.2a: a loss period without a single forced winner is not decided here.
-        // CR 704.5a + CR 732.2a: it moves a player toward losing, so its holder may shortcut it.
-        return match reading.winner {
-            Some(winner) if profile.is_forced() => MandatoryDecision::Won {
-                winner,
-                delta: Box::new(reading.delta),
-            },
-            Some(_) | None => MandatoryDecision::Keep(Witnessed::Breakable),
-        };
-    }
+    let prove = || reading_proof(state, span, proof, &proved, certificate);
     let settle = |profile: &crate::types::game_state::LoopDecisionProfile,
                   mut period: super::period_confirm::ConfirmedPeriod| {
+        // CR 104.4b: a forced loop the engine did not draw is no offer.
         if profile.is_forced() {
-            Witnessed::Declared
+            Witnessed::Refused
         } else if profile.is_offered() {
             let (signature, objects, stated_until) = reading.statement(state, span);
             period.stated_until = stated_until;
@@ -4437,6 +4427,93 @@ fn decide_mandatory_span(
             .map_or(Witnessed::Refused, |period| settle(&profile, period))
     };
     MandatoryDecision::Keep(verdict)
+}
+
+/// CR 104.4b + CR 104.2a + CR 732.4: what the engine itself decides of the mandatory span `span`
+/// on `reading`, its reading of the game: a forced win, a draw, or a refusal; `None` when the
+/// span is not the engine's to decide.
+fn referee_outcome(
+    state: &GameState,
+    span: super::play_trace::NamedSpan,
+    proof: &std::cell::OnceCell<(
+        super::period_confirm::Outcomes,
+        super::period_confirm::OptionProof,
+    )>,
+    reading: &super::period_confirm::MandatoryReading,
+) -> Option<MandatoryDecision> {
+    use super::play_trace::Witnessed;
+    use crate::analysis::loop_check::CountedTake;
+    let prove = || {
+        reading_proof(
+            state,
+            span,
+            proof,
+            &reading.profile,
+            reading.certificate.as_ref(),
+        )
+    };
+    if !has_no_loss_axis(&reading.loss) {
+        // A choice named before the every-option proof stays named after it, so the proof is
+        // asked only when none is.
+        let profile = if CountedTake::Performs
+            .naming_the_choice(&reading.profile)
+            .is_performs()
+        {
+            reading.profile.clone().with_option_proof(prove)
+        } else {
+            reading.profile.clone()
+        };
+        // CR 104.2a: a loss period without a single forced winner is not decided here.
+        return match reading.winner {
+            Some(winner) if profile.is_forced() => Some(MandatoryDecision::Won {
+                winner,
+                delta: Box::new(reading.delta.clone()),
+            }),
+            Some(_) | None => None,
+        };
+    }
+    // A profile refused even were every option to continue is refused before any proof or replay.
+    let continuing = (reading.profile.clone())
+        .with_option_proof(|| super::period_confirm::OptionProof::Continues);
+    if !continuing.is_forced() && !continuing.is_offered() {
+        return Some(MandatoryDecision::Keep(Witnessed::Refused));
+    }
+    if !continuing.is_forced() || !reading.profile.clone().with_option_proof(prove).is_forced() {
+        return None;
+    }
+    // CR 104.4b + CR 732.4: a counter writer's growth on the cards the period mills is no
+    // repeated sequence of events the two cycles show, so it grounds no draw.
+    if reading.relieves_writer {
+        return None;
+    }
+    Some(MandatoryDecision::Keep(
+        super::period_confirm::mandatory_period_holds(state, span)
+            .map_or(Witnessed::Refused, |_| Witnessed::Declared),
+    ))
+}
+
+/// CR 603.3b: the every-option proof of a period read as `profile` under `certificate`, kept in
+/// `proof` unless `proof` holds one under other outcomes, which key the trace's proof memo.
+fn reading_proof(
+    state: &GameState,
+    span: super::play_trace::NamedSpan,
+    proof: &std::cell::OnceCell<(
+        super::period_confirm::Outcomes,
+        super::period_confirm::OptionProof,
+    )>,
+    profile: &crate::types::game_state::LoopDecisionProfile,
+    certificate: Option<&super::period_confirm::OutcomeCertificate>,
+) -> super::period_confirm::OptionProof {
+    let prove = || super::period_confirm::span_option_proof(state, span, profile, certificate);
+    match proof.get() {
+        Some(&(kept, held))
+            if kept == super::period_confirm::Outcomes::of(profile, certificate) =>
+        {
+            held
+        }
+        Some(_) => prove().1,
+        None => proof.get_or_init(prove).1,
+    }
 }
 
 /// CR 732.2a + CR 732.5: offers the priority holder `count` repetitions of a recurring period nobody
@@ -6680,6 +6757,14 @@ fn shortcut_ending_point_seat(
         .unwrap_or_else(|| living_priority_seat(state))
 }
 
+/// CR 732.2c + CR 603.3b: where a take ended: at a repetition boundary, or at a prompt its
+/// shortcut does not answer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TakeEnd {
+    Boundary,
+    Prompt,
+}
+
 /// CR 732.2a: close a `Fixed` materialization at its ending point — "a place where a player has
 /// priority, though it need not be the player proposing the shortcut". Every materialization that
 /// can reach a place a responder named ends here, so the window clear and the seat rule cannot
@@ -6692,8 +6777,14 @@ fn end_shortcut_at_priority(
     result: &mut ActionResult,
     proposal: &crate::analysis::loop_check::ShortcutProposal,
     reached_named_place: bool,
+    end: TakeEnd,
 ) {
     state.play_trace = None;
+    // CR 603.3b: a choice the shortcut did not contain is asked of its player.
+    if end == TakeEnd::Prompt {
+        result.waiting_for = state.waiting_for.clone();
+        return;
+    }
     priority::reset_priority(state);
     let seat = shortcut_ending_point_seat(state, proposal, reached_named_place);
     // CR 732.2c: "If the shortcut was shortened from the original proposal, the player who now
@@ -7133,6 +7224,7 @@ fn materialize_fixed_shortcut(
     // CR 401.2: per writer, the +1/+1 growth the certificate relieves over the take's stretches.
     let mut relieved = std::collections::BTreeMap::new();
     let derivation = shortcut_consumption_bound(state, proposal, n);
+    let mut end = TakeEnd::Boundary;
     let shortened_run = proposal.shortened_by.and_then(|seat| {
         proposal
             .period
@@ -7160,6 +7252,7 @@ fn materialize_fixed_shortcut(
                 derivation.predicted(),
                 &mut result.events,
                 before.is_some().then_some(&mut relieved),
+                &mut end,
             )
         },
     )?;
@@ -7173,7 +7266,7 @@ fn materialize_fixed_shortcut(
     if let Some(before) = before.filter(|_| delivered == n && n > 0) {
         write_unbounded_display(state, &before, proposal, &relieved);
     }
-    end_shortcut_at_priority(state, result, proposal, delivered == n);
+    end_shortcut_at_priority(state, result, proposal, delivered == n, end);
     Ok(())
 }
 
@@ -8230,7 +8323,9 @@ pub(crate) fn drive_persistent_axis_collapse(
     predicted: Option<&[crate::analysis::resource::PredictedDeparture]>,
     events: &mut Vec<GameEvent>,
     relieved: Option<&mut std::collections::BTreeMap<ObjectId, i64>>,
+    end: &mut TakeEnd,
 ) -> Result<u32, EngineError> {
+    use super::period_confirm::Reveal;
     #[cfg(feature = "test-support")]
     let take_cost = crate::game::perf_counters::ActiveTake::begin(n);
     let _guard = SimulationProbeGuard::enter(); // held across the whole drive
@@ -8307,15 +8402,24 @@ pub(crate) fn drive_persistent_axis_collapse(
     let delivered = match stopped_at {
         None => performed.repetitions,
         Some(stopped_at) => {
+            let restart = |state: &mut GameState, events: &mut Vec<GameEvent>| {
+                *state = snapshot.clone();
+                events.truncate(committed_events);
+                // The snapshot predates the drive's own reseed, so the re-drive starts where it did.
+                reseed_take(state, controller);
+            };
             // Commit the successful prefix; the caller hands priority back.
-            *state = snapshot.clone();
-            events.truncate(committed_events);
-            // The snapshot predates the drive's own reseed, so the re-drive starts where it did.
-            reseed_take(state, controller);
-            // CR 732.2a: a counted period is taken at the count declared or not at all.
-            let prefix = match period.replayed_departures() {
-                Some(_) => 0,
-                None => stopped_at - 1,
+            restart(state, events);
+            let counted = period.replayed_departures().is_some();
+            // A refusal, unlike a departure, stops the take inside the repetition it refused.
+            let refused_in = matches!(performed.last, CycleEnd::Refused(_))
+                && stopped_at == performed.repetitions + 1;
+            // CR 732.2a + CR 401.2: a counted period is taken at its count, or up to a card its
+            // stopped repetition shows its holder, or not at all.
+            let prefix = if counted && !refused_in {
+                0
+            } else {
+                stopped_at - 1
             };
             let redriven = super::period_batch::perform(
                 state,
@@ -8329,8 +8433,53 @@ pub(crate) fn drive_persistent_axis_collapse(
             {
                 return refused(state, events, player);
             }
-            redriven.repetitions
-                - u32::from(redriven.last.performed() && redriven.last != CycleEnd::CameRound)
+            let delivered = redriven.repetitions
+                - u32::from(redriven.last.performed() && redriven.last != CycleEnd::CameRound);
+            // CR 401.2: the last beat of the refused repetition at whose top a card hidden from
+            // its holder at its start became visible to them.
+            let last_shown = if refused_in && delivered == prefix {
+                let start = state.clone();
+                run.reveal(Some(Reveal::Watch {
+                    hidden: None,
+                    last: None,
+                }));
+                repetition.perform_one(state, prefix, &mut Vec::new());
+                let watched = run.reveal(None);
+                *state = start;
+                match watched {
+                    Some(Reveal::Watch { last, .. }) => last,
+                    Some(Reveal::StopAfter(_)) | None => None,
+                }
+            } else {
+                None
+            };
+            match last_shown {
+                // CR 732.2a: the shortcut ends at its holder's first priority after the last card
+                // it could not predict is shown, or at a prompt it does not answer.
+                Some(beat) => {
+                    let start = state.clone();
+                    run.reveal(Some(Reveal::StopAfter(beat)));
+                    let mut partial = Vec::new();
+                    let ended = repetition.perform_one(state, prefix, &mut partial);
+                    run.reveal(None);
+                    match ended {
+                        CycleEnd::Refused(OfferRefusal::RepetitionDiverged) => {
+                            events.append(&mut partial);
+                        }
+                        CycleEnd::Refused(OfferRefusal::UnanswerablePrompt) => {
+                            events.append(&mut partial);
+                            *end = TakeEnd::Prompt;
+                        }
+                        _ => *state = start,
+                    }
+                    delivered
+                }
+                None if counted && prefix > 0 => {
+                    restart(state, events);
+                    0
+                }
+                None => delivered,
+            }
         }
     };
     close_take(
@@ -8608,10 +8757,14 @@ pub(crate) fn record_answer_receipt(state: &mut GameState, action: &GameAction) 
                 player, proposal, ..
             },
         ) => {
-            let run = shorten_run_to(state, proposal, *player, *place);
+            use super::period_confirm::{ShortenBoard, ShortenRuns};
+            let runs = ShortenRuns {
+                live: shorten_run_to(state, proposal, *player, *place, ShortenBoard::Live),
+                verdict: shorten_run_to(state, proposal, *player, *place, ShortenBoard::Verdict),
+            };
             state.edit_waiting_for(|waiting| {
                 if let Some(receipts) = answer_receipts(waiting) {
-                    receipts.record_shorten_run(revision, run);
+                    receipts.record_shorten_run(revision, runs);
                 }
             });
         }
@@ -9211,28 +9364,45 @@ pub fn shorten_refusal(
     }
     match evidence {
         ShortcutEvidence::Measured => None,
-        ShortcutEvidence::Performed => {
-            (shorten_run_to(state, proposal, seat, place).refused_at(place) == Some(true))
-                .then_some(ShortenRefusal::NoDifferentChoice)
-        }
+        ShortcutEvidence::Performed => (shorten_run_to(
+            state,
+            proposal,
+            seat,
+            place,
+            super::period_confirm::ShortenBoard::Verdict,
+        )
+        .refused_at(place)
+            == Some(true))
+        .then_some(ShortenRefusal::NoDifferentChoice),
     }
 }
 
-/// `seat`'s run on the open window, from where its receipt left it, extended until it decides
-/// `place`.
+/// `seat`'s run on `board` of the open window, from where its receipt left it, extended until it
+/// decides `place`.
 fn shorten_run_to(
     state: &GameState,
     proposal: &crate::analysis::loop_check::ShortcutProposal,
     seat: PlayerId,
     place: u32,
+    board: super::period_confirm::ShortenBoard,
 ) -> super::period_confirm::ShortenRun {
+    use super::period_confirm::ShortenBoard;
     let mut run = proposal
         .period
         .receipts
-        .shorten_run(state.state_revision, seat)
-        .cloned()
+        .shorten_runs(state.state_revision, seat)
+        .map(|runs| runs.on(board).clone())
         .unwrap_or_else(|| super::period_confirm::ShortenRun::new(seat));
-    extend_shorten_run(&mut run, state, proposal, place);
+    match board {
+        ShortenBoard::Live => extend_shorten_run(&mut run, state, proposal, place),
+        // CR 732.2b + CR 401.2: a verdict reads only what the responder and the proposer can see.
+        ShortenBoard::Verdict => extend_shorten_run(
+            &mut run,
+            &crate::game::visibility::shared_hidden_view(state, proposal.proposer, seat),
+            proposal,
+            place,
+        ),
+    }
     run
 }
 
@@ -9279,7 +9449,7 @@ fn extend_shorten_run(
         }
         shortened.count = crate::analysis::decision_template::IterationCount::Fixed(k);
         let mut result = ActionResult::applied(Vec::new(), at.waiting_for.clone());
-        end_shortcut_at_priority(&mut at, &mut result, &shortened, true);
+        end_shortcut_at_priority(&mut at, &mut result, &shortened, true, TakeEnd::Boundary);
         if at.precast_shortcut_runtime.must_diverge != Some(seat) {
             return false;
         }
