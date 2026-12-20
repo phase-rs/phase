@@ -3880,10 +3880,26 @@ pub(super) fn match_destroyed(
     source_context: &TriggerSourceContext,
     state: &GameState,
 ) -> bool {
-    if let GameEvent::CreatureDestroyed { object_id, .. } = event {
-        valid_card_matches(trigger, state, *object_id, source_context)
-    } else {
-        false
+    let GameEvent::CreatureDestroyed { object_id, .. } = event else {
+        return false;
+    };
+    let Some(filter) = trigger.valid_card.as_ref() else {
+        return true;
+    };
+    // CR 701.8a + CR 603.6c + CR 603.10a: destroying a permanent moves it from
+    // the battlefield to its owner's graveyard, so a destroy trigger is a
+    // leaves-the-battlefield ability and looks back in time. The subject is read
+    // from its battlefield departure record FIRST, not the live graveyard card:
+    // a crewed Vehicle was a creature on the battlefield (Jaws, Relentless
+    // Predator's "noncreature artifact" must not match it), and a land made an
+    // artifact by Liquimetal Coating was an artifact there. Only when no
+    // departure row is recorded does the live object answer.
+    match crate::types::game_state::terminal_battlefield_departure_row(state, *object_id) {
+        Some(record) => {
+            let ctx = super::filter::FilterContext::from_trigger_source(source_context);
+            super::filter::matches_target_filter_on_zone_change_record(state, record, filter, &ctx)
+        }
+        None => valid_card_matches(trigger, state, *object_id, source_context),
     }
 }
 

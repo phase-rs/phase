@@ -35366,9 +35366,11 @@ fn elided_passive_auxiliary_splits_sacrificed_or_destroyed_jaws() {
     );
 }
 
-/// The elided-auxiliary leg is one bare word. A quantity disjunction inside a
-/// state condition ("there are four or more … counters", Force Bubble) also has
-/// "are <word> or" before its "or" and must not split.
+/// A quantity disjunction inside a state condition ("there are four or more …
+/// counters", Force Bubble) has "are <word> or" before its "or" and must not
+/// split. Both guards of `elided_passive_auxiliary` reject it ("are four" is no
+/// passive event head, and "more depletion counters …" is not one bare word);
+/// this pins the line's outcome, not either guard alone.
 #[test]
 fn elided_passive_auxiliary_ignores_quantity_disjunction() {
     let triggers = parse_trigger_lines(
@@ -35376,6 +35378,7 @@ fn elided_passive_auxiliary_ignores_quantity_disjunction() {
         "Force Bubble",
     );
     assert_eq!(triggers.len(), 1);
+    assert!(!matches!(triggers[0].mode, TriggerMode::Unknown(_)));
 }
 
 /// Trial and Error: "Whenever Trial and Error is countered or fizzles, …". The
@@ -35389,6 +35392,11 @@ fn elided_passive_auxiliary_needs_a_passive_event_first_leg() {
         "Trial and Error",
     );
     assert_eq!(triggers.len(), 1);
+    assert!(
+        matches!(&triggers[0].mode, TriggerMode::Unknown(head) if head.contains("or fizzles")),
+        "{:?}",
+        triggers[0].mode
+    );
 }
 
 #[test]
