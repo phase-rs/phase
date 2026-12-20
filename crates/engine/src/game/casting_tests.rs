@@ -72,6 +72,8 @@ fn buyback_grants_before_and_after_keyword_merge() {
                 .collect::<Vec<_>>()
         );
 
+        // Synthetic grants: no printed card grants buyback. Djinn Illuminatus is
+        // the nearest printed spell-cost keyword grant (CR 702.56a).
         for grant in [buyback(cost), buyback("{4}")] {
             let mut battlefield = state.clone();
             let defs = &mut battlefield

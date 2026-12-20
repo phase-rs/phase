@@ -465,8 +465,10 @@ fn buyback_grant_attribution() {
             printed
         );
 
-        // Preserve Witherbloom's spell filter while varying the grant behind
-        // the same live offer, including a grant equal to printed buyback.
+        // Synthetic classifier cases: no printed card grants buyback. Djinn
+        // Illuminatus is the nearest printed spell-cost keyword grant (CR
+        // 702.56a). Keep Witherbloom's spell filter and inject buyback only to
+        // test attribution (CR 702.27a).
         for grant in [cost, "{4}"] {
             let mut battlefield = state.clone();
             let defs = &mut battlefield
