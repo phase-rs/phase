@@ -5269,6 +5269,7 @@ fn add_lore_counters_to_sagas(state: &mut GameState, events: &mut Vec<GameEvent>
                     counter_type: CounterType::Lore,
                     count: 1,
                     cause: CounterCause::Other,
+                    ability_tag: None,
                 })
                 .collect();
             super::effects::counters::stash_pending_counter_additions(

@@ -1601,12 +1601,15 @@ pub fn get_card_face_data(name: &str) -> JsValue {
             #[serde(flatten)]
             face: &'a engine::types::CardFace,
             round_trip_name: String,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            other_faces: Vec<&'a engine::types::CardFace>,
         }
 
         match db.get_face_by_name(name) {
             Some(face) => to_js(&FaceData {
                 face,
                 round_trip_name: engine::game::deck_loading::round_trip_name(db, face),
+                other_faces: db.other_faces_of_card(face),
             }),
             None => JsValue::NULL,
         }
@@ -1758,15 +1761,21 @@ fn best_of_three_ceiling_or_bo1(format: Option<GameFormat>) -> MatchType {
 }
 
 /// Project controls from a counter removal prompt's public bounds and draft amounts.
+/// An omitted `min_total` is zero.
 #[wasm_bindgen(js_name = amountAssignmentControls)]
 pub fn amount_assignment_controls(
     rows: JsValue,
     max_total: Option<u32>,
+    min_total: Option<u32>,
 ) -> Result<JsValue, JsValue> {
     let rows: Vec<(u32, u32)> = serde_wasm_bindgen::from_value(rows)
         .map_err(|error| JsValue::from_str(&error.to_string()))?;
     Ok(to_js(
-        &engine::game::interaction::project_amount_assignment_controls(&rows, max_total),
+        &engine::game::interaction::project_amount_assignment_controls(
+            &rows,
+            min_total.unwrap_or(0),
+            max_total,
+        ),
     ))
 }
 
@@ -3257,7 +3266,7 @@ fn submit_action_inner(actor: PlayerId, action: GameAction) -> Result<SubmittedA
             Ok(result) => result,
             Err(rejection) => return SubmittedAction::Rejected { rejection },
         };
-        record_replay_action(is_debug_action, actor, action.clone());
+        record_replay_action(is_debug_action, actor, action.clone(), &result.events);
         invalidate_ai_proposals();
         let (result, takeback) = hosted_record(state, actor, capture, &action, result);
         SubmittedAction::Applied {
@@ -3546,6 +3555,7 @@ fn submit_interaction_inner(
             actor,
             in_priority_window.then_some(applied.semantic_owner),
             applied.action,
+            &result.events,
         );
         invalidate_ai_proposals();
         Ok((result, is_saying))
@@ -3614,14 +3624,19 @@ fn preview_interaction_inner(
 /// Factored out of `submit_action` so it's testable under plain `cargo test`
 /// without going through `to_js`, which requires a JS runtime (see
 /// `handle_debug_create_card`'s doc comment for the same split).
-fn record_replay_action(is_debug_action: bool, actor: PlayerId, action_for_replay: GameAction) {
+fn record_replay_action(
+    is_debug_action: bool,
+    actor: PlayerId,
+    action_for_replay: GameAction,
+    events: &[GameEvent],
+) {
     REPLAY_LOG.with(|cell| {
         if is_debug_action {
             cell.set(None);
         } else {
             let mut log = cell.take();
             if let Some(log) = log.as_mut() {
-                log.push_action(actor, action_for_replay);
+                log.push_action_with_events(actor, action_for_replay, events);
             }
             cell.set(log);
         }
@@ -3631,28 +3646,37 @@ fn record_replay_action(is_debug_action: bool, actor: PlayerId, action_for_repla
 /// Record an owner only for an actual priority pass. The same action also
 /// confirms payment, so the caller supplies an owner only from a pre-action
 /// Priority prompt as classified by the engine before applying the action.
-fn record_owned_action(actor: PlayerId, priority_owner: Option<PlayerId>, action: GameAction) {
+fn record_owned_action(
+    actor: PlayerId,
+    priority_owner: Option<PlayerId>,
+    action: GameAction,
+    events: &[GameEvent],
+) {
     if let (Some(semantic_owner), GameAction::PassPriority) = (priority_owner, &action) {
         REPLAY_LOG.with(|cell| {
             let mut log = cell.take();
             if let Some(log) = log.as_mut() {
-                log.push_owned_priority_pass(actor, semantic_owner);
+                log.push_owned_priority_pass_with_events(actor, semantic_owner, events);
             }
             cell.set(log);
         });
     } else {
-        record_replay_action(false, actor, action);
+        record_replay_action(false, actor, action, events);
     }
 }
 
 /// Record the AI-only verified-pass seam. This has a distinct typed replay
 /// marker because replaying its visible `PassPriority` payload through the
 /// ordinary reducer would omit the retained stack recheck session.
-fn record_verified_ai_priority_pass(actor: PlayerId, semantic_owner: PlayerId) {
+fn record_verified_ai_priority_pass(
+    actor: PlayerId,
+    semantic_owner: PlayerId,
+    events: &[GameEvent],
+) {
     REPLAY_LOG.with(|cell| {
         let mut log = cell.take();
         if let Some(log) = log.as_mut() {
-            log.push_verified_ai_priority_pass(actor, semantic_owner);
+            log.push_verified_ai_priority_pass_with_events(actor, semantic_owner, events);
         }
         cell.set(log);
     });
@@ -4427,6 +4451,241 @@ mod codec_bridge_tests {
                         assert!(private.get(carrier).is_none());
                     }
                 }
+            }
+        }
+        clear_game_state();
+    }
+
+    #[test]
+    fn kicker_transport() {
+        use engine::game::derived_views::ClientGameStateRef;
+        use engine::game::object_reads::Reader;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::ability::KickerVariant::{First, Second};
+        use engine::types::ability::TargetRef;
+        use engine::types::action_rejection::ActionRejectionCode;
+        use engine::types::actions::GameAction;
+        use engine::types::counter::CounterType;
+        use engine::types::game_state::StackEntryKind;
+        use engine::types::game_state::{CastPaymentMode, WaitingFor};
+        use engine::types::interaction::InteractionSessionId;
+        use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+        use engine::types::phase::Phase;
+        use engine::types::zones::Zone;
+
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        for (name, mana, controller) in [
+            ("Pouncing Kavu", ManaColor::Red, P0),
+            ("Blood Beckoning", ManaColor::Black, P0),
+            ("Archangel of Wrath", ManaColor::White, P0),
+            ("Everflowing Chalice", ManaColor::Blue, P0),
+            ("Pouncing Kavu", ManaColor::Red, P1),
+        ] {
+            let mut scenario = if controller == P0 {
+                GameScenario::new()
+            } else {
+                GameScenario::new_n_player(3, 42)
+            };
+            scenario.at_phase(Phase::PreCombatMain);
+            let object_id = scenario.add_real_card(P0, name, Zone::Hand, &db);
+            for color in [mana, mana, mana, mana, ManaColor::Red, ManaColor::Black] {
+                scenario.add_basic_land(P0, color);
+            }
+            let targets = ["Silvercoat Lion", "Grizzly Bears"]
+                .map(|n| scenario.add_real_card(P0, n, Zone::Graveyard, &db));
+            let slaver = (controller == P1).then(|| {
+                for seat in [P0, P1, PlayerId(2)] {
+                    scenario.with_library_top(seat, &["Forest"; 3]);
+                }
+                scenario.with_mana_pool(
+                    P1,
+                    (0..4)
+                        .map(|_| {
+                            ManaUnit::new(
+                                ManaType::Colorless,
+                                engine::types::identifiers::ObjectId(0),
+                                false,
+                                vec![],
+                            )
+                        })
+                        .collect(),
+                );
+                scenario.add_real_card(P1, "Mindslaver", Zone::Battlefield, &db)
+            });
+            let mut runner = scenario.build();
+            engine::game::rehydrate_game_from_card_db(runner.state_mut(), &db);
+            engine::game::interaction::bind_interaction_authority(
+                runner.state_mut(),
+                InteractionSessionId("wire".into()),
+            )
+            .unwrap();
+            if let Some(slaver) = slaver {
+                runner.act(GameAction::PassPriority).unwrap();
+                runner
+                    .activate(slaver, 0)
+                    .target_player(P0)
+                    .pay_with(&[slaver])
+                    .resolve();
+                for _ in 0..3 {
+                    runner.advance_to_end_step();
+                    if matches!(
+                        runner.state().waiting_for,
+                        WaitingFor::DeclareAttackers { .. }
+                    ) {
+                        runner.declare_attackers(&[]).unwrap();
+                        runner.advance_to_end_step();
+                    }
+                    runner.advance_to_phase(Phase::PreCombatMain);
+                }
+                assert_eq!(runner.state().active_player, P0);
+                assert_eq!(runner.state().turn_decision_controller, Some(P1));
+            }
+            let card_id = runner.state().objects[&object_id].card_id;
+            clear_game_state();
+            install_game_state(Some(runner.state().clone()));
+            let submit = |actor, action: GameAction| {
+                let input = serde_json::from_value(serde_json::to_value(action).unwrap()).unwrap();
+                match submit_action_inner(actor, input).unwrap() {
+                    SubmittedAction::Applied { .. } => Ok(()),
+                    SubmittedAction::Rejected { rejection } => Err(rejection.code),
+                }
+            };
+            submit(
+                controller,
+                GameAction::CastSpell {
+                    object_id,
+                    card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            )
+            .unwrap();
+            let multikicker = name == "Everflowing Chalice";
+            if name == "Archangel of Wrath" || multikicker {
+                submit(controller, GameAction::DecideOptionalCost { index: 0 }).unwrap();
+            }
+            let state = &with_installed_state(GameState::clone).unwrap();
+            for player in &state.players {
+                let seat = player.id;
+                let reference =
+                    serde_json::to_value(ClientGameStateRef::wrap(state, Some(seat))).unwrap();
+                let expected = &reference["derived"]["choice_presentation"];
+                assert_eq!(expected.is_object(), seat == controller);
+                if seat == controller {
+                    assert_eq!(expected["question"]["type"], "PayKicker");
+                    assert!(expected["interaction_id"].is_string());
+                    assert_eq!(expected["outcomes"][1]["label"]["type"], "DeclineKicker");
+                }
+                let filtered = filter_state_for_viewer(state, seat);
+                let envelope =
+                    serde_json::to_value(viewer_snapshot(state, &filtered, seat)).unwrap();
+                if multikicker {
+                    let prompt = &envelope["state"]["derived"]["choice_presentation"];
+                    if seat == controller {
+                        // CR 702.33c + CR 702.33d: another payment would be the second kick.
+                        assert_eq!(
+                            prompt["question"]["family"],
+                            serde_json::json!({"type": "Repeatable", "declared": 1, "next_total": 2})
+                        );
+                    } else {
+                        assert!(prompt.is_null());
+                    }
+                }
+                assert_eq!(
+                    &envelope["state"]["derived"]["choice_presentation"],
+                    expected
+                );
+                if seat == PlayerId(0) {
+                    let local = serde_json::to_value(local_seat_client_state(state)).unwrap();
+                    assert_eq!(&local["derived"]["choice_presentation"], expected);
+                }
+            }
+            if multikicker {
+                submit(controller, GameAction::DecideOptionalCost { index: 1 }).unwrap();
+                for seat in [P0, P1] {
+                    submit(seat, GameAction::PassPriority).unwrap();
+                }
+                let resolved = with_installed_state(GameState::clone).unwrap();
+                assert!(resolved.pending_cast.is_none());
+                assert!(resolved.stack.is_empty());
+                assert_eq!(resolved.waiting_for, WaitingFor::Priority { player: P0 });
+                let chalice = &resolved.objects[&object_id];
+                assert_eq!(chalice.zone, Zone::Battlefield);
+                // CR 702.33d: Chalice counts the one declared kick on entry.
+                assert_eq!(
+                    chalice
+                        .counters(Reader::Outside)
+                        .get(&CounterType::Generic("charge".into())),
+                    Some(&1)
+                );
+                continue;
+            }
+            for action in [
+                GameAction::DecideOptionalCost { index: 0 },
+                GameAction::DecideOptionalCost { index: 1 },
+                GameAction::CancelCast,
+            ] {
+                install_game_state(Some(state.clone()));
+                let other = if controller == P0 { P1 } else { P0 };
+                assert_eq!(
+                    submit(other, action.clone()),
+                    Err(ActionRejectionCode::WrongPlayer)
+                );
+                assert_eq!(
+                    with_installed_state(GameState::clone).unwrap().waiting_for,
+                    state.waiting_for
+                );
+                submit(controller, action.clone()).unwrap();
+                let accepted = matches!(action, GameAction::DecideOptionalCost { index: 0 });
+                let bound =
+                    if name == "Blood Beckoning" && !matches!(action, GameAction::CancelCast) {
+                        let selected: Vec<_> = targets[..=usize::from(accepted)]
+                            .iter()
+                            .copied()
+                            .map(TargetRef::Object)
+                            .collect();
+                        submit(
+                            controller,
+                            GameAction::SelectTargets {
+                                targets: selected.clone(),
+                            },
+                        )
+                        .unwrap();
+                        selected
+                    } else {
+                        vec![]
+                    };
+                let fork = with_installed_state(GameState::clone).unwrap();
+                assert_eq!(fork.waiting_for, WaitingFor::Priority { player: P0 });
+                assert!(fork.pending_cast.is_none());
+                let spell = &fork.objects[&object_id];
+                if matches!(action, GameAction::CancelCast) {
+                    assert_eq!(spell.zone, Zone::Hand);
+                    assert!(spell.kickers_paid.is_empty());
+                    assert!(fork.stack.is_empty());
+                    continue;
+                }
+                let expected: &[_] = match (name == "Archangel of Wrath", accepted) {
+                    (true, true) => &[First, Second],
+                    (true, false) | (false, true) => &[First],
+                    (false, false) => &[],
+                };
+                assert_eq!(spell.zone, Zone::Stack);
+                assert_eq!(spell.kickers_paid, expected);
+                assert_eq!(fork.stack.len(), 1);
+                let entry = &fork.stack[0];
+                assert_eq!(entry.source_id, object_id);
+                let StackEntryKind::Spell { ability, .. } = &entry.kind else {
+                    panic!("expected spell")
+                };
+                if let Some(ability) = ability {
+                    assert_eq!(ability.context.kickers_paid, expected);
+                }
+                assert_eq!(
+                    ability.as_ref().map_or(&[][..], |a| a.targets.as_slice()),
+                    bound
+                );
             }
         }
         clear_game_state();
@@ -11991,7 +12250,11 @@ fn submit_ai_action_proposal_inner(
         (application, priority_owner)
     }) {
         Ok((AiProposalApplication::AppliedStackPass { result }, _)) => {
-            record_verified_ai_priority_pass(actor, proposal.contract.semantic_owner);
+            record_verified_ai_priority_pass(
+                actor,
+                proposal.contract.semantic_owner,
+                &result.events,
+            );
             invalidate_ai_proposals();
             AiProposalSubmission::Applied {
                 result: Box::new(result),
@@ -12002,6 +12265,7 @@ fn submit_ai_action_proposal_inner(
                 actor,
                 priority_owner,
                 action.stamped_by_host(submitted_at_ms),
+                &result.events,
             );
             invalidate_ai_proposals();
             AiProposalSubmission::Applied {
@@ -14249,7 +14513,7 @@ mod replay_bridge_tests {
                 applied,
                 "passing priority while waiting on it is always legal"
             );
-            record_replay_action(false, player, GameAction::PassPriority);
+            record_replay_action(false, player, GameAction::PassPriority, &[]);
         }
 
         let replay_json =
@@ -14739,7 +15003,7 @@ mod replay_bridge_tests {
             player_id: PlayerId(0),
             count: 1,
         });
-        record_replay_action(true, PlayerId(0), debug_action);
+        record_replay_action(true, PlayerId(0), debug_action, &[]);
 
         assert!(
             !has_replay_recording(),
@@ -18027,7 +18291,7 @@ mod teammate_browser_ai_tests {
         );
 
         REPLAY_LOG.with(|cell| cell.set(Some(prefix)));
-        record_replay_action(false, P1, GameAction::PassPriority);
+        record_replay_action(false, P1, GameAction::PassPriority, &[]);
         let bare = export_replay_log().expect("the bare control exports");
         let length = load_replay_for_playback_inner(&bare).expect("the bare control loads");
         assert_eq!(playback_at(length).priority_passes, BTreeSet::from([P0]));
@@ -18037,7 +18301,7 @@ mod teammate_browser_ai_tests {
             mode,
             boundary: None,
         };
-        record_owned_action(P1, Some(P1), preference.clone());
+        record_owned_action(P1, Some(P1), preference.clone(), &[]);
         let json: serde_json::Value = serde_json::from_str(&export_replay_log().unwrap()).unwrap();
         let recorded = &json["actions"][pass_index + 1];
         assert_eq!(
@@ -18084,6 +18348,12 @@ mod teammate_browser_ai_tests {
                 .collect(),
             ..Default::default()
         };
+        let mut player = deck.clone();
+        if format_config.format.is_archenemy_family() {
+            // An ongoing scheme that affects only creatures keeps this replay
+            // focused on Bolt and avoids the fixture-dependent default deck.
+            player.scheme_deck = vec!["The Very Soil Shall Shake".into()];
+        }
         let header = ReplayHeader {
             accepted_registrations: None,
             format_config,
@@ -18092,7 +18362,7 @@ mod teammate_browser_ai_tests {
             first_player: Some(P0.0),
             seed: 42,
             deck_data: Some(DeckList {
-                player: deck.clone(),
+                player,
                 opponent: deck.clone(),
                 ai_decks: vec![deck; usize::from(player_count - 2)],
                 ..Default::default()

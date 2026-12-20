@@ -611,6 +611,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         // A replacement consult's scratch, installed and restored within one call, so `None`
         // between actions.
         replacement_destructions: _,
+        // Per-member shuffle captures are popped before returning from delivery.
+        staged_library_shuffle_captures: _,
         deferred_entry_events,
         unsettled_entry_batch_events,
         pending_token_battlefield_entry,
@@ -871,6 +873,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         last_created_token_ids,
         last_revealed_ids,
         revealed_publications,
+        private_library_piles,
+        unindexed_library_pile_reveals,
         scoped_reveal_sets,
         tracked_set_publication_generation,
         last_parent_target_missing_reason,
@@ -1067,6 +1071,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         placed_sticker_this_resolution, noted_numbers_this_resolution, last_chosen_damage_source,
         all_creature_types, all_card_names, booster_shelf, booster_pack_pool, log_player_names,
         last_created_token_ids, last_revealed_ids, revealed_publications,
+        private_library_piles, unindexed_library_pile_reveals,
         last_parent_target_missing_reason, private_look_ids, private_look_player,
         last_zone_changed_ids, last_put_at_library_position_arrived,
         exile_rider_countered_ids, last_vote_ballots, last_effect_amount,
@@ -4189,6 +4194,7 @@ impl AdvanceOperands for ZoneChangeRecord {
             controller: _,
             owner: _,
             library_pile_seat: _,
+            pile_hand_controller: _,
             arrival: _,
             from_zone: _,
             cast_from_zone: _,
@@ -6938,6 +6944,7 @@ impl AdvanceOperands for GameEvent {
             Self::CardsDrawn {
                 player_id: _,
                 count,
+                hand_slot: _,
             } => {
                 reading(f, ReadingSubject::Reports, ReadingRef::U32(count));
             }
@@ -7028,6 +7035,14 @@ impl AdvanceOperands for GameEvent {
             } => {
                 object_id.operands(f);
                 countered_by.operands(f);
+            }
+            // CR 733.1: an undone cast; only the spell it concerns is an operand.
+            Self::SpellCastCancelled {
+                player_id: _,
+                object_id,
+                returned_to: _,
+            } => {
+                object_id.operands(f);
             }
             Self::CounterAdded {
                 object_id,
@@ -7178,6 +7193,7 @@ impl AdvanceOperands for GameEvent {
                 source.operands(f);
                 creatures.operands(f);
             }
+            Self::LibraryPileDisclosed(disclosure) => disclosure.private_cards.operands(f),
             Self::CardsRevealed {
                 player: _,
                 card_ids,
@@ -8064,6 +8080,7 @@ fn recapture(record: &mut ZoneChangeRecord, card: &GameObject) {
         controller: _,
         owner: _,
         library_pile_seat,
+        pile_hand_controller,
         arrival,
         from_zone: _,
         cast_from_zone: _,
@@ -8087,6 +8104,7 @@ fn recapture(record: &mut ZoneChangeRecord, card: &GameObject) {
         departure_copy,
     } = std::mem::replace(record, fresh);
     record.library_pile_seat = library_pile_seat;
+    record.pile_hand_controller = pile_hand_controller;
     record.arrival = arrival;
     record.attachments = attachments;
     record.linked_exile_snapshot = linked_exile_snapshot;

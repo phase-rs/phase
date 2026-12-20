@@ -1568,6 +1568,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         }
         Effect::SeparateIntoPiles {
             partition_subject: _,
+            separator,
+            pile_chooser: _,
+            pile_faces: _,
             object_filter,
             chooser,
             chosen_pile_effect,
@@ -1578,6 +1581,16 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                 .or(scan_target_filter(object_filter, target_ctx, mode))
                 .or(scan_player_scope(chooser))
                 .or(ability_definition_axes(chosen_pile_effect, mode));
+            match separator {
+                Some(crate::types::ability::PileSeparator::TargetOpponent { target }) => {
+                    acc = acc.or(scan_target_filter(target, target_ctx, mode));
+                }
+                Some(
+                    crate::types::ability::PileSeparator::Controller
+                    | crate::types::ability::PileSeparator::ElectedOpponent,
+                )
+                | None => {}
+            }
             if let Some(e) = unchosen_pile_effect {
                 acc = acc.or(ability_definition_axes(e, mode));
             }
@@ -7480,6 +7493,8 @@ fn scan_replacement_condition(x: &ReplacementCondition, mode: ScanMode) -> Axes<
         // placement) — event-scoped like `EffectCausedDiscard`'s flag, no board
         // census and no projected player resource.
         ReplacementCondition::EffectCausedPlacement => Axes::NONE,
+        // CR 614.1a: reads only the event's own placement origin — event-scoped like EffectCausedPlacement, no board census and no projected player resource.
+        ReplacementCondition::PlacementByTaggedAbility { tag: _ } => Axes::NONE,
         ReplacementCondition::OnlyExtraTurn => Axes::NONE,
         ReplacementCondition::TokenSubtypeMatches { subtypes: _ } => Axes::NONE,
         ReplacementCondition::TokenCoreTypeMatches { core_types: _ } => Axes::NONE,
@@ -10247,7 +10262,8 @@ fn scan_casting_restriction(restriction: &CastingRestriction, mode: ScanMode) ->
                 scan_parsed_condition(condition, mode)
             })
         }
-        // Timing windows, mana-color allowances and zone pools are leaf selectors.
+        // Timing windows, mana-color allowances, zone pools and the announced-X
+        // floor are leaf selectors.
         CastingRestriction::AsSorcery
         | CastingRestriction::DuringCombat
         | CastingRestriction::DuringOpponentsTurn
@@ -10266,7 +10282,8 @@ fn scan_casting_restriction(restriction: &CastingRestriction, mode: ScanMode) ->
         | CastingRestriction::AfterCombat
         | CastingRestriction::CantSpendMana
         | CastingRestriction::SpendOnlyOnX { colors: _ }
-        | CastingRestriction::OnlyFromZones { zones: _, pool: _ } => Axes::NONE,
+        | CastingRestriction::OnlyFromZones { zones: _, pool: _ }
+        | CastingRestriction::MinimumX { value: _ } => Axes::NONE,
     }
 }
 
@@ -12337,6 +12354,7 @@ fn replacement_condition_comparators(
         | ReplacementCondition::EventSourceControlledBy { .. }
         | ReplacementCondition::EffectCausedDiscard
         | ReplacementCondition::EffectCausedPlacement
+        | ReplacementCondition::PlacementByTaggedAbility { .. }
         | ReplacementCondition::OnlyExtraTurn
         | ReplacementCondition::TokenSubtypeMatches { .. }
         | ReplacementCondition::TokenCoreTypeMatches { .. }

@@ -5,6 +5,9 @@
     "bottom": "Position 1 liegt danach oben auf diesem Stapel. Die letzte Karte liegt unter der Bibliothek ihres Besitzers.",
     "mulliganBottom": "Position 1 liegt danach oben auf diesem Stapel. Die letzte Karte liegt unter deiner Bibliothek."
   },
+  "animation": {
+    "hiddenCard": "Verdeckte Karte"
+  },
   "priorZoneChoices": {
     "heading": "Bisherige Entscheidungen",
     "declined": "Verzichtet",
@@ -732,6 +735,9 @@
     "exileLower": "Exil",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "Keine Karten in {{zone}}",
+    "noFilterMatches": "Keine Karten passen zu diesem Filter",
+    "organizeGraveyard": "Friedhof ordnen",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} von {{count}})",
     "castFromZone": "Aus {{zone}} wirken: {{name}}",
     "activateFromZone": "Aus {{zone}} aktivieren: {{name}}",
     "viewCount": "{{count}} ansehen",
@@ -1594,6 +1600,8 @@
       "destinationTop": "oben auf deine Bibliothek",
       "destinationBattlefield": "auf das Schlachtfeld",
       "destinationHand": "auf deine Hand",
+      "titleGraveyardOrder": "Reihenfolge für deinen Friedhof",
+      "hintGraveyardOrder": "Ordne diese Karten von unten nach oben.",
       "titleSplit": "Die übrigen Karten aufteilen",
       "subtitleSplit_one": "Ordne die Karten an: {{count}} kommt oben auf deine Bibliothek, die übrigen {{remaining}} kommen nach unten",
       "subtitleSplit_other": "Ordne die Karten an: {{count}} kommen oben auf deine Bibliothek, die übrigen {{remaining}} kommen nach unten",
@@ -2249,6 +2257,25 @@
     "attachments": "Mit {{names}}"
   },
   "optionalCost": {
+    "kicker": {
+      "question": "Bonus {{cost}} bezahlen?",
+      "multi": "Multibonus {{cost}} bezahlen?",
+      "kick": "Bonus wählen",
+      "without": "Ohne Bonus fortfahren",
+      "choose": "Bonus {{cost}} wählen",
+      "skip": "Diesen Bonus überspringen",
+      "too": "Auch den Bonus {{cost}} wählen",
+      "keep": "Nur den Bonus {{cost}} behalten",
+      "once": "Bonus einmal wählen",
+      "more_one": "Bonus erneut wählen (insgesamt {{count}})",
+      "more_few": "Bonus erneut wählen (insgesamt {{count}})",
+      "more_many": "Bonus erneut wählen (insgesamt {{count}})",
+      "more_other": "Bonus erneut wählen (insgesamt {{count}})",
+      "stop_one": "Bei {{count}} aufhören",
+      "stop_few": "Bei {{count}} aufhören",
+      "stop_many": "Bei {{count}} aufhören",
+      "stop_other": "Bei {{count}} aufhören"
+    },
     "replicate": {
       "title": "Reproduktion bezahlen?",
       "again": "Reproduktion erneut bezahlen? ({{times}}× bezahlt)",
@@ -2789,6 +2816,13 @@
     "keep": "Behalten"
   },
   "separatePiles": {
+    "faceDown": "Verdeckt",
+    "faceUp": "Offen",
+    "chooseFaceDown": "Verdeckten Stapel wählen",
+    "chooseFaceUp": "Offenen Stapel wählen",
+    "partitionLibrarySubtitle": "Teile die Karten in zwei Stapel. {{chooser}} wählt einen aus.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "Ein Gegner",
     "chooserName": "Spieler {{number}}",
     "partitionTitle": "In zwei Stapel aufteilen",
     "partitionSubtitle": "Teile deine Kreaturen in zwei Stapel auf. {{chooser}} wird einen wählen.",

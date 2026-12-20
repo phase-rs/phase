@@ -1492,6 +1492,8 @@ fn count_matching_trigger_event_subjects(
         | GameEvent::ShortcutRepetition { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
+        // CR 733.1: no abilities trigger from an undone cast, so it names no subject.
+        | GameEvent::SpellCastCancelled { .. }
         | GameEvent::ObjectIntensified { .. }
         | GameEvent::ExtraTurnCreated { .. }
         | GameEvent::ObjectConjured { .. }
@@ -1592,6 +1594,7 @@ fn count_matching_trigger_event_subjects(
         // CR 714.2: names a Saga, but chapter-ability meta-triggers are never
         // batched ("one or more" has no reading over chapter resolutions).
         | GameEvent::SagaChapterAbilityResolved { .. }
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. } => 0,
     }
 }
@@ -9417,6 +9420,7 @@ mod tests {
         let unrelated = GameEvent::CardsDrawn {
             player_id: PlayerId(0),
             count: 1,
+            hand_slot: None,
         };
         assert!(!match_play_card_without_reader(
             &unrelated,

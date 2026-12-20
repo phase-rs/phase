@@ -296,8 +296,31 @@
     },
     "compact": { "sideboardRegion": "Pool compatto" },
     "toolbar": { "label": "Disposizione del tabellone" },
-    "layout": { "label": "Layout", "columns": "Colonne", "maxPerRow": "Massimo di colonne per riga", "decreaseMaxPerRow": "Riduci massimo di colonne per riga", "increaseMaxPerRow": "Aumenta massimo di colonne per riga" },
-    "sort": { "label": "Raggruppa per", "group": "Raggruppa", "cmc": "Valore di mana", "color": "Colore", "rarity": "Rarità", "type": "Tipo" },
+    "layout": { "label": "Layout", "columns": "Colonne", "maxPerRow": "Massimo di colonne per riga", "decreaseMaxPerRow": "Riduci massimo di colonne per riga", "increaseMaxPerRow": "Aumenta massimo di colonne per riga", "sort": "Ordina" },
+    "builderLayout": { "label": "Layout", "rail": "Mazzo laterale", "boards": "Tavole", "columns": "Colonne", "stacks": "Pile", "list": "Elenco", "inspector": "Ispettore", "settings": "Impostazioni layout" },
+    "inspector": { "rail": "Carta e mazzo", "stats": "Statistiche", "empty": "Passa sopra o seleziona una carta per esaminarla." },
+    "phoneLayout": { "tabs": "Schede", "drawer": "Cassetto" },
+    "drawer": { "label": "Mazzo", "view": "Vedi mazzo", "done": "Fatto" },
+    "stacks": { "rail": "Riepilogo del mazzo", "otherLands": "Altre terre" },
+    "filters": {
+      "label": "Filtri",
+      "search": "Cerca nomi delle carte",
+      "colors": "Colori",
+      "types": "Tipi",
+      "rarities": "Rarità",
+      "min": "Valore di mana minimo",
+      "max": "Valore di mana massimo",
+      "showing": "{{shown}} di {{total}} mostrate",
+      "reset": "Reimposta",
+      "sevenPlus": "7+"
+    },
+    "sort": {
+      "thenOrderBy": "Poi ordina per",
+      "swap": "Inverti raggruppamento e ordinamento",
+      "name": "Nome",
+      "none": "Nessuno",
+      "label": "Raggruppa per", "group": "Raggruppa", "cmc": "Valore di mana", "color": "Colore", "rarity": "Rarità", "type": "Tipo"
+    },
     "rows": { "label": "Righe del tabellone", "one": "Una riga", "two": "Due righe" },
     "rowHeaders": { "creatures": "Creature", "nonCreatures": "Non creature" },
     "columns": { "label": "Colonne del tabellone", "add": "Aggiungi colonna", "removeFinal": "Rimuovi ultima colonna", "removeHeader": "Rimuovi colonna {{column}}" },
@@ -321,6 +344,7 @@
     "drag": { "started": "Trascinamento di {{card}}.", "target": "Rilascia in {{zone}}, colonna {{column}}.", "success": "{{card}} scelta.", "moved": "{{card}} spostata.", "cancelled": "Scelta annullata.", "rejected": "Impossibile scegliere {{card}}. È stata ripristinata.", "dispatchError": "Impossibile inviare {{card}}. Riprova." },
     "announcement": {
       "moved": "{{card}} spostata in {{zone}}, colonna {{column}}, posizione {{position}}.",
+      "movedToSurface": "{{card}} spostata in {{zone}} ({{surface}}).",
       "columnRemoved": "Colonna {{column}} rimossa e tabellone ricostruito."
     }
   },
@@ -334,6 +358,11 @@
     "versus": "vs"
   },
   "limitedDeck": {
+    "list": {
+      "creatures": "Creature",
+      "spells": "Magie non creatura",
+      "lands": "Terre"
+    },
     "clearDeck": "Svuota mazzo",
     "undoClear": "Annulla",
     "basicLandsCount_one": "Terre base ({{count}})",

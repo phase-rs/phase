@@ -1390,7 +1390,7 @@ pub struct DraftCardInstance {
     /// Exact printing of an opened copy, when the source supplies one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub printing: Option<CardPrinting>,
-    /// Color identity letters, e.g. ["W", "U"]. Populated at pack generation from set pool data.
+    /// Card color letters, e.g. ["W", "U"]. Populated at pack generation from set pool data.
     #[serde(default)]
     pub colors: Vec<String>,
     /// Converted mana cost. Populated at pack generation from set pool data.
