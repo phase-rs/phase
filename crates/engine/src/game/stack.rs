@@ -1445,10 +1445,21 @@ fn finish_spell_stack_exit(
     // AdventureCreature permission: the player who exiled it may play the card
     // from exile (the engine grants the owner; see the variant doc) — cast its
     // permanent face, or play a land face as a land (CR 116.2a).
+    // A Vengeance spell (Dark Tutor) states only "Then exile it." — it has no
+    // Comprehensive Rules entry, so the Adventure follow-on cast (CR 715.3d,
+    // which names "a spell that was cast as an Adventure") isn't granted.
     if casting_variant == CastingVariant::Adventure {
         if let Some(obj) = state.objects.get_mut(&spell_id) {
-            obj.casting_permissions
-                .push(crate::types::ability::CastingPermission::AdventureCreature);
+            let vengeance = obj.back_face.as_ref().is_some_and(|face| {
+                face.card_types
+                    .subtypes
+                    .iter()
+                    .any(|subtype| subtype == "Vengeance")
+            });
+            if !vengeance {
+                obj.casting_permissions
+                    .push(crate::types::ability::CastingPermission::AdventureCreature);
+            }
         }
     }
     if casting_variant == CastingVariant::Omen {
@@ -2393,7 +2404,9 @@ fn resolved_spell_destination(
         // queued by `arm_rebound`.
         Zone::Exile
     } else if casting_variant == CastingVariant::Adventure {
-        // CR 715.3d: Adventure spell resolves → exile with casting permission.
+        // CR 715.3d: an Adventure spell is exiled as it resolves. A Vengeance spell
+        // (Dark Tutor) shares this destination for its printed "Then exile it." The
+        // follow-on casting permission is handled at stack exit.
         Zone::Exile
     } else if casting_variant == CastingVariant::Omen {
         // CR 720.3d: Omen spell resolves → shuffle into owner's library.
@@ -7419,22 +7432,32 @@ pub fn stack_display_groups(state: &GameState) -> Vec<StackDisplayGroup> {
 /// on an occurrence that has since changed zones names nothing). This is the
 /// public, unindexed presentation of the lease map; read it from rules state.
 pub(crate) fn stack_revealed_card_names(state: &GameState) -> BTreeMap<ObjectId, Vec<String>> {
-    state
-        .stack_bound_reveals
-        .iter()
-        .filter_map(|(entry, occurrences)| {
-            let names: Vec<String> = occurrences
-                .iter()
-                .filter_map(|occurrence| {
-                    state.objects.get(&occurrence.object_id).and_then(|object| {
-                        (ObjectIncarnationRef::from_object(object) == *occurrence)
-                            .then(|| object.name.clone())
-                    })
-                })
-                .collect();
-            (!names.is_empty()).then_some((*entry, names))
-        })
-        .collect()
+    let mut publications = BTreeMap::<_, Vec<_>>::new();
+    for (entry, occurrences) in state.stack_bound_reveals.iter() {
+        let names = occurrences.iter().filter_map(|occurrence| {
+            state.objects.get(&occurrence.object_id).and_then(|object| {
+                (ObjectIncarnationRef::from_object(object) == *occurrence)
+                    .then(|| object.name.clone())
+            })
+        });
+        let mut names = names.peekable();
+        if names.peek().is_some() {
+            publications.entry(*entry).or_default().extend(names);
+        }
+    }
+    for (entry, occurrences) in state.unindexed_library_pile_reveals.iter().chain(
+        state
+            .private_library_piles
+            .iter()
+            .map(|frame| (&frame.reveal_anchor, &frame.face_up)),
+    ) {
+        let names =
+            super::effects::separate_piles::private_library::public_pile_names(state, occurrences);
+        if !names.is_empty() {
+            publications.entry(*entry).or_default().extend(names);
+        }
+    }
+    publications
 }
 
 /// [`stack_display_groups`] over a viewer projection, with the public reveal
@@ -7500,6 +7523,12 @@ struct StackGroupKey {
     description: Option<String>,
     selected_mode_labels: Vec<String>,
     targets: Vec<TargetRef>,
+    /// CR 400.7 + CR 608.2b: the ordered target currency from
+    /// `derived_views::stack_entry_target_currency`, as published by
+    /// `stack_entry_targets`. Two otherwise-equal entries where only one still
+    /// names the pinned incarnation must not coalesce, because the drawn
+    /// representative is the only row whose targets the display reads.
+    target_currency: Vec<bool>,
     paid: Option<StackPaidSnapshot>,
     is_pending: bool,
     provenance: Option<crate::types::game_state::SyntheticTriggerProvenance>,
@@ -7538,6 +7567,10 @@ fn group_key(
         .ability
         .map(flatten_targets_in_chain)
         .unwrap_or_default();
+    let target_currency = crate::game::derived_views::stack_entry_target_currency(state, entry)
+        .into_iter()
+        .map(|(_, current)| current)
+        .collect();
     let selected_mode_labels = effective_ability
         .ability
         .map(|ability| ability.selected_mode_labels.clone())
@@ -7558,6 +7591,7 @@ fn group_key(
         description: description.map(str::to_owned),
         selected_mode_labels,
         targets,
+        target_currency,
         paid,
         is_pending: effective_ability.is_pending,
         provenance,
@@ -11587,6 +11621,73 @@ mod tests {
             "chained targets must participate in stack grouping; got {:?}",
             groups
         );
+    }
+
+    /// CR 400.7 + CR 608.2b: two same-source activations naming the same
+    /// storage id coalesce only when the announced incarnation is equally
+    /// current. A stale announcement and a current one sharing a target id
+    /// stay separate so the drawn representative carries the current arrow;
+    /// two current ones (or two stale ones) still coalesce.
+    #[test]
+    fn stack_display_groups_distinguish_target_currency() {
+        use crate::types::ability::{Effect, ResolvedAbility};
+        use crate::types::identifiers::{CardId, ObjectId};
+
+        let mut state = GameState::new_two_player(42);
+        let sid = crate::game::zones::create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Pinger".to_string(),
+            Zone::Battlefield,
+        );
+        let target = crate::game::zones::create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let mk_entry = |state: &GameState, id: u64| {
+            let mut ability = ResolvedAbility::new(
+                Effect::NoOp,
+                vec![TargetRef::Object(target)],
+                sid,
+                PlayerId(0),
+            );
+            ability.announce_target_pins(state);
+            StackEntry {
+                id: ObjectId(id),
+                source_id: sid,
+                controller: PlayerId(0),
+                kind: StackEntryKind::ActivatedAbility {
+                    source_id: sid,
+                    ability: Box::new(ability),
+                },
+            }
+        };
+
+        let stale = mk_entry(&state, 10_001);
+        state.objects.get_mut(&target).unwrap().bump_incarnation();
+        let current_a = mk_entry(&state, 10_002);
+        let current_b = mk_entry(&state, 10_003);
+        state.stack.push_back(stale);
+        state.stack.push_back(current_a);
+        state.stack.push_back(current_b);
+
+        let groups = stack_display_groups(&state);
+        assert_eq!(
+            groups.len(),
+            2,
+            "mixed target currency must not coalesce; got {groups:?}"
+        );
+        assert_eq!(groups[0].member_ids, vec![ObjectId(10_001)]);
+        assert_eq!(
+            groups[1].member_ids,
+            vec![ObjectId(10_002), ObjectId(10_003)],
+            "equal target currency still coalesces"
+        );
+        assert_eq!(groups[1].count, 2);
     }
 
     /// KeywordAction entries (Equip/Crew/etc.) carry their targets inside

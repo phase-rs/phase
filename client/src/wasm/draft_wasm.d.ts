@@ -151,15 +151,6 @@ export function export_draft_session(): string;
 export function export_local_fifo_session(owner: number): string;
 
 /**
- * Narrow a limited-pool listing through the ENGINE's filtering authority
- * (#7546 review): the display sends the listing and a typed `PoolFilter`;
- * it renders exactly the returned instance ids. Each instance is classified
- * inside draft-core, so wire-delivered groups (of any protocol vintage) are
- * not an input. Stateless — usable by P2P guests.
- */
-export function filter_pool_listing(listing_json: string, filter_json: string): any;
-
-/**
  * Get a bot's auto-built deck for match play.
  *
  * `bot_seat`: seat index 1-7 for the bot opponent.
@@ -375,6 +366,18 @@ export function pool_filter_options(pool_json: string): any;
  * Bind the bot's ordered suggestion against its pool without submitting a deck.
  */
 export function prepare_bot_deck(bot_seat: number, main_deck_json: string, copy_selection_json: string): any;
+
+/**
+ * Project a limited-pool listing for one display request through the
+ * ENGINE's ordering and filtering authority
+ * (`draft_core::view::project_pool_listing`): the display sends the physical
+ * copies it lists and what it asks for (primary grouping, secondary order,
+ * typed filter); it renders exactly the returned groups, order and counts.
+ * Each instance is classified inside draft-core, so wire-delivered groups (of
+ * any protocol vintage) are not an input. Stateless — usable by P2P guests
+ * without a draft session.
+ */
+export function project_pool_listing(listing_json: string, request_json: string): any;
 
 /**
  * The deck a submission registers -- its main deck, the drafted copies
@@ -598,7 +601,6 @@ export interface InitOutput {
     readonly draft_procedure: (a: number, b: number, c: number) => [number, number, number];
     readonly export_draft_session: () => [number, number, number, number];
     readonly export_local_fifo_session: (a: number) => [number, number, number, number];
-    readonly filter_pool_listing: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly get_bot_deck: (a: number) => [number, number, number];
     readonly get_draft_status: () => [number, number, number];
     readonly get_draft_view_for_seat: (a: number) => [number, number, number];
@@ -623,6 +625,7 @@ export interface InitOutput {
     readonly plan_workspace_suggestion: (a: number, b: number) => [number, number, number];
     readonly pool_filter_options: (a: number, b: number) => [number, number, number];
     readonly prepare_bot_deck: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+    readonly project_pool_listing: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly resolve_deck_registration: (a: number, b: number) => [number, number, number];
     readonly resolve_shared_stack_bot_turns: () => [number, number, number];
     readonly resolve_workspace_policy: (a: number, b: number) => [number, number, number];

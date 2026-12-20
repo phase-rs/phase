@@ -13933,6 +13933,7 @@ fn as_enters_roller(roll: &GameEvent) -> Option<ObjectId> {
             pre_entry_source, ..
         } => *pre_entry_source,
         GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::TurnStarted { .. }
         | GameEvent::ExtraTurnCreated { .. }
@@ -13958,6 +13959,7 @@ fn as_enters_roller(roll: &GameEvent) -> Option<ObjectId> {
         | GameEvent::CreatureExerted { .. }
         | GameEvent::CreatureEnlisted { .. }
         | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Explored { .. }
         | GameEvent::Foretold { .. }
         | GameEvent::BecameForetold { .. }
         | GameEvent::PlayerLost { .. }
@@ -13982,6 +13984,8 @@ fn as_enters_roller(roll: &GameEvent) -> Option<ObjectId> {
         | GameEvent::DamageDealt { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
+        // CR 733.1: no abilities trigger from an undone cast.
+        | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
         | GameEvent::ObjectIntensified { .. }
@@ -23298,6 +23302,36 @@ fn departure_watch(delayed: &DelayedTrigger) -> Option<ObjectIncarnationRef> {
         })
 }
 
+/// CR 400.7 + CR 603.7c: does this event concern exactly the watched
+/// occurrence, not just the current occupant of its id? The single reader for
+/// every incarnation-bound delayed watch (`delayed_watch_incarnation`), for
+/// both `WheneverEvent` and `WhenNextEvent` conditions.
+fn event_names_watched_occurrence(
+    state: &GameState,
+    event: &GameEvent,
+    watched: ObjectIncarnationRef,
+) -> bool {
+    match event {
+        GameEvent::CombatDamageDealtToPlayer {
+            source_incarnations,
+            ..
+        } => source_incarnations.contains(&watched),
+        GameEvent::DamageDealt { .. } => {
+            super::targeting::event_context_incarnation(
+                &TargetFilter::TriggeringSource,
+                event,
+                watched.object_id,
+            ) == Some(watched)
+        }
+        // CR 110.1 + CR 400.7: a control change names the occurrence its
+        // observation captured immediately before the instruction (CR 603.10d).
+        GameEvent::ControllerChanged { evidence, .. } => state
+            .control_change_observation(*evidence)
+            .is_some_and(|observation| observation.subject.identity == watched),
+        _ => recorded_battlefield_departure_pin(event) == Some(watched),
+    }
+}
+
 /// CR 603.7b + CR 603.2c: the firings a duration-bearing ("this turn")
 /// `WheneverEvent` generator makes on one batch, through the same firing-group
 /// authority printed triggers use. Every admitted event is considered, not just
@@ -23353,21 +23387,7 @@ fn delayed_whenever_event_firings(
         // the current occupant of its storage ID. A death payload separately
         // follows the arrival in the graveyard.
         if let Some(watched) = watched_incarnation {
-            let matches_watch = match event {
-                GameEvent::CombatDamageDealtToPlayer {
-                    source_incarnations,
-                    ..
-                } => source_incarnations.contains(&watched),
-                GameEvent::DamageDealt { .. } => {
-                    super::targeting::event_context_incarnation(
-                        &TargetFilter::TriggeringSource,
-                        event,
-                        watched.object_id,
-                    ) == Some(watched)
-                }
-                _ => recorded_battlefield_departure_pin(event) == Some(watched),
-            };
-            if !matches_watch {
+            if !event_names_watched_occurrence(state, event, watched) {
                 continue;
             }
         }
@@ -24616,6 +24636,15 @@ fn delayed_when_next_event_matches(
         .iter()
         .enumerate()
         .filter(|(_, e)| !scan.withholds(state, e) && mana_production_admits_trigger(e, ability))
+        // CR 400.7 + CR 603.7c: a watch bound to one occurrence (Ogre
+        // Geargrabber's and Stolen Uniform's "that Equipment") ignores an event
+        // about a later object that reuses its id.
+        .filter(|(_, e)| {
+            ability
+                .context
+                .delayed_watch_incarnation
+                .is_none_or(|watched| event_names_watched_occurrence(state, e, watched))
+        })
         .filter_map(|(idx, event)| {
             for (alternative, t) in alternatives.clone().enumerate() {
                 if let Some(matcher) = super::trigger_matchers::trigger_matcher(t.mode.clone()) {
@@ -41768,6 +41797,7 @@ pub mod tests {
                         collective: true,
                     },
                     filter: TargetFilter::TriggeringPlayer,
+                    direction: crate::types::ability::TapStateChange::Tap,
                 },
                 scale: None,
                 payer: TargetFilter::TriggeringPlayer,
@@ -59440,6 +59470,7 @@ pub mod tests {
                 // not); stamped as the resolving-effect placement the
                 // doc's Amass-army sibling row describes.
                 cause: crate::types::proposed_event::CounterCause::ResolvingEffect,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),

@@ -3,7 +3,7 @@
 
 use engine::game::ability_utils::{declared_targets_in_chain, flatten_targets_in_chain};
 use engine::game::combat::AttackTarget;
-use engine::game::derived_views::derive_views;
+use engine::game::derived_views::{derive_views, ClientGameStateRef};
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::{AttachTarget, PhaseOutCause};
 use engine::game::object_reads::Reader;
@@ -385,6 +385,47 @@ fn warmonger_grants_menace_only_to_surviving_incarnations_from_its_firing() {
                 "CR 400.7: the returned creature is a new object"
             );
         }
+
+        let views = derive_views(runner.state(), Some(P0));
+        let slots = &views.stack_entry_details[&trigger].targets;
+        let wire = serde_json::to_value(ClientGameStateRef::wrap(runner.state(), Some(P0)))
+            .expect("client snapshot serializes");
+        let derived = &wire["derived"];
+        let wire_slots = derived["stack_entry_details"][trigger.0.to_string()]["targets"]
+            .as_array()
+            .expect("Warmonger has displayed referents");
+        assert_eq!(slots.len(), held.len());
+        assert_eq!(wire_slots.len(), held.len());
+        for ((target, slot), wire_slot) in held.iter().zip(slots).zip(wire_slots) {
+            let TargetRef::Object(id) = target else {
+                panic!("expected an attacker, got {target:?}");
+            };
+            assert_eq!(&slot.target, target);
+            assert_eq!(wire_slot["target"], serde_json::json!(target));
+            let current = !blinked.contains(id);
+            let wire_current = (!current).then_some(serde_json::Value::Bool(false));
+            // Reverting to the all-current fallback makes the wire omit `current`
+            // for the blinked attackers, where this assertion requires false.
+            assert_eq!(
+                wire_slot.get("current"),
+                wire_current.as_ref(),
+                "wire currency for attacker {id:?} (blink_both={blink_both})"
+            );
+            assert_eq!(
+                slot.current, current,
+                "derived currency for attacker {id:?} (blink_both={blink_both})"
+            );
+        }
+        let [group] = views.stack_display_groups.as_slice() else {
+            panic!("expected one stack display group");
+        };
+        assert_eq!(group.representative, trigger);
+        assert_eq!(group.member_ids, [trigger]);
+        assert_eq!(group.count, 1);
+        assert_eq!(
+            derived["stack_display_groups"],
+            serde_json::json!([{ "representative": trigger, "count": 1, "member_ids": [trigger] }])
+        );
 
         // Seed an unrelated population independently of Flicker's result.
         let state = runner.state_mut();

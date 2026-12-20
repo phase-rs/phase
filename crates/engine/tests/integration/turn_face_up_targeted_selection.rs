@@ -92,20 +92,23 @@ fn assert_clean_priority(runner: &GameRunner) {
 fn drive_to_priority(runner: &mut GameRunner) -> Vec<GameEvent> {
     let mut events = Vec::new();
     for _ in 0..64 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return events,
-            WaitingFor::Priority { .. } => {
-                events.extend(runner.pass_holding_team().expect("pass priority"));
+        let waiting = runner.state().waiting_for.clone();
+        if matches!(waiting, WaitingFor::Priority { .. }) {
+            if runner.state().stack.is_empty() {
+                return events;
             }
-            WaitingFor::OrderTriggers { triggers, .. } => {
-                runner
-                    .act(GameAction::OrderTriggers {
-                        order: (0..triggers.len()).collect(),
-                    })
-                    .expect("order triggers");
-            }
-            other => panic!("unexpected prompt while settling: {other:?}"),
+            events.extend(runner.pass_holding_team().expect("pass priority"));
+            continue;
         }
+        if let WaitingFor::OrderTriggers { triggers, .. } = waiting {
+            runner
+                .act(GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                })
+                .expect("order triggers");
+            continue;
+        }
+        panic!("unexpected prompt while settling: {waiting:?}");
     }
     panic!("resolution did not settle to a clean Priority window");
 }
@@ -114,19 +117,20 @@ fn drive_to_priority(runner: &mut GameRunner) -> Vec<GameEvent> {
 /// (e.g. an optional resolution choice) or a clean Priority window.
 fn resolve_stack_until_prompt(runner: &mut GameRunner) {
     for _ in 0..64 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
-                runner.pass_holding_team().expect("pass priority");
-            }
-            WaitingFor::OrderTriggers { triggers, .. } => {
-                runner
-                    .act(GameAction::OrderTriggers {
-                        order: (0..triggers.len()).collect(),
-                    })
-                    .expect("order triggers");
-            }
-            _ => return,
+        let waiting = runner.state().waiting_for.clone();
+        if matches!(waiting, WaitingFor::Priority { .. }) && !runner.state().stack.is_empty() {
+            runner.pass_holding_team().expect("pass priority");
+            continue;
         }
+        if let WaitingFor::OrderTriggers { triggers, .. } = waiting {
+            runner
+                .act(GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                })
+                .expect("order triggers");
+            continue;
+        }
+        return;
     }
     panic!("stack resolution did not reach the next prompt");
 }
@@ -153,27 +157,26 @@ fn sole_target_slot_legal_objects(runner: &GameRunner) -> (PlayerId, Vec<ObjectI
         .legal_targets
         .iter()
         .filter_map(|target| match target {
+            TargetRef::Player(_) => None,
             TargetRef::Object(id) => Some(*id),
-            _ => None,
         })
         .collect();
     (player, sorted_ids(ids))
 }
 
 fn unlocked_events(events: &[GameEvent]) -> Vec<ObjectId> {
-    sorted_ids(
-        events
-            .iter()
-            .filter_map(|event| match event {
-                GameEvent::TurnedFaceUp {
-                    object_id,
-                    zone: Some(Zone::Battlefield),
-                    ..
-                } => Some(*object_id),
-                _ => None,
-            })
-            .collect(),
-    )
+    let mut ids = Vec::new();
+    for event in events {
+        if let GameEvent::TurnedFaceUp {
+            object_id,
+            zone: Some(Zone::Battlefield),
+            ..
+        } = event
+        {
+            ids.push(*object_id);
+        }
+    }
+    sorted_ids(ids)
 }
 
 fn announce_spell(runner: &mut GameRunner, spell: ObjectId) {
@@ -1129,32 +1132,35 @@ fn advance_to_end_step_for_test(runner: &mut GameRunner) {
         if runner.state().phase == Phase::End {
             return;
         }
-        match runner.state().waiting_for.clone() {
-            WaitingFor::Priority { .. } => {
-                runner
-                    .act(GameAction::PassPriority)
-                    .expect("pass priority while advancing to end step");
-            }
-            WaitingFor::DeclareAttackers { .. } => {
-                runner
-                    .act(GameAction::DeclareAttackers {
-                        attacks: vec![],
-                        bands: vec![],
-                    })
-                    .expect("declare no attackers");
-            }
-            WaitingFor::DeclareBlockers { .. } => {
-                runner
-                    .act(GameAction::DeclareBlockers {
-                        assignments: vec![],
-                    })
-                    .expect("declare no blockers");
-            }
-            WaitingFor::OrderTriggers { .. } => {
-                runner.advance_until_stack_empty();
-            }
-            other => panic!("unexpected prompt while advancing to end step: {other:?}"),
+        let waiting = runner.state().waiting_for.clone();
+        if matches!(waiting, WaitingFor::Priority { .. }) {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("pass priority while advancing to end step");
+            continue;
         }
+        if matches!(waiting, WaitingFor::DeclareAttackers { .. }) {
+            runner
+                .act(GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                })
+                .expect("declare no attackers");
+            continue;
+        }
+        if matches!(waiting, WaitingFor::DeclareBlockers { .. }) {
+            runner
+                .act(GameAction::DeclareBlockers {
+                    assignments: vec![],
+                })
+                .expect("declare no blockers");
+            continue;
+        }
+        if matches!(waiting, WaitingFor::OrderTriggers { .. }) {
+            runner.advance_until_stack_empty();
+            continue;
+        }
+        panic!("unexpected prompt while advancing to end step: {waiting:?}");
     }
     panic!("failed to reach end step");
 }

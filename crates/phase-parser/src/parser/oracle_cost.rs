@@ -37,9 +37,9 @@ use crate::types::ability::{
     AbilityCost, AggregateFunction, AttachmentReferent, BeholdCostAction, BlightCount, ChoiceType,
     Comparator, ControllerRef, CostObjectCount, CostReduction, CounterCostSelection, FilterProp,
     ObjectProperty, PlayerFilter, PlayerRelation, PlayerScope, QuantityExpr, QuantityRef,
-    SacrificeCost, SacrificeRequirement, TapCreaturesRequirement, TargetFilter, TypedFilter,
-    EXILE_COST_ANY_NUMBER, EXILE_COST_X, REMOVE_COUNTER_COST_ALL, REMOVE_COUNTER_COST_ANY_NUMBER,
-    REMOVE_COUNTER_COST_X,
+    SacrificeCost, SacrificeRequirement, TapCreaturesRequirement, TapStateChange, TargetFilter,
+    TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X, REMOVE_COUNTER_COST_ALL,
+    REMOVE_COUNTER_COST_ANY_NUMBER, REMOVE_COUNTER_COST_X,
 };
 use crate::types::counter::parse_counter_match;
 use crate::types::zones::Zone;
@@ -500,7 +500,10 @@ fn fixup_bare_noun_continuations(costs: &mut [AbilityCost]) {
         Exile {
             zone: Option<Zone>,
         },
-        TapCreatures,
+        TapCreatures {
+            direction: TapStateChange,
+        },
+        // (continuation verb carries parsed direction)
         /// CR 701.9a: a chosen hand-discard leg ("discard an Island card and
         /// another card"); its continuations use the article-anchored grammar in
         /// `parse_discard_continuation`.
@@ -515,7 +518,11 @@ fn fixup_bare_noun_continuations(costs: &mut [AbilityCost]) {
             AbilityCost::Exile { zone, .. } => {
                 last_verb = Some(PrecedingVerb::Exile { zone: *zone })
             }
-            AbilityCost::TapCreatures { .. } => last_verb = Some(PrecedingVerb::TapCreatures),
+            AbilityCost::TapCreatures { direction, .. } => {
+                last_verb = Some(PrecedingVerb::TapCreatures {
+                    direction: *direction,
+                })
+            }
             AbilityCost::Discard {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 self_scope: crate::types::ability::DiscardSelfScope::FromHand,
@@ -570,10 +577,13 @@ fn fixup_bare_noun_continuations(costs: &mut [AbilityCost]) {
                                 zone: extract_filter_zone(&filter).or(zone),
                                 filter: Some(filter),
                             },
-                            PrecedingVerb::TapCreatures => AbilityCost::TapCreatures {
-                                requirement: TapCreaturesRequirement::count(count),
-                                filter,
-                            },
+                            PrecedingVerb::TapCreatures { direction } => {
+                                AbilityCost::TapCreatures {
+                                    requirement: TapCreaturesRequirement::count(count),
+                                    filter,
+                                    direction,
+                                }
+                            }
                             // Handled (and `continue`d) before this branch.
                             PrecedingVerb::Discard => continue,
                         };
@@ -608,9 +618,10 @@ fn fixup_bare_noun_continuations(costs: &mut [AbilityCost]) {
                         zone,
                         filter: Some(filter),
                     },
-                    PrecedingVerb::TapCreatures => AbilityCost::TapCreatures {
+                    PrecedingVerb::TapCreatures { direction } => AbilityCost::TapCreatures {
                         requirement: TapCreaturesRequirement::count(1),
                         filter,
+                        direction,
                     },
                     // Handled (and `continue`d) before this branch.
                     PrecedingVerb::Discard => continue,
@@ -954,16 +965,27 @@ pub(crate) fn parse_fixed_blight(input: &str) -> OracleResult<'_, u32> {
     .parse(input)
 }
 
-fn tap_x_head(input: &str) -> OracleResult<'_, bool> {
-    preceded(
-        alt((tag("tap "), tag("tapped "))),
-        map(
+/// CR 701.26a / CR 701.26b: typed tap/untap direction head for the set-based
+/// tap-state cost. `Tap` covers both printed verb spellings (`tap`/`tapped`);
+/// `Untap` is the CR 701.26b direction.
+fn tap_state_cost_direction(input: &str) -> OracleResult<'_, TapStateChange> {
+    alt((
+        value(TapStateChange::Tap, alt((tag("tap "), tag("tapped ")))),
+        value(TapStateChange::Untap, tag("untap ")),
+    ))
+    .parse(input)
+}
+
+fn tap_x_head(input: &str) -> OracleResult<'_, (TapStateChange, bool)> {
+    map(
+        pair(
+            tap_state_cost_direction,
             pair(
                 opt(terminated(tag("up to"), space1)),
                 terminated(alt((tag("x"), tag("{x}"))), alt((space1, eof))),
             ),
-            |(range, _)| range.is_none(),
         ),
+        |(direction, (range, _))| (direction, range.is_none()),
     )
     .parse(input)
 }
@@ -1567,15 +1589,24 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
 
     // CR 107.3a and CR 107.3f: the owner determines when the tap count is bound.
     // Commit the X head before the generic cost and effect fallbacks.
-    if let Some((exact, tap_rest)) = nom_on_lower(text, &lower, tap_x_head) {
+    if let Some(((direction, exact), tap_rest)) = nom_on_lower(text, &lower, tap_x_head) {
         let tap_lower = tap_rest.to_lowercase();
         let parsed = nom_on_lower(tap_rest, &tap_lower, |input| {
             map(
                 terminated(
-                    opt(terminated(tag("other"), space1)),
-                    terminated(tag("untapped"), space1),
+                    pair(
+                        opt(terminated(tag("other"), space1)),
+                        verify(
+                            alt((
+                                value(TapStateChange::Tap, tag("untapped")),
+                                value(TapStateChange::Untap, tag("tapped")),
+                            )),
+                            |state| *state == direction,
+                        ),
+                    ),
+                    space1,
                 ),
-                |other| {
+                |(other, _)| {
                     if other.is_some() {
                         CountWord::SourceExclusion
                     } else {
@@ -1597,6 +1628,7 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
                 return AbilityCost::TapCreatures {
                     requirement,
                     filter,
+                    direction,
                 };
             }
         }
@@ -1605,11 +1637,14 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
         };
     }
 
-    // "Tap an untapped creature you control" / "Tap two untapped creatures you control"
-    // / "Tap another untapped creature you control"
-    if let Some(((), tap_rest)) = nom_on_lower(text, &lower, |i| {
-        value((), alt((tag("tap "), tag("tapped ")))).parse(i)
-    }) {
+    // CR 701.26a (tap: "Tap an untapped creature you control" / "Tap two
+    // untapped creatures you control" / "Tap another untapped creature you
+    // control") and CR 701.26b (untap: "Untap a tapped creature you control" /
+    // "Untap two tapped creatures you control"). CR 118.3 + CR 601.2b + CR
+    // 601.2h + CR 602.2b: these are cost resources the ability's controller
+    // must have available in full. The tap/untap verb
+    // selects the direction; the untap branch requires the `tapped` state.
+    if let Some((direction, tap_rest)) = nom_on_lower(text, &lower, tap_state_cost_direction) {
         let tap_lower = tap_rest.to_lowercase();
         // The leading quantifier reports a typed `CountWord` alongside the
         // count. "Another"/"other" is not merely a quantity of one: it is the
@@ -1618,7 +1653,7 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
         // signal the exclusion is lost and the source pays its own cost
         // (Spire Mechcycle, #7522). Same failure and same typed remedy as the
         // sacrifice imperative's `parse_count_expr_with_exclusion` (#4513).
-        let (count, filter_text, count_word) = if let Some((word, r)) =
+        let article_head = if direction.is_tap() {
             nom_on_lower(tap_rest, &tap_lower, |i| {
                 alt((
                     value(CountWord::SourceExclusion, tag("another untapped ")),
@@ -1626,25 +1661,54 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
                     value(CountWord::Plain, tag("an ")),
                 ))
                 .parse(i)
-            }) {
-            (1u32, r.to_lowercase(), word)
-        } else if let Some((n, r)) = super::oracle_util::parse_number(&tap_lower) {
-            let r = nom_on_lower(
-                &tap_rest[tap_lower.len() - r.len()..],
-                r.trim_start(),
-                |i| value((), tag("untapped ")).parse(i),
-            )
-            .map(|((), rest)| rest.to_lowercase())
-            .unwrap_or_else(|| r.trim_start().to_string());
-            // The numeric branch does NOT consume "other" ("tap two other
-            // untapped artifacts you control"): the `untapped ` tag fails on
-            // the "other " lead, so the phrase reaches `parse_target` intact
-            // and `parse_type_phrase_folding` supplies `FilterProp::Another` itself.
-            // Nothing to re-apply here.
-            (n, r, CountWord::Plain)
+            })
         } else {
-            (0, String::new(), CountWord::Plain)
+            nom_on_lower(tap_rest, &tap_lower, |i| {
+                alt((
+                    value(CountWord::SourceExclusion, tag("another tapped ")),
+                    value(CountWord::Plain, tag("a tapped ")),
+                    value(CountWord::Plain, tag("an tapped ")),
+                ))
+                .parse(i)
+            })
         };
+        let numeric_arm = super::oracle_util::parse_number(&tap_lower).and_then(|(n, r)| {
+            let r = r.trim_start();
+            if direction.is_tap() {
+                // Tap direction keeps the historical optional "untapped " tag.
+                let state = value((), tag::<_, _, E<'_>>("untapped "))
+                    .parse(r)
+                    .ok()
+                    .map(|(rest, ())| rest.to_string())
+                    .unwrap_or_else(|| r.to_string());
+                // The numeric branch does NOT consume "other" ("tap two other
+                // untapped artifacts you control"): the `untapped ` tag fails on
+                // the "other " lead, so the phrase reaches `parse_target` intact
+                // and `parse_type_phrase_folding` supplies `FilterProp::Another` itself.
+                // Nothing to re-apply here.
+                Some((n, state, CountWord::Plain))
+            } else {
+                // CR 701.26b: Untap direction requires the tapped state.
+                // Mirror the Tap numeric sibling's "other" handling: preserve
+                // the "other tapped " phrase in the remainder so `parse_target`
+                // supplies `FilterProp::Another` (source exclusion) instead of
+                // dropping the qualifier; a bare "tapped " state tag is
+                // consumed on the plain path.
+                let parse_other_tapped = tag::<_, _, E<'_>>("other tapped ").parse(r);
+                if parse_other_tapped.is_ok() {
+                    Some((n, r.to_string(), CountWord::Plain))
+                } else {
+                    tag::<_, _, E<'_>>("tapped ")
+                        .parse(r)
+                        .ok()
+                        .map(|(rest, _)| (n, rest.to_string(), CountWord::Plain))
+                }
+            }
+        });
+        let (count, filter_text, count_word) = article_head
+            .map(|(word, r)| (1u32, r.to_lowercase(), word))
+            .or(numeric_arm)
+            .unwrap_or((0, String::new(), CountWord::Plain));
 
         if let Some(filter) = (count > 0)
             .then(|| tap_cost_filter(&filter_text, count_word))
@@ -1653,6 +1717,7 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
             return AbilityCost::TapCreatures {
                 requirement: TapCreaturesRequirement::count(count),
                 filter,
+                direction,
             };
         }
     }
@@ -4412,6 +4477,7 @@ mod tests {
                     controller: Some(ControllerRef::You),
                     properties: Vec::new(),
                 }),
+                direction: TapStateChange::Tap,
             }
         );
     }
@@ -5031,6 +5097,7 @@ mod tests {
                 filter: TargetFilter::Typed(
                     TypedFilter::creature().controller(crate::types::ability::ControllerRef::You)
                 ),
+                direction: TapStateChange::Tap,
             }
         );
     }
@@ -7586,6 +7653,290 @@ mod tests {
                 ..
             }
         ));
+    }
+}
+
+#[cfg(test)]
+mod untap_cost_class_tests {
+    use super::*;
+    use crate::parser::oracle::parse_oracle_text;
+    use crate::types::ability::{
+        is_mana_ability, AbilityDefinition, Effect, ManaProduction, QuantityExpr, TargetFilter,
+        TypeFilter,
+    };
+    use crate::types::mana::{CouldProduceMeasure, ManaColor};
+
+    const HALO_FOUNTAIN_ORACLE: &str = "{W}, {T}, Untap a tapped creature you control: Create a 1/1 green and white Citizen creature token.\n{W}{W}, {T}, Untap two tapped creatures you control: Draw a card.\n{W}{W}{W}{W}{W}, {T}, Untap fifteen tapped creatures you control: You win the game.";
+    const CRACKLEBURR_ORACLE: &str = "{U/R}{U/R}, {T}, Tap two untapped red creatures you control: This creature deals 3 damage to any target.\n{U/R}{U/R}, {Q}, Untap two tapped blue creatures you control: Return target creature to its owner's hand.";
+    const BENTHIC_EXPLORERS_ORACLE: &str = "{T}, Untap a tapped land an opponent controls: Add one mana of any type that land could produce.";
+
+    fn collect_legs<'a>(
+        cost: &'a AbilityCost,
+        out: &mut Vec<(
+            &'a TapCreaturesRequirement,
+            &'a TargetFilter,
+            TapStateChange,
+        )>,
+    ) {
+        match cost {
+            AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => {
+                for cost in costs {
+                    collect_legs(cost, out);
+                }
+            }
+            AbilityCost::TapCreatures {
+                requirement,
+                filter,
+                direction,
+            } => out.push((requirement, filter, *direction)),
+            _ => {}
+        }
+    }
+
+    fn legs_of(
+        ability: &AbilityDefinition,
+    ) -> Vec<(&TapCreaturesRequirement, &TargetFilter, TapStateChange)> {
+        let mut legs = Vec::new();
+        if let Some(cost) = ability.cost.as_ref() {
+            collect_legs(cost, &mut legs);
+        }
+        legs
+    }
+
+    fn cost_has_untap_symbol(cost: &AbilityCost) -> bool {
+        match cost {
+            AbilityCost::Untap => true,
+            AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => {
+                costs.iter().any(cost_has_untap_symbol)
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn halo_fountain_untap_costs_parse_direction_count_filter() {
+        let parsed = parse_oracle_text(
+            HALO_FOUNTAIN_ORACLE,
+            "Halo Fountain",
+            &[],
+            &["Artifact".to_string()],
+            &[],
+        );
+        assert_eq!(
+            parsed.abilities.len(),
+            3,
+            "Halo Fountain must parse three activated abilities: {:#?}",
+            parsed.abilities
+        );
+        for (ability, expected_count) in parsed.abilities.iter().zip([1u32, 2, 15]) {
+            let legs = legs_of(ability);
+            assert_eq!(legs.len(), 1, "each Halo ability has one set tap-state leg");
+            let (requirement, filter, direction) = legs[0];
+            assert_eq!(
+                direction,
+                TapStateChange::Untap,
+                "CR 701.26b: Halo's cost is Untap direction"
+            );
+            assert_eq!(requirement.fixed_count(), Some(expected_count));
+            let TargetFilter::Typed(typed) = filter else {
+                panic!("Halo filter must be typed, got {filter:?}");
+            };
+            assert!(typed.type_filters.contains(&TypeFilter::Creature));
+            assert_eq!(typed.controller, Some(ControllerRef::You));
+        }
+    }
+
+    #[test]
+    fn crackleburr_and_benthic_untap_costs_parse_typed() {
+        let crackleburr = parse_oracle_text(
+            CRACKLEBURR_ORACLE,
+            "Crackleburr",
+            &[],
+            &["Creature".to_string()],
+            &["Elemental".to_string()],
+        );
+        assert_eq!(crackleburr.abilities.len(), 2);
+        let tap_legs = legs_of(&crackleburr.abilities[0]);
+        assert_eq!(tap_legs.len(), 1);
+        let (requirement, filter, direction) = tap_legs[0];
+        assert_eq!(direction, TapStateChange::Tap);
+        assert_eq!(requirement.fixed_count(), Some(2));
+        let TargetFilter::Typed(typed) = filter else {
+            panic!("Crackleburr tap filter must be typed, got {filter:?}");
+        };
+        assert!(typed.type_filters.contains(&TypeFilter::Creature));
+        assert_eq!(typed.controller, Some(ControllerRef::You));
+        assert!(typed.properties.contains(&FilterProp::HasColor {
+            color: ManaColor::Red,
+        }));
+
+        let untap_legs = legs_of(&crackleburr.abilities[1]);
+        assert_eq!(untap_legs.len(), 1);
+        let (requirement, filter, direction) = untap_legs[0];
+        assert_eq!(direction, TapStateChange::Untap);
+        assert_eq!(requirement.fixed_count(), Some(2));
+        let TargetFilter::Typed(typed) = filter else {
+            panic!("Crackleburr untap filter must be typed, got {filter:?}");
+        };
+        assert!(typed.type_filters.contains(&TypeFilter::Creature));
+        assert_eq!(typed.controller, Some(ControllerRef::You));
+        assert!(typed.properties.contains(&FilterProp::HasColor {
+            color: ManaColor::Blue,
+        }));
+        assert!(crackleburr.abilities[1]
+            .cost
+            .as_ref()
+            .is_some_and(cost_has_untap_symbol));
+
+        let benthic = parse_oracle_text(
+            BENTHIC_EXPLORERS_ORACLE,
+            "Benthic Explorers",
+            &[],
+            &["Creature".to_string()],
+            &["Merfolk".to_string(), "Scout".to_string()],
+        );
+        assert_eq!(benthic.abilities.len(), 1);
+        let legs = legs_of(&benthic.abilities[0]);
+        assert_eq!(legs.len(), 1);
+        let (requirement, filter, direction) = legs[0];
+        assert_eq!(direction, TapStateChange::Untap);
+        assert_eq!(requirement.fixed_count(), Some(1));
+        let TargetFilter::Typed(typed) = filter else {
+            panic!("Benthic filter must be typed, got {filter:?}");
+        };
+        assert!(typed.type_filters.contains(&TypeFilter::Land));
+        assert_eq!(typed.controller, Some(ControllerRef::Opponent));
+    }
+
+    #[test]
+    fn untap_cost_additional_cost_channel_parses_direction() {
+        let parsed = parse_single_cost_in(
+            "Untap a tapped creature you control",
+            CostChannel::SpellAdditionalCost,
+        );
+        let AbilityCost::TapCreatures {
+            requirement,
+            filter,
+            direction,
+        } = parsed
+        else {
+            panic!("additional-cost channel must route the Untap form to TapCreatures");
+        };
+        assert_eq!(direction, TapStateChange::Untap);
+        assert_eq!(requirement.fixed_count(), Some(1));
+        assert!(matches!(
+            filter,
+            TargetFilter::Typed(ref typed)
+                if typed.type_filters.contains(&TypeFilter::Creature)
+                    && typed.controller == Some(ControllerRef::You)
+        ));
+    }
+
+    #[test]
+    fn untap_cost_requires_tapped_state_and_count() {
+        // Negative siblings: an Untap without the tapped state and a targeted
+        // "Untap target creature" must not parse as a set TapCreatures cost.
+        assert!(!matches!(
+            parse_single_cost("Untap a creature you control"),
+            AbilityCost::TapCreatures { .. }
+        ));
+        assert!(!matches!(
+            parse_single_cost("Untap target creature"),
+            AbilityCost::TapCreatures { .. }
+        ));
+        // Positive reach-guard: the printed Halo cost does parse typed.
+        assert!(matches!(
+            parse_single_cost("Untap a tapped creature you control"),
+            AbilityCost::TapCreatures {
+                direction: TapStateChange::Untap,
+                requirement: TapCreaturesRequirement::Count { count: 1 },
+                ..
+            }
+        ));
+        // Tap direction is preserved for its own printed form.
+        assert!(matches!(
+            parse_single_cost("Tap an untapped creature you control"),
+            AbilityCost::TapCreatures {
+                direction: TapStateChange::Tap,
+                requirement: TapCreaturesRequirement::Count { count: 1 },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn untap_cost_numeric_other_keeps_source_exclusion() {
+        // CR 701.26b: the numeric Untap branch preserves the "other" qualifier
+        // for `parse_target` so it becomes `FilterProp::Another`, matching the
+        // Tap numeric sibling's source-exclusion behavior.
+        let AbilityCost::TapCreatures {
+            requirement,
+            filter,
+            direction,
+        } = parse_single_cost("Untap two other tapped artifacts you control")
+        else {
+            panic!("'other tapped' Untap cost must parse to TapCreatures");
+        };
+        assert_eq!(direction, TapStateChange::Untap);
+        assert_eq!(requirement, TapCreaturesRequirement::count(2));
+        let TargetFilter::Typed(typed) = &filter else {
+            panic!("expected typed filter, got {filter:?}");
+        };
+        assert!(typed.type_filters.contains(&TypeFilter::Artifact));
+        assert_eq!(typed.controller, Some(ControllerRef::You));
+        assert!(
+            typed.properties.contains(&FilterProp::Another),
+            "source exclusion must survive, got {:?}",
+            typed.properties
+        );
+
+        // Negative sibling: CR 701.26b requires the tapped state, so the
+        // non-tapped "other untapped" phrase must not lower to typed Untap.
+        assert!(!matches!(
+            parse_single_cost("Untap two other untapped artifacts you control"),
+            AbilityCost::TapCreatures { .. }
+        ));
+    }
+
+    #[test]
+    fn benthic_effect_lowers_and_cost_stays_typed() {
+        let parsed = parse_oracle_text(
+            BENTHIC_EXPLORERS_ORACLE,
+            "Benthic Explorers",
+            &[],
+            &["Creature".to_string()],
+            &["Merfolk".to_string(), "Scout".to_string()],
+        );
+        let ability = &parsed.abilities[0];
+        let legs = legs_of(ability);
+        assert_eq!(legs.len(), 1, "Benthic cost must stay typed");
+        assert_eq!(legs[0].2, TapStateChange::Untap);
+        assert_eq!(legs[0].0.fixed_count(), Some(1));
+        assert!(
+            matches!(
+                legs[0].1,
+                TargetFilter::Typed(typed)
+                    if typed.type_filters.contains(&TypeFilter::Land)
+                        && typed.controller == Some(ControllerRef::Opponent)
+            ),
+            "Benthic cost filters a land an opponent controls"
+        );
+        assert_eq!(
+            ability.effect.as_ref(),
+            &Effect::Mana {
+                produced: ManaProduction::AnyProduceableBy {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    measure: CouldProduceMeasure::Types,
+                    land_filter: TargetFilter::CostPaidObject,
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+            "Benthic's 'that land could produce' must lower to the supported mana effect"
+        );
+        assert!(is_mana_ability(ability));
     }
 }
 

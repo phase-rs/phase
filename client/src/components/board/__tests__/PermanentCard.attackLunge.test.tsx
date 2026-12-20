@@ -18,6 +18,7 @@ interface CapturedCard {
   id: number;
   animate?: Record<string, unknown>;
   transition?: Record<string, unknown>;
+  layoutId?: unknown;
 }
 
 const motionState = vi.hoisted(() => ({
@@ -46,6 +47,7 @@ vi.mock("framer-motion", async (importOriginal) => {
           typeof transition === "object" && transition !== null
             ? (transition as Record<string, unknown>)
             : undefined,
+        layoutId: props.layoutId,
       });
     }
     const rest: Record<string, unknown> = { ...props };
@@ -124,6 +126,7 @@ function boardValue(committed: number[]) {
     blockableAttackerIds: new Set<number>(),
     boardChoiceObjectIds: new Set<number>(),
     committedAttackerIds: new Set(committed),
+    committedBlockerIds: new Set<number>(),
     incomingAttackerCounts: new Map<number, number>(),
     manaTappableObjectIds: new Set<number>(),
     selectableSacrificeObjectIds: new Set<number>(),
@@ -312,6 +315,15 @@ describe("PermanentCard committed-attacker lunge", () => {
     expect(Math.max(...frames(lastCard().animate?.scale))).toBeCloseTo(standard.peakScale);
   });
 
+  it("never lengthens the lunge past the multiplier 1 duration", () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
+    const { rerender } = render(view([]));
+
+    rerender(view([OBJECT]));
+
+    expect(yTransition(lastCard()).duration).toBeCloseTo(ATTACK_LUNGE_BANDS[1].durationMs / 1000);
+  });
+
   it("does not restart when power changes mid-lunge", () => {
     setPower(2);
     const { rerender } = render(view([]));
@@ -471,15 +483,6 @@ describe("PermanentCard committed-attacker lunge", () => {
     expect(Math.abs(Math.max(...played) - (ATTACK_SLIDE + 30 * spec.windUp))).toBeLessThan(3);
     expect(Math.abs(Math.min(...played) - ATTACK_SLIDE * spec.thrust)).toBeLessThan(3);
     computed.mockRestore();
-  });
-
-  it("never lengthens the lunge past the multiplier 1 duration", () => {
-    usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
-    const { rerender } = render(view([]));
-
-    rerender(view([OBJECT]));
-
-    expect(yTransition(lastCard()).duration).toBeCloseTo(ATTACK_LUNGE_BANDS[1].durationMs / 1000);
   });
 
   const choose = (ids: number[]) =>
@@ -807,5 +810,76 @@ describe("PermanentCard committed-attacker lunge", () => {
     rerender(view([OBJECT]));
 
     expect(lastCard().animate?.y).toBe(played);
+  });
+
+  it("cancels a running solo lunge when reduced motion is enabled", () => {
+    const { rerender } = render(view([]));
+    rerender(view([OBJECT]));
+    expect(frames(lastCard().animate?.y)).toHaveLength(SAMPLED);
+    motionState.reduced = true;
+    rerender(view([OBJECT]));
+    expect(lastCard().animate?.y).toBe(ATTACK_SLIDE);
+  });
+
+  it("moves a collapsed pile once when a hidden member is selected and cancels on remount", () => {
+    const cancel = vi.fn();
+    const animate = vi.fn(() => ({ cancel }) as unknown as Animation);
+    const pileView = () => (
+      <BoardInteractionContext.Provider value={boardValue([])}>
+        <div data-group-visual="">
+          <PermanentCard objectId={OBJECT} coveredIds={[OBJECT, 2]} movesWithPile />
+        </div>
+      </BoardInteractionContext.Provider>
+    );
+    const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+    const first = render(pileView());
+    first.container.querySelector<HTMLElement>("[data-group-visual]")!.animate = animate;
+    choose([2]);
+    expect(lastCard().animate?.y).toBe(0);
+    expect(animate).toHaveBeenCalledOnce();
+    const [keyframes] = animate.mock.calls[0] as unknown as [Keyframe[]];
+    expect(keyframes.at(-1)?.transform).toBe("translateY(-30px) scale(1)");
+    first.unmount();
+    expect(cancel).toHaveBeenCalledOnce();
+    // The ledger belongs to the attacking member, even though its card was hidden.
+    clock.mockReturnValue(1000 + ATTACK_LUNGE_BANDS[1].durationMs + 1);
+    const second = render(pileView());
+    expect(lastCard().animate?.y).toBe(0);
+    second.unmount();
+    clock.mockRestore();
+  });
+
+  it.each([OBJECT, 2])("keeps a mixed pile stationary when member %i is selected, including the representative", selected => {
+    const bear = gameObjectFactory.creature(2, 2).onBattlefield().withId(OBJECT).named("Grizzly Bears").build({
+      mana_cost: { type: "Cost", generic: 1, shards: ["Green"] },
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
+    });
+    const state = gameStateFactory.withObjects(bear).build();
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    const animate = vi.fn(() => ({ cancel: vi.fn() }) as unknown as Animation);
+    const { container } = render(
+      <BoardInteractionContext.Provider value={boardValue([])}>
+        <div data-group-visual="">
+          <PermanentCard objectId={OBJECT} coveredIds={[OBJECT, 2]} movesWithPile pileAttack="stationary" />
+        </div>
+      </BoardInteractionContext.Provider>,
+    );
+    container.querySelector<HTMLElement>("[data-group-visual]")!.animate = animate;
+    choose([selected]);
+    expect(lastCard().animate?.y).toBe(0);
+    expect(lastCard().animate?.scale).toBe(1);
+    expect(animate).not.toHaveBeenCalled();
+  });
+
+  it("withholds a permanent's layout projection under reduced motion so its first frame is full size", () => {
+    const normal = render(view([]));
+    expect(lastCard().layoutId).toBe(`permanent-${OBJECT}`);
+    normal.unmount();
+    motionState.cards.length = 0;
+    motionState.reduced = true;
+
+    render(view([]));
+
+    expect(lastCard().layoutId).toBeUndefined();
   });
 });

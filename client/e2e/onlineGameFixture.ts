@@ -12,6 +12,8 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   resume = false,
   afterSelectCards,
   preferences = {},
+  legalActions,
+  legalActionsByObject,
 }: {
   database: Record<string, unknown>;
   playerCount: number;
@@ -19,7 +21,11 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   resume?: boolean | Promise<void>;
   afterSelectCards?: Record<string, unknown>;
   preferences?: Record<string, unknown>;
+  /** What the server says the viewer may do; by default nothing is offered. */
+  legalActions?: GameAction[];
+  legalActionsByObject?: Record<string, GameAction[]>;
 }) {
+  const offered = { ...(legalActions ? { legal_actions: legalActions } : {}), ...(legalActionsByObject ? { legal_actions_by_object: legalActionsByObject } : {}) };
   let state = initialState;
   const fullKey = { game_code: "GAME01", generation: 1 };
   const playerToken = "e2e-player-token";
@@ -34,6 +40,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
       your_player: yourPlayer,
       player_token: playerToken,
       full_key: fullKey,
+      ...offered,
     },
   }));
   /** Send an update the viewer did not ask for, as another seat's action does. */
@@ -42,7 +49,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
     stateRevision += 1;
     sockets[sockets.length - 1].send(JSON.stringify({
       type: "StateUpdate",
-      data: { state_revision: stateRevision, state, events, full_key: fullKey },
+      data: { state_revision: stateRevision, state, events, full_key: fullKey, ...offered },
     }));
   };
   await page.routeWebSocket(WS_ENDPOINT, (socket) => {
@@ -74,7 +81,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
         stateRevision += 1;
         socket.send(JSON.stringify({
           type: "StateUpdate",
-          data: { state_revision: stateRevision, state, events: [], full_key: fullKey },
+          data: { state_revision: stateRevision, state, events: [], full_key: fullKey, ...offered },
         }));
       } else if (message.type === "Reconnect") {
         expect(message.data).toMatchObject({ game_code: "GAME01", player_token: playerToken, full_key: fullKey });

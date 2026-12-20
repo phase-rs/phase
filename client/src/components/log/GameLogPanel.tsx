@@ -72,6 +72,7 @@ export function GameLogPanel() {
   const setLogPanelOpenByUser = useUiStore((s) => s.setLogPanelOpenByUser);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const gameSessionGeneration = useGameStore((s) => s.gameSessionGeneration);
+  const hasGame = useGameStore((s) => s.gameState !== null);
   const isMobile = useIsMobile();
 
   const [view, setView] = useState<LogView>("timeline");
@@ -134,15 +135,20 @@ export function GameLogPanel() {
   // ride a backup onto a phone. Only a check at the point of consumption is
   // device-correct — and that matters MORE now the value is written
   // automatically on every user toggle.
-  const seededSessionRef = useRef<number | null>(null);
+  // The page takes clicks while a game is still loading, and the arriving game
+  // installs under a new generation. The panel was already seeded for that load
+  // (`null`), so the arrival must not overwrite a log the user opened meanwhile.
+  const seededSessionRef = useRef<number | null | undefined>(undefined);
   // Seed before the first paint. A passive effect let a menu click briefly open
   // the panel and then overwrite that user action with the prior session's
   // remembered choice.
   useLayoutEffect(() => {
-    if (seededSessionRef.current === gameSessionGeneration) return;
-    seededSessionRef.current = gameSessionGeneration;
+    const session = hasGame ? gameSessionGeneration : null;
+    const seededSession = seededSessionRef.current;
+    seededSessionRef.current = session;
+    if (seededSession === session || seededSession === null) return;
     setLogPanelOpen(!isMobile && logPanelLastChoice === "open");
-  }, [gameSessionGeneration, isMobile, logPanelLastChoice, setLogPanelOpen]);
+  }, [gameSessionGeneration, hasGame, isMobile, logPanelLastChoice, setLogPanelOpen]);
 
   useEffect(() => {
     if (isGameOver) setLogPanelOpen(true);
@@ -231,8 +237,8 @@ export function GameLogPanel() {
   }, []);
 
   const inspectLogCardSticky = useCallback(
-    (objectId: ObjectId, fallbackCardName?: string) => {
-      inspectObjectSticky(objectId, 0, "cursor", fallbackCardName);
+    (objectId: ObjectId, fallbackCardName: string, pointerType?: string) => {
+      inspectObjectSticky(objectId, 0, "cursor", fallbackCardName, undefined, undefined, pointerType);
     },
     [inspectObjectSticky],
   );
