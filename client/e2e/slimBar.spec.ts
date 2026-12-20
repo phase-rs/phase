@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectReach44 } from "./hitTargetReach";
+import { openScene } from "./phoneLayoutState";
 
 // The docked desktop bar against what shares its edge: the game log, the action
 // rail and a carried hand card. Loaded through the shipped Load Game State UI.
@@ -1528,5 +1529,17 @@ test.describe("the +N badges tile is a finger's target", () => {
     const more = page.getByTestId("bar-more-badges").filter({ visible: true });
     await expect(more).toHaveCount(1);
     await expectReach44(more);
+  });
+});
+
+test.describe("the life capsule of a legal target is a finger's target", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test("the seat answers a prompt that names it with a 44px reach", async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 1024 });
+    // Lightning Bolt's target prompt: every seat, the player's own too, is a legal target, so its capsule is a button.
+    await openScene(page, "target", 2);
+    const capsule = page.locator("[data-player-bar-layout] .two-mains-left button[data-hud-target]").filter({ visible: true });
+    await expect(capsule).toHaveCount(1);
+    await expectReach44(capsule);
   });
 });
