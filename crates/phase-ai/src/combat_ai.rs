@@ -985,6 +985,13 @@ fn planeswalker_threat(state: &GameState, pw_id: ObjectId) -> f64 {
 /// only then is the face being raced, and a swing that empties it is kept there.
 /// "Kill it or ignore it" — never dribble partial loyalty damage at a planeswalker
 /// that cannot die, and never dilute a lethal race.
+///
+/// A planeswalker currently exempt from CR 704.5i's zero-loyalty state-based
+/// action (queried live via [`engine::game::sba::zero_loyalty_exempt`],
+/// controller scope per CR 109.5) survives at 0 loyalty and is therefore not a
+/// kill: it is excluded from the "planeswalkers the swing can kill"
+/// candidates. Engine legality still offers it as a legal attack target
+/// (CR 508.1b); this only declines to choose it.
 fn redirect_attackers_to_planeswalker(
     state: &GameState,
     attacking_ids: &[ObjectId],
@@ -1052,6 +1059,12 @@ fn redirect_attackers_to_planeswalker(
             AttackTarget::Planeswalker(id) => {
                 let loyalty = state.objects.get(id)?.loyalty(Reader::Outside).unwrap_or(0) as i32;
                 if loyalty <= 0 {
+                    return None;
+                }
+                // CR 704.5i + CR 109.5: a planeswalker exempt from the zero-loyalty
+                // state-based action (e.g. Sanctum Lurker's controller-scoped static)
+                // survives at 0 loyalty, so bringing it to 0 is not a kill.
+                if engine::game::sba::zero_loyalty_exempt(state, *id) {
                     return None;
                 }
                 let redirected = killing_subset(loyalty)?;
@@ -8778,6 +8791,105 @@ mod tests {
             attack_target_of(&attacks, cub),
             Some(AttackTarget::Player(PlayerId(1)))
         );
+    }
+
+    /// F3 reach: AI P0 attacks with Flying Men while P1 controls the printed
+    /// Jace Beleren at 1 loyalty. With a P1-owned Sanctum Lurker, Jace is
+    /// exempt from CR 704.5i's zero-loyalty SBA (controller scope per CR 109.5,
+    /// CR 704.3), so 1 damage only removes its last loyalty counter (CR 120.3c)
+    /// and it survives at 0: sending attackers at it for a kill wastes the
+    /// swing, so the redirect must leave every attacker on the player. With no
+    /// Lurker or a P0-owned Lurker, P1's Jace is not exempt and is chosen as
+    /// the kill (CR 508.1b).
+    ///
+    /// Printed Jace Beleren parsed from verbatim Oracle text models the
+    /// reach's 1-loyalty Jace planeswalker; the Jace token created by Lurker's
+    /// "empower Jace 1" draws its abilities from the engine registry
+    /// `jace_token_abilities`, not printed Oracle text. Grizzly Bears is a real
+    /// printed vanilla creature with no Oracle text, used tapped as board-power
+    /// context so the objective stays `PreserveAdvantage` rather than `Race`:
+    /// without it the Race guard would suppress the one-attacker redirect even
+    /// at base head, masking the revert. Revert guard: at base head the
+    /// P1-owned-Lurker leg sends Flying Men at Jace because `loyalty 1 <=
+    /// damage 1` and the objective is `PreserveAdvantage`.
+    #[test]
+    fn protected_planeswalker_is_not_picked_as_a_kill_target() {
+        const SANCTUM_LURKER_ORACLE: &str = "When this creature enters, empower Jace 1.\n\
+Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.\n\
+Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each opponent and you gain 1 life.\"";
+        const JACE_BELEREN_ORACLE: &str = "[+2]: Each player draws a card.\n\
+[\u{2212}1]: Target player draws a card.\n\
+[\u{2212}10]: Target player mills twenty cards.";
+
+        for lurker_owner in [None, Some(PlayerId(1)), Some(PlayerId(0))] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+            let flying_men = scenario
+                .add_creature_from_oracle(PlayerId(0), "Flying Men", 1, 1, "Flying")
+                .id();
+            let bear = scenario
+                .add_creature(PlayerId(0), "Grizzly Bears", 2, 2)
+                .id();
+            let jace = scenario
+                .add_planeswalker_from_oracle(
+                    PlayerId(1),
+                    "Jace Beleren",
+                    "Jace",
+                    1,
+                    JACE_BELEREN_ORACLE,
+                )
+                .id();
+            let lurker = lurker_owner.map(|owner| {
+                scenario
+                    .add_creature_from_oracle(owner, "Sanctum Lurker", 3, 2, SANCTUM_LURKER_ORACLE)
+                    .id()
+            });
+            let mut runner = scenario.build();
+            runner.state_mut().objects.get_mut(&bear).unwrap().tapped = true;
+            if lurker_owner == Some(PlayerId(0)) {
+                runner
+                    .state_mut()
+                    .objects
+                    .get_mut(&lurker.expect("P0 Lurker exists when requested"))
+                    .unwrap()
+                    .tapped = true;
+            }
+            engine::game::layers::evaluate_layers(runner.state_mut());
+
+            let state = runner.state();
+            let targets = valid_targets(state);
+            assert!(
+                targets.contains(&AttackTarget::Planeswalker(jace)),
+                "CR 508.1b: the engine still offers the protected planeswalker as a legal attack target"
+            );
+            let attacks = choose_attackers_with_targets_with_profile(
+                state,
+                PlayerId(0),
+                &AiProfile::default(),
+                CombatLookahead::Disabled,
+                None,
+                Some(&targets),
+                None,
+            );
+            let expected = if lurker_owner == Some(PlayerId(1)) {
+                AttackTarget::Player(PlayerId(1))
+            } else {
+                AttackTarget::Planeswalker(jace)
+            };
+            assert_eq!(
+                attack_target_of(&attacks, flying_men),
+                Some(expected),
+                "lurker_owner={lurker_owner:?}: Flying Men must be declared and target {expected:?}"
+            );
+            if lurker_owner == Some(PlayerId(1)) {
+                assert!(
+                    attacks
+                        .iter()
+                        .all(|(_, target)| *target == AttackTarget::Player(PlayerId(1))),
+                    "protected Jace must not be picked as a kill target by any attacker: {attacks:?}"
+                );
+            }
+        }
     }
 
     /// Emptying the face is still refused while racing: the opponent has a board

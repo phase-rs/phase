@@ -8296,9 +8296,16 @@ impl<'a> DivisionDamage<'a> {
                         },
                     )
                 {
+                    // CR 120.3c + CR 120.4c: damage dealt to a planeswalker removes that many
+                    // loyalty counters and reports that loss regardless of the exemption.
+                    // CR 704.5i: only a planeswalker not exempt from the zero-loyalty
+                    // state-based action is put into its owner's graveyard at 0 loyalty;
+                    // ask the engine's live exemption authority (Sanctum Lurker, CR 109.5).
                     let loyalty = object.loyalty(Reader::Outside).unwrap_or(0);
                     result.loyalty_loss = delivered.min(loyalty);
-                    result.kills_planeswalker = loyalty > 0 && delivered >= loyalty;
+                    result.kills_planeswalker = loyalty > 0
+                        && delivered >= loyalty
+                        && !crate::game::sba::zero_loyalty_exempt(state, *id);
                 }
             }
         }
@@ -10514,6 +10521,60 @@ mod tests {
             }
             assert_eq!(damage.lethal_share(&recipient, 4), lethal);
             assert_eq!(damage.forecasts.len(), 3);
+        }
+    }
+
+    /// F3 reach: a protected planeswalker still loses loyalty counters from
+    /// damage (CR 120.3c + CR 120.4c), but a forecast must not report it as
+    /// killed while a live CR 704.5i zero-loyalty exemption keeps it on the
+    /// battlefield. Sanctum Lurker's static is controller-scoped (CR 109.5),
+    /// so only the P1-owned Lurker protects P1's Jace; the absent-Lurker and
+    /// P0-owned-Lurker legs are controls where Jace is not exempt. Printed
+    /// Jace Beleren parsed from verbatim Oracle text models the reach's
+    /// 1-loyalty Jace planeswalker; the Jace token created by Lurker's
+    /// "empower Jace 1" draws its abilities from the engine registry
+    /// `jace_token_abilities`, not printed Oracle text.
+    #[test]
+    fn division_forecast_reports_loyalty_loss_without_killing_a_protected_planeswalker() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+
+        const SANCTUM_LURKER_ORACLE: &str = "When this creature enters, empower Jace 1.\n\
+Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.\n\
+Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each opponent and you gain 1 life.\"";
+        const JACE_BELEREN_ORACLE: &str = "[+2]: Each player draws a card.\n\
+[\u{2212}1]: Target player draws a card.\n\
+[\u{2212}10]: Target player mills twenty cards.";
+
+        for lurker_owner in [None, Some(P0), Some(P1)] {
+            let mut scenario = GameScenario::new();
+            let source = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+            let jace = scenario
+                .add_planeswalker_from_oracle(P1, "Jace Beleren", "Jace", 1, JACE_BELEREN_ORACLE)
+                .id();
+            if let Some(owner) = lurker_owner {
+                scenario.add_creature_from_oracle(
+                    owner,
+                    "Sanctum Lurker",
+                    3,
+                    2,
+                    SANCTUM_LURKER_ORACLE,
+                );
+            }
+            let mut runner = scenario.build();
+            crate::game::layers::evaluate_layers(runner.state_mut());
+            let mut damage = DivisionDamage::from_source(runner.state(), source);
+            let forecast = damage.forecast(&TargetRef::Object(jace), 1);
+            assert_eq!(
+                forecast.loyalty_loss, 1,
+                "CR 120.3c/120.4c: damage still reports the loyalty counters removed \
+                 (lurker_owner={lurker_owner:?})"
+            );
+            assert_eq!(
+                forecast.kills_planeswalker,
+                lurker_owner != Some(P1),
+                "CR 704.5i/109.5: only a P1-owned Lurker exempts P1's Jace from the \
+                 zero-loyalty state-based action (lurker_owner={lurker_owner:?})"
+            );
         }
     }
 
