@@ -183,7 +183,9 @@ for (const [width, height] of [[1024, 768], [1024, 1366]] as const) {
     // reservation: a full 400px rail must still yield to the bar (237px here: the row draws at 0.8 zoom).
     await expect.poll(async () => (await rail.boundingBox())!.width).toBeLessThan(400);
     const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
-    expect(bar.width).toBeGreaterThanOrEqual(236);
+    // The row is as wide as its content. With the room the rail leaves (about 237px) the steps are gathered and the step name and turn
+    // dot step aside, so the row is 217px at 1024x768 (it was 236px with the name): what must hold is that every control is on it, below.
+    expect(bar.width).toBeGreaterThanOrEqual(200);
     // The bar is centred on the hand, so it no longer keeps 6px of its own beside the rail: it only must not reach it.
     expect(bar.x + bar.width).toBeLessThanOrEqual((await rail.boundingBox())!.x + 0.5);
     for (const control of [
