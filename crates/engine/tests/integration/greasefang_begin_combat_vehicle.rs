@@ -933,7 +933,7 @@ fn card_database_creature_type_vocabulary_excludes_canonical_noncreature_subtype
             CardType {
                 supertypes: vec![Supertype::Legendary],
                 core_types: vec![CoreType::Kindred, CoreType::Artifact],
-                subtypes: vec!["Wizard".to_string(), "Vehicle".to_string()],
+                subtypes: vec!["Testwizard".to_string(), "Vehicle".to_string()],
             },
             Some((3, 3)),
             &["Crew"],
@@ -945,7 +945,7 @@ fn card_database_creature_type_vocabulary_excludes_canonical_noncreature_subtype
             CardType {
                 supertypes: Vec::new(),
                 core_types: vec![CoreType::Land, CoreType::Creature],
-                subtypes: vec!["Forest".to_string(), "Dryad".to_string()],
+                subtypes: vec!["Forest".to_string(), "Testdryad".to_string()],
             },
             Some((1, 1)),
             &[],
@@ -960,7 +960,7 @@ fn card_database_creature_type_vocabulary_excludes_canonical_noncreature_subtype
             CardType {
                 supertypes: Vec::new(),
                 core_types: vec![CoreType::Kindred, CoreType::Artifact],
-                subtypes: vec!["vehicle".to_string(), "Pilot".to_string()],
+                subtypes: vec!["vehicle".to_string(), "Testpilot".to_string()],
             },
             None,
             &[],
@@ -1007,7 +1007,9 @@ fn card_database_creature_type_vocabulary_excludes_canonical_noncreature_subtype
     let db = CardDatabase::from_json_str(&serde_json::Value::Object(entries).to_string())
         .expect("CardDatabase loads test faces");
     let vocabulary = db.creature_type_vocabulary();
-    for creature_type in ["Dryad", "Pilot", "Testrat", "Wizard"] {
+    // Made-up creature types: only the mixed faces can supply them, so each shows its
+    // face was read.
+    for creature_type in ["Testdryad", "Testpilot", "Testrat", "Testwizard"] {
         assert!(vocabulary.iter().any(|t| t == creature_type));
     }
     for noncreature_type in ["Forest", "Vehicle", "CustomGadget"] {
