@@ -3,6 +3,7 @@
 
 use crate::support::shared_card_db;
 use engine::game::engine::{crew_pending_on_stack, crew_resolved_this_turn_contains};
+use engine::game::keywords::effective_keyword_instances;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -15,8 +16,8 @@ use engine::types::game_state::{
     PersistedGameState, PersistedRestoreError, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
-use engine::types::keywords::Keyword;
-use engine::types::mana::ManaColor;
+use engine::types::keywords::{Keyword, KeywordKind};
+use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -64,10 +65,30 @@ impl Activation {
     }
 
     fn activate(self, name: &str, payer_name: &str, response: Response) -> PendingActivation {
+        self.activate_in(GameScenario::new(), name, payer_name, response)
+    }
+
+    fn activate_in(
+        self,
+        mut s: GameScenario,
+        name: &str,
+        payer_name: &str,
+        response: Response,
+    ) -> PendingActivation {
         let db = shared_card_db().expect("printed integration cards");
-        let mut s = GameScenario::new();
         s.at_phase(Phase::PreCombatMain);
         let source = s.add_real_card(P0, name, Zone::Battlefield, db);
+        self.activate_source(s, source, payer_name, response)
+    }
+
+    fn activate_source(
+        self,
+        mut s: GameScenario,
+        source: ObjectId,
+        payer_name: &str,
+        response: Response,
+    ) -> PendingActivation {
+        let db = shared_card_db().expect("printed integration cards");
         let payer = s.add_real_card(P0, payer_name, Zone::Battlefield, db);
         let island = s.add_basic_land(P0, ManaColor::Blue);
         let second = s.add_basic_land(P0, ManaColor::Blue);
@@ -432,6 +453,139 @@ fn resolve(r: &mut GameRunner, entry: ObjectId, order: [PlayerId; 2]) -> Vec<Gam
     let events = resolve_to_prompt(r, entry, order);
     assert_eq!(r.state().waiting_for, WaitingFor::Priority { player: P0 });
     events
+}
+
+// CR 400.7: the returned permanent cannot trigger on the old one's activation.
+fn assert_recipient_trigger(
+    r: &GameRunner,
+    source: ObjectId,
+    response: Response,
+) -> Option<ObjectId> {
+    if response == Response::Flicker {
+        assert!(
+            r.state().stack.is_empty(),
+            "the returned permanent triggered"
+        );
+        return None;
+    }
+    assert_eq!(r.state().stack.len(), 1);
+    let trigger = &r.state().stack[0];
+    assert_eq!(trigger.source_id, source);
+    assert_eq!(trigger.controller, P0);
+    assert!(matches!(
+        &trigger.kind,
+        StackEntryKind::TriggeredAbility { source_id, .. } if *source_id == source
+    ));
+    Some(trigger.id)
+}
+
+fn resolve_recipient_trigger(
+    r: &mut GameRunner,
+    source: ObjectId,
+    response: Response,
+) -> Vec<GameEvent> {
+    let Some(trigger_id) = assert_recipient_trigger(r, source, response) else {
+        return Vec::new();
+    };
+    let events = resolve(r, trigger_id, [P0, P1]);
+    assert!(r.state().stack.is_empty());
+    events
+}
+
+#[test]
+fn ghost_ark_becomes_crewed_only_without_flicker() {
+    let db = shared_card_db().expect("printed integration cards");
+    for response in [Response::None, Response::Flicker] {
+        let mut s = GameScenario::new();
+        let thopter = s.add_real_card(P0, "Ornithopter", Zone::Graveyard, db);
+        let PendingActivation {
+            runner: mut r,
+            source,
+            entry_id,
+            ..
+        } = Activation::Crew.activate_in(s, "Ghost Ark", "Grizzly Bears", response);
+
+        // CR 702.122e: the Ark triggers when its own crew ability resolves.
+        resolve(&mut r, entry_id, [P0, P1]);
+        let unearth =
+            |r: &GameRunner| effective_keyword_instances(r.state(), thopter, KeywordKind::Unearth);
+        assert!(unearth(&r).is_empty());
+        resolve_recipient_trigger(&mut r, source, response);
+        // CR 702.84a: check the ability on the card in the graveyard.
+        assert_eq!(r.state().objects[&thopter].zone, Zone::Graveyard);
+        let expected = (response == Response::None).then(|| Keyword::Unearth(ManaCost::generic(3)));
+        assert!(unearth(&r).into_iter().eq(expected));
+    }
+}
+
+#[test]
+fn stubborn_burrowfiend_becomes_saddled_only_without_flicker() {
+    for response in [Response::None, Response::Flicker] {
+        let PendingActivation {
+            runner: mut r,
+            source,
+            entry_id,
+            ..
+        } = Activation::Saddle.activate("Stubborn Burrowfiend", "Grizzly Bears", response);
+
+        // CR 702.171a + CR 702.171b: only the original Mount becomes saddled.
+        resolve(&mut r, entry_id, [P0, P1]);
+        let _ = assert_recipient_trigger(&r, source, response);
+    }
+}
+
+// No printed Mount has this mill trigger alone. The closest card, Stubborn
+// Burrowfiend, has a compound trigger listed as missing_effect in
+// confirmed-misparses.toml. Isolate its mill instruction on a test Mount.
+#[test]
+fn saddle_trigger_mills_two_only_without_flicker() {
+    let db = shared_card_db().expect("printed integration cards");
+    for response in [Response::None, Response::Flicker] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let source = s.add_creature(P0, "Mill Test Mount", 2, 2)
+            .with_subtypes(vec!["Mount"])
+            .from_oracle_text_with_keywords(
+                &["Saddle"],
+                "Whenever this creature becomes saddled for the first time each turn, mill two cards.\nSaddle 2",
+            )
+            .id();
+        let library = ["Island", "Forest", "Mountain"]
+            .map(|name| s.add_real_card(P0, name, Zone::Library, db));
+        let PendingActivation {
+            runner: mut r,
+            entry_id,
+            ..
+        } = Activation::Saddle.activate_source(s, source, "Grizzly Bears", response);
+
+        let mut events = resolve(&mut r, entry_id, [P0, P1]);
+        assert!(r.state().library_of(P0).iter().eq(&library));
+        events.extend(resolve_recipient_trigger(&mut r, source, response));
+
+        // CR 701.17a: the top two cards move to the controller's graveyard.
+        let count = if response == Response::None { 2 } else { 0 };
+        let (milled, remaining) = library.split_at(count);
+        let reports = events.iter().filter_map(|event| {
+            let GameEvent::Milled {
+                player_id,
+                object_id,
+                to,
+            } = event
+            else {
+                return None;
+            };
+            assert_eq!((*player_id, *to), (P0, Zone::Graveyard));
+            Some(*object_id)
+        });
+        assert!(reports.eq(milled.iter().copied()), "{events:?}");
+        assert!(r.state().library_of(P0).iter().eq(remaining));
+        for id in milled {
+            assert_eq!(r.state().objects[id].zone, Zone::Graveyard);
+        }
+        for id in remaining {
+            assert_eq!(r.state().objects[id].zone, Zone::Library);
+        }
+    }
 }
 
 fn check_payer_trigger(
