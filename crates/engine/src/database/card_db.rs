@@ -1066,11 +1066,15 @@ impl CardDatabase {
     /// of a split card contribute types and abilities. Keep each face separate
     /// for reference: alternate characteristics don't apply in the pool for
     /// flip (CR 710.2), double-faced (CR 712.8a) or adventurer (CR 715.4) cards.
+    ///
+    /// The export can hold one printed face under two keys (Marang River Regent
+    /// is also `marang river regent [<oracle id>]`), so faces are compared by
+    /// value and each is listed once.
     pub fn other_faces_of_card<'a>(&'a self, face: &'a CardFace) -> Vec<&'a CardFace> {
-        self.faces_of_card(face)
-            .into_iter()
-            .filter(|other| !std::ptr::eq(*other, face))
-            .collect()
+        let mut others = self.faces_of_card(face);
+        others.retain(|other| *other != face);
+        others.dedup();
+        others
     }
 
     /// The faces stored under `face`'s oracle id, in `oracle_id_index` order;
@@ -3205,6 +3209,36 @@ mod tests {
         let faces = db.faces_of_card(&orphan);
         assert_eq!(faces.len(), 1);
         assert!(std::ptr::eq(faces[0], &orphan));
+    }
+
+    /// The shipped export holds Marang River Regent, an omen card, under its
+    /// name and again under a key with its oracle id.
+    #[test]
+    fn other_faces_of_card_lists_each_printed_face_once() {
+        let db = CardDatabase::from_json_str(&export_json(&[
+            (
+                "marang river regent",
+                "Marang River Regent",
+                Some("o-mr"),
+                Some(0),
+            ),
+            (
+                "marang river regent [o-mr]",
+                "Marang River Regent",
+                Some("o-mr"),
+                Some(0),
+            ),
+            ("coil and catch", "Coil and Catch", Some("o-mr"), Some(1)),
+        ]))
+        .unwrap();
+        let others = |name: &str| -> Vec<&str> {
+            db.other_faces_of_card(db.get_face_by_name(name).unwrap())
+                .into_iter()
+                .map(|face| face.name.as_str())
+                .collect()
+        };
+        assert_eq!(others("Marang River Regent"), ["Coil and Catch"]);
+        assert_eq!(others("Coil and Catch"), ["Marang River Regent"]);
     }
 
     #[test]
