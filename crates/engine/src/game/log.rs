@@ -2354,8 +2354,13 @@ fn format_segments_inner(
         ],
 
         GameEvent::VehicleCrewed {
-            vehicle_id,
+            vehicle_id: None, ..
+        }
+        | GameEvent::Saddled { mount_id: None, .. } => vec![],
+        GameEvent::VehicleCrewed {
+            vehicle_id: Some(vehicle_id),
             creatures,
+            ..
         } => {
             let mut segs = vec![card_seg(state, *vehicle_id), text(" crewed by ")];
             for (i, cid) in creatures.iter().enumerate() {
@@ -2379,8 +2384,9 @@ fn format_segments_inner(
             text(" charge)"),
         ],
         GameEvent::Saddled {
-            mount_id,
+            mount_id: Some(mount_id),
             creatures,
+            ..
         } => {
             let mut segs = vec![card_seg(state, *mount_id), text(" saddled by ")];
             for (i, cid) in creatures.iter().enumerate() {

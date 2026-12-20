@@ -1601,12 +1601,15 @@ pub fn get_card_face_data(name: &str) -> JsValue {
             #[serde(flatten)]
             face: &'a engine::types::CardFace,
             round_trip_name: String,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            other_faces: Vec<&'a engine::types::CardFace>,
         }
 
         match db.get_face_by_name(name) {
             Some(face) => to_js(&FaceData {
                 face,
                 round_trip_name: engine::game::deck_loading::round_trip_name(db, face),
+                other_faces: db.other_faces_of_card(face),
             }),
             None => JsValue::NULL,
         }
@@ -4472,12 +4475,15 @@ mod codec_bridge_tests {
         use engine::types::zones::Zone;
 
         let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
-        for (name, mana, controller) in [
-            ("Pouncing Kavu", ManaColor::Red, P0),
-            ("Blood Beckoning", ManaColor::Black, P0),
-            ("Archangel of Wrath", ManaColor::White, P0),
-            ("Everflowing Chalice", ManaColor::Blue, P0),
-            ("Pouncing Kavu", ManaColor::Red, P1),
+        for (name, mana, controller, casualty) in [
+            ("Pouncing Kavu", ManaColor::Red, P0, false),
+            ("Burst Lightning", ManaColor::Red, P0, false),
+            ("Burst Lightning", ManaColor::Red, P0, true),
+            ("Burst Lightning", ManaColor::Red, P1, false),
+            ("Blood Beckoning", ManaColor::Black, P0, false),
+            ("Archangel of Wrath", ManaColor::White, P0, false),
+            ("Everflowing Chalice", ManaColor::Blue, P0, false),
+            ("Pouncing Kavu", ManaColor::Red, P1, false),
         ] {
             let mut scenario = if controller == P0 {
                 GameScenario::new()
@@ -4489,6 +4495,10 @@ mod codec_bridge_tests {
             for color in [mana, mana, mana, mana, ManaColor::Red, ManaColor::Black] {
                 scenario.add_basic_land(P0, color);
             }
+            let sacrifice = casualty.then(|| {
+                scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, &db);
+                scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db)
+            });
             let targets = ["Silvercoat Lion", "Grizzly Bears"]
                 .map(|n| scenario.add_real_card(P0, n, Zone::Graveyard, &db));
             let slaver = (controller == P1).then(|| {
@@ -4558,6 +4568,22 @@ mod codec_bridge_tests {
                 },
             )
             .unwrap();
+            if let Some(bears) = sacrifice {
+                submit(controller, GameAction::DecideOptionalCost { index: 0 }).unwrap();
+                let waiting = &with_installed_state(GameState::clone).unwrap().waiting_for;
+                if let WaitingFor::PayCost { choices, .. } = waiting {
+                    assert!(choices.contains(&bears));
+                    submit(controller, GameAction::SelectCards { cards: vec![bears] }).unwrap();
+                }
+            } else if name == "Burst Lightning" {
+                submit(
+                    controller,
+                    GameAction::SelectTargets {
+                        targets: vec![TargetRef::Player(P1)],
+                    },
+                )
+                .unwrap();
+            }
             let multikicker = name == "Everflowing Chalice";
             if name == "Archangel of Wrath" || multikicker {
                 submit(controller, GameAction::DecideOptionalCost { index: 0 }).unwrap();
@@ -4570,6 +4596,17 @@ mod codec_bridge_tests {
                 let expected = &reference["derived"]["choice_presentation"];
                 assert_eq!(expected.is_object(), seat == controller);
                 if seat == controller {
+                    for (i, amount) in [4, 2].into_iter().enumerate() {
+                        let label = &expected["outcomes"][i]["label"];
+                        if name == "Burst Lightning" && !casualty {
+                            assert_eq!(label["damage_instruction"]["amount"], amount);
+                        } else {
+                            assert!(label.get("damage_instruction").is_none());
+                        }
+                        let decoded: engine::game::derived_views::ChoiceOutcomeLabel =
+                            serde_json::from_value(label.clone()).unwrap();
+                        assert_eq!(&serde_json::to_value(decoded).unwrap(), label);
+                    }
                     assert_eq!(expected["question"]["type"], "PayKicker");
                     assert!(expected["interaction_id"].is_string());
                     assert_eq!(expected["outcomes"][1]["label"]["type"], "DeclineKicker");
@@ -4597,6 +4634,12 @@ mod codec_bridge_tests {
                     let local = serde_json::to_value(local_seat_client_state(state)).unwrap();
                     assert_eq!(&local["derived"]["choice_presentation"], expected);
                 }
+            }
+            if casualty {
+                assert!(
+                    matches!(&state.waiting_for, WaitingFor::OptionalCostChoice {pending_cast,..} if pending_cast.ability.context.additional_cost_paid)
+                );
+                continue;
             }
             if multikicker {
                 submit(controller, GameAction::DecideOptionalCost { index: 1 }).unwrap();
@@ -4650,6 +4693,8 @@ mod codec_bridge_tests {
                         )
                         .unwrap();
                         selected
+                    } else if name == "Burst Lightning" {
+                        vec![TargetRef::Player(P1)]
                     } else {
                         vec![]
                     };

@@ -49,7 +49,7 @@ vi.mock("../../../animation/choreography/index.ts", async (importOriginal) => {
     presentEffect: (
       effect: Parameters<typeof actual.presentEffect>[0],
       context: Parameters<typeof actual.presentEffect>[1],
-    ) => effect.event.type === "SpellCast" ? false : actual.presentEffect(effect, context),
+    ) => effect.event.type === "CounterAdded" ? false : actual.presentEffect(effect, context),
   };
 });
 
@@ -337,8 +337,9 @@ describe("AnimationOverlay quiet removal wait", () => {
   });
 
   it("keeps a non-removal effect's duration when its presenter returns false", async () => {
+    // A +1/+1 counter is neither a quiet removal nor a board flight, and owns no hit landing.
     const steps = normalizeEvents([
-      { type: "SpellCast", data: { card_id: 7, controller: 0, object_id: 7 } },
+      { type: "CounterAdded", data: { object_id: ELVES, counter_type: "+1/+1", count: 1 } },
     ]);
     const duration = steps[0].duration;
     expect(duration).toBeGreaterThan(0);
@@ -473,16 +474,16 @@ describe("AnimationOverlay quiet removal wait", () => {
   });
 
   it("keeps a longer plain effect's remaining wait when the Lantern quiet wave and draw are cancelled", async () => {
-    const spellCast: GameEvent = { type: "SpellCast", data: { card_id: 7, controller: 0, object_id: 7 } };
-    const { unmount, run } = await playLantern({ extraEvents: [spellCast] });
+    const lifeGain: GameEvent = { type: "LifeChanged", data: { player_id: 0, amount: 3 } };
+    const { unmount, run } = await playLantern({ extraEvents: [lifeGain] });
     try {
       await act(async () => { await vi.advanceTimersByTimeAsync(100); });
       act(() => {
         for (const box of activeBox.boxes) box.complete();
         cancelDrawFlights();
       });
-      // The 500 ms plain effect keeps its own remaining 400 ms.
-      await act(async () => { await vi.advanceTimersByTimeAsync(399); });
+      // The 300 ms plain effect keeps its own remaining 200 ms.
+      await act(async () => { await vi.advanceTimersByTimeAsync(199); });
       expect(useAnimationStore.getState().activeStep).not.toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(1); });
       expect(useAnimationStore.getState().activeStep).toBeNull();

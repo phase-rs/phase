@@ -8,8 +8,8 @@ import { useAnimationStore } from "../../stores/animationStore.ts";
 
 const OBJECT_ID = 5;
 
-function Surface({ objectId }: { objectId: number }) {
-  const hidden = useFlightVeil(objectId);
+function Surface({ objectId, surface }: { objectId: number; surface?: "hand" | "Stack" }) {
+  const hidden = useFlightVeil(objectId, surface);
   return (
     <motion.div
       data-testid="surface"
@@ -20,8 +20,12 @@ function Surface({ objectId }: { objectId: number }) {
   );
 }
 
-function Host({ show, objectId = OBJECT_ID }: { show: boolean; objectId?: number }) {
-  return <AnimatePresence>{show && <Surface key="surface" objectId={objectId} />}</AnimatePresence>;
+function Host({ show, objectId = OBJECT_ID, surface }: {
+  show: boolean;
+  objectId?: number;
+  surface?: "hand" | "Stack";
+}) {
+  return <AnimatePresence>{show && <Surface key="surface" objectId={objectId} surface={surface} />}</AnimatePresence>;
 }
 
 function hiddenAttr() {
@@ -95,6 +99,38 @@ describe("useFlightVeil", () => {
     const { rerender } = render(<Host show />);
 
     rerender(<Host show={false} />);
+
+    expect(screen.getByTestId("surface")).toBeInTheDocument();
+    expect(hiddenAttr()).toBe("false");
+  });
+
+  it("hides every surface except the stack entry for a stack-exempt flight veil", () => {
+    render(<>
+      <Surface objectId={OBJECT_ID} />
+      <Surface objectId={OBJECT_ID} surface="hand" />
+      <Surface objectId={OBJECT_ID} surface="Stack" />
+    </>);
+    const allHidden = () => screen.getAllByTestId("surface").map((node) => node.getAttribute("data-hidden"));
+    expect(allHidden()).toEqual(["false", "false", "false"]);
+
+    act(() => useAnimationStore.getState().veilFlight(OBJECT_ID, "except-Stack"));
+    expect(allHidden()).toEqual(["true", "true", "false"]);
+
+    act(() => useAnimationStore.getState().veilFlight(OBJECT_ID, "all"));
+    expect(allHidden()).toEqual(["true", "true", "true"]);
+
+    act(() => useAnimationStore.getState().unveilFlight(OBJECT_ID, "all"));
+    expect(allHidden()).toEqual(["true", "true", "false"]);
+
+    act(() => useAnimationStore.getState().unveilFlight(OBJECT_ID, "except-Stack"));
+    expect(allHidden()).toEqual(["false", "false", "false"]);
+  });
+
+  it("keeps the stack entry visible across an exit that began under a stack-exempt veil", () => {
+    useAnimationStore.getState().veilFlight(OBJECT_ID, "except-Stack");
+    const { rerender } = render(<Host show surface="Stack" />);
+
+    rerender(<Host show={false} surface="Stack" />);
 
     expect(screen.getByTestId("surface")).toBeInTheDocument();
     expect(hiddenAttr()).toBe("false");

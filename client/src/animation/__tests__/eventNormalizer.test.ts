@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { GameEvent, StackEntry } from "../../adapter/types";
+import type { GameEvent, GameObject, StackEntry } from "../../adapter/types";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory";
 import { buildGameState, buildPlayers, buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
 import type { AnimationStep } from "../types";
@@ -375,7 +375,8 @@ describe("normalizeEvents", () => {
     const steps = normalizeEvents(events);
     expect(steps).toHaveLength(1);
     expect(steps[0].effects[0].event.type).toBe("SpellCast");
-    expect(steps[0].duration).toBe(500);
+    // The event's candidate stack-layout time; the presenter drops it when unshown.
+    expect(steps[0].duration).toBe(340);
   });
 
   it("DamageDealt: attacker and its blockers fight simultaneously (engagement grouping)", () => {
@@ -579,7 +580,58 @@ describe("normalizeEvents", () => {
     const steps = normalizeEvents(events);
     expect(steps).toHaveLength(1);
     expect(steps[0].effects).toHaveLength(2);
-    expect(steps[0].duration).toBe(500); // max(500, 400) = 500
+    expect(steps[0].duration).toBe(340);
+  });
+
+  it.each(["Library", "Graveyard", "Exile", "Command"] as const)(
+    "uses board pacing for a land played from %s only on its matching entry",
+    (from) => {
+      const entry = { type: "ZoneChanged", data: {
+        object_id: 7, from, to: "Battlefield", record: { entered_incarnation: 3 },
+      } } as const;
+      const earlierEntry = { ...entry, data: { ...entry.data, record: { entered_incarnation: 1 } } };
+      const leave = { type: "ZoneChanged", data: { object_id: 7, from: "Battlefield", to: from } } as const;
+      const play = { type: "LandPlayed", data: { object_id: 7, from_zone: from, player_id: 0 } } as const;
+      const object = buildGameObject({ id: 7, name: "Forest", zone: "Battlefield", incarnation: 3, played_from_zone: from });
+      const effects = normalizeEvents([earlierEntry, leave, entry, play], {
+        postEventState: buildGameState({ objects: { 7: object } }),
+      }).flatMap((step) => step.effects);
+      expect(effects.find((effect) => effect.event === earlierEntry)?.duration).toBe(EVENT_DURATIONS.ZoneChanged);
+      expect(effects.find((effect) => effect.event === entry)?.duration).toBe(0);
+    },
+  );
+
+  it("treats a land played from the graveyard as a board flight, not one an effect put onto the battlefield", () => {
+    const event = { type: "ZoneChanged", data: {
+      object_id: 7, from: "Graveyard", to: "Battlefield", record: { entered_incarnation: 3 },
+    } } as const;
+    const cardTypes: GameObject["card_types"] = { supertypes: [], core_types: ["Land"], subtypes: ["Forest"] };
+    const played = buildGameObject({
+      id: 7, name: "Forest", zone: "Battlefield", incarnation: 3, played_from_zone: "Graveyard", card_types: cardTypes,
+    });
+    const put = buildGameObject({
+      id: 7, name: "Forest", zone: "Battlefield", incarnation: 3, card_types: cardTypes,
+    });
+    const playedEffects = normalizeEvents([event], {
+      postEventState: buildGameState({ objects: { 7: played } }),
+    })[0].effects;
+    const putEffects = normalizeEvents([event], {
+      postEventState: buildGameState({ objects: { 7: put } }),
+    })[0].effects;
+
+    expect(playedEffects[0].boardFlightPacing).toBe(1);
+    expect(putEffects[0].boardFlightPacing).toBeUndefined();
+  });
+
+  it("does not add a quiet-removal beat before the last spell travels to exile", () => {
+    const exile = { type: "ZoneChanged", data: { object_id: 1, from: "Stack", to: "Exile" } } as const;
+    const before = buildGameState({ stack: [buildStackEntry({ id: 1 })] });
+    const after = buildGameState({ stack: [] });
+    const steps = normalizeEvents([exile], { preEventState: before, postEventState: after, quietRemovalPresentation: "classic" });
+    expect(steps).toEqual([{
+      effects: [{ event: exile, duration: 400, boardFlightPacing: 1, quietRemoval: null }],
+      duration: 400,
+    }]);
   });
 
   it("LifeChanged groups with concurrent DamageDealt step", () => {
@@ -651,18 +703,78 @@ describe("normalizeEvents", () => {
     });
     expect(steps).toHaveLength(2);
     expect(steps[0].duration).toBeGreaterThan(EVENT_DURATIONS.DamageDealt);
-    expect(steps[1].duration).toBe(EVENT_DURATIONS.SpellCast);
+    expect(steps[1].duration).toBe(340);
+  });
+
+  it("does not derive a board flight's wait from stack counts or the effect list", () => {
+    // Lightning Bolt — “Lightning Bolt deals 3 damage to any target.”
+    // Opt — “Scry 1. Draw a card.”
+    const boltOnStack = buildGameObject({
+      id: 20, name: "Lightning Bolt", zone: "Stack", display_visible_to_viewer: true,
+      card_types: { supertypes: [], core_types: ["Instant"], subtypes: [] },
+    });
+    const boltInHand = { ...boltOnStack, zone: "Hand" as const };
+    const opt = buildGameObject({
+      id: 21, name: "Opt", zone: "Stack", display_visible_to_viewer: true,
+      card_types: { supertypes: [], core_types: ["Instant"], subtypes: [] },
+    });
+    const cast: GameEvent = { type: "SpellCast", data: { card_id: 20, controller: 0, object_id: 20 } };
+    const firstCast = normalizeEvents([cast], {
+      preEventState: buildGameState({ objects: { 20: boltInHand, 21: opt } }),
+      postEventState: buildGameState({
+        objects: { 20: boltOnStack, 21: opt },
+        stack: [buildStackEntry({ id: 20, source_id: 20 })],
+      }),
+    });
+    const stackedCast = normalizeEvents([cast], {
+      preEventState: buildGameState({
+        objects: { 20: boltInHand, 21: opt },
+        stack: [buildStackEntry({ id: 21, source_id: 21 })],
+      }),
+      postEventState: buildGameState({
+        objects: { 20: boltOnStack, 21: opt },
+        stack: [buildStackEntry({ id: 21, source_id: 21 }), buildStackEntry({ id: 20, source_id: 20 })],
+      }),
+    });
+    expect(firstCast[0].effects[0].boardFlightPacing).toBe(1);
+    expect(firstCast[0].duration).toBe(340);
+    expect(stackedCast[0].duration).toBe(340);
+
+    const exit: GameEvent = { type: "ZoneChanged", data: { object_id: 20, from: "Stack", to: "Exile" } };
+    const lastExit = normalizeEvents([exit], {
+      preEventState: buildGameState({
+        objects: { 20: boltOnStack, 21: opt },
+        stack: [buildStackEntry({ id: 20, source_id: 20 })],
+      }),
+      postEventState: buildGameState({
+        objects: { 20: { ...boltOnStack, zone: "Exile" }, 21: opt },
+      }),
+      quietRemovalPresentation: "classic",
+    });
+    const middleExit = normalizeEvents([exit], {
+      preEventState: buildGameState({
+        objects: { 20: boltOnStack, 21: opt },
+        stack: [buildStackEntry({ id: 21, source_id: 21 }), buildStackEntry({ id: 20, source_id: 20 })],
+      }),
+      postEventState: buildGameState({
+        objects: { 20: { ...boltOnStack, zone: "Exile" }, 21: opt },
+        stack: [buildStackEntry({ id: 21, source_id: 21 })],
+      }),
+      quietRemovalPresentation: "classic",
+    });
+    expect(lastExit[0].effects[0].duration).toBe(400);
+    expect(middleExit[0].effects[0].duration).toBe(400);
   });
 
   it("step duration equals max of effect durations", () => {
-    // SpellCast (500) + ZoneChanged (400) => step duration = 500
+    // The 400 ms generic ZoneChanged cue keeps main's duration.
     const events: GameEvent[] = [
       { type: "SpellCast", data: { card_id: 1, controller: 0, object_id: 1 } },
       { type: "ZoneChanged", data: { object_id: 1, from: "Hand", to: "Stack" } },
     ];
 
     const steps = normalizeEvents(events);
-    expect(steps[0].duration).toBe(500);
+    expect(steps[0].duration).toBe(400);
   });
 
   it("consecutive PermanentSacrificed events group into one step", () => {
@@ -752,10 +864,26 @@ describe("normalizeEvents", () => {
     } as Partial<StackEntry>);
     const pushed = (objectId: number): GameEvent => ({ type: "StackPushed", data: { object_id: objectId } });
     const cast: GameEvent = { type: "SpellCast", data: { card_id: 7, controller: 0, object_id: 7 } };
-    const paused = { stack: [spell, ability], has_pending_cast: true };
+    const paused = {
+      stack: [spell, ability],
+      has_pending_cast: true,
+      derived: {
+        stack_entry_details: {
+          "7": { source_name: "Lightning Bolt", kind_label: "Spell", is_pending: true },
+        },
+      },
+    };
 
     it("V7-3: a spell whose cast pauses after its announcement gets a step of its own", () => {
       const steps = normalizeEvents([pushed(7)], { announcementState: paused });
+
+      expect(steps).toHaveLength(1);
+      expect(steps[0].effects.map((effect) => effect.event)).toEqual([pushed(7)]);
+    });
+
+    it("V7-3: an Assist pause still announces its spell: the engine's is_pending mark decides, not has_pending_cast", () => {
+      // Assist parks the spell in state.pending_cast, which has_pending_cast does not cover.
+      const steps = normalizeEvents([pushed(7)], { announcementState: { ...paused, has_pending_cast: false } });
 
       expect(steps).toHaveLength(1);
       expect(steps[0].effects.map((effect) => effect.event)).toEqual([pushed(7)]);
@@ -765,7 +893,9 @@ describe("normalizeEvents", () => {
       expect(normalizeEvents([pushed(7), cast], { announcementState: paused }).flatMap((step) => step.effects))
         .toEqual([expect.objectContaining({ event: cast })]);
       expect(normalizeEvents([pushed(8)], { announcementState: paused })).toEqual([]);
-      expect(normalizeEvents([pushed(7)], { announcementState: { ...paused, has_pending_cast: false } })).toEqual([]);
+      expect(normalizeEvents([pushed(7)], { announcementState: { ...paused, derived: { stack_entry_details: {
+        "7": { source_name: "Lightning Bolt", kind_label: "Spell", is_pending: false },
+      } } } })).toEqual([]);
       expect(normalizeEvents([pushed(7)], { announcementState: null })).toEqual([]);
     });
   });

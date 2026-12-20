@@ -12,6 +12,12 @@ export function drawMotionPreference(): MediaQueryList | undefined {
   return typeof window === "undefined" ? undefined : window.matchMedia?.("(prefers-reduced-motion: reduce)");
 }
 
+export function subscribeDrawMotion(notify: () => void): () => void {
+  const query = drawMotionPreference();
+  query?.addEventListener("change", notify);
+  return () => query?.removeEventListener("change", notify);
+}
+
 export function skipsDrawMotion(): boolean {
   return drawMotionPreference()?.matches ?? false;
 }

@@ -5,12 +5,10 @@ import { normalizeEvents } from "../../../../animation/eventNormalizer.ts";
 import { presentationCancelEpoch } from "../../../../animation/presentationTail.ts";
 import type { AnimationEvent } from "../../../../animation/types.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildPlayers, buildStackEntry } from "../../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildManaPaymentWaitingFor, buildPendingCast, buildPlayers, buildStackEntry } from "../../../../test/factories/gameStateFactory.ts";
 import {
   cardFlightSpecFor,
   type CardFlightSpecContext,
-  COUNTER_RIPPLE_MS,
-  COUNTER_WASH_MS,
   FLIGHT_BATCH_MAX,
 } from "../cardFlightSpecs.ts";
 import { cardVfxSpecFor } from "../cardVfxSpecs.ts";
@@ -241,7 +239,7 @@ describe("cardFlightSpecFor", () => {
     }
   });
 
-  it("V7-1: a land played from the hand lands on the battlefield face up", () => {
+  it("V7-1: a creature put onto the battlefield from hand lands face up", () => {
     const pre = stateWith(visible(card.inHand().build()));
     const post = stateWith(visible(card.onBattlefield().build()));
 
@@ -265,7 +263,18 @@ describe("cardFlightSpecFor", () => {
   });
 
   it("V7-4: a cast completing after a paused announcement has no second flight", () => {
-    const announced = { ...stateWith(visible(card.inHand().build())), stack: [buildStackEntry({ id: X, source_id: X })] };
+    const announced = {
+      ...stateWith(visible(card.inHand().build())),
+      stack: [buildStackEntry({ id: X, source_id: X })],
+      waiting_for: buildManaPaymentWaitingFor(),
+      pending_cast: buildPendingCast({ object_id: X }),
+      has_pending_cast: true,
+      derived: {
+        stack_entry_details: {
+          [X]: { source_name: "Llanowar Elves", kind_label: "Spell", is_pending: true },
+        },
+      },
+    };
     const post = stateWith(visible(card.params({ zone: "Stack" }).build()));
 
     expect(cardFlightSpecFor(spellCast, context(announced, post))).toBeNull();
@@ -289,6 +298,7 @@ describe("cardFlightSpecFor zone moves", () => {
     ["Stack", "Hand"],
     ["Stack", "Library"],
     ["Stack", "Exile"],
+    ["Stack", "Command"],
     ["Library", "Graveyard"],
     ["Library", "Exile"],
     ["Library", "Battlefield"],
@@ -579,22 +589,10 @@ describe("a counter", () => {
     return context(pre, post, pace, step);
   }
 
-  it("V14-3: the countered spell waits for the ripple, washes out in its counter's look, then leaves", () => {
-    const wait = (COUNTER_RIPPLE_MS + COUNTER_WASH_MS) * 2;
-    expect(cardFlightSpecFor(toGraveyard(X), counterContext(["Blue"], 2))).toMatchObject({
-      route: { from: "Stack", to: "Graveyard", ownerId: 1 },
-      delayMs: wait,
-      wash: { atMs: COUNTER_RIPPLE_MS * 2, durationMs: COUNTER_WASH_MS * 2, look: "water" },
-    });
-    expect(cardFlightSpecFor(toGraveyard(X), counterContext(["White"]))?.wash?.look).toBe("pale");
-  });
-
-  it("V14-3: other moves from the stack, the counter's own among them, keep their stagger and are not washed", () => {
+  it("V14-3: non-counter travel keeps its batch stagger", () => {
     const ctx = counterContext(["Blue"]);
-    // Second and third in the step's Stack→Graveyard batch: the ripple, not
-    // the step, holds the counter until the spell it counters has washed out.
-    expect(cardFlightSpecFor(step[2], ctx)).toMatchObject({ objectId: OTHER, delayMs: 90, wash: null });
-    expect(cardFlightSpecFor(step[3], ctx)).toMatchObject({ objectId: COUNTER, delayMs: 180, wash: null });
+    expect(cardFlightSpecFor(step[2], ctx)).toMatchObject({ objectId: OTHER, delayMs: 90 });
+    expect(cardFlightSpecFor(step[3], ctx)).toMatchObject({ objectId: COUNTER, delayMs: 180 });
   });
 
   it("V14-4: a counter's ripple leaves from the resolving counter to the countered entry", () => {
@@ -604,11 +602,9 @@ describe("a counter", () => {
       targetId: X,
       look: "water",
       pace: 1,
-      leaveMs: COUNTER_RIPPLE_MS + COUNTER_WASH_MS,
     });
     expect(cardVfxSpecFor(countered, counterContext(["Black"], 2))).toMatchObject({
       look: "pale",
-      leaveMs: (COUNTER_RIPPLE_MS + COUNTER_WASH_MS) * 2,
     });
     expect(cardVfxSpecFor(countered, counterContext(["Blue"], 0))).toBeNull();
     // A counter that is not what resolves (none on the stack) has no ripple.

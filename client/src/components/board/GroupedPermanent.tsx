@@ -16,9 +16,8 @@ import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { attackSlidePx, attackStepPx, useAttackRoom } from "../../animation/attackSlide.ts";
 
 import type { AttackerInfo, GameObject, ObjectId, WaitingFor } from "../../adapter/types.ts";
-import { ATTACK_MARK, ATTACK_RING, BLOCK_MARK, BLOCK_RING } from "../../viewmodel/boardAffordance.ts";
+import { ATTACK_MARK, ATTACK_RING, BLOCK_MARK, BLOCK_RING, TARGET_MARK } from "../../viewmodel/boardAffordance.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
-import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { canPickBlocker, canToggleBlock, replaceBlockGroup, useBlockDraft } from "../../game/choiceDraft.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import type { GroupedPermanent as GroupedPermanentType } from "../../viewmodel/battlefieldProps";
@@ -75,41 +74,6 @@ interface CollapsedPickerPosition {
   maxHeight: number;
 }
 
-function waitingForPlayer(waitingFor: WaitingFor | null | undefined): number | null {
-  switch (waitingFor?.type) {
-    case "TargetSelection":
-    case "DeclareAttackers":
-    case "DeclareBlockers":
-    case "EquipTarget":
-    case "CopyTargetChoice":
-    case "ExploreChoice":
-    case "PopulateChoice":
-    case "ReturnAsAuraTarget":
-    case "ChooseTokenHost":
-    case "TriggerTargetSelection":
-    case "RetargetChoice":
-    case "ChooseObjectsSelection":
-    case "PayCost":
-    case "EffectZoneChoice":
-    case "WardSacrificeChoice":
-    case "UnlessBounceChoice":
-    case "ChooseRingBearer":
-    case "BlightChoice":
-    case "UnlessBlightChoice":
-    case "CrewVehicle":
-    case "StationTarget":
-    case "SaddleMount":
-    case "HarmonizeTapChoice":
-    case "KeepWithinTotalPowerChoice":
-    case "KeepExactPermanentsChoice":
-    case "UntapChoice":
-    case "ChooseUntapSubset":
-      return waitingFor.data.player;
-    default:
-      return null;
-  }
-}
-
 export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   group,
   rowType,
@@ -123,7 +87,6 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   const { t } = useTranslation("game");
   const [pickerOpen, setPickerOpen] = useState(false);
   const collapsedAnchorRef = useRef<HTMLDivElement | null>(null);
-  const playerId = usePlayerId();
   const { offer, assignments: blockerAssignments, canAct: canActForWaitingState } = useBlockDraft();
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
   const tapRotation = usePreferencesStore((s) => s.tapRotation);
@@ -174,17 +137,15 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   const pileTransform = pileAttacking ? `translateY(${pileDirection * pileStep}px)` : undefined;
 
   const pickerContext = useMemo<PickerContext | null>(() => {
-    if (renderMode !== "collapsed") return null;
+    if (renderMode !== "collapsed" || !canActForWaitingState) return null;
 
     const boardChoice = getBoardChoiceView(waitingFor, gameObjects);
-    if (boardChoice && canActForWaitingState) {
+    if (boardChoice) {
       const eligibleIds = group.ids.filter((id) => boardChoiceObjectIds.has(id));
       return eligibleIds.length > 0
         ? { mode: "boardChoice", eligibleIds, choice: boardChoice }
         : null;
     }
-
-    if (waitingForPlayer(waitingFor) !== playerId) return null;
 
     if (combatMode === "attackers") {
       const eligibleIds = group.ids.filter((id) => validAttackerIds.has(id));
@@ -243,7 +204,6 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
     group.ids,
     offer,
     pendingBlocker,
-    playerId,
     renderMode,
     validAttackerIds,
     validTargetObjectIds,
@@ -287,7 +247,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
           : pickerContext?.mode === "blockers"
             ? BLOCK_MARK
         : canOpenPicker
-          ? "outline outline-2 outline-black/80 ring-4 ring-lime-300 shadow-[0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]"
+          ? TARGET_MARK
           : "";
 
   if (renderMode === "single") {

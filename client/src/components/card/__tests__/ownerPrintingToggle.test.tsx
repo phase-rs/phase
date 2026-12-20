@@ -960,12 +960,15 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     const snapshot = visibleAnimationImageSnapshot(object)!;
     const { CastArcAnimation } = await import("../../animation/CastArcAnimation.tsx");
     const { MillRevealAnimation } = await import("../../animation/MillRevealAnimation.tsx");
-    const surface = render(kind === "cast" ? <CastArcAnimation snapshot={snapshot} from={{ x: 10, y: 10 }}
-      to={{ x: 100, y: 100 }} mode="cast" onComplete={vi.fn()} />
+    const pose = { x: 10, y: 10, w: 80, h: 112, angleDeg: 0 };
+    const surface = render(kind === "cast" ? <CastArcAnimation snapshot={snapshot} mode="cast"
+      board={{ objectId: object.id, snapshotSeq: 1, from: pose, aim: () => ({ ...pose, x: 100 }),
+        accepts: () => true, stillThere: () => true, endFace: snapshot }} onComplete={vi.fn()} />
       : <MillRevealAnimation cards={[{ objectId: object.id, snapshot, colors: [] }]}
         timing={{ index: 0, size: 1, stepMs: 0 }}
         from={{ x: 10, y: 10 }} to={{ x: 100, y: 100 }} onComplete={vi.fn()} />);
-    await toggleCycle(env, surface.container);
+    // The travelling cast is portalled to the body.
+    await toggleCycle(env, kind === "cast" ? surface.baseElement : surface.container);
   });
 
   it("V13 uses only the authorized debug row, not a contradictory concealed object", async () => {
@@ -1022,7 +1025,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
         route: { from: "Hand", to: "Stack", ownerId: 0 },
         startFace: visibleAnimationImageSnapshot(object), endFace: visibleAnimationImageSnapshot(object),
         endColors: null, pace: 1, owningStepMs: 2000, snapshotSeq: env.store.getState().lastCommittedSeq + 1,
-        delayMs: 0, wash: null, sweep: null,
+        delayMs: 0, sweep: null,
       });
       const destroy = (object: GameObject) => {
         observation.snapshot.set(object.id, new DOMRect(20, 30, 80, 112));
@@ -1123,6 +1126,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/draft/PackDisplay.tsx": 1,
       "components/draft/SealedPackOpening.tsx": 1,
       "components/draft/WinstonPileTable.tsx": 1,
+      "components/draft/workspace/CardInspector.tsx": 1,
       "components/draft/workspace/WorkspaceCard.tsx": 1,
     };
     const expectedImages: Record<string, number> = {

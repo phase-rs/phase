@@ -15,9 +15,9 @@ import type { ActiveHandDraw } from "../../animation/presenters/types.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { CardBackFallback } from "../card/CardBackFallback.tsx";
-import { OPPONENT_CARD_TURN } from "../hand/handFanPresentation.ts";
 import { ResolvedAnimationImage } from "./ResolvedAnimationImage.tsx";
 import { createHandSettleTracker, createDrawRaiseFollower, drawHandSurface, measureDrawHandCard, type CardPose } from "./cardVfx/cardAnchors.ts";
+import { useOpponentRowFlight } from "./opponentRowFlight.ts";
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const clamp = (t: number) => Math.min(1, Math.max(0, t));
@@ -83,8 +83,6 @@ function addDrawFrame(draw: DrawFrame): () => void {
 /** The projection covers the slot through commit and the first unveiled paint. */
 export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
   const shell = useRef<HTMLDivElement>(null);
-  const clipLayer = useRef<HTMLDivElement>(null);
-  const stripLayer = useRef<HTMLDivElement>(null);
   const faces = useRef<HTMLDivElement>(null);
   const departureBack = useRef<HTMLDivElement>(null);
   const [portal] = useState(() => {
@@ -95,6 +93,8 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
   const withdrawn = useGameStore((state) => draw.snapshot !== null && drawFaceWithdrawn(state, draw));
   // The board decides whose row the card lands in (see `drawAnchors`), not the viewer's seat.
   const opponentRow = draw.opponentRow === true;
+  const { stripRef: stripLayer, clipRef: clipLayer, paint: paintOpponentRow, turn } =
+    useOpponentRowFlight(opponentRow, draw.ownerId);
   const [redacted, setRedacted] = useState(false);
   if (withdrawn && !redacted) setRedacted(true);
   const snapshot = withdrawn || redacted ? null : draw.snapshot;
@@ -123,30 +123,6 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
       node.style.width = `${pose.w}px`;
       node.style.height = `${pose.h}px`;
       node.style.transform = `translate(${pose.x - pose.w / 2 - origin.left}px, ${pose.y - pose.h / 2 - origin.top}px) rotate(${pose.angleDeg}deg)`;
-    };
-    // An opponent's life plate stays readable: the card passes under it, as their resting hand does.
-    const clipLayerNode = clipLayer.current;
-    const paintPlateClip = () => {
-      if (!clipLayerNode || !opponentRow) return;
-      const plate = document.querySelector<HTMLElement>(`[data-player-hud="${ownerId}"]`);
-      const box = plate?.getBoundingClientRect();
-      clipLayerNode.style.clipPath = box && box.width > 0 && box.height > 0
-        ? `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${box.left}px ${box.top}px, ${box.left}px ${box.bottom}px, ${box.right}px ${box.bottom}px, ${box.right}px ${box.top}px, ${box.left}px ${box.top}px)`
-        : "";
-    };
-    // A split-board seat shows only a strip of its fan: its cards are cut at the strip's edge. The flight
-    // is cut there too as it lands, so no pixel it paints disappears when the resting card takes over.
-    const stripLayerNode = stripLayer.current;
-    const paintStripClip = (progress: number) => {
-      if (!stripLayerNode || !opponentRow) return;
-      const strip = document.querySelector<HTMLElement>(`[data-opponent-hand-clip="${ownerId}"]`);
-      const box = strip?.getBoundingClientRect();
-      if (!box || box.width <= 0 || box.height <= 0 || progress <= 0) {
-        stripLayerNode.style.clipPath = "";
-        return;
-      }
-      const edge = (open: number) => Math.max(0, open * progress);
-      stripLayerNode.style.clipPath = `inset(${edge(box.top)}px ${edge(window.innerWidth - box.right)}px ${edge(window.innerHeight - box.bottom)}px ${edge(box.left)}px)`;
     };
     const tick = (now: number) => {
       const committedSeq = useGameStore.getState().lastCommittedSeq;
@@ -218,9 +194,8 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
           pose.h *= 1 + lift * 0.14;
         }
         paint(pose);
-        paintPlateClip();
         // A late commit holds the approach at its cap; the strip is fully cut there, as the parked card was.
-        paintStripClip(ease(clamp((t - 0.6) / (APPROACH_CAP - 0.6))));
+        paintOpponentRow(ease(clamp((t - 0.6) / (APPROACH_CAP - 0.6))));
         if (committed && t >= 1) {
           if (target) {
             landingAt ??= now;
@@ -248,7 +223,7 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
       stop();
       portal.remove();
     };
-  }, [draw, portal, opponentRow]);
+  }, [draw, paintOpponentRow, portal]);
 
   const back = <CardBackFallback sleeve={draw.endBack ?? draw.startBack} style={fill} />;
   // A face-down card in flight looks like the resting one it becomes: the same back, border and corners.
@@ -276,7 +251,7 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
         position: "fixed", left: 0, top: 0, pointerEvents: "none", visibility: "hidden", zIndex: layerZ,
       }}
     >
-      <div style={{ ...fill, transform: opponentRow ? OPPONENT_CARD_TURN : undefined }}>
+      <div style={{ ...fill, transform: turn }}>
       {snapshot ? (
         <div ref={faces} style={{ ...fill, transformStyle: "preserve-3d" }}>
           <div className="overflow-hidden rounded-lg" style={side}>

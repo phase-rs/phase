@@ -32,6 +32,7 @@ import {
   buildTargetSelectionWaitingFor,
   buildTriggerTargetSelectionWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
+import { TARGET_MARK } from "../../../viewmodel/boardAffordance.ts";
 import { ZoneViewer } from "../ZoneViewer.tsx";
 
 vi.mock("../../card/CardImage.tsx", () => ({
@@ -1419,5 +1420,83 @@ describe("ZoneViewer", () => {
 
       expect(targetDispatch).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("ZoneViewer legal-target mark", () => {
+  const classes = (value: string) => value.split(" ");
+  const bear = buildGameObjectWithCoreTypes(["Creature"], {
+    id: 20, card_id: 200, zone: "Graveyard", name: "Runeclaw Bear",
+    mana_cost: { type: "Cost", shards: ["Green"], generic: 1 },
+    power: 2, toughness: 2, base_power: 2, base_toughness: 2,
+    color: ["Green"], base_color: ["Green"], entered_battlefield_turn: null,
+  });
+  const bolt = buildGameObjectWithCoreTypes(["Instant"], {
+    id: 21, card_id: 210, zone: "Graveyard", name: "Lightning Bolt",
+    mana_cost: { type: "Cost", shards: ["Red"], generic: 0 },
+    color: ["Red"], base_color: ["Red"], entered_battlefield_turn: null,
+  });
+
+  function seat(waitingFor: WaitingFor, legalActionsByObject: Record<string, GameAction[]> = {}) {
+    const gameState = buildGameState({
+      active_player: 0,
+      priority_player: 0,
+      players: buildPlayers([{ id: 0, graveyard: [bear.id, bolt.id] }, { id: 1 }]),
+      objects: buildObjectMap(bear, bolt),
+      battlefield: [],
+      exile: [],
+      stack: [],
+      waiting_for: waitingFor,
+    });
+    useGameStore.setState({
+      gameState, waitingFor, legalActions: Object.values(legalActionsByObject).flat(), legalActionsByObject,
+      spellCosts: {}, gameMode: "ai",
+    });
+  }
+  /** Raise Dead: "Return target creature card from your graveyard to your hand." */
+  const raiseDead = (...ids: number[]) => {
+    const legal = ids.map((id) => ({ Object: id }));
+    return buildTargetSelectionWaitingFor({
+      data: {
+        player: 0,
+        pending_cast: buildPendingCast(),
+        target_slots: [buildTargetSelectionSlot({ legal_targets: legal })],
+        selection: buildTargetSelectionProgress({ current_legal_targets: legal }),
+      },
+    });
+  };
+  // The viewer renders in a portal on document.body, outside the render container.
+  const card = (id: number) => document.body.querySelector<HTMLElement>(`[role=dialog] [data-object-id="${id}"]`)!;
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("rings a legal card in the battlefield's lime and leaves an illegal one unmarked", () => {
+    seat(raiseDead(bear.id));
+    render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+
+    expect(card(bear.id)).toHaveClass(...classes(TARGET_MARK));
+    expect(card(bear.id)).not.toHaveClass("ring-amber-400/60");
+    expect(card(bolt.id)).not.toHaveClass("ring-lime-300");
+    expect(card(bolt.id)).not.toHaveClass("ring-4");
+  });
+
+  it("keeps main's cyan ring for a Delve card (CR 702.66), not the target ring", () => {
+    const delve: GameAction = { type: "TapForConvoke", data: { object_id: bear.id, mana_type: "Colorless" } };
+    seat(buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: "Delve" } }), { [String(bear.id)]: [delve] });
+    render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+
+    expect(card(bear.id)).toHaveClass("ring-2", "ring-cyan-400");
+    expect(card(bear.id)).not.toHaveClass("ring-lime-300");
+  });
+
+  it("keeps main's purple playable overlay on a castable card, not the target ring", () => {
+    const cast: GameAction = { type: "CastSpell", data: { object_id: bolt.id, card_id: bolt.card_id, targets: [] } };
+    seat(buildPriorityWaitingFor(), { [String(bolt.id)]: [cast] });
+    render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+
+    expect(card(bolt.id).querySelector(".ring-purple-400\\/70")).not.toBeNull();
+    expect(card(bolt.id)).not.toHaveClass("ring-lime-300");
   });
 });

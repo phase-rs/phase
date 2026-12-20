@@ -8,15 +8,19 @@ import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { spellCostDisplay } from "../../viewmodel/costLabel.ts";
 import { useBackFaceSpellCost } from "../../hooks/useBackFaceSpellCost.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
+import { useStillPendingCast } from "../../hooks/useStillPendingCast.ts";
+import { pendingCastForSeat } from "../../viewmodel/pendingCast.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
-import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
 import { cancelDrawFlights } from "../../animation/director.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
+import { skipsDrawMotion } from "../../animation/cardFlightTiming.ts";
+import { rememberReleaseFromElement } from "../../animation/releaseOrigin.ts";
 import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
@@ -26,6 +30,7 @@ import { dispatchAction } from "../../game/dispatch.ts";
 import type { CardPrinting, GameObject, ManaCost, ObjectId } from "../../adapter/types.ts";
 import {
   collectObjectActions,
+  isPlayOrCastAction,
   resolveSingleActionDispatch,
 } from "../../viewmodel/cardActionChoice.ts";
 import { useCardOrganizer } from "../modal/cardChoice/useCardOrganizer.ts";
@@ -83,15 +88,9 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   const hasPriority = useGameStore((s) =>
     canActForWaitingState && s.waitingFor?.type === "Priority",
   );
-  const hasPendingCast = useGameStore((s) => s.gameState?.has_pending_cast);
-
   const waitingForType = useGameStore((s) => s.waitingFor?.type);
-
-  const pendingObjectId = useGameStore((s) => {
-    const wf = s.waitingFor;
-    if (wf?.type === "TargetSelection") return wf.data.pending_cast.object_id;
-    return null;
-  });
+  const pendingObjectId = useGameStore((s) => pendingCastForSeat(s.gameState, playerId));
+  const stillPendingId = useStillPendingCast();
 
   useEffect(() => {
     if (!interactionDisabled) return;
@@ -134,8 +133,8 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   const handFilter = useUiStore((s) => s.handFilter);
   const setHandFilter = useUiStore((s) => s.setHandFilter);
   const handCardIds = useMemo(
-    () => (player?.hand ?? []).filter((id) => objects?.[id] && id !== pendingObjectId),
-    [player?.hand, objects, pendingObjectId],
+    () => (player?.hand ?? []).filter((id) => objects?.[id] && id !== stillPendingId),
+    [player?.hand, objects, stillPendingId],
   );
   const organizer = useCardOrganizer({
     cards: handCardIds,
@@ -145,7 +144,8 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
     filter: { value: handFilter, onChange: setHandFilter },
   });
   const reorderHand = player?.hand;
-  const reorderEnabled = !hasPendingCast && pendingObjectId == null
+  // A card left out of the drawer shifts every slot after it, so it locks reorder too.
+  const reorderEnabled = pendingObjectId === null && handCardIds.length === (reorderHand?.length ?? 0)
     && drawerOrderIsEditable(handSort, handFilter, handCardIds.length);
   const moveCard = useCallback((objectId: ObjectId, targetSlot: number) => {
     const ui = useUiStore.getState();
@@ -153,7 +153,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
     const game = useGameStore.getState();
     const liveHand = game.gameState?.players[playerId]?.hand;
     // A slot is relative to the rendered order, not just its membership.
-    if (game.pendingUndoId !== null || game.gameState?.has_pending_cast
+    if (game.pendingUndoId !== null || pendingCastForSeat(game.gameState, playerId) !== null
       || !liveHand || liveHand.length !== reorderHand.length || liveHand.some((id, index) => id !== reorderHand[index])) return;
     const order = computeReorderedHand(reorderHand, objectId, targetSlot, false);
     if (order) return dispatchAction({ type: "ReorderHand", data: { order } }, playerId);
@@ -175,7 +175,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   const graveyardCards = useCastableZoneObjects("graveyard", playerId);
 
   const playCard = useCallback(
-    (objectId: number) => {
+    async (objectId: number, surface: HTMLButtonElement | null) => {
       if (!hasPriority || !objects) return;
       const obj = objects[objectId];
       if (!obj) return;
@@ -183,16 +183,23 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
       const allActions = collectObjectActions(legalActionsByObject, objectId as ObjectId);
       if (allActions.length === 0) return;
 
-      leaveInspect(objectId);
-      setOpen(false);
-
       // #506: a lone card-consuming action (cycling / Channel — its cost
       // discards the card, CR 702.29a) must surface the choice modal so the
       // player explicitly opts in. resolveSingleActionDispatch is the single
       // decision authority.
       const auto = resolveSingleActionDispatch(allActions, obj);
+      // The drawer can finish closing before the engine returns its event.
+      const forgetRelease = auto && isPlayOrCastAction(auto) && !skipsDrawMotion()
+        && usePreferencesStore.getState().animationSpeedMultiplier > 0
+        ? rememberReleaseFromElement(objectId, surface) : undefined;
+      leaveInspect(objectId);
+      setOpen(false);
       if (auto) {
-        dispatchAction(auto);
+        try {
+          await dispatchAction(auto);
+        } finally {
+          forgetRelease?.();
+        }
       } else {
         setPendingAbilityChoice({ objectId: objectId as ObjectId, actions: allActions });
       }
@@ -414,7 +421,7 @@ interface DrawerCardProps {
   hasPriority: boolean;
   showPlayableGlow: boolean;
   stormCopyCount?: number;
-  onPlay: (objectId: number) => void;
+  onPlay: (objectId: number, surface: HTMLButtonElement | null) => Promise<void>;
   onDebugOpen: (objectId: number, x: number, y: number) => void;
 }
 
@@ -476,7 +483,7 @@ const DrawerCard = memo(function DrawerCard({
         return;
       }
       if (isPlayable) {
-        onPlay(objectId);
+        void onPlay(objectId, cardRef.current);
       } else {
         nudge(cardRef.current);
         inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId), pointerType);
@@ -503,6 +510,7 @@ const DrawerCard = memo(function DrawerCard({
       data-object-id={objectId}
       data-draw-hand-card={objectId}
       {...clickHandlers}
+      data-drawer-card={objectId}
       onClick={handleClick}
       {...handlers}
     >
