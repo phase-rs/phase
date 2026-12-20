@@ -145,6 +145,19 @@ function StepNameSlot({ phase }: { phase: Phase }) {
     }
     shown.current = label;
   }, [label, pace]);
+  // A name that does not fit its fixed slot on one line breaks onto two small lines instead of being cut (index.css, [data-wrap]).
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const fit = () => {
+      node.removeAttribute("data-wrap");
+      if (/\s/.test(node.textContent ?? "") && node.scrollWidth > node.clientWidth) node.setAttribute("data-wrap", "");
+    };
+    fit();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
+    observer?.observe(node);
+    return () => observer?.disconnect();
+  }, [label]);
   return <span ref={ref} data-testid="bar-step-name-slot" className="two-mains-step-slot">{label}</span>;
 }
 

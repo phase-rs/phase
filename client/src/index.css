@@ -3154,10 +3154,17 @@ html[data-strip="1"] .two-mains-track .two-mains-step .two-mains-step-name { dis
 html:not([data-strip="1"]) .strip-step-hl { display: none; }
 html[data-strip="1"] .two-mains-step-slot {
   flex: none; display: block; width: calc(64px * var(--k)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: calc(12.5px * var(--k)); font-weight: 700; color: #e8eef7;
+  --slot-fs: calc(12.5px * var(--k)); font-size: var(--slot-fs); font-weight: 700; color: #e8eef7;
 }
-html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-step-slot { width: calc(52px * var(--k)); font-size: calc(10.5px * var(--k)); }
-html[data-strip="1"] [data-density="5"] .two-mains-step-slot { width: calc(44px * var(--k)); font-size: calc(9px * var(--k)); }
+html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-step-slot { width: calc(52px * var(--k)); --slot-fs: calc(10.5px * var(--k)); }
+html[data-strip="1"] [data-density="5"] .two-mains-step-slot { width: calc(44px * var(--k)); --slot-fs: calc(9px * var(--k)); }
+/* A name too long for its fixed slot breaks onto two small lines (never an ellipsis): the slot keeps its width, the text a size
+   of 10px at least, and both lines sit inside the strip. */
+html[data-strip="1"] .two-mains-step-slot[data-wrap] {
+  display: flex; flex-direction: column; justify-content: center; align-items: center; white-space: normal; text-overflow: clip; overflow: visible;
+  font-size: max(10px, calc(var(--slot-fs) * 0.9)); line-height: 1.05;
+  word-spacing: 100vw; /* each word on its own line: two small lines, not one shrunken one */
+}
 html:not([data-strip="1"]) .two-mains-step-slot { display: none; }
 /* Hug: the row is as wide as its controls (no equal-share outer columns), the face is that width plus even padding, centred. */
 html[data-strip="1"] [data-hud-bar-content] { grid-template-columns: max-content max-content max-content; } /* never narrower than the content: a row too wide overflows, so the fit ladder sees it (auto tracks shrank and drew items on top of each other) */
