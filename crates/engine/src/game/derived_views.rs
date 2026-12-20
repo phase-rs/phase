@@ -8275,7 +8275,10 @@ mod tests {
         let views = derive_views(&state, None);
         let slot = &views.stack_entry_details[&bolt].targets[0];
         assert_eq!(slot.label, "Grizzly Bears");
-        assert!(slot.current, "the announced incarnation is still the live one");
+        assert!(
+            slot.current,
+            "the announced incarnation is still the live one"
+        );
 
         let wire = serde_json::to_value(&views).expect("the derived views serialize");
         let wire_slot = &wire["stack_entry_details"][bolt.0.to_string()]["targets"][0];
@@ -8331,14 +8334,22 @@ mod tests {
             current: true,
         };
         let wire = serde_json::to_value(&current).expect("a current slot serializes");
-        assert!(wire.get("current").is_none(), "a current slot omits `current`, got {wire}");
-        let read: StackTargetDisplay = serde_json::from_value(wire).expect("the omitted field reads back");
+        assert!(
+            wire.get("current").is_none(),
+            "a current slot omits `current`, got {wire}"
+        );
+        let read: StackTargetDisplay =
+            serde_json::from_value(wire).expect("the omitted field reads back");
         assert!(read.current, "an absent `current` reads as true");
 
-        let stale = StackTargetDisplay { current: false, ..current };
+        let stale = StackTargetDisplay {
+            current: false,
+            ..current
+        };
         let wire = serde_json::to_value(&stale).expect("a stale slot serializes");
         assert_eq!(wire["current"], serde_json::json!(false));
-        let read: StackTargetDisplay = serde_json::from_value(wire).expect("a stale slot reads back");
+        let read: StackTargetDisplay =
+            serde_json::from_value(wire).expect("a stale slot reads back");
         assert!(!read.current, "`current: false` survives the round trip");
     }
 
@@ -8356,7 +8367,10 @@ mod tests {
         let slot = &views.stack_entry_details[&thoughtseize].targets[0];
         assert_eq!(slot.label, "Player 1");
         assert_eq!(slot.target, TargetRef::Player(PlayerId(1)));
-        assert!(slot.current, "a player target is never pinned to an incarnation");
+        assert!(
+            slot.current,
+            "a player target is never pinned to an incarnation"
+        );
 
         let wire = serde_json::to_value(&views).expect("the derived views serialize");
         let wire_slot = &wire["stack_entry_details"][thoughtseize.0.to_string()]["targets"][0];
