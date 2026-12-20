@@ -1739,27 +1739,25 @@ fn rule_mod_exemption_subject(
 /// Per-permanent half of a rule-modification SBA exemption for the live public
 /// authorities: the object is exempt when a functioning static carrier of
 /// `mode` applies to it (with the candidate as the target object, CR 604.1) or
-/// when a live resolved rule effect does (CR 611.2c). The carrier list comes
-/// from `functioning_static_carriers`, the same sweep and per-carrier predicates
-/// `check_static_ability` uses, so verdicts are unchanged; an absent or
-/// wrong-action static performs no static scan.
+/// when a live resolved rule effect does (CR 611.2c). A single-object query
+/// uses `check_static_ability`, which stops at the first static that applies;
+/// the snapshot instead collects the carriers once for all its candidates. An
+/// absent or wrong-action static performs no static scan.
 fn object_rule_exempt_with_gate(
     state: &GameState,
     permanent_id: crate::types::identifiers::ObjectId,
     mode: &StaticMode,
     gate: RuleModExemptionGate,
 ) -> bool {
-    let static_applies = gate.static_carriers_present && {
-        let context = super::static_abilities::StaticCheckContext {
-            target_id: Some(permanent_id),
-            ..Default::default()
-        };
-        super::static_abilities::functioning_static_carriers(state, mode)
-            .into_iter()
-            .any(|carrier| {
-                super::static_abilities::carrier_static_applies(state, carrier, mode, &context)
-            })
-    };
+    let static_applies = gate.static_carriers_present
+        && super::static_abilities::check_static_ability(
+            state,
+            mode.clone(),
+            &super::static_abilities::StaticCheckContext {
+                target_id: Some(permanent_id),
+                ..Default::default()
+            },
+        );
     static_applies
         || (gate.transient_effects_present
             && super::static_abilities::transient_object_rule_applies(state, permanent_id, mode))
