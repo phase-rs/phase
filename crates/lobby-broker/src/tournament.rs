@@ -3043,9 +3043,9 @@ impl TournamentManager {
     /// An entrant has sat down at hosted pairing `pairing_id`'s table: that is
     /// play in the event, so its inactivity clock restarts. Opening a later
     /// table does not count ([`Self::begin_hosting`]), so only a table someone
-    /// sits at keeps an event from being abandoned. A pairing that was never
-    /// hosted, or an event that is not running, is left alone. True when the
-    /// clock was restarted.
+    /// sits at keeps an event from being abandoned. A pairing that is not live
+    /// on a hosted table ([`TournamentMeta::is_live_hosted`]) is left alone.
+    /// True when the clock was restarted.
     pub fn note_hosted_play(
         &mut self,
         code: &str,
@@ -3056,7 +3056,10 @@ impl TournamentManager {
         let Some(meta) = self.tournaments.get_mut(code) else {
             return false;
         };
-        if meta.status != TournamentStatus::InProgress || !meta.hosted.contains_key(&pairing_id) {
+        if !meta
+            .pairing(pairing_id)
+            .is_some_and(|pairing| meta.is_live_hosted(pairing))
+        {
             return false;
         }
         meta.last_activity_at = meta.last_activity_at.max(now);
@@ -4393,6 +4396,28 @@ mod tests {
         env.advance_secs(60);
         assert!(!mgr.note_hosted_play("T", id, &env), "a finished event");
         assert_eq!(mgr.get("T").expect("t").last_activity_at, abandoned);
+    }
+
+    /// An entrant still at the table of a pairing their opponent's drop
+    /// settled is not play: the running event keeps the drop's activity time.
+    #[test]
+    fn play_at_a_settled_pairings_table_is_not_event_activity() {
+        let env = FakeEnv::new();
+        let mut mgr = swiss(4, 2, &env);
+        let round_one = mgr.generate_pairings("T", &env).expect("round 1");
+        let (settled, open) = (round_one[0], round_one[1]);
+        for id in [settled, open] {
+            mgr.begin_hosting("T", id, &env).expect("host");
+        }
+        let meta = mgr.get("T").expect("t");
+        let dropped = meta.pairing(settled).expect("p").players[1].clone();
+        mgr.drop_player("T", &dropped, &env).expect("drop");
+        let at_drop = mgr.get("T").expect("t").last_activity_at;
+
+        env.advance_secs(60);
+        assert!(!mgr.note_hosted_play("T", settled, &env));
+        assert_eq!(mgr.get("T").expect("t").last_activity_at, at_drop);
+        assert!(mgr.note_hosted_play("T", open, &env), "the other pairing");
     }
 
     /// Server provenance is permanent: once a hosted pairing has a server-written

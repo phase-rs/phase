@@ -48333,8 +48333,11 @@ mod game_submission_tests {
                 let app = app.clone();
                 async move { app.tournament_hosting.lock().await.tables() }
             };
-            let long = Instant::now() + server_core::UNCLAIMED_TABLE_TTL + Duration::from_secs(1);
+            // Hosting follows the ack, so wait for it before reclaiming.
+            frames_until_barrier(&mut actor).await;
             while !tables().await.is_empty() {
+                let long =
+                    Instant::now() + server_core::UNCLAIMED_TABLE_TTL + Duration::from_secs(1);
                 sweep_tables_with_clock(&app, long, &EventNearlyAbandoned).await;
                 tokio::task::yield_now().await;
             }
@@ -48395,7 +48398,6 @@ mod game_submission_tests {
             // Claims open the idle event's tables one after the other, and
             // nobody sits at either.
             let mut claimant = connect_and_hello(url.clone()).await;
-            let short = Instant::now() + server_core::REOPENED_TABLE_TTL + Duration::from_secs(1);
             for (id, pairing_id) in idle_event.round_one.iter().enumerate() {
                 let entrant = &pairing_players(&app, idle, *pairing_id).await[0];
                 send_test_message(
@@ -48409,6 +48411,8 @@ mod game_submission_tests {
                     ServerMessage::HostedSeatGranted { .. }
                 ));
                 while tables().await.iter().any(|table| table.code == idle) {
+                    let short =
+                        Instant::now() + server_core::REOPENED_TABLE_TTL + Duration::from_secs(1);
                     sweep_tables_with_clock(&app, short, &EventNearlyAbandoned).await;
                     tokio::task::yield_now().await;
                 }
