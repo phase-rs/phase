@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -494,17 +495,18 @@ pub fn quick_state_hash(state: &GameState) -> u64 {
     for &obj_id in &state.battlefield {
         if let Some(obj) = state.objects.get(&obj_id) {
             obj.tapped.hash(&mut hasher);
-            obj.power.hash(&mut hasher);
-            obj.toughness.hash(&mut hasher);
-            obj.damage_marked.hash(&mut hasher);
+            obj.power(Reader::Outside).hash(&mut hasher);
+            obj.toughness(Reader::Outside).hash(&mut hasher);
+            obj.damage_marked(Reader::Outside).hash(&mut hasher);
             obj.controller.hash(&mut hasher);
             // Counters: HashMap iteration order is non-deterministic, so hash
             // count + sorted positive-count entries for stability. Internal
             // zero-count map keys are absent markers under the engine's counter
             // model and must not perturb AI cache keys.
             // Sort by as_str() to break ties between Generic variants.
-            if has_positive_counters(&obj.counters) {
-                let mut counter_entries: Vec<_> = positive_counter_entries(&obj.counters).collect();
+            if has_positive_counters(obj.counters(Reader::Outside)) {
+                let mut counter_entries: Vec<_> =
+                    positive_counter_entries(obj.counters(Reader::Outside)).collect();
                 counter_entries.sort_by_key(|(counter_type, _)| counter_type.as_str());
                 counter_entries.len().hash(&mut hasher);
                 for (counter_type, count) in counter_entries {
@@ -542,6 +544,18 @@ fn fold_object_keywords(keywords: &[Keyword], hasher: &mut DefaultHasher) {
     }
 }
 
+/// Shared position digest for caches whose results can depend on lifetime damage.
+pub(crate) fn cached_position_hash(state: &GameState) -> u64 {
+    let board = quick_state_hash(state);
+    if state.player_damage_history.is_empty() {
+        return board;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    board.hash(&mut hasher);
+    state.player_damage_history_digest().hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Position hash for the transposition table. Field dependency is a strict
 /// **superset** of `quick_state_hash`, adding the axes a *bound-returning* TT
 /// cannot tolerate aliasing on that the search's own caches don't already
@@ -552,7 +566,7 @@ fn fold_object_keywords(keywords: &[Keyword], hasher: &mut DefaultHasher) {
 pub fn search_position_hash(state: &GameState) -> u64 {
     let mut hasher = DefaultHasher::new();
     // Base: reuse the existing digest, then extend its field dependency.
-    quick_state_hash(state).hash(&mut hasher);
+    cached_position_hash(state).hash(&mut hasher);
 
     // Exile contents (cast-from-exile candidate gen reads these; quick_state_hash
     // hashes only exile.len()). Mirror the graveyard treatment.
@@ -596,8 +610,8 @@ pub fn search_position_hash(state: &GameState) -> u64 {
     hasher.finish()
 }
 
-/// Cache key for `AiDecisionContext` — combines `quick_state_hash` (board
-/// state) with the full `WaitingFor` payload that drives `candidate_actions`.
+/// Cache key for `AiDecisionContext` combining board state and observable
+/// lifetime damage with the full `WaitingFor` payload that drives `candidate_actions`.
 ///
 /// `quick_state_hash` alone is NOT sufficient: `candidate_actions` dispatches
 /// on `state.waiting_for` (e.g., `Priority` vs `TargetSelection` vs
@@ -609,7 +623,7 @@ pub fn search_position_hash(state: &GameState) -> u64 {
 /// `HashMap` iteration order.
 pub fn candidate_cache_key(state: &GameState) -> u64 {
     let mut hasher = DefaultHasher::new();
-    quick_state_hash(state).hash(&mut hasher);
+    cached_position_hash(state).hash(&mut hasher);
     hash_waiting_for(&state.waiting_for, &mut hasher);
     hasher.finish()
 }
@@ -917,6 +931,12 @@ enum QuiesceStep {
     Advanced(Option<SearchNodeId>),
     /// The action failed to apply; quiescence stops here.
     Failed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuiescePolicy {
+    ForcedActions,
+    PassUntilStackSettles,
 }
 
 pub struct PlannerServices<'a> {
@@ -1450,7 +1470,7 @@ impl<'a> PlannerServices<'a> {
     /// Cached evaluation: returns a previously computed result if the state hash matches,
     /// avoiding redundant evaluation of identical positions reached via different action orders.
     pub fn evaluate_state_cached(&mut self, state: &GameState) -> f64 {
-        let hash = quick_state_hash(state);
+        let hash = cached_position_hash(state);
         if let Some(&cached) = self.eval_cache.get(&hash) {
             return cached;
         }
@@ -1696,8 +1716,17 @@ impl<'a> PlannerServices<'a> {
     /// different edge. `node`, when given, must identify `state`.
     fn quiesce_at<'s>(
         &mut self,
+        node: Option<SearchNodeId>,
+        state: &'s GameState,
+    ) -> QuiesceCursor<'s> {
+        self.quiesce_with_policy(node, state, QuiescePolicy::ForcedActions)
+    }
+
+    fn quiesce_with_policy<'s>(
+        &mut self,
         mut node: Option<SearchNodeId>,
         state: &'s GameState,
+        policy: QuiescePolicy,
     ) -> QuiesceCursor<'s> {
         const MAX_QUIESCE_STEPS: u32 = 20;
 
@@ -1720,6 +1749,22 @@ impl<'a> PlannerServices<'a> {
 
             if matches!(cursor.state().waiting_for, WaitingFor::GameOver { .. }) {
                 break;
+            }
+
+            if policy == QuiescePolicy::PassUntilStackSettles
+                && matches!(cursor.state().waiting_for, WaitingFor::Priority { .. })
+            {
+                if cursor.state().stack.is_empty() {
+                    break;
+                }
+                // CR 117.4 + CR 608.1: Consecutive passes resolve the top stack object.
+                match self.quiesce_step(node, &mut cursor, GameAction::PassPriority) {
+                    QuiesceStep::Advanced(next) => {
+                        node = next;
+                        continue;
+                    }
+                    QuiesceStep::Failed => break,
+                }
             }
 
             let ctx = self.exact_decision_context(node, cursor.state());
@@ -1761,6 +1806,11 @@ impl<'a> PlannerServices<'a> {
 
             // Case 3: Deterministic mechanical choice (scry, surveil, mulligan, etc.)
             // These are non-strategic decisions that can be resolved with heuristics.
+            if policy == QuiescePolicy::PassUntilStackSettles
+                && cursor.state().waiting_for.acting_player() != Some(self.ai_player)
+            {
+                break;
+            }
             let actions: Vec<_> = ctx.candidates.iter().map(|c| c.action.clone()).collect();
             let acting_player = cursor
                 .state()
@@ -1799,6 +1849,20 @@ impl<'a> PlannerServices<'a> {
             break;
         }
         cursor
+    }
+
+    /// Score a battlefield-entry successor on a bounded line of priority passes.
+    /// A stalled line falls back to ordinary quiescence from the same successor.
+    pub(crate) fn evaluate_entry_outcome(&mut self, state: &GameState) -> f64 {
+        let line = self.quiesce_with_policy(None, state, QuiescePolicy::PassUntilStackSettles);
+        let outcome = line.state();
+        if matches!(outcome.waiting_for, WaitingFor::GameOver { .. })
+            || (outcome.stack.is_empty()
+                && matches!(outcome.waiting_for, WaitingFor::Priority { .. }))
+        {
+            return self.evaluate_state_cached(outcome);
+        }
+        self.evaluate_state_quiesced(state)
     }
 
     /// Evaluate a leaf state with quiescence: if the stack is non-empty and only
@@ -2527,6 +2591,123 @@ pub(crate) mod tests {
     use crate::policies::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
     use crate::session::AiSession;
 
+    #[test]
+    fn gollum_lifetime_damage_separates_sibling_cache_keys() {
+        use crate::projection::ProjectionHorizon;
+        use engine::game::combat::AttackTarget;
+        use engine::types::mana::parse_mtgjson_mana_cost;
+        use engine::util::Deadline;
+
+        const SALVE: &str = "Choose one —\n• Target player gains 3 life.\n• Prevent the next 3 damage that would be dealt to any target this turn.";
+        const GOLLUM: &str = "Skulk (This creature can't be blocked by creatures with greater power.)\nAt the beginning of your end step, each opponent dealt combat damage this game by a creature named Gollum, Obsessed Stalker loses life equal to the amount of life you gained this turn.";
+        let mut board = GameScenario::new();
+        board.at_phase(Phase::PreCombatMain);
+        let stalker = board
+            .add_creature(P0, "Gollum, Obsessed Stalker", 1, 1)
+            .as_legendary()
+            .with_plus_counters(2)
+            .from_oracle_text_with_keywords(&["Skulk"], GOLLUM)
+            .id();
+        let make_salve = |board: &mut GameScenario, player| {
+            board.add_basic_land(player, ManaColor::White);
+            board
+                .add_spell_to_hand_from_oracle(player, "Healing Salve", true, SALVE)
+                .with_mana_cost(parse_mtgjson_mana_cost("{W}"))
+                .id()
+        };
+        let defense = make_salve(&mut board, P1);
+        let payoff = make_salve(&mut board, P0);
+        let base = board.build();
+        let successor = |defense_mode| {
+            let mut runner = GameRunner::from_state(base.state().clone());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+            runner.pass_holding_team().expect("give P1 priority");
+            runner
+                .cast(defense)
+                .modes(&[defense_mode])
+                .target_player(P1)
+                .resolve();
+            runner.advance_to_combat();
+            runner
+                .declare_attackers(&[(stalker, AttackTarget::Player(P1))])
+                .expect("Gollum attacks");
+            runner.advance_to_phase(Phase::DeclareBlockers);
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { .. }
+            ) {
+                runner.declare_blockers(&[]).expect("no blockers");
+            }
+            runner.combat_damage();
+            assert_eq!(runner.state().phase, Phase::EndCombat);
+            runner
+        };
+        let mut dealt = successor(0);
+        let mut prevented = successor(1);
+        let a = dealt.state();
+        let b = prevented.state();
+        assert_eq!(dealt.life(P1), prevented.life(P1));
+        assert_eq!(quick_state_hash(a), quick_state_hash(b));
+        assert_eq!(a.player_damage_history.len(), 1);
+        assert!(b.player_damage_history.is_empty());
+        assert_ne!(cached_position_hash(a), cached_position_hash(b));
+        assert_ne!(candidate_cache_key(a), candidate_cache_key(b));
+        assert_ne!(transposition_key(a), transposition_key(b));
+
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        let policies = PolicyRegistry::default();
+        let mut services = PlannerServices::new_default(P0, &config, &policies);
+        services.evaluate_state_cached(a);
+        assert_eq!(services.eval_cache.len(), 1);
+        services.evaluate_state_cached(b);
+        assert_eq!(
+            services.eval_cache.len(),
+            2,
+            "sibling positions share a leaf cache entry"
+        );
+
+        let session = AiSession::default();
+        let horizon = ProjectionHorizon::OpponentCombatDamage;
+        for state in [a, b] {
+            assert!(session.cached_projection(state, P1, P0, horizon).is_none());
+            let projected = session
+                .get_or_project(state, P1, P0, horizon, Deadline::none())
+                .expect("already at horizon");
+            assert_eq!(
+                projected.state.player_damage_history,
+                state.player_damage_history
+            );
+            let cached = session
+                .cached_projection(state, P1, P0, horizon)
+                .expect("projection cached");
+            assert_eq!(
+                cached.state.player_damage_history,
+                state.player_damage_history
+            );
+        }
+        let lines_a = session.get_or_reachable_lines(a, P1, Vec::new);
+        let lines_b = session.get_or_reachable_lines(b, P1, Vec::new);
+        assert!(!std::sync::Arc::ptr_eq(&lines_a, &lines_b));
+
+        let before = dealt.life(P1);
+        for runner in [&mut dealt, &mut prevented] {
+            runner.cast(payoff).modes(&[0]).target_player(P0).resolve();
+            runner.advance_to_end_step();
+            assert!(runner
+                .state()
+                .stack
+                .iter()
+                .any(|entry| entry.source_id == stalker));
+            runner.advance_until_stack_empty();
+            assert!(runner.state().stack.is_empty());
+        }
+        assert_eq!(dealt.life(P1), before - 3);
+        assert_eq!(prevented.life(P1), before);
+    }
+
     fn make_state() -> GameState {
         let mut state = GameState::new_two_player(42);
         state.turn_number = 2;
@@ -2673,8 +2854,8 @@ pub(crate) mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
-            obj.toughness = Some(toughness);
+            obj.set_power(Some(power));
+            obj.set_toughness(Some(toughness));
         }
 
         // Exactly one TAPPED land for p0. It does double duty: `available_mana`
@@ -2845,6 +3026,7 @@ pub(crate) mod tests {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
 
         let mut right = make_state();
@@ -2856,6 +3038,7 @@ pub(crate) mod tests {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
 
         assert_eq!(candidate_cache_key(&left), candidate_cache_key(&right));
@@ -2976,7 +3159,7 @@ pub(crate) mod tests {
             .objects
             .get_mut(&object_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 0);
 
         let mut positive = absent.clone();
@@ -2984,7 +3167,7 @@ pub(crate) mod tests {
             .objects
             .get_mut(&object_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         assert_eq!(quick_state_hash(&absent), quick_state_hash(&stale));
@@ -3111,8 +3294,8 @@ pub(crate) mod tests {
         {
             let obj = state.objects.get_mut(&creature_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.mana_cost = ManaCost::Cost {
                 shards: vec![ManaCostShard::Green],
                 generic: 1,
@@ -3368,8 +3551,8 @@ pub(crate) mod tests {
         {
             let obj = state.objects.get_mut(&creature_in_hand).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.mana_cost = ManaCost::Cost {
                 shards: vec![ManaCostShard::Green],
                 generic: 1,
@@ -6163,8 +6346,8 @@ pub(crate) mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.entered_battlefield_turn = Some(1);
         obj.summoning_sick = false;
         id
@@ -6285,6 +6468,7 @@ pub(crate) mod tests {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
         state
     }
@@ -6547,7 +6731,7 @@ pub(crate) mod tests {
                 .as_mut()
                 .expect("a real record carries its source context");
             context.printing = DisplayOnly::new(printing.clone());
-            context.lki.power = Some(power);
+            context.lki.power = (Some(power)).into();
             record
         };
         let event = |power: i32| GameEvent::ZoneChanged {
@@ -6562,6 +6746,7 @@ pub(crate) mod tests {
         trigger_ability.trigger_source = record(powers[1]).trigger_source_context;
 
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(ResolvedAbility::new(Effect::NoOp, vec![], id, PlayerId(0))),
             trigger_event: Some(optional_event),
@@ -6611,6 +6796,83 @@ pub(crate) mod tests {
             candidate_cache_key(state),
             transposition_key(state),
         ]
+    }
+
+    #[test]
+    fn planner_keys_ignore_nested_printed_clause() {
+        use engine::types::ability::{
+            AbilityDefinition, AbilityKind, PrintedClause, PrintedProducer, ReplacementDefinition,
+            TargetFilter,
+        };
+        use engine::types::replacements::ReplacementEvent;
+        let make = |present: bool| {
+            let mut state = printing_carrier_fixture(None, [2, 2, 2]);
+            let mut child = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
+            child.printed_clause = DisplayOnly::new(present.then(|| {
+                Box::new(PrintedClause {
+                    face_name: "Sentinel".into(),
+                    producer: PrintedProducer::Spell(0),
+                    depth: 0,
+                    fragment: "private".into(),
+                })
+            }));
+            state
+                .active_optional_effect_frame_mut()
+                .unwrap()
+                .ability
+                .effect = Effect::AddTargetReplacement {
+                replacement: Box::new(
+                    ReplacementDefinition::new(ReplacementEvent::Moved).execute(child),
+                ),
+                target: TargetFilter::Any,
+            };
+            state
+        };
+        let (plain, shown) = (make(false), make(true));
+        assert_ne!(
+            serde_json::to_value(&plain).unwrap(),
+            serde_json::to_value(&shown).unwrap()
+        );
+        assert_eq!(planner_keys(&plain), planner_keys(&shown));
+    }
+
+    #[test]
+    fn planner_keys_ignore_private_look_at_every_handoff() {
+        use engine::types::resolution::LookEvidence;
+
+        let evidence = DisplayOnly::new(Some(LookEvidence {
+            library: PlayerId(1),
+            count: 3,
+        }));
+        let plain = planner_key_root_fixture();
+        for pending in [true, false] {
+            let mut shown = plain.clone();
+            let continuation = &mut shown
+                .active_ability_continuation_frame_mut()
+                .unwrap()
+                .pending;
+            if pending {
+                continuation.pending_look = evidence;
+            } else {
+                continuation.predecessor_look = evidence;
+            }
+            assert_ne!(
+                serde_json::to_value(&plain).unwrap(),
+                serde_json::to_value(&shown).unwrap()
+            );
+            assert_eq!(planner_keys(&plain), planner_keys(&shown));
+        }
+        let plain = printing_carrier_fixture(None, [2, 2, 2]);
+        let mut shown = plain.clone();
+        shown
+            .active_optional_effect_frame_mut()
+            .unwrap()
+            .completed_look = evidence;
+        assert_ne!(
+            serde_json::to_value(&plain).unwrap(),
+            serde_json::to_value(&shown).unwrap()
+        );
+        assert_eq!(planner_keys(&plain), planner_keys(&shown));
     }
 
     #[test]
@@ -6744,6 +7006,7 @@ pub(crate) mod tests {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
 
         // Reach: the projected waiting state carries all 400 target keys.

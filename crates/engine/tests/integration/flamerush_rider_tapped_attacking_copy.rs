@@ -2,6 +2,7 @@
 //! attacking creature, enter tapped and attacking, then exile the token at
 //! end of combat.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -132,9 +133,13 @@ fn flamerush_rider_copies_an_attacker_tapped_attacking_until_end_of_combat() {
         copied.tapped,
         "CR 110.5b: the token enters tapped as specified"
     );
-    assert_eq!(copied.power, Some(2), "the token copies the source's power");
     assert_eq!(
-        copied.toughness,
+        copied.power(Reader::Outside),
+        Some(2),
+        "the token copies the source's power"
+    );
+    assert_eq!(
+        copied.toughness(Reader::Outside),
         Some(2),
         "the token copies the source's toughness"
     );

@@ -2,6 +2,7 @@
 //! reveal any number of creature cards from their own hand, then creates one
 //! Bear for each card that player revealed.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::actions::GameAction;
@@ -106,8 +107,8 @@ fn bear_count(runner: &GameRunner, player: PlayerId) -> usize {
                 object.controller == player
                     && object.is_token
                     && object.name == "Bear"
-                    && object.power == Some(2)
-                    && object.toughness == Some(2)
+                    && object.power(Reader::Outside) == Some(2)
+                    && object.toughness(Reader::Outside) == Some(2)
             })
         })
         .count()

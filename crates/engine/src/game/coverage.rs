@@ -22,6 +22,7 @@ use crate::parser::oracle_ir::diagnostic::{
 };
 use crate::parser::oracle_util::{apply_bracket_mode, normalize_card_name_refs, BracketMode};
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     filter_contains_filter_prop, AttackDefenderMatch, CombatDamageScope, TurnWindow,
 };
@@ -37,15 +38,17 @@ use crate::types::ability::{
     EffectScope, FilterProp, ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition,
     LibraryShuffleMode, ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
     ObjectSelectionCardinality, ObjectSelectionEligibility, Parity, ParsedCondition,
-    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, ProhibitedActivity,
-    ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef,
-    ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection, SharedQuality,
-    SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption, SpellCastingOptionKind,
-    SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition, StaticDefinition,
-    TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
-    ZoneRef,
+    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, PreventionApplicationScope,
+    ProhibitedActivity, ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr,
+    QuantityRef, ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection,
+    SharedQuality, SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption,
+    SpellCastingOptionKind, SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition,
+    StaticDefinition, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition,
+    TypeFilter, TypedFilter, ZoneRef,
 };
-use crate::types::ability::{CastFromZoneDriver, LingeringCastBudget};
+use crate::types::ability::{
+    CastFromZoneDriver, ChosenColorBy, ChosenCreatureTypeBy, LingeringCastBudget,
+};
 use crate::types::ability_visit::{ability_tree_any, visit_direct_effect_ability_payloads};
 use crate::types::card::CardFace;
 use crate::types::card_type::{CoreType, SubtypeSet};
@@ -1226,7 +1229,13 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             FilterProp::HasSupertype { value } => {
                 parts.push(format!("{value}").to_lowercase());
             }
-            FilterProp::IsChosenCreatureType => parts.push("chosen creature type".into()),
+            FilterProp::IsChosenCreatureType { chosen_by } => parts.push(
+                match chosen_by {
+                    ChosenCreatureTypeBy::Source => "chosen creature type",
+                    ChosenCreatureTypeBy::AnyPlayer => "creature type chosen by any player",
+                }
+                .into(),
+            ),
             FilterProp::MostPrevalentCreatureTypeIn { zone, scope } => {
                 let scope_str = match scope {
                     ControllerRef::You => "your",
@@ -1402,7 +1411,13 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 parts.push(format!("targets {}", fmt_target(filter)));
             }
             FilterProp::Named { name } => parts.push(format!("named \"{name}\"")),
-            FilterProp::IsChosenColor => parts.push("chosen color".into()),
+            FilterProp::IsChosenColor { chosen_by } => parts.push(
+                match chosen_by {
+                    ChosenColorBy::Source => "chosen color",
+                    ChosenColorBy::ObjectController => "color chosen by object controller",
+                }
+                .into(),
+            ),
             FilterProp::PowerGTSource => parts.push("power > source".into()),
             FilterProp::AnyOf { props } => {
                 let inner_tf = TypedFilter::default().properties(props.clone());
@@ -2176,6 +2191,9 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             format!("# of counter kinds among {}", fmt_target(filter))
         }
         QuantityRef::VoteCount { choice_index } => format!("# of votes for choice {choice_index}"),
+        QuantityRef::InstructionResultAmount { producer } => {
+            format!("instruction result amount {producer:?}")
+        }
         QuantityRef::PreviousEffectAmount { channel, aggregate } => match (channel, aggregate) {
             // Byte-identical to the pre-change string, so no existing card's
             // coverage signature moves. Must stay FIRST: the Excess-channel
@@ -2212,6 +2230,11 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             )
         }
         QuantityRef::EventContextAmount => "event amount".into(),
+        QuantityRef::PreventionDamageAmount { basis } => match basis {
+            crate::types::ability::PreventionDamageBasis::Offered => "damage offered to prevention",
+            crate::types::ability::PreventionDamageBasis::Prevented => "damage prevented",
+        }
+        .into(),
         QuantityRef::SpellsCast {
             scope,
             filter,
@@ -2254,7 +2277,12 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
         QuantityRef::RingTemptCount => "completed Ring temptations".into(),
         QuantityRef::EnergyPaidOrLostThisTurn => "energy paid or lost this turn".into(),
         QuantityRef::BendTypesThisTurn => "distinct bend types this turn".into(),
-        QuantityRef::LifeGainedThisTurn { player } => {
+        QuantityRef::LifeGained {
+            basis: LifeGainBasis::TriggeringEvent,
+        } => "life gained in the triggering event".into(),
+        QuantityRef::LifeGained {
+            basis: LifeGainBasis::ThisTurn(player),
+        } => {
             format!("life gained this turn ({})", fmt_player_scope(player))
         }
         QuantityRef::CardsDrawnThisTurn { player } => {
@@ -2309,6 +2337,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             group_by,
             damage_kind,
             channel,
+            window,
         } => {
             let group = match group_by {
                 None => "ungrouped".to_string(),
@@ -2325,10 +2354,11 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
                 crate::types::ability::DamageChannel::Total => "",
             };
             format!(
-                "{}{}{} damage dealt this turn ({} -> {}) [{group}]",
+                "{}{}{} damage dealt {} ({} -> {}) [{group}]",
                 fmt_aggregate_function(*aggregate),
                 kind,
                 excess_tag,
+                fmt_turn_window(*window),
                 fmt_target(source),
                 fmt_target(target)
             )
@@ -2350,8 +2380,8 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             name,
         } => {
             let window = match window {
-                crate::types::ability::CyclingHistoryWindow::ThisTurn => "this turn",
-                crate::types::ability::CyclingHistoryWindow::ThisGame => "this game",
+                crate::types::ability::HistoryWindow::ThisTurn => "this turn",
+                crate::types::ability::HistoryWindow::ThisGame => "this game",
             };
             match name {
                 None => format!("cards cycled {window} ({scope:?})"),
@@ -2510,6 +2540,7 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
         // and "damage from three distinct Pirates" into one signature, which
         // makes a real semantic change invisible in the coverage receipt.
         PlayerFilter::OpponentDealtDamage {
+            window,
             kind,
             source,
             min_sources,
@@ -2537,7 +2568,10 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
             if *min_sources > 1 {
                 rendered.push_str(&format!(" by {min_sources} distinct sources"));
             }
-            rendered.push_str(" this turn");
+            rendered.push_str(match window {
+                crate::types::ability::HistoryWindow::ThisTurn => " this turn",
+                crate::types::ability::HistoryWindow::ThisGame => " this game",
+            });
             return rendered;
         }
         PlayerFilter::OpponentAttacked { subject, scope } => match (subject, scope) {
@@ -2924,6 +2958,14 @@ fn fmt_stated_duration(cond: &DelayedTriggerCondition) -> &'static str {
     }
 }
 
+fn fmt_phase_set(phases: &[Phase]) -> String {
+    phases
+        .iter()
+        .map(fmt_phase)
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
 fn fmt_phase(p: &Phase) -> &'static str {
     match p {
         Phase::Untap => "untap",
@@ -3213,6 +3255,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                 match recipient {
                     EachDamageRecipient::Shared(filter) => fmt_target(filter),
                     EachDamageRecipient::EachController => "its controller".into(),
+                    EachDamageRecipient::Itself => "itself".into(),
                     EachDamageRecipient::OtherBatchSource { source_filters } => format!(
                         "the other batch source of ({}, {})",
                         fmt_target(&source_filters[0]),
@@ -3624,8 +3667,8 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                 .map_or_else(|| "all".to_string(), |counter| counter.into_owned());
             d.push(("counter".into(), format!("{} {counter}", fmt_qty(count))));
             let subject_key = match scope {
-                EffectScope::Single => "target",
-                EffectScope::All => "filter",
+                crate::types::ability::CounterRemovalScope::Single => "target",
+                crate::types::ability::CounterRemovalScope::All | crate::types::ability::CounterRemovalScope::Among => "filter",
             };
             d.push((subject_key.into(), fmt_target(target)));
         }
@@ -4990,6 +5033,12 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                 }
             }
         }
+        Effect::ReduceNextSpellCost { amount, spell_filter } => {
+            d.push(("amount".into(), fmt_quantity(amount)));
+            if let Some(spell_filter) = spell_filter {
+                d.push(("spell filter".into(), fmt_target(spell_filter)));
+            }
+        }
         // Effects with no interesting parameters
         Effect::Unimplemented { .. }
         | Effect::Explore
@@ -5002,7 +5051,6 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         | Effect::EndCombatPhase
         | Effect::SolveCase
         | Effect::Cleanup { .. }
-        | Effect::ReduceNextSpellCost { .. }
         | Effect::GrantNextSpellAbility { .. }
         | Effect::CreateEmblem { .. }
         | Effect::PayCost { .. }
@@ -5073,6 +5121,10 @@ fn ability_details(def: &AbilityDefinition) -> Vec<(String, String)> {
     if let Some(dur) = &def.duration {
         d.push(("duration".into(), fmt_duration(dur)));
     }
+    // Limit this receipt change to damage-history scopes in either window.
+    if let Some(scope @ PlayerFilter::OpponentDealtDamage { .. }) = &def.player_scope {
+        d.push(("player_scope".into(), fmt_player_filter(scope)));
+    }
     // CR 608.2c: a lifted "[once] for each ⟨set⟩" repeat multiplier is an
     // `AbilityDefinition` field. Surface it in the per-card parse-diff signature ONLY
     // for the shapes THIS PR's lift produces — a fieldless `Effect::Investigate` whose
@@ -5091,13 +5143,15 @@ fn ability_details(def: &AbilityDefinition) -> Vec<(String, String)> {
     // Incubate def carries that repeat count, so admitting it moves only the cards the
     // suffix lift newly reaches; other effects' `EventContextAmount` repeats (rider
     // forms) stay unprojected for the same global-migration reason.
+    // Also expose the damage basis on repeated counter placement in prevention
+    // riders. The basis distinguishes offered damage from damage actually prevented.
     // COUPLING: if either lift's eligible quantity or effect set ever widens (e.g. the
     // Gap B leading-adjective fix for `for_each_repeatable_repeat_for`, or a new
     // effect reaching `strip_repeat_count_suffix` with "that many times"), this scope
     // MUST widen in lockstep, or the new lift class becomes false-green in the
     // parse-diff.
     if let Some(rf) = &def.repeat_for {
-        let is_lift_shape = matches!(
+        let projects_repeat = matches!(
             (&*def.effect, rf),
             (
                 Effect::Investigate,
@@ -5109,9 +5163,14 @@ fn ability_details(def: &AbilityDefinition) -> Vec<(String, String)> {
                 QuantityExpr::Ref {
                     qty: QuantityRef::EventContextAmount,
                 },
+            ) | (
+                Effect::PutCounter { .. },
+                QuantityExpr::Ref {
+                    qty: QuantityRef::PreventionDamageAmount { .. },
+                },
             )
         );
-        if is_lift_shape {
+        if projects_repeat {
             d.push(("repeat_for".into(), fmt_quantity(rf)));
         }
     }
@@ -5661,14 +5720,8 @@ fn fmt_trigger_condition(
             format!("defending player controls no {}", fmt_target(filter))
         }
         TC::TributeNotPaid => "tribute was not paid".into(),
-        TC::CastDuringPhase { phases } => {
-            let parts: Vec<&str> = phases.iter().map(fmt_phase).collect();
-            format!("cast during {}", parts.join(" or "))
-        }
-        TC::CurrentPhaseIs { phases } => {
-            let parts: Vec<&str> = phases.iter().map(fmt_phase).collect();
-            format!("during {}", parts.join(" or "))
-        }
+        TC::CastDuringPhase { phases } => format!("cast during {}", fmt_phase_set(phases)),
+        TC::CurrentPhaseIs { phases } => format!("during {}", fmt_phase_set(phases)),
         TC::CastTimingPermission { .. } => "cast with timing permission".into(),
         TC::ManaColorSpent { color, minimum } => {
             format!("{}+ {} spent", minimum, fmt_mana_color_full(&color.color()))
@@ -5986,6 +6039,7 @@ fn fmt_static_condition(cond: &StaticCondition) -> String {
         SC::UnlessPay { .. } => "unless a cost is paid".into(),
         SC::Unrecognized { .. } => "unrecognized".into(),
         SC::DuringYourTurn => "during your turn".into(),
+        SC::CurrentPhaseIs { phases } => format!("during {}", fmt_phase_set(phases)),
         SC::DuringOpponentsTurn => "during an opponent's turn".into(),
         SC::SharesColorWithMostCommonColorAmongPermanents => {
             "shares a color with the most common color among all permanents".into()
@@ -6237,7 +6291,19 @@ fn generic_effect_label(statics: &[StaticDefinition]) -> String {
 /// Extract detail pairs from a `StaticDefinition`.
 fn static_details(stat: &StaticDefinition) -> Vec<(String, String)> {
     let mut d = Vec::new();
-    if let Some(affected) = &stat.affected {
+    if let StaticMode::DamagePreventionDisabled { combat_scope } = &stat.mode {
+        use crate::types::ability::CombatDamageScope;
+
+        let scope = match combat_scope {
+            None => "all damage",
+            Some(CombatDamageScope::CombatOnly) => "combat damage",
+            Some(CombatDamageScope::NoncombatOnly) => "noncombat damage",
+        };
+        d.push(("damage scope".into(), scope.into()));
+        if let Some(filter) = &stat.affected {
+            d.push(("damage source".into(), fmt_target(filter)));
+        }
+    } else if let Some(affected) = &stat.affected {
         d.push(("affects".into(), fmt_target(affected)));
     }
     // CR 601.2f: a cost modifier's dynamic multiplier is parse-significant but
@@ -6352,6 +6418,10 @@ fn replacement_details(repl: &ReplacementDefinition) -> Vec<(String, String)> {
     }
     if let Some(scope) = &repl.combat_scope {
         d.push(("combat".into(), format!("{scope:?}")));
+    }
+    let scope = repl.prevention_application_scope;
+    if scope != PreventionApplicationScope::default() {
+        d.push(("prevention application scope".into(), format!("{scope:?}")));
     }
     if let Some(dm) = &repl.damage_modification {
         d.push(("damage mod".into(), format!("{dm:?}")));
@@ -6590,7 +6660,37 @@ pub fn build_parse_details(
         build_casting_option_item(option, &mut items);
     }
 
+    for item in &mut items {
+        keep_legacy_chosen_quality_labels(item);
+    }
     items
+}
+
+/// Debug-formatted labels print a source-bound chosen color or creature type
+/// with its default selector. Print it as before so legacy coverage signatures
+/// stay byte-identical; the other selectors keep their field.
+fn keep_legacy_chosen_quality_labels(item: &mut ParsedItem) {
+    const LEGACY: [(&str, &str); 2] = [
+        ("IsChosenColor { chosen_by: Source }", "IsChosenColor"),
+        (
+            "IsChosenCreatureType { chosen_by: Source }",
+            "IsChosenCreatureType",
+        ),
+    ];
+    let normalize = |text: &mut String| {
+        for (current, legacy) in LEGACY {
+            if text.contains(current) {
+                *text = text.replace(current, legacy);
+            }
+        }
+    };
+    normalize(&mut item.label);
+    for (_, value) in &mut item.details {
+        normalize(value);
+    }
+    for child in &mut item.children {
+        keep_legacy_chosen_quality_labels(child);
+    }
 }
 
 /// Digital-only Alchemy (no CR entry): a boon grant requires an executable
@@ -7598,6 +7698,7 @@ fn swallowed_clause_excerpt<'a>(detector: &str, oracle_text: &'a str) -> Option<
     };
 
     let lower = oracle_text.to_ascii_lowercase();
+    #[expect(clippy::disallowed_methods, reason = "earliest text position")]
     let (marker_start, marker) = markers
         .iter()
         .filter_map(|marker| lower.find(marker).map(|index| (index, *marker)))
@@ -8531,6 +8632,17 @@ pub fn analyze_coverage(card_db: &CardDatabase) -> CoverageSummary {
     }
 }
 
+/// Coverage-tooling detail (not a game rule): an unrecognized face keyword
+/// (`Keyword::Unknown`) is the parser's gap marker, e.g. the untyped
+/// `Gift an Octopus` declaration (CR 702.174i), which is carried as a keyword
+/// so it stays out of the executable spell chain. It counts as an unimplemented
+/// part so precon playability cannot read such a card as supported.
+///
+/// Parity: `unimplemented_mechanics` (the in-game warning) and the face
+/// support check flag exactly `Keyword::Unknown`, so this predicate flags the
+/// same set. Using `!keyword_supported` for every keyword would be stricter
+/// than the in-game warning and would also flip other cards (unsupported
+/// CumulativeUpkeep/Morph/Protection costs), which is a separate decision.
 pub fn card_face_has_unimplemented_parts(face: &CardFace) -> bool {
     ability_definitions_have_unimplemented_parts(&face.abilities)
         || face
@@ -8546,6 +8658,10 @@ pub fn card_face_has_unimplemented_parts(face: &CardFace) -> bool {
             .static_abilities
             .iter()
             .any(static_has_unimplemented_parts)
+        || face
+            .keywords
+            .iter()
+            .any(|kw| matches!(kw, Keyword::Unknown(_)))
 }
 
 fn static_has_unimplemented_parts(def: &StaticDefinition) -> bool {
@@ -12562,12 +12678,22 @@ fn extract_quantity_features(qty: &QuantityExpr, features: &mut HashMap<String, 
 
 /// Coverage for the windowed history families read by
 /// `effects::candidate_player_scalar`. Both life-loss windows are readable.
-/// A this-turn spell attr or a filtered last-turn spell attr fails closed in
-/// that reader and must remain `Unhandled`. Other attrs are unchanged.
+/// A this-turn spell attr, a filtered last-turn spell attr, `CardsCycled`, and
+/// `DamageDealtThisTurn` (both windows) fail closed in that reader and must
+/// remain `Unhandled`. Other attrs are unchanged.
 fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
     use FeatureSupport::*;
     match attr {
-        QuantityRef::CardsCycled { .. } => Unhandled,
+        QuantityRef::CardsCycled { .. }
+        | QuantityRef::DamageDealtThisTurn {
+            source: _,
+            target: _,
+            aggregate: _,
+            group_by: _,
+            damage_kind: _,
+            channel: _,
+            window: TurnWindow::ThisTurn | TurnWindow::LastTurn,
+        } => Unhandled,
         QuantityRef::SpellsCast {
             scope: _,
             filter: _,
@@ -12593,6 +12719,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::StartingDeckSize { .. }
         | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::ObjectCount { .. }
         | QuantityRef::ObjectCountDistinct { .. }
@@ -12630,6 +12757,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::TrackedSetSize
         | QuantityRef::FilteredTrackedSetSize { .. }
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::PartySize { .. }
@@ -12647,7 +12775,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -12656,7 +12784,6 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::TurnsTaken
         | QuantityRef::ZoneChangeCountThisTurn { .. }
         | QuantityRef::ZoneChangeAggregateThisTurn { .. }
-        | QuantityRef::DamageDealtThisTurn { .. }
         | QuantityRef::NotedNumber
         | QuantityRef::ChosenNumber
         | QuantityRef::PlayerChosenNumber { .. }
@@ -12695,7 +12822,9 @@ fn extract_effect_quantity_features(
         Effect::ApplyPostReplacementDamage { .. } | Effect::ResumeDamageBatch { .. } => {}
         Effect::Draw { count, .. } => extract_quantity_features(count, features),
         Effect::Mill { count, .. } => extract_quantity_features(count, features),
-        Effect::GainLife { amount, .. } => extract_quantity_features(amount, features),
+        Effect::GainLife { amount, .. } | Effect::ReduceNextSpellCost { amount, .. } => {
+            extract_quantity_features(amount, features);
+        }
         Effect::LoseLife { amount, .. } => extract_quantity_features(amount, features),
         Effect::ChangeSpeed { amount, .. } => extract_quantity_features(amount, features),
         Effect::PutCounter { count, .. } => extract_quantity_features(count, features),
@@ -13170,6 +13299,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::DistinctCounterKindsAmong { .. } => ("DistinctCounterKindsAmong", Handled),
         QuantityRef::VoteCount { .. } => ("VoteCount", Handled),
         QuantityRef::PreviousEffectAmount { .. } => ("PreviousEffectAmount", Handled),
+        QuantityRef::InstructionResultAmount { .. } => ("InstructionResultAmount", Handled),
         QuantityRef::PreviousEffectCount => ("PreviousEffectCount", Handled),
         QuantityRef::TrackedSetSize => ("TrackedSetSize", Handled),
         QuantityRef::FilteredTrackedSetSize { .. } => ("FilteredTrackedSetSize", Handled),
@@ -13183,6 +13313,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             window: TurnWindow::LastTurn,
         } => ("LifeLostLastTurn", Handled),
         QuantityRef::EventContextAmount => ("EventContextAmount", Handled),
+        QuantityRef::PreventionDamageAmount { basis: _ } => ("PreventionDamageAmount", Handled),
         QuantityRef::SpellsCast {
             window: TurnWindow::ThisTurn,
             ..
@@ -13210,7 +13341,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::RingTemptCount => ("RingTemptCount", Handled),
         QuantityRef::EnergyPaidOrLostThisTurn => ("EnergyPaidOrLostThisTurn", Handled),
         QuantityRef::BendTypesThisTurn => ("BendTypesThisTurn", Handled),
-        QuantityRef::LifeGainedThisTurn { .. } => ("LifeGainedThisTurn", Handled),
+        QuantityRef::LifeGained { .. } => ("LifeGained", Handled),
         QuantityRef::CardsDrawnThisTurn { .. } => ("CardsDrawnThisTurn", Handled),
         QuantityRef::CardsDrawnLastTurn { .. } => ("CardsDrawnLastTurn", Handled),
         QuantityRef::OpponentSpellsCastSinceLastTurn { .. } => {
@@ -13248,7 +13379,14 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::LandsPlayedThisTurn { .. } => ("LandsPlayedThisTurn", Handled),
         QuantityRef::ZoneChangeCountThisTurn { .. } => ("ZoneChangeCountThisTurn", Handled),
         QuantityRef::ZoneChangeAggregateThisTurn { .. } => ("ZoneChangeAggregateThisTurn", Handled),
-        QuantityRef::DamageDealtThisTurn { .. } => ("DamageDealtThisTurn", Handled),
+        QuantityRef::DamageDealtThisTurn {
+            window: TurnWindow::ThisTurn,
+            ..
+        } => ("DamageDealtThisTurn", Handled),
+        QuantityRef::DamageDealtThisTurn {
+            window: TurnWindow::LastTurn,
+            ..
+        } => ("DamageDealtLastTurn", Handled),
         // CR 500: per-player turn count. Resolver (game/quantity.rs, player.turns_taken)
         // has always worked; Control Win Condition's CDA now consumes it live. Not a
         // strict-failure marker anywhere, so it is genuinely handled.
@@ -13396,6 +13534,7 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         }
         StaticCondition::ClassLevelGE { .. } => ("ClassLevelGE", Handled),
         StaticCondition::DuringYourTurn => ("DuringYourTurn", Handled),
+        StaticCondition::CurrentPhaseIs { .. } => ("CurrentPhaseIs", Handled),
         StaticCondition::FirstCombatPhaseOfTurn => ("FirstCombatPhaseOfTurn", Handled),
         StaticCondition::DuringOpponentsTurn => ("DuringOpponentsTurn", Handled),
         StaticCondition::DayNightIs { .. } => ("DayNightIs", Handled),
@@ -13448,8 +13587,7 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         // `combat.attackers` set. Every static-condition consumer (layers, combat's
         // `evaluate_condition_with_recipient` callers, `functioning_abilities`)
         // routes through that evaluator, and combat membership edits mark layers
-        // dirty. `OpponentPoisonAtLeast` / `CompletedADungeon` stay `Unhandled`:
-        // poison and dungeon-completion writes do not mark layers dirty.
+        // dirty.
         StaticCondition::SourceAttackingAlone => ("SourceAttackingAlone", Handled),
         // CR 508.1k / 509.1g / 509.1h: runtime-evaluated against the live combat
         // attacker/blocker sets (conditions.rs:81 / layers.rs:1118 / layers.rs:1123).
@@ -13466,11 +13604,17 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::IsMonarch { .. } => ("IsMonarch", Unhandled),
         // CR 122.1f: same subject rule as the monarch arm above — the layer
         // evaluator binds the source ("you") and recipient ("that creature's
-        // controller") subjects, and rejects any other scope at the entry
-        // gate. The unbound arm keeps a DISTINCT key so mixed scopes on one
+        // controller") subjects. The unbound arm keeps a DISTINCT key so mixed scopes on one
         // card resolve by restriction rather than HashMap insertion order.
         StaticCondition::PlayerIsPoisoned {
             player: PlayerScope::Controller | PlayerScope::RecipientController,
+        } => ("PlayerIsPoisoned", Handled),
+        // CR 122.1f: the layer evaluator reads "an opponent is poisoned" over every opponent.
+        StaticCondition::PlayerIsPoisoned {
+            player:
+                PlayerScope::Opponent {
+                    aggregate: AggregateFunction::Max,
+                },
         } => ("PlayerIsPoisoned", Handled),
         StaticCondition::PlayerIsPoisoned { .. } => ("PlayerIsPoisonedUnboundScope", Unhandled),
         // CR 508.5: same scope rule as the monarch — the layers subject
@@ -18651,6 +18795,53 @@ mod tests {
         );
     }
 
+    #[test]
+    fn damage_history_scope_reaches_the_phase_trigger_receipt() {
+        use crate::types::ability::{HistoryWindow, PlayerFilter};
+
+        let db = crate::test_support::gollum_db();
+        let name = "Gollum, Obsessed Stalker";
+        let mut face = db.get_face_by_name(name).unwrap().clone();
+        let scope = |face: &CardFace| {
+            let items = build_parse_details_for_face(face);
+            let trigger = items
+                .iter()
+                .find(|item| item.category == ParseCategory::Trigger && item.label == "Phase")
+                .unwrap();
+            let loss = trigger
+                .children
+                .iter()
+                .find(|item| item.label == "LoseLife")
+                .unwrap();
+            let scopes: Vec<_> = loss
+                .details
+                .iter()
+                .filter(|(key, _)| key == "player_scope")
+                .collect();
+            assert_eq!(scopes.len(), 1);
+            scopes[0].1.clone()
+        };
+        let lifetime = scope(&face);
+        assert!(
+            lifetime.starts_with("each opponent who was dealt combat damage from "),
+            "{lifetime}"
+        );
+        assert!(
+            lifetime.contains("creature") && lifetime.contains(&format!("named \"{name}\"")),
+            "{lifetime}"
+        );
+        assert!(lifetime.ends_with(" this game"), "{lifetime}");
+
+        // Change only the window on the parsed instruction.
+        let Some(PlayerFilter::OpponentDealtDamage { window, .. }) =
+            &mut face.triggers[0].execute.as_mut().unwrap().player_scope
+        else {
+            panic!("expected damage scope")
+        };
+        *window = HistoryWindow::ThisTurn;
+        assert_eq!(scope(&face), lifetime.replace("this game", "this turn"));
+    }
+
     /// The coverage receipt exists so a reviewer can see a parser/semantic
     /// change at card granularity. A formatter that drops a behavior-bearing
     /// field silently defeats that: two predicates the runtime treats
@@ -18681,6 +18872,7 @@ mod tests {
             min_sources: u32,
         ) -> PlayerFilter {
             PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind,
                 source: source.map(Box::new),
                 min_sources,
@@ -20101,6 +20293,72 @@ mod tests {
     use crate::types::statics::{BlockExceptionKind, ProhibitionScope};
     use crate::types::zones::{EtbTapState, Zone};
 
+    #[test]
+    fn debug_labels_keep_the_legacy_source_selector_text() {
+        let blocker = |chosen_by| {
+            let mut item = ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
+                category: ParseCategory::Static,
+                label: format!(
+                    "{}",
+                    StaticMode::CantBeBlockedBy {
+                        filter: TargetFilter::Typed(
+                            TypedFilter::creature()
+                                .properties(vec![FilterProp::IsChosenColor { chosen_by }]),
+                        ),
+                    }
+                ),
+                source_text: None,
+                supported: true,
+                details: vec![],
+                children: vec![],
+                diagnoses: Vec::new(),
+                gap: None,
+            };
+            keep_legacy_chosen_quality_labels(&mut item);
+            item.label
+        };
+        let legacy = blocker(ChosenColorBy::Source);
+        assert!(legacy.contains("properties: [IsChosenColor] "), "{legacy}");
+        let controller = blocker(ChosenColorBy::ObjectController);
+        assert!(
+            controller.contains("IsChosenColor { chosen_by: ObjectController }"),
+            "{controller}"
+        );
+    }
+
+    #[test]
+    fn chosen_quality_signature_includes_choice_authority() {
+        let format =
+            |property| fmt_typed_filter(&TypedFilter::default().properties(vec![property]));
+        assert_eq!(
+            format(FilterProp::IsChosenColor {
+                chosen_by: ChosenColorBy::Source
+            }),
+            "chosen color"
+        );
+        assert_eq!(
+            format(FilterProp::IsChosenColor {
+                chosen_by: ChosenColorBy::ObjectController
+            }),
+            "color chosen by object controller"
+        );
+        assert_eq!(
+            format(FilterProp::IsChosenCreatureType {
+                chosen_by: ChosenCreatureTypeBy::Source
+            }),
+            "chosen creature type"
+        );
+        assert_eq!(
+            format(FilterProp::IsChosenCreatureType {
+                chosen_by: ChosenCreatureTypeBy::AnyPlayer
+            }),
+            "creature type chosen by any player"
+        );
+    }
+
     /// `QuantityQuality` is a handled feature that walks its quantity exactly
     /// once — the same quantity keys a `QuantityComparison` of that quantity
     /// against a constant emits — and formats with its quality word.
@@ -20501,6 +20759,33 @@ mod tests {
     }
 
     #[test]
+    fn counter_placement_signature_exposes_prevention_damage_repeat_basis() {
+        use crate::types::ability::PreventionDamageBasis;
+        use crate::types::counter::CounterType;
+
+        let mut rider = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::ParentTarget,
+            },
+        );
+        for (basis, expected) in [
+            (
+                PreventionDamageBasis::Offered,
+                "damage offered to prevention",
+            ),
+            (PreventionDamageBasis::Prevented, "damage prevented"),
+        ] {
+            rider.repeat_for = Some(QuantityExpr::Ref {
+                qty: QuantityRef::PreventionDamageAmount { basis },
+            });
+            assert!(ability_details(&rider).contains(&("repeat_for".into(), expected.into())));
+        }
+    }
+
+    #[test]
     fn investigate_signature_exposes_repeat_for() {
         // ASK 2 + #6110 3rd review: a lifted "[once] for each ⟨set⟩" multiplier
         // (`def.repeat_for = Some(PlayerCount/ObjectCount)`) must be visible in the
@@ -20808,6 +21093,30 @@ mod tests {
             !unscoped.iter().any(|(k, _)| k == "scope"),
             "an absent valid_card must not appear, so unqualified signatures stay stable",
         );
+    }
+
+    #[test]
+    fn replacement_signature_exposes_prevention_application_scope() {
+        let mut face = make_face();
+        face.replacements = vec![ReplacementDefinition::new(ReplacementEvent::DealtDamage)
+            .prevention_shield(PreventionAmount::All)];
+        let default = build_parse_details_for_face(&face);
+        face.replacements[0].prevention_application_scope = PreventionApplicationScope::PerSource;
+        let source_scoped = build_parse_details_for_face(&face);
+
+        let replacement = |items: Vec<ParsedItem>| {
+            items
+                .into_iter()
+                .find(|item| item.category == ParseCategory::Replacement)
+                .expect("replacement item must be projected")
+                .details
+        };
+        let mut expected = replacement(default);
+        assert!(!expected
+            .iter()
+            .any(|(key, _)| key == "prevention application scope"));
+        expected.push(("prevention application scope".into(), "PerSource".into()));
+        assert_eq!(replacement(source_scoped), expected);
     }
 
     #[test]
@@ -28611,7 +28920,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 counter_type: Some(CounterType::Generic("depletion".to_string())),
                 count: QuantityExpr::Fixed { value: 1 },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             },
         );
         face.triggers.push(
@@ -30213,6 +30522,37 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         }
     }
 
+    /// CR 122.1f: Viridian Betrayers' "an opponent is poisoned" is supported; the other opponent
+    /// aggregates stay unhandled.
+    #[test]
+    fn viridian_betrayers_opponent_poison_condition_is_supported() {
+        let face = max_speed_matrix_face(
+            "Viridian Betrayers",
+            "This creature has infect as long as an opponent is poisoned. (It deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)",
+            &[],
+            &["Creature"],
+            &["Phyrexian", "Elf", "Warrior"],
+        );
+        let mut features = HashMap::new();
+        extract_card_features(&face, &mut features);
+        assert_eq!(
+            features.get("static_condition:PlayerIsPoisoned"),
+            Some(&FeatureSupport::Handled),
+            "{features:?}"
+        );
+        let card = coverage_result_for_face(face);
+        assert!(card.supported, "gaps: {:?}", card.gap_details);
+
+        for aggregate in [AggregateFunction::Min, AggregateFunction::Sum] {
+            assert_eq!(
+                static_condition_feature(&StaticCondition::PlayerIsPoisoned {
+                    player: PlayerScope::Opponent { aggregate },
+                }),
+                ("PlayerIsPoisonedUnboundScope", FeatureSupport::Unhandled),
+            );
+        }
+    }
+
     /// CR 614.1b + CR 614.10: `SkipStep { step: Draw }` must be recognised by
     /// `is_data_carrying_static` so that cards like Necropotence and
     /// Yawgmoth's Bargain are marked as supported.
@@ -31777,7 +32117,7 @@ mod typed_protection_fence_tests {
                 ..creature()
             },
             TypedFilter {
-                properties: vec![FilterProp::IsChosenCreatureType],
+                properties: vec![FilterProp::CHOSEN_CREATURE_TYPE],
                 ..creature()
             },
             TypedFilter {
@@ -31827,7 +32167,7 @@ mod typed_protection_fence_tests {
 #[cfg(test)]
 mod cycling_quantity_coverage_tests {
     use super::*;
-    use crate::types::ability::CyclingHistoryWindow;
+    use crate::types::ability::HistoryWindow;
 
     #[test]
     fn phase3_v3_v4_cycling_quantity_support_is_context_sensitive() {
@@ -31839,10 +32179,7 @@ mod cycling_quantity_coverage_tests {
             extract_quantity_features(&QuantityExpr::Ref { qty }, &mut features);
             features[&ResolverFeatureFamily::QuantityRef.key(key)]
         };
-        for window in [
-            CyclingHistoryWindow::ThisTurn,
-            CyclingHistoryWindow::ThisGame,
-        ] {
+        for window in [HistoryWindow::ThisTurn, HistoryWindow::ThisGame] {
             let cycle = |name| QuantityRef::CardsCycled {
                 scope: CountScope::ScopedPlayer,
                 window,
@@ -32272,5 +32609,67 @@ mod swallow_provenance_tests {
             label.contains("card types ge 2"),
             "unexpected filter label: {label}"
         );
+    }
+
+    #[test]
+    fn damage_dealt_turn_window_coverage_and_formatting() {
+        use crate::types::ability::{Comparator, PlayerRelation};
+
+        let make = |window: TurnWindow| QuantityRef::DamageDealtThisTurn {
+            source: Box::new(TargetFilter::Any),
+            target: Box::new(TargetFilter::Player),
+            aggregate: AggregateFunction::Sum,
+            group_by: None,
+            damage_kind: crate::types::ability::DamageKindFilter::NoncombatOnly,
+            channel: crate::types::ability::DamageChannel::Total,
+            window,
+        };
+
+        let this_turn = make(TurnWindow::ThisTurn);
+        assert_eq!(
+            super::quantity_ref_feature(&this_turn),
+            ("DamageDealtThisTurn", FeatureSupport::Handled)
+        );
+        let this_label = super::fmt_quantity_ref(&this_turn);
+        assert!(
+            this_label.contains("damage dealt this turn"),
+            "unexpected this-turn label: {this_label}"
+        );
+
+        let last_turn = make(TurnWindow::LastTurn);
+        assert_eq!(
+            super::quantity_ref_feature(&last_turn),
+            ("DamageDealtLastTurn", FeatureSupport::Handled)
+        );
+        let last_label = super::fmt_quantity_ref(&last_turn);
+        assert!(
+            last_label.contains("damage dealt last turn"),
+            "unexpected last-turn label: {last_label}"
+        );
+
+        // Neither `effects::candidate_player_scalar` nor
+        // `effects::candidate_player_scalar_with_state` reads
+        // `DamageDealtThisTurn`, so `PlayerAttribute` / `PlayerCount` nesting
+        // must report `Unhandled` for both windows while top-level
+        // `DamageDealtThisTurn` remains `Handled`.
+        for attr in [this_turn, last_turn] {
+            let filter = PlayerFilter::PlayerAttribute {
+                relation: PlayerRelation::All,
+                attr: Box::new(attr),
+                comparator: Comparator::GE,
+                value: Box::new(QuantityExpr::Fixed { value: 1 }),
+            };
+            assert_eq!(
+                super::player_filter_feature(&filter),
+                ("PlayerAttribute", FeatureSupport::Unhandled)
+            );
+            let outer = QuantityRef::PlayerCount { filter };
+            let mut features = HashMap::new();
+            super::extract_quantity_features(&QuantityExpr::Ref { qty: outer }, &mut features);
+            assert_eq!(
+                features[&ResolverFeatureFamily::QuantityRef.key("PlayerCount")],
+                FeatureSupport::Unhandled
+            );
+        }
     }
 }

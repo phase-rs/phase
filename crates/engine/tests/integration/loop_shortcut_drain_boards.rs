@@ -10,6 +10,7 @@
 //! Both boards' RESTORED offers are directly declarable; a live offer is reached by declining
 //! and driving forward.
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -918,6 +919,60 @@ fn an_accept_suggested_pin_outliving_its_seat_names_no_choice_and_is_accepted() 
     }
 }
 
+/// CR 732.2a + CR 704.5a: at the live offer the suggestion is the recorded declaration
+/// (`ShortcutDecisionSchema::suggestion`'s fallback), a one-seat `Constant` on a seat that leaves
+/// before the count ends; a split resolves on this board, so the published element at 33 is one
+/// whose take moves each seat's life by exactly what it states.
+#[test]
+fn the_published_element_at_33_states_what_taking_it_does() {
+    use crate::period_confirm_rows::Draft;
+    use engine::types::interaction::InteractionShortcutPreviewFamily;
+
+    let mut state = weird_drain_board();
+    drive_to_live_declarable_offer(&mut state);
+    let WaitingFor::LoopShortcut {
+        schema,
+        declaration,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("the helper returns at a declarable offer");
+    };
+    assert!(schema.suggested_declaration.is_none());
+    assert!(
+        declaration.as_ref().is_some_and(|declaration| declaration
+            .decisions
+            .iter()
+            .any(|decision| matches!(
+                decision,
+                PinnedDecision::Targets { targets, .. }
+                    if matches!(targets.as_slice(), [TargetPin::Scheduled(TargetSchedule::Constant(_))])
+            ))),
+        "reach: the recorded declaration is a one-seat Constant"
+    );
+
+    let published = Draft::at(&state, 33, &[]);
+    let element = published.published_at(33);
+    let allocation: Vec<(usize, u32)> = (element.allocation.iter())
+        .map(|assignment| {
+            let at = (published.ids.iter()).position(|id| *id == assignment.choice_id);
+            (at.expect("a published candidate"), assignment.amount)
+        })
+        .collect();
+    let (_, _, taken) = Draft::at(&state, 33, &allocation).take();
+    let moved: Vec<(u8, i32)> = (state.players.iter().zip(&taken.players))
+        .filter(|(before, after)| before.life != after.life)
+        .map(|(before, after)| (before.id.0, after.life - before.life))
+        .collect();
+    let mut stated: Vec<(u8, i32)> = (element.entries.iter())
+        .filter(|entry| entry.family == InteractionShortcutPreviewFamily::Life)
+        .map(|entry| (entry.player.expect("a seat's life"), entry.amount))
+        .collect();
+    stated.sort();
+    assert!(!stated.is_empty(), "reach: the element states magnitudes");
+    assert_eq!(moved, stated);
+}
+
 /// The seats an offer publishes as aimable — the player targets its `Targets` points admit.
 fn published_aimable_seats(points: &[DecisionPoint]) -> Vec<PlayerId> {
     points
@@ -1131,7 +1186,9 @@ fn a_creature_the_departing_seat_stole_returns_and_the_published_take_still_wins
         );
         let object = state.objects.get_mut(&id).unwrap();
         object.card_types.core_types = vec![CoreType::Creature];
-        object.counters.insert(CounterType::Plus1Plus1, 1);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 1);
         if stolen {
             state.add_transient_continuous_effect(
                 id,
@@ -1158,25 +1215,31 @@ fn a_creature_the_departing_seat_stole_returns_and_the_published_take_still_wins
              suggestion is published"
         );
         let count = schema.iteration_count.clone();
-        apply(
-            &mut state,
-            live.proposer,
-            GameAction::DeclareShortcut {
-                count,
-                template: None,
-            },
-        )
-        .expect("the declaration is dispatched");
-        while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for.clone() {
+        let (state, (), records) = crate::loop_shortcut::taken_both_ways(&state, |state| {
             apply(
-                &mut state,
-                player,
-                GameAction::RespondToShortcut {
-                    response: engine::analysis::loop_check::ShortcutResponse::Accept,
+                state,
+                live.proposer,
+                GameAction::DeclareShortcut {
+                    count: count.clone(),
+                    template: None,
                 },
             )
-            .expect("a shortcut response");
-        }
+            .expect("the declaration is dispatched");
+            while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for.clone() {
+                apply(
+                    state,
+                    player,
+                    GameAction::RespondToShortcut {
+                        response: engine::analysis::loop_check::ShortcutResponse::Accept,
+                    },
+                )
+                .expect("a shortcut response");
+            }
+        });
+        let [take] = &records[..] else {
+            panic!("stolen={stolen}: one take: {records:?}")
+        };
+        assert!(take.applied > 0, "stolen={stolen}: {take:?}");
         let lives: Vec<i32> = state.players.iter().map(|p| p.life).collect();
         assert_eq!(
             state.waiting_for,

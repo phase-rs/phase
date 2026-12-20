@@ -6,6 +6,8 @@
 //!
 //! https://github.com/phase-rs/phase/issues/6016
 
+use engine::game::object_reads::Reader;
+use engine::types::game_state::CounterRemovalResponse;
 use std::collections::BTreeMap;
 
 use crate::support::shared_card_db;
@@ -23,7 +25,7 @@ use engine::types::casting_costs::{ActivationCostLock, ActivationCostLockPoint};
 use engine::types::counter::CounterType;
 use engine::types::events::{BoundActivationCost, GameEvent};
 use engine::types::game_state::{
-    CastPaymentMode, CounterRemoveChoice, PayCostKind, PersistedGameState,
+    CastPaymentMode, CounterCostChoice, PayCostKind, PersistedGameState,
     PersistedRestoreFinalization, ShardChoice, ShardOptions, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
@@ -116,12 +118,15 @@ fn tap_land_for_mana(runner: &mut GameRunner, land: ObjectId) {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the engine offers the land's mana ability while paying");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("tap the land");
 }
 
@@ -357,7 +362,7 @@ fn valiant_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&engine::types::counter::CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -480,14 +485,14 @@ fn is_priority(waiting_for: &WaitingFor) -> bool {
 
 fn set_loyalty(runner: &mut GameRunner, id: ObjectId, loyalty: u32) {
     let object = runner.state_mut().objects.get_mut(&id).expect("the walker");
-    object.loyalty = Some(loyalty);
+    object.set_loyalty(Some(loyalty));
     object
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(engine::types::counter::CounterType::Loyalty, loyalty);
 }
 
 fn loyalty(runner: &GameRunner, id: ObjectId) -> Option<u32> {
-    runner.state().objects[&id].loyalty
+    runner.state().objects[&id].loyalty(Reader::Outside)
 }
 
 /// CR 702.29a + CR 602.2b + CR 601.2g: Remote Isle's Cycling {2} discards the
@@ -1245,7 +1250,7 @@ fn ability_index_of(runner: &GameRunner, source: ObjectId, text_fragment: &str) 
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -1934,7 +1939,7 @@ fn resolve_hex_removing_one(
     other: ObjectId,
 ) {
     let other_before = plus_counters(runner, other);
-    let power_before = runner.state().objects[&hex].power;
+    let power_before = runner.state().objects[&hex].power(Reader::Outside);
     let mut guard = 0;
     while !matches!(
         runner.state().waiting_for,
@@ -1949,22 +1954,23 @@ fn resolve_hex_removing_one(
         pass(runner);
     }
     let WaitingFor::RemoveCountersChoice {
-        source_id,
+        available,
         max_total,
         ..
     } = runner.state().waiting_for.clone()
     else {
         unreachable!()
     };
-    assert_eq!(source_id, chosen, "the declared target");
+    assert!(available.iter().all(|row| row.object_id == chosen));
     assert_eq!(max_total, Some(1), "up to X = 1 counter");
     act(
         runner,
         GameAction::ChooseCountersToRemove {
-            selections: vec![CounterRemoveChoice {
+            response: CounterRemovalResponse::Remove(vec![CounterCostChoice {
+                object_id: chosen,
                 counter_type: CounterType::Plus1Plus1,
                 count: 1,
-            }],
+            }]),
         },
     );
     let mut guard = 0;
@@ -1984,7 +1990,7 @@ fn resolve_hex_removing_one(
         "the other target is unchanged"
     );
     assert_eq!(
-        runner.state().objects[&hex].power,
+        runner.state().objects[&hex].power(Reader::Outside),
         power_before.map(|power| power + 1),
         "+1/+0 for the one counter removed this way"
     );
@@ -2080,7 +2086,7 @@ fn manual_hex_parasite_zero_x_life_intent_needs_no_mana_window() {
         );
         assert_eq!(board.runner.state().stack.len(), 1, "zirda {zirda}");
         // CR 608.2d: up to X = 0 counters leaves no choice; nothing is removed.
-        let power_before = board.runner.state().objects[&board.hex].power;
+        let power_before = board.runner.state().objects[&board.hex].power(Reader::Outside);
         while !board.runner.state().stack.is_empty() {
             let waiting_for = pass(&mut board.runner);
             assert!(
@@ -2099,7 +2105,7 @@ fn manual_hex_parasite_zero_x_life_intent_needs_no_mana_window() {
             "zirda {zirda}"
         );
         assert_eq!(
-            board.runner.state().objects[&board.hex].power,
+            board.runner.state().objects[&board.hex].power(Reader::Outside),
             power_before,
             "zirda {zirda}: no counter, no boost"
         );
@@ -2695,7 +2701,7 @@ fn a_mixed_phyrexian_announcement_keeps_its_window_route_at_one_life() {
         runner.advance_until_stack_empty();
         assert_eq!(
             runner.state().objects[&zopandrel]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Keyword(KeywordKind::Indestructible))
                 .copied(),
             Some(1),
@@ -4816,7 +4822,7 @@ fn a_manual_signet_refuses_a_pin_on_mana_it_cannot_spend() {
     let restricted_tap = grouped[&temple]
         .iter()
         .find(|action| {
-            matches!(action, GameAction::TapLandForMana { selection } if !selection.restrictions.is_empty())
+            matches!(action, GameAction::TapLandForMana { selection, .. } if !selection.restrictions.is_empty())
         })
         .cloned()
         .expect("the Temple's restricted {C}{C} ability is offered");

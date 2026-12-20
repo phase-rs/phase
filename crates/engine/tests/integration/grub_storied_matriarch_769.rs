@@ -63,6 +63,7 @@ use engine::game::derived_views::derive_views;
 use engine::game::game_object::{BackFaceData, MergeKind, RoomDoor, RoomUnlockState};
 use engine::game::layers::evaluate_layers;
 use engine::game::merge::MergeSide;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::transform::is_double_faced_permanent;
@@ -434,7 +435,7 @@ fn tokens(runner: &GameRunner) -> Vec<ObjectId> {
 
 fn minus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Minus1Minus1)
         .copied()
         .unwrap_or(0)
@@ -500,11 +501,14 @@ fn auntie_copies_the_blighted_creature_as_a_tapped_attacking_token() {
     assert_eq!(token.name, "Elf", "the token copies the blighted creature");
     assert!(token.tapped, "the token enters tapped");
     assert!(
-        token.counters.is_empty(),
+        token.counters(Reader::Outside).is_empty(),
         "CR 707.2: counters aren't copied"
     );
     assert_eq!(
-        (token.power, token.toughness),
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
         (Some(3), Some(3)),
         "CR 707.2: the copy has the printed P/T"
     );
@@ -610,9 +614,15 @@ fn auntie_blighting_herself_leaves_a_token_auntie() {
     assert_eq!(created.len(), 1, "the token still comes in");
     let token = &runner.state().objects[&created[0]];
     assert_eq!(token.name, AUNTIE, "CR 707.8: the copy is the face up");
-    assert_eq!((token.power, token.toughness), (Some(2), Some(1)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(1))
+    );
     assert!(
-        token.counters.is_empty(),
+        token.counters(Reader::Outside).is_empty(),
         "CR 707.2: counters aren't copied"
     );
     assert!(
@@ -800,7 +810,10 @@ fn blight_does_not_offer_a_phased_out_creature() {
     assert!(phased.is_phased_out(), "reach-guard: the Bear phased out");
     assert_eq!(phased.zone, Zone::Battlefield, "CR 702.26d: it didn't move");
     assert_eq!(
-        phased.counters.get(&CounterType::Plus1Plus1).copied(),
+        phased
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(1),
         "CR 702.26d: its counter stays on it"
     );
@@ -1191,7 +1204,13 @@ fn nexus_of_becoming_copies_the_card_exiled_this_way() {
     assert_eq!(created.len(), 1, "the exiled card provides one token");
     let token = &runner.state().objects[&created[0]];
     assert_eq!(token.name, GOBLIN);
-    assert_eq!((token.power, token.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
     assert!(token.card_types.core_types.contains(&CoreType::Artifact));
     assert!(token.card_types.subtypes.iter().any(|s| s == "Golem"));
     assert!(token.card_types.subtypes.iter().any(|s| s == "Goblin"));
@@ -1250,7 +1269,7 @@ fn assert_oracle(db: &CardDatabase, name: &str, oracle: &str) {
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -1315,7 +1334,13 @@ fn nexus_draw_feeds_the_exile_pool() {
     assert_eq!(created.len(), 1, "the exiled card provides one token");
     let token = &runner.state().objects[&created[0]];
     assert_eq!(token.name, "Grizzly Bears");
-    assert_eq!((token.power, token.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
     assert!(token.card_types.core_types.contains(&CoreType::Artifact));
     assert!(token.card_types.subtypes.iter().any(|s| s == "Golem"));
 }
@@ -1626,8 +1651,8 @@ fn shown(runner: &GameRunner, id: ObjectId) -> (String, Option<i32>, Option<i32>
     let obj = &runner.state().objects[&id];
     (
         obj.name.clone(),
-        obj.power,
-        obj.toughness,
+        obj.power(Reader::Outside),
+        obj.toughness(Reader::Outside),
         obj.keywords.contains(&Keyword::Haste),
     )
 }
@@ -1961,7 +1986,10 @@ fn assert_cyber_converted(runner: &GameRunner, id: ObjectId) {
         obj.face_down,
         "reach-guard: Cyber Conversion turns a single-faced creature face down"
     );
-    assert_eq!((obj.power, obj.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(2), Some(2))
+    );
     assert!(obj.card_types.core_types.contains(&CoreType::Artifact));
     assert!(obj.card_types.core_types.contains(&CoreType::Creature));
     assert!(obj.card_types.subtypes.iter().any(|s| s == "Cyberman"));
@@ -2406,7 +2434,13 @@ fn a_double_faced_copy_stores_the_donors_copiable_face() {
 
     turn(&mut runner, token, MATRIARCH);
     let obj = &runner.state().objects[&token];
-    assert_eq!((obj.base_power, obj.base_toughness), (Some(2), Some(1)));
+    assert_eq!(
+        (
+            obj.copiable_base_power(Reader::Outside),
+            obj.copiable_base_toughness(Reader::Outside)
+        ),
+        (Some(2), Some(1))
+    );
     assert_eq!(
         shown(&runner, token),
         face(MATRIARCH, 3, 2, true),
@@ -2615,7 +2649,7 @@ fn a_non_liminal_double_faced_copy_has_the_exception_on_both_faces() {
     let token = tokens(&runner)[0];
     assert_eq!(
         runner.state().objects[&token]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("ice".to_string()))
             .copied(),
         Some(4),
@@ -4128,7 +4162,7 @@ fn a_reloaded_copy_of_a_transformed_incubator_with_aviators_values_cannot_be_tur
 fn connoisseur_power(runner: &mut GameRunner, connoisseur: ObjectId) -> i32 {
     settle(runner);
     runner.state().objects[&connoisseur]
-        .power
+        .power(Reader::Outside)
         .expect("Mutagen Connoisseur has power")
 }
 
@@ -4533,8 +4567,28 @@ fn a_mutated_pile_with_an_incubator_on_top_transforms() {
         })
         .expect("reach guard: the transform is journaled");
     assert_eq!(command.resulting_timestamp, pile_ts);
+    let merge_row = |state: &engine::types::game_state::GameState| {
+        state
+            .transient_continuous_effects
+            .iter()
+            .find(|effect| effect.id == effect_id)
+            .cloned()
+    };
+    let row_before = merge_row(&replay);
+    let journal_len = replay.resolved_rules_journal.entries().len();
     engine::game::transform::apply_resolved_transform(&mut replay, &command)
         .expect("the replay applies");
+    assert_ne!(
+        merge_row(&replay),
+        row_before,
+        "reach guard: the transform rederives the merge effect"
+    );
+    // The replayed rederivation records nothing of its own and lands on the live effects.
+    assert_eq!(replay.resolved_rules_journal.entries().len(), journal_len);
+    assert_eq!(
+        replay.transient_continuous_effects,
+        runner.state().transient_continuous_effects
+    );
     evaluate_layers(&mut replay);
     assert_eq!(replay.objects[&incubator].name, "Phyrexian Token");
     assert_eq!(replay.objects[&incubator].timestamp, pile_ts);
@@ -4886,7 +4940,7 @@ fn a_phased_out_nightbound_permanent_does_not_transform_until_it_phases_in() {
         assert!(phased_in_at < transformed_at && transformed_at < upkeep_at);
         if id == cathar_a {
             assert_eq!(obj.name, BRUTAL_CATHAR);
-            assert_eq!(obj.power, Some(2));
+            assert_eq!(obj.power(Reader::Outside), Some(2));
             assert!(!obj.tapped);
             let untapped_at = events
                 .iter()
@@ -4903,9 +4957,15 @@ fn a_phased_out_nightbound_permanent_does_not_transform_until_it_phases_in() {
         }
     }
     assert_eq!(runner.state().objects[&marauder].name, SCOUNDREL);
-    assert_eq!(runner.state().objects[&marauder].power, Some(5));
+    assert_eq!(
+        runner.state().objects[&marauder].power(Reader::Outside),
+        Some(5)
+    );
     assert_eq!(runner.state().objects[&cathar_b].name, BRUTAL_CATHAR);
-    assert_eq!(runner.state().objects[&cathar_b].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&cathar_b].power(Reader::Outside),
+        Some(3)
+    );
     let mut sources = order_prompt_sources(&runner, P1);
     sources.sort();
     let mut expected = vec![cathar_a, cathar_b];
@@ -5733,7 +5793,11 @@ fn feldons_copy_of_brutal_cathar_at_night_survives_an_opposing_minus_two() {
                 from: Some(Zone::Battlefield),
                 to,
                 record,
-            } if *object_id == token => Some((record.name.clone(), record.toughness, *to)),
+            } if *object_id == token => Some((
+                record.name.clone(),
+                record.toughness.read(Reader::Outside),
+                *to,
+            )),
             _ => None,
         })
         .collect();
@@ -5745,7 +5809,7 @@ fn feldons_copy_of_brutal_cathar_at_night_survives_an_opposing_minus_two() {
     let obj = &runner.state().objects[&token];
     assert_eq!(obj.name, MOONRAGE_BRUTE);
     assert_eq!(
-        obj.toughness,
+        obj.toughness(Reader::Outside),
         Some(1),
         "the Norn's -2/-2 applies to Moonrage Brute"
     );
@@ -5767,7 +5831,10 @@ fn feldons_copy_of_brutal_cathar_at_night_survives_an_opposing_minus_two() {
         "the trigger exiles the Norn"
     );
     let obj = &runner.state().objects[&token];
-    assert_eq!((obj.power, obj.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(3), Some(3))
+    );
 }
 
 /// The departures from the battlefield of `id` in `events`: the record's name, its toughness and
@@ -5784,7 +5851,11 @@ fn departures(
                 from: Some(Zone::Battlefield),
                 to,
                 record,
-            } if *object_id == id => Some((record.name.clone(), record.toughness, *to)),
+            } if *object_id == id => Some((
+                record.name.clone(),
+                record.toughness.read(Reader::Outside),
+                *to,
+            )),
             _ => None,
         })
         .collect()
@@ -5930,14 +6001,17 @@ fn feldon_cathar_cult_board(plague: bool) -> (GameRunner, ObjectId, ObjectId, Ob
     let state = runner.state();
     assert_eq!(
         (
-            state.objects[&feldon].power,
-            state.objects[&feldon].toughness
+            state.objects[&feldon].power(Reader::Outside),
+            state.objects[&feldon].toughness(Reader::Outside)
         ),
         (Some(0), Some(1)),
         "reach guard: the Norn's -2/-2 applies to Feldon"
     );
     assert_eq!(
-        (state.objects[&cult].power, state.objects[&cult].toughness),
+        (
+            state.objects[&cult].power(Reader::Outside),
+            state.objects[&cult].toughness(Reader::Outside)
+        ),
         (Some(3), Some(2)),
         "reach guard: the Norn's -2/-2 applies to Cult"
     );
@@ -6023,7 +6097,7 @@ fn cult_of_the_waxing_moon_sees_feldons_copy_of_brutal_cathar_transform_and_it_s
     let obj = &runner.state().objects[&token];
     assert_eq!(obj.zone, Zone::Battlefield);
     assert_eq!(obj.name, MOONRAGE_BRUTE);
-    assert_eq!(obj.toughness, Some(1));
+    assert_eq!(obj.toughness(Reader::Outside), Some(1));
 
     let sources = order_prompt_sources(&runner, P0);
     assert_eq!(sorted(sources.clone()), sorted(vec![cult, token]));
@@ -6659,7 +6733,10 @@ fn untap_determination_reads_the_transformed_face_before_applying_smoke() {
         ));
         assert_eq!(runner.state().day_night, Some(DayNight::Night));
         assert_eq!(runner.state().objects[&cathar].name, MOONRAGE_BRUTE);
-        assert_eq!(runner.state().objects[&cathar].power, Some(3));
+        assert_eq!(
+            runner.state().objects[&cathar].power(Reader::Outside),
+            Some(3)
+        );
         assert!(runner.state().objects[&cathar].tapped);
         assert!(!runner.state().objects[&bears].tapped);
     }
@@ -8054,7 +8131,7 @@ fn saga_chapter_and_first_main_trigger_share_one_order_prompt() {
         flip(&mut runner, grub);
         assert_eq!(
             runner.state().objects[&saga]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Lore)
                 .copied()
                 .unwrap_or(0),
@@ -8068,7 +8145,7 @@ fn saga_chapter_and_first_main_trigger_share_one_order_prompt() {
         assert_eq!(runner.state().phase, Phase::PreCombatMain);
         assert_eq!(
             runner.state().objects[&saga]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Lore)
                 .copied()
                 .unwrap_or(0),
@@ -8304,7 +8381,7 @@ fn held_scheme_trigger_survives_a_lore_counter_replacement_choice() {
     runner.state_mut().active_player = P0;
     assert_eq!(
         runner.state().objects[&saga]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Lore)
             .copied()
             .unwrap_or(0),
@@ -8317,7 +8394,7 @@ fn held_scheme_trigger_survives_a_lore_counter_replacement_choice() {
     assert!(runner.state().stack.is_empty());
     assert_eq!(
         runner.state().objects[&saga]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Lore)
             .copied()
             .unwrap_or(0),
@@ -8354,7 +8431,7 @@ fn held_scheme_trigger_survives_a_lore_counter_replacement_choice() {
         if halve_first {
             assert_eq!(
                 branch.state().objects[&saga]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Lore)
                     .copied()
                     .unwrap_or(0),
@@ -8376,7 +8453,7 @@ fn held_scheme_trigger_survives_a_lore_counter_replacement_choice() {
         } else {
             assert_eq!(
                 branch.state().objects[&saga]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Lore)
                     .copied()
                     .unwrap_or(0),
@@ -8833,7 +8910,7 @@ fn lore_counter_choice_keeps_the_first_main_triggers() {
     assert!(runner.state().scheme_deck.is_empty());
     assert_eq!(
         runner.state().objects[&saga]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Lore)
             .copied()
             .unwrap_or(0),
@@ -8860,7 +8937,7 @@ fn lore_counter_choice_keeps_the_first_main_triggers() {
             .expect("answer");
         assert_eq!(
             branch.state().objects[&saga]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Lore)
                 .copied()
                 .unwrap_or(0),
@@ -9043,7 +9120,7 @@ const TWILIGHT_PROPHET_ORACLE: &str = "Flying\nAscend (If you control ten or mor
 
 fn lore(runner: &GameRunner, saga: ObjectId) -> u32 {
     runner.state().objects[&saga]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0)
@@ -10708,7 +10785,8 @@ fn departed_active_player_battle_protector_answer_yields_living_priority() {
     // Setup only: its earlier as-enters choice named P0; it has its three printed defense counters.
     let obj = runner.state_mut().objects.get_mut(&siege).unwrap();
     obj.chosen_attributes.push(ChosenAttribute::Player(P0));
-    obj.counters.insert(CounterType::Defense, 3);
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Defense, 3);
     assert_eq!(runner.state().objects[&siege].protector(), Some(P0));
     let events = drive_until(&mut runner, 400, |r| r.state().players[0].is_eliminated);
     assert_player_lost_once(&events, P0);

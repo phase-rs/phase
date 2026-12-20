@@ -1,3 +1,4 @@
+import { workspaceStatesEqual } from "../components/draft/workspace/types";
 /**
  * P2P Draft Tournament Host.
  *
@@ -9,22 +10,28 @@
  * Requirements: P2P-01, P2P-03, P2P-05, P2P-06, P2P-07.
  */
 
-import { DraftAdapter, draftViewPresentation, EMPTY_DRAFT_POOL_GROUPS, isSharedStackDistribution } from "./draft-adapter";
-import type { DraftCardInstance, DraftPlayerView, MultiplayerSeatDescriptor, PairingView, PoolInput, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
+import { DraftAdapter, draftViewPresentation, EMPTY_DRAFT_POOL_GROUPS, isSharedStackDistribution, prepareWorkspacePolicy, resolveDeckRegistration, workspacePolicyPrepared } from "./draft-adapter";
+import type { AcceptedDraftCopyPartition, DraftCardInstance, DraftPlayerView, MultiplayerSeatDescriptor, PairingView, PoolInput, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
 import type { DraftKind, DraftProcedure, PackDistribution, PodPolicy, TournamentFormat } from "./draft-adapter";
 import { Draft27IncompatibilityError, requireDraft27HostValue } from "./draft-compatibility";
 import {
   createDraftPeerSession,
   type DraftPeerSession,
 } from "../network/draftPeerSession";
+import { submitDeckList } from "../services/deckSubmission";
 import { parseRoomCode } from "../network/connection";
 import type { TransportConnection, TransportPeer } from "../network/transport";
 import {
-  deckSubmissionFingerprint,
+  deckPayloadFingerprint,
+  draftRoomCredentialVerifier,
+  hasExactDraftDeckIntent,
+  ownerArtRows,
   DRAFT_PROTOCOL_VERSION,
   DraftPauseReason,
 } from "../network/draftProtocol";
 import type {
+  AcceptedDraftDeckOwner,
+  DraftDeckExactIntent,
   CommanderSeatDecks,
   DraftCommanderLaunch,
   DraftDeckPayload,
@@ -32,13 +39,15 @@ import type {
   DraftMatchDeckPayload,
   DraftMatchLaunch,
   DraftMatchSettlement,
+  DraftRoomBinding,
   DraftP2PMessage,
   DraftReconnectRejectionKind,
 } from "../network/draftProtocol";
-import type { DeckCardCount, MatchConfig, MatchScore } from "./types";
+import type { DeckCardCount, DeckPrinting, MatchConfig, MatchScore } from "./types";
 import {
-  saveDraftHostSession,
   clearDraftHostSession,
+  isDraftRoomLaunchForSeat,
+  saveDraftHostSession,
   type PersistedDraftHostSession,
 } from "../services/draftPersistence";
 import {
@@ -46,9 +55,17 @@ import {
   validateWorkspaceState,
   type DraftWorkspaceState,
 } from "../components/draft/workspace/types";
-import { reconcileWorkspaceState } from "../components/draft/workspace/workspacePlacement";
+import { reconcileDraftWorkspace } from "../components/draft/workspace/workspacePlacement";
 import { projectWorkspaceMainDeck } from "../components/draft/workspace/workspaceProjection";
 import { assertNever } from "../utils/assertNever";
+
+export function ordinaryP2PDraftRoute(kind: DraftKind, matchConfig: MatchConfig): boolean {
+  return (kind === "Premier" || kind === "Sealed") && matchConfig?.match_type === "Bo1";
+}
+
+export function usesExactP2PDraftDecks(view: DraftPlayerView, kind = view.kind): boolean {
+  return view.p2p_deck_submission !== "NamesOnly" && ordinaryP2PDraftRoute(kind, view.match_config);
+}
 
 function matchConfigForView(view: DraftPlayerView): MatchConfig {
   return view.match_config;
@@ -80,13 +97,15 @@ import { assignAvatarForSeat } from "../services/playerAvatars";
  */
 function sanitizePublicBackup(
   snapshot: PersistedDraftHostSession,
-): PersistedDraftHostSession {
+): Omit<PersistedDraftHostSession, "seatTokens" | "kickedTokens"> {
   // Never mutate the IndexedDB authority while preparing an upload. JSON is
   // appropriate here because PersistedDraftHostSession is deliberately a JSON
   // wire shape; unlike a shallow spread it also isolates nested poolInput and
   // match launch records.
   const publicSnapshot = JSON.parse(JSON.stringify(snapshot)) as PersistedDraftHostSession;
   const rawPublicSnapshot = publicSnapshot as unknown as Record<string, unknown>;
+  delete rawPublicSnapshot.seatTokens;
+  delete rawPublicSnapshot.kickedTokens;
   delete rawPublicSnapshot.booster_pack_pool;
   // DECK COPIES. Another seat's submitted deck is private until its match
   // launches it, and the backup row is readable by any pod guest who can derive
@@ -96,6 +115,10 @@ function sanitizePublicBackup(
   // `P2P_BACKUP_SECRET_KEYS` in `server-core::p2p_backup_guard`.
   delete rawPublicSnapshot.deckSubmissionReceipts;
   delete rawPublicSnapshot.perSeatWorkspaceSnapshots;
+  delete publicSnapshot.acceptedDeckOwners;
+  delete publicSnapshot.matchBindings;
+  delete publicSnapshot.settlementOutbox;
+  delete publicSnapshot.settlementReceipts;
   // DIGESTS OF DECK-BEARING PAYLOADS. `draftIntergameDigest` is an unsalted,
   // deterministic 32-bit checksum: a pod member who already knows a candidate
   // deck or partition can test guesses against it offline, so a retained digest
@@ -121,6 +144,8 @@ function redactPoolInputCubeList(poolInput: unknown): void {
 function redactLaunchDecks(launch: Record<string, unknown>): void {
   delete launch.deckPayload;
   delete launch.localDeck;
+  delete launch.roomAdmission;
+  delete launch.binding;
 }
 
 function redactMatchLaunchPools(matchLaunches: unknown): void {
@@ -155,6 +180,7 @@ function redactIntergameCommandLaunchPools(intergameCommands: unknown): void {
     // `launchDigests` note in `sanitizePublicBackup`).
     delete command.launchDigest;
     delete command.payloadDigest;
+    delete command.receiptId;
   }
 }
 
@@ -277,7 +303,8 @@ export type DraftHostEvent =
   | { type: "draftPaused"; reason: DraftPauseReason }
   | { type: "draftResumed" }
   | { type: "error"; message: string }
-  | { type: "viewUpdated"; view: DraftPlayerView }
+  | { type: "viewUpdated"; view: DraftPlayerView; acceptedDeckOwner?: AcceptedDraftDeckOwner }
+  | { type: "deckOwnerAccepted"; view: DraftPlayerView; acceptedDeckOwner: AcceptedDraftDeckOwner }
   | { type: "pairingsGenerated"; round: number; pairings: PairingView[] }
   | { type: "matchStart"; launch: DraftMatchLaunch }
   /**
@@ -431,7 +458,7 @@ interface PickOptions {
 }
 
 interface ExportedDraftSession {
-  pools?: Array<Array<{ name: string }>>;
+  pools?: Array<Array<{ instance_id: string; name: string }>>;
   submitted_decks?: Record<
     string,
     {
@@ -444,8 +471,20 @@ interface ExportedDraftSession {
        */
       commanders?: string[];
       companion?: string | null;
+      printings?: DeckPrinting[];
+      accepted_copy_partition?: AcceptedDraftCopyPartition;
     }
   >;
+}
+
+function acceptedRegistration(partition: AcceptedDraftCopyPartition): DraftDeckPayload["acceptedRegistration"] {
+  return {
+    main_slots: partition.main_slots.map((copy) => copy ? {
+      kind: "physical", name: copy.name, printing: copy.printing,
+    } : { kind: "virtual" }),
+    sideboard: partition.sideboard.map(({ name, printing }) => ({ name, printing })),
+    companion_index: partition.companion_index,
+  };
 }
 
 /**
@@ -477,29 +516,6 @@ function deckSubmission(deck: DraftDeckPayload): { main: DeckCardCount[]; sidebo
   };
 }
 
-function workspaceStatesEqual(
-  left: DraftWorkspaceState,
-  right: DraftWorkspaceState,
-): boolean {
-  const leftPlacements = Object.entries(left.placements);
-  const rightPlacements = Object.entries(right.placements);
-  return left.schemaVersion === right.schemaVersion
-    && leftPlacements.length === rightPlacements.length
-    && leftPlacements.every(([instanceId, placement]) => {
-      const candidate = right.placements[instanceId];
-      return candidate !== undefined
-        && candidate.zone === placement.zone
-        && candidate.row === placement.row
-        && candidate.column === placement.column
-        && candidate.order === placement.order;
-    })
-    && left.virtualBasics.length === right.virtualBasics.length
-    && left.virtualBasics.every((basic, index) => {
-      const candidate = right.virtualBasics[index];
-      return candidate.instanceId === basic.instanceId && candidate.name === basic.name;
-    });
-}
-
 /** Sideboarding may move cards between zones, but cannot change a player's pool. */
 function preservesDeckPool(
   deck: DraftDeckPayload,
@@ -527,24 +543,24 @@ function hashStringToSeed(value: string): number {
   return hash >>> 0;
 }
 
+/**
+ * CR 100.4b: a names-only registration's sideboard, as the draft engine
+ * resolves it (`resolveDeckRegistration` on the names route) -- the same
+ * registration every names-only export, saved deck and Bo3 seed reads. The
+ * host runs the draft engine, so it is always prepared here.
+ */
 function sideboardFromPool(
   session: ExportedDraftSession,
   seat: number,
   mainDeck: string[],
 ): string[] {
-  const counts = new Map<string, number>();
-  for (const card of session.pools?.[seat] ?? []) {
-    counts.set(card.name, (counts.get(card.name) ?? 0) + 1);
-  }
-  for (const name of mainDeck) {
-    const count = counts.get(name);
-    if (count === undefined) continue;
-    if (count <= 1) counts.delete(name);
-    else counts.set(name, count - 1);
-  }
-  return [...counts.entries()].flatMap(([name, count]) =>
-    Array<string>(count).fill(name),
-  );
+  const registration = resolveDeckRegistration({
+    route: "names",
+    pool: (session.pools?.[seat] ?? []).map(({ instance_id, name }) => ({ instance_id, name })),
+    main_deck: mainDeck.map((name) => ({ kind: "named" as const, name })),
+  });
+  if (registration === null) throw new Error("The draft engine is not ready to register this deck");
+  return registration.sideboard;
 }
 
 // ── P2PDraftHost ───────────────────────────────────────────────────────
@@ -578,7 +594,9 @@ export class P2PDraftHost {
   private picksThisRound = new Set<number>();
 
   private draftStarted = false;
-  private draftCode = "";
+  // Admission and every later launch bind to the same pod, including after a
+  // failed start. Generate its public identity before the lobby admits guests.
+  private draftCode = hostDraftCode();
   private draftSeed: number | null = null;
   private activePodSize: number;
   private hostConnectionUnsub: (() => void) | null = null;
@@ -608,7 +626,11 @@ export class P2PDraftHost {
   /** Immutable receipt per match makes retries idempotent. */
   private settlementReceipts = new Map<string, { receiptId: string; revision: number }>();
   /** Submission id → immutable payload receipt. Persisted before its acknowledgement. */
-  private deckSubmissionReceipts = new Map<string, { seat: number; payloadFingerprint: string }>();
+  private deckSubmissionReceipts = new Map<string, { seat: number; payloadFingerprint: string; acceptedRevision?: number }>();
+  private acceptedDeckOwners = new Map<number, AcceptedDraftDeckOwner>();
+  /** A reducer result awaiting its authoritative write, including before export succeeds. */
+  private deckAcceptanceRevision = 0;
+  private persistedDeckAcceptanceRevision = 0;
   /** Prevent duplicate local visibility while a connected guest retries its receipt. */
   private publishedDeckSubmissions = new Set<string>();
 
@@ -617,7 +639,10 @@ export class P2PDraftHost {
   private picksSinceLastBackup = 0;
   private persistQueue = Promise.resolve();
   /** Failed post-reducer snapshot retried verbatim before any later state. */
-  private pendingDraftSnapshot: PersistedDraftHostSession | null = null;
+  private pendingDraftSnapshot: {
+    snapshot: PersistedDraftHostSession;
+    deckRevision: number | undefined;
+  } | null = null;
   /** Authoritative guest actions cannot race a snapshot/export boundary. */
   private mutationQueue = Promise.resolve();
   private pendingMutations = 0;
@@ -679,20 +704,30 @@ export class P2PDraftHost {
     };
   }
 
+  private ownerProjection(seat: number): { acceptedDeckOwner?: AcceptedDraftDeckOwner } {
+    const acceptedDeckOwner = this.acceptedDeckOwners.get(seat);
+    return acceptedDeckOwner ? { acceptedDeckOwner } : {};
+  }
+
   private emit(event: DraftHostEvent): void {
+    if (event.type === "viewUpdated") event = { ...event, ...this.ownerProjection(0) };
     for (const listener of this.listeners) {
       listener(event);
     }
   }
 
+  private restoredDeckSubmission: DraftPlayerView["p2p_deck_submission"];
+
   /**
    * Keep every reducer-return seam on one raw admission boundary.  A caller
    * must use the value returned here; a later `getViewForSeat` cannot bless an
-   * already refused mutation result.  Only `resumeDraftingAfterRestore`'s last
-   * read is returned unread, to the wrapper's own `requireDraft27HostValue`.
+   * already refused mutation result. Carry the restored pod's compatibility
+   * route with every admitted view.
    */
   private admitHostView(view: DraftPlayerView): DraftPlayerView {
-    return requireDraft27HostValue(view);
+    const admitted = requireDraft27HostValue(view);
+    return this.restoredDeckSubmission
+      ? { ...admitted, p2p_deck_submission: this.restoredDeckSubmission } : admitted;
   }
 
   private async awaitAdmittedHostView(
@@ -752,6 +787,9 @@ export class P2PDraftHost {
   // ── Initialization ─────────────────────────────────────────────────
 
   async initialize(): Promise<void> {
+    // The workspace policy reconciles every seat's workspace synchronously, so
+    // it is ready before any guest can deliver one.
+    if (!workspacePolicyPrepared()) await prepareWorkspacePolicy();
     // FIRST, before `onGuestConnected` registers the handler behind two of
     // `buildLobbyView()`'s three callers (the welcome view and the reconnect
     // ack). That ordering is the binding-time guarantee for those two paths.
@@ -974,8 +1012,9 @@ export class P2PDraftHost {
       draftToken: token,
       seatIndex: seat,
       view: emptyView,
-      draftCode: this.draftCode || "pending",
+      draftCode: this.draftCode,
       workspaceState: null,
+      ...this.ownerProjection(seat),
     });
 
     // `send` yields for wire encoding. A close during that await runs the
@@ -1084,7 +1123,7 @@ export class P2PDraftHost {
       if (!live || this.guestSessions.get(reconnectSeat) !== session) {
         throw new Error("Reconnect session ended before acknowledgement");
       }
-      const reconciliation = this.reconcileRetainedWorkspace(reconnectSeat, view.pool);
+      const reconciliation = this.reconcileRetainedWorkspace(reconnectSeat, view);
       if (reconciliation.changed) await this.persistSessionStrict();
       await session.send({
         type: "draft_reconnect_ack",
@@ -1093,6 +1132,7 @@ export class P2PDraftHost {
         view,
         draftCode: this.draftCode,
         workspaceState: reconciliation.workspaceState,
+        ...this.ownerProjection(reconnectSeat),
       });
       if (this.draftStarted) await this.broadcastViews();
       if (view.status === "MatchInProgress") await this.dispatchMatchLaunchesForSeat(view, reconnectSeat);
@@ -1253,6 +1293,7 @@ export class P2PDraftHost {
         break;
       }
       case "draft_submit_deck": {
+        if (!originatingSession) return;
         if (!this.draftStarted) {
           this.guestSessions.get(seat)?.send({
             type: "draft_error",
@@ -1265,7 +1306,7 @@ export class P2PDraftHost {
         await this.handleDeckSubmission(seat, msg.mainDeck, msg.commanders, msg.submissionId, {
           kind: "network",
           deliverySession: originatingSession,
-        }, msg.companion);
+        }, msg.companion, msg);
         break;
       }
       case "draft_workspace_update": {
@@ -1356,7 +1397,6 @@ export class P2PDraftHost {
 
     const seed = hostDraftSeed();
     this.draftSeed = seed;
-    const draftCode = hostDraftCode();
     // Bot fill is the HOST'S choice and nothing else. Every distribution the
     // engine ships now admits a bot seat — a shared-stack pod included, where
     // `resolve_shared_stack_bot_turns` drives the seat the reducer used to
@@ -1411,7 +1451,7 @@ export class P2PDraftHost {
       seats,
       this.kind,
       seed,
-      draftCode,
+      this.draftCode,
       this.tournamentFormat,
       this.podPolicy,
       this.botDifficulty,
@@ -1427,7 +1467,6 @@ export class P2PDraftHost {
     // a second time.
     const previousPodSize = this.activePodSize;
     this.draftStarted = true;
-    this.draftCode = draftCode;
     this.activePodSize = seats.length;
     this.picksThisRound.clear();
     try {
@@ -1457,7 +1496,6 @@ export class P2PDraftHost {
       await this.persistSessionStrict({ retainFailedDraftSnapshot: false, forceBackupUpload: true });
     } catch (err) {
       this.draftStarted = false;
-      this.draftCode = "";
       this.activePodSize = previousPodSize;
       this.picksThisRound.clear();
       // Belt to the braces above: the option stops THIS failure from queueing a
@@ -1514,7 +1552,16 @@ export class P2PDraftHost {
   /**
    * Host submits their own deck (seat 0).
    */
-  async submitHostDeck(mainDeck: string[], commanders: string[], companion?: string | null): Promise<DraftPlayerView> {
+  async submitHostDeck(
+    mainDeck: string[], commanders: string[], companion?: string | null, intent: DraftDeckExactIntent = {},
+    onQueued?: (submissionId: string) => void,
+  ): Promise<DraftPlayerView> {
+    mainDeck = [...mainDeck];
+    commanders = [...commanders];
+    intent = {
+      copySelection: intent.copySelection && [...intent.copySelection],
+      printings: intent.printings && ownerArtRows(intent.printings),
+    };
     return this.enqueueAuthoritativeMutation(() => {
       if (!this.draftStarted) throw new Error("Draft not started");
       // CR 903.3: the designation is part of the payload's identity, so it
@@ -1529,20 +1576,21 @@ export class P2PDraftHost {
       // and must reach the reducer, or `submitted_decks` keeps B. Receipts are
       // set only under new ids and persisted/restored in insertion order, so
       // the last seat-0 entry is the latest accepted one.
-      const payloadFingerprint = this.deckPayloadFingerprint(mainDeck, commanders, companion);
-      const latestReceipt = [...this.deckSubmissionReceipts.entries()]
-        .filter(([, receipt]) => receipt.seat === 0)
-        .pop();
+      const payloadFingerprint = deckPayloadFingerprint(mainDeck, commanders, companion, intent);
+      const latestReceipt = this.latestDeckReceipt(0);
       const retrySubmission = latestReceipt?.[1].payloadFingerprint === payloadFingerprint
         ? latestReceipt[0]
         : undefined;
+      const submissionId = retrySubmission ?? crypto.randomUUID();
+      onQueued?.(submissionId);
       return this.handleDeckSubmission(
         0,
         mainDeck,
         commanders,
-        retrySubmission ?? crypto.randomUUID(),
+        submissionId,
         { kind: "hostLocal" },
         companion,
+        intent,
       );
     });
   }
@@ -1568,7 +1616,7 @@ export class P2PDraftHost {
     if (view.status !== "Deckbuilding") {
       throw new Error("Land suggestions are available only during deckbuilding");
     }
-    const reconciliation = this.reconcileRetainedWorkspace(seat, view.pool);
+    const reconciliation = this.reconcileRetainedWorkspace(seat, view);
     if (!reconciliation.workspaceState) {
       throw new Error("No retained workspace is available for this seat");
     }
@@ -1596,14 +1644,14 @@ export class P2PDraftHost {
       maxPlacementCount: view.pool.length + MAX_MATERIALIZED_VIRTUAL_BASICS,
     });
     if ("error" in validated) throw new Error(validated.error);
-    const reconciled = reconcileWorkspaceState(validated, view.pool);
+    const reconciled = reconcileDraftWorkspace(validated, view).workspace;
     this.perSeatWorkspaceSnapshots.set(seat, reconciled);
     await this.persistSessionStrict();
   }
 
   private reconcileRetainedWorkspace(
     seat: number,
-    pool: DraftPlayerView["pool"],
+    view: DraftPlayerView,
   ): { workspaceState: DraftWorkspaceState | null; changed: boolean } {
     const state = this.perSeatWorkspaceSnapshots.get(seat);
     if (!state) return { workspaceState: null, changed: false };
@@ -1612,7 +1660,7 @@ export class P2PDraftHost {
       this.perSeatWorkspaceSnapshots.delete(seat);
       return { workspaceState: null, changed: true };
     }
-    const reconciled = reconcileWorkspaceState(validated, pool);
+    const reconciled = reconcileDraftWorkspace(validated, view).workspace;
     if (!workspaceStatesEqual(reconciled, state)) {
       this.perSeatWorkspaceSnapshots.set(seat, reconciled);
       return { workspaceState: reconciled, changed: true };
@@ -1868,6 +1916,10 @@ export class P2PDraftHost {
     }
   }
 
+  private latestDeckReceipt(seat: number) {
+    return [...this.deckSubmissionReceipts].reverse().find(([, receipt]) => receipt.seat === seat);
+  }
+
   private async handleDeckSubmission(
     seat: number,
     mainDeck: string[],
@@ -1875,12 +1927,15 @@ export class P2PDraftHost {
     submissionId: string,
     origin: DeckSubmissionOrigin,
     companion?: string | null,
+    intent: DraftDeckExactIntent = {},
   ): Promise<DraftPlayerView> {
     let submissionAccepted = false;
     let receiptDurable = false;
+    let flushingPreviousWrite = false;
     try {
-      const payloadFingerprint = this.deckPayloadFingerprint(mainDeck, commanders, companion);
+      const payloadFingerprint = deckPayloadFingerprint(mainDeck, commanders, companion, intent);
       const previous = this.deckSubmissionReceipts.get(submissionId);
+      let acceptedRevision = previous?.acceptedRevision;
       let view: DraftPlayerView;
       if (previous) {
         if (previous.seat !== seat || previous.payloadFingerprint !== payloadFingerprint) {
@@ -1894,28 +1949,81 @@ export class P2PDraftHost {
         await this.persistSessionStrict();
         receiptDurable = true;
       } else {
-        view = await this.awaitAdmittedHostView(() =>
-          companion !== undefined
+        const exact = hasExactDraftDeckIntent(intent);
+        if (exact && !usesExactP2PDraftDecks(
+          await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(seat)),
+          this.kind,
+        )) {
+          throw new Error("Exact submission is unavailable for this P2P draft kind");
+        }
+        if (this.deckAcceptanceRevision !== this.persistedDeckAcceptanceRevision || this.pendingDraftSnapshot) {
+          flushingPreviousWrite = true;
+          await this.persistSessionStrict();
+          flushingPreviousWrite = false;
+        }
+        const submitted = await (exact
+          ? this.adapter.submitDeckForSeat(
+            seat, mainDeck, commanders, companion, intent.copySelection, ownerArtRows(intent.printings ?? []),
+          )
+          : companion !== undefined
             ? this.adapter.submitDeckForSeat(seat, mainDeck, commanders, companion)
-            : this.adapter.submitDeckForSeat(seat, mainDeck, commanders),
-        );
-        // Record before saving the post-reducer snapshot. A retry after a host
-        // reload therefore sees the same result and cannot feed the reducer a
-        // second submission.
-        this.deckSubmissionReceipts.set(submissionId, { seat, payloadFingerprint });
+            : this.adapter.submitDeckForSeat(seat, mainDeck, commanders));
+        const { accepted_deck: accepted, ...publicView } = submitted;
+        view = this.admitHostView(publicView);
+        if (exact && (!accepted || (intent.copySelection !== undefined && accepted.copySelection === undefined))) {
+          throw new Error("Draft engine did not return the accepted exact deck");
+        }
+        // The receipt and owner projection belong to the same reducer result.
+        // Both are retained if the subsequent snapshot write needs a retry.
+        acceptedRevision = (this.acceptedDeckOwners.get(seat)?.revision ?? 0) + 1;
+        this.acceptedDeckOwners.set(seat, {
+          seat,
+          submissionId,
+          revision: acceptedRevision,
+          mainDeck: accepted?.mainDeck ?? view.submitted_main_deck ?? [...mainDeck],
+          commanders: accepted?.commanders ?? [...commanders],
+          companion: accepted ? accepted.companion : view.submitted_companion ?? companion ?? null,
+          printings: accepted?.printings ?? [],
+          ...(accepted?.copySelection !== undefined ? { copySelection: accepted.copySelection } : {}),
+          ...(accepted?.sideboardCopyIds !== undefined ? { sideboardCopyIds: accepted.sideboardCopyIds } : {}),
+        });
+        this.deckSubmissionReceipts.set(submissionId, { seat, payloadFingerprint, acceptedRevision });
         submissionAccepted = true;
+        this.deckAcceptanceRevision += 1;
         await this.persistSessionStrict();
         receiptDurable = true;
       }
 
+      // The current owner projection is sent independently of the receipt.
+      const acceptedDeckOwner = this.acceptedDeckOwners.get(seat);
+      if (acceptedDeckOwner && seat === 0) {
+        this.emit({ type: "deckOwnerAccepted", view, acceptedDeckOwner });
+      }
+      const recipient = origin.kind === "network" && this.guestSessions.get(seat) === origin.deliverySession
+        ? origin.deliverySession : undefined;
+      if (acceptedDeckOwner && recipient) {
+        try {
+          await recipient.send({ type: "draft_state_update", view, acceptedDeckOwner });
+        } catch (error) {
+          console.warn("[P2PDraftHost] owner projection send failed:", error);
+        }
+      }
       try {
-        await this.sendDeckSubmissionAck(seat, submissionId, view);
+        if (recipient && this.guestSessions.get(seat) === recipient) {
+          await recipient.send({
+            type: "draft_deck_submit_ack", submissionId, view, ...this.ownerProjection(seat),
+            ...(acceptedRevision !== undefined ? { acceptedRevision } : {}),
+          });
+        }
       } catch (error) {
         // The receipt is already durable. Continue host progression; a later
         // retry will receive the same acknowledgement without re-reducing.
         console.warn("[P2PDraftHost] deck submission acknowledgement failed:", error);
       }
-      await this.publishAcceptedDeckSubmission(seat, submissionId, previous !== undefined);
+      const latest = this.latestDeckReceipt(seat);
+      if (latest?.[0] === submissionId) {
+        await this.publishAcceptedDeckSubmission(seat, submissionId, previous !== undefined);
+      }
 
       return seat === 0 ? view : await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
     } catch (err) {
@@ -1932,13 +2040,12 @@ export class P2PDraftHost {
         ? session
         : undefined;
       if (
-        err instanceof Draft27IncompatibilityError
+        (flushingPreviousWrite || err instanceof Draft27IncompatibilityError)
         && notificationSession
         && !submissionAccepted
       ) {
-        // The durable guest command remains untouched: the exact live caller
-        // may retry after compatibility changes, but it has no receipt or
-        // success acknowledgement from this refused reducer result.
+        // The reducer has no accepted result for this caller. Keep its command
+        // queued for a retry after persistence or compatibility recovers.
         notificationSession.send({ type: "draft_error", reason, submissionId, submissionDisposition: "Retryable" });
       } else if (notificationSession && !submissionAccepted) {
         notificationSession.send({ type: "draft_error", reason, submissionId, submissionDisposition: "Rejected" });
@@ -1947,19 +2054,6 @@ export class P2PDraftHost {
       }
       throw err;
     }
-  }
-
-  /** Runs delayed downstream deck visibility after a durable receipt retry. */
-  /**
-   * CR 903.3: a deck submission's identity is its main deck AND its commander
-   * designation. Both call sites must agree, or a receipt lookup and a receipt
-   * comparison can disagree about whether two submissions are the same.
-   */
-  private deckPayloadFingerprint(mainDeck: string[], commanders: string[], companion?: string | null): string {
-    // A companion-free payload keeps the original two-part form, so receipts
-    // persisted before companion designations existed still match a retry.
-    const base = `${deckSubmissionFingerprint(mainDeck)}|${deckSubmissionFingerprint(commanders)}`;
-    return companion ? `${base}|${companion}` : base;
   }
 
   private async publishAcceptedDeckSubmission(
@@ -2040,27 +2134,17 @@ export class P2PDraftHost {
     this.publishedDeckSubmissions.add(submissionId);
   }
 
-  private async sendDeckSubmissionAck(
-    seat: number,
-    submissionId: string,
-    view: DraftPlayerView,
-  ): Promise<void> {
-    if (seat === 0) return;
-    await this.guestSessions.get(seat)?.send({
-      type: "draft_deck_submit_ack",
-      submissionId,
-      view,
-    });
-  }
-
   // ── Broadcast ──────────────────────────────────────────────────────
 
   private async broadcastViews(): Promise<void> {
+    if (this.deckAcceptanceRevision !== this.persistedDeckAcceptanceRevision || this.pendingDraftSnapshot) {
+      await this.persistSessionStrict();
+    }
     for (const [seat, session] of this.guestSessions) {
       if (this.disconnectedSeats.has(seat)) continue;
       try {
         const view = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(seat));
-        await session.send({ type: "draft_state_update", view });
+        await session.send({ type: "draft_state_update", view, ...this.ownerProjection(seat) });
       } catch (err) {
         console.error(`[P2PDraftHost] broadcast view error seat ${seat}:`, err);
       }
@@ -3035,7 +3119,11 @@ export class P2PDraftHost {
     return authoritySeat === 0 ? this.adapter.boosterPackPoolForGame() : null;
   }
 
-  private async dispatchMatchLaunch(pairing: PairingView, view: DraftPlayerView): Promise<void> {
+  private async dispatchMatchLaunch(
+    pairing: PairingView,
+    view: DraftPlayerView,
+    replaySeat?: number,
+  ): Promise<void> {
     const seatA = pairing.seat_a;
     const seatB = pairing.seat_b;
     const seatAIsBot = this.isBotSeatFromView(view, seatA);
@@ -3045,15 +3133,22 @@ export class P2PDraftHost {
       return;
     }
 
-    const session = await this.exportDraftSession();
-
+    const ordinary = usesExactP2PDraftDecks(view, this.kind);
     if (seatAIsBot || seatBIsBot) {
       const humanSeat = seatAIsBot ? seatB : seatA;
+      const frozen = this.matchLaunches.get(pairing.match_id)?.get(humanSeat);
+      if (ordinary && frozen?.type === "Bot") {
+        await this.persistSessionStrict();
+        this.sendToSeat(humanSeat, { type: "draft_match_start", launch: frozen });
+        return;
+      }
+      const session = await this.exportDraftSession();
       const binding = this.matchBindingFor(pairing, humanSeat);
       const botSeat = seatAIsBot ? seatA : seatB;
       const botName = seatAIsBot ? pairing.name_a : pairing.name_b;
-      const humanDeck = this.submittedDeckForSeat(session, humanSeat);
-      const botDeck = await this.botDeckForSeat(session, botSeat);
+      const route = ordinary ? "OrdinaryLimited" : undefined;
+      const humanDeck = this.submittedDeckForSeat(session, humanSeat, route);
+      const botDeck = await this.botDeckForSeat(session, botSeat, route);
       const deckPayload: DraftMatchDeckPayload = {
         player: humanDeck,
         opponent: botDeck,
@@ -3079,8 +3174,29 @@ export class P2PDraftHost {
     const binding = this.matchBindingFor(pairing, matchHostSeat);
     const guestSeat = matchHostSeat === seatA ? seatB : seatA;
     const matchRoomCode = `${this.draftCode ?? "draft"}-${pairing.match_id}`;
-    const hostDeck = this.submittedDeckForSeat(session, matchHostSeat);
-    const guestDeck = this.submittedDeckForSeat(session, guestSeat);
+    const frozen = this.matchLaunches.get(pairing.match_id);
+    const frozenHost = frozen?.get(matchHostSeat);
+    const frozenGuest = frozen?.get(guestSeat);
+    if (frozenHost?.type === "HumanHost" && frozenGuest?.type === "HumanGuest") {
+      // A retry may be replaying a pair whose first durable write failed.
+      await this.persistSessionStrict();
+      if (replaySeat === undefined || replaySeat === matchHostSeat) {
+        this.sendToSeat(matchHostSeat, { type: "draft_match_start", launch: frozenHost });
+      }
+      if (replaySeat === undefined || replaySeat === guestSeat) {
+        this.sendToSeat(guestSeat, { type: "draft_match_start", launch: frozenGuest });
+      }
+      return;
+    }
+
+    const route = ordinary && frozenHost === undefined && frozenGuest === undefined
+      ? "OrdinaryLimited" : undefined;
+    const session = await this.exportDraftSession();
+    const hostDeck = frozenHost?.type === "HumanHost"
+      ? frozenHost.deckPayload.player : this.submittedDeckForSeat(session, matchHostSeat, route);
+    const guestDeck = frozenHost?.type === "HumanHost"
+      ? frozenHost.deckPayload.opponent : frozenGuest?.type === "HumanGuest"
+        ? frozenGuest.localDeck : this.submittedDeckForSeat(session, guestSeat, route);
     const hostOpponentName = matchHostSeat === seatA ? pairing.name_b : pairing.name_a;
     const guestOpponentName = matchHostSeat === seatA ? pairing.name_a : pairing.name_b;
     const deckPayload: DraftMatchDeckPayload = {
@@ -3090,35 +3206,70 @@ export class P2PDraftHost {
       booster_pack_pool: await this.boosterPackPoolForMatchAuthority(matchHostSeat),
     };
 
-    await this.sendMatchLaunch(matchHostSeat, {
-        type: "HumanHost",
-        matchId: pairing.match_id,
-        matchRoomCode,
-        round: pairing.round,
-        localSeat: matchHostSeat,
-        opponentSeat: guestSeat,
-        opponentName: hostOpponentName,
-        matchHostPeerId: matchRoomCode,
-        deckPayload,
-        matchConfig: matchConfigForView(view),
-        binding,
-    });
-    await this.sendMatchLaunch(guestSeat, {
-        type: "HumanGuest",
-        matchId: pairing.match_id,
-        matchRoomCode,
-        round: pairing.round,
-        localSeat: guestSeat,
-        opponentSeat: matchHostSeat,
-        opponentName: guestOpponentName,
-        matchHostPeerId: matchRoomCode,
-        localDeck: guestDeck,
-        matchConfig: matchConfigForView(view),
-        binding,
-    });
+    const hostLaunch: DraftMatchLaunch = {
+      type: "HumanHost",
+      matchId: pairing.match_id,
+      matchRoomCode,
+      round: pairing.round,
+      localSeat: matchHostSeat,
+      opponentSeat: guestSeat,
+      opponentName: hostOpponentName,
+      matchHostPeerId: matchRoomCode,
+      deckPayload,
+      matchConfig: matchConfigForView(view),
+      binding,
+    };
+    const guestLaunch: DraftMatchLaunch = {
+      type: "HumanGuest",
+      matchId: pairing.match_id,
+      matchRoomCode,
+      round: pairing.round,
+      localSeat: guestSeat,
+      opponentSeat: matchHostSeat,
+      opponentName: guestOpponentName,
+      matchHostPeerId: matchRoomCode,
+      localDeck: guestDeck,
+      matchConfig: matchConfigForView(view),
+      binding,
+    };
+    if (!route) {
+      await this.sendMatchLaunch(matchHostSeat, frozenHost ?? hostLaunch);
+      await this.sendMatchLaunch(guestSeat, frozenGuest ?? guestLaunch);
+      return;
+    }
+
+    const roomBinding: DraftRoomBinding = {
+      route,
+      roomCode: matchRoomCode,
+      lifetime: crypto.randomUUID(),
+      hostEndpoint: { roomId: `draft-endpoint-${crypto.randomUUID()}`, proofKey: crypto.randomUUID() },
+      match: binding,
+      minimumDeckSize: view.min_deck_size,
+      gameToPod: [matchHostSeat, guestSeat],
+      podToGame: { [matchHostSeat]: 0, [guestSeat]: 1 },
+    };
+    const credential = crypto.randomUUID();
+    hostLaunch.roomAdmission = {
+      binding: roomBinding,
+      guestVerifier: await draftRoomCredentialVerifier(roomBinding, credential),
+      registrations: [hostDeck.acceptedRegistration ?? null, guestDeck.acceptedRegistration ?? null],
+    };
+    guestLaunch.roomAdmission = { binding: roomBinding, credential };
+
+    this.rememberMatchLaunch(matchHostSeat, hostLaunch);
+    this.rememberMatchLaunch(guestSeat, guestLaunch);
+    await this.persistSessionStrict();
+    this.sendToSeat(matchHostSeat, { type: "draft_match_start", launch: hostLaunch });
+    this.sendToSeat(guestSeat, { type: "draft_match_start", launch: guestLaunch });
   }
 
   private async sendMatchLaunch(seat: number, launch: DraftMatchLaunch): Promise<void> {
+    this.rememberMatchLaunch(seat, launch);
+    await this.persistSessionStrict();
+    this.sendToSeat(seat, { type: "draft_match_start", launch });
+  }
+
+  private rememberMatchLaunch(seat: number, launch: DraftMatchLaunch): void {
     this.rememberMatchDecks(launch);
     let launches = this.matchLaunches.get(launch.matchId);
     if (!launches) {
@@ -3132,8 +3283,6 @@ export class P2PDraftHost {
       this.launchDigests.set(launch.matchId, digests);
     }
     digests.set(seat, draftIntergameDigest(launch));
-    await this.persistSessionStrict();
-    this.sendToSeat(seat, { type: "draft_match_start", launch });
   }
 
   private rememberMatchDecks(launch: DraftMatchLaunch): void {
@@ -3163,7 +3312,7 @@ export class P2PDraftHost {
       if (pairing.status !== "Pending" && pairing.status !== "InProgress") continue;
       if (pairing.seat_a !== seat && pairing.seat_b !== seat) continue;
 
-      await this.dispatchMatchLaunch(pairing, view);
+      await this.dispatchMatchLaunch(pairing, view, seat);
     }
   }
 
@@ -3176,25 +3325,44 @@ export class P2PDraftHost {
     return JSON.parse(sessionJson) as ExportedDraftSession;
   }
 
-  private submittedDeckForSeat(session: ExportedDraftSession, seat: number): DraftDeckPayload {
+  private submittedDeckForSeat(
+    session: ExportedDraftSession,
+    seat: number,
+    route?: DraftRoomBinding["route"],
+  ): DraftDeckPayload {
     const submitted = Object.values(session.submitted_decks ?? {}).find(
       (deck) => deck.seat === seat,
     );
     if (!submitted) {
       throw new Error(`Seat ${seat} has no submitted deck`);
     }
-    return deckPayload(
+    const partition = route === "OrdinaryLimited" ? submitted.accepted_copy_partition : undefined;
+    const deck = deckPayload(
       submitted.main_deck,
-      sideboardFromPool(session, seat, submitted.main_deck),
+      partition?.sideboard.map(({ name }) => name) ?? sideboardFromPool(session, seat, submitted.main_deck),
       submitted.commanders ?? [],
       submitted.companion ? [submitted.companion] : [],
     );
+    if (route === "OrdinaryLimited" && (partition || submitted.printings?.length)) {
+      deck.printings = ownerArtRows(submitted.printings ?? []);
+    }
+    if (partition) {
+      deck.acceptedRegistration = acceptedRegistration(partition);
+    }
+    return deck;
   }
 
   private async botDeckForSeat(
     session: ExportedDraftSession,
     botSeat: number,
+    route?: DraftRoomBinding["route"],
   ): Promise<DraftDeckPayload> {
+    // A replaced human seat retains its deck registration when its pilot changes.
+    if (route === "OrdinaryLimited" && Object.values(session.submitted_decks ?? {}).some(
+      ({ seat }) => seat === botSeat,
+    )) {
+      return this.submittedDeckForSeat(session, botSeat, route);
+    }
     const suggested = await this.adapter.getBotDeck(botSeat);
     const mainDeck = [
       ...suggested.main_deck,
@@ -3202,6 +3370,22 @@ export class P2PDraftHost {
         Array<string>(count).fill(name),
       ),
     ];
+    if (route === "OrdinaryLimited") {
+      const ids = suggested.main_copy_ids;
+      if (!ids || ids.length !== suggested.main_deck.length) {
+        throw new Error("Draft bot suggestion is missing its selected copies");
+      }
+      const partition = await this.adapter.prepareBotDeck(botSeat, mainDeck, [
+        ...ids,
+        ...Array<null>(mainDeck.length - ids.length).fill(null),
+      ]);
+      const deck = await submitDeckList(deckPayload(mainDeck, partition.sideboard.map(({ name }) => name)));
+      return {
+        ...deck,
+        printings: ownerArtRows(deck.printings ?? []),
+        acceptedRegistration: acceptedRegistration(partition),
+      };
+    }
     // CR 903.3: the designation is a member of `suggested.main_deck` (the
     // engine guarantees it), so carrying it here adds no name and loses none.
     return deckPayload(
@@ -3837,20 +4021,32 @@ export class P2PDraftHost {
       // reducer. Retry it before capturing newer state; never retry by
       // applying the command again.
       if (this.pendingDraftSnapshot) {
-        await saveDraftHostSession(this.persistenceId!, this.pendingDraftSnapshot);
+        const { snapshot, deckRevision } = this.pendingDraftSnapshot;
+        await saveDraftHostSession(this.persistenceId!, snapshot);
+        if (deckRevision !== undefined) this.persistedDeckAcceptanceRevision = deckRevision;
         this.pendingDraftSnapshot = null;
       }
-      const snapshot = snapshotAtMutation ?? this.buildPersistedSnapshot(
-        this.draftStarted ? await this.adapter.exportSession() : null,
-      );
+      let snapshot = snapshotAtMutation;
+      let deckRevision: number | undefined;
+      while (snapshot === undefined) {
+        deckRevision = this.deckAcceptanceRevision;
+        const draftSessionJson = this.draftStarted ? await this.adapter.exportSession() : null;
+        if (this.persistenceClosed) return;
+        // The Rust export and its private receipt/owner projection must describe
+        // the same acceptance even when a background capture overlaps submission.
+        if (deckRevision === this.deckAcceptanceRevision) {
+          snapshot = this.buildPersistedSnapshot(draftSessionJson);
+        }
+      }
       if (this.persistenceClosed) return;
 
       try {
         await saveDraftHostSession(this.persistenceId!, snapshot);
+        if (deckRevision !== undefined) this.persistedDeckAcceptanceRevision = deckRevision;
       } catch (error) {
         // Admission has its own transactional rollback.  Only an engine-backed
         // snapshot represents a reducer result that must be replayed exactly.
-        if (this.draftStarted && retainFailedDraftSnapshot) this.pendingDraftSnapshot = snapshot;
+        if (this.draftStarted && retainFailedDraftSnapshot) this.pendingDraftSnapshot = { snapshot, deckRevision };
         throw error;
       }
 
@@ -3859,7 +4055,7 @@ export class P2PDraftHost {
       // queued lobby save cannot consume it.
       if (forceBackupUpload) this.picksSinceLastBackup = P2PDraftHost.BACKUP_INTERVAL_PICKS;
       this.picksSinceLastBackup++;
-      if (this.backupEndpoint && this.picksSinceLastBackup >= P2PDraftHost.BACKUP_INTERVAL_PICKS) {
+      if (this.backupEndpoint && snapshot.draftStarted && this.picksSinceLastBackup >= P2PDraftHost.BACKUP_INTERVAL_PICKS) {
         this.picksSinceLastBackup = 0;
         void this.uploadBackupSnapshot(snapshot);
       }
@@ -3905,6 +4101,7 @@ export class P2PDraftHost {
       deckSubmissionReceipts: [...this.deckSubmissionReceipts.entries()].map(
         ([submissionId, receipt]) => ({ submissionId, ...receipt }),
       ),
+      acceptedDeckOwners: [...this.acceptedDeckOwners.values()],
       perSeatWorkspaceSnapshots: Object.fromEntries(this.perSeatWorkspaceSnapshots),
     };
   }
@@ -3914,7 +4111,7 @@ export class P2PDraftHost {
    * Failures are silently logged — P2P works without server backup.
    */
   private async uploadBackupSnapshot(snapshot: PersistedDraftHostSession): Promise<void> {
-    if (!this.backupEndpoint || !this.draftCode) return;
+    if (!this.backupEndpoint) return;
     try {
       const publicSnapshot = sanitizePublicBackup(snapshot);
       await fetch(`${this.backupEndpoint}/p2p-draft-backup`, {
@@ -3935,7 +4132,7 @@ export class P2PDraftHost {
    * Delete the server backup on clean draft completion (best-effort).
    */
   private async cleanupServerBackup(): Promise<void> {
-    if (!this.backupEndpoint || !this.draftCode) return;
+    if (!this.backupEndpoint || !this.draftStarted) return;
     try {
       const params = new URLSearchParams({ host_peer_id: this.hostPeer.id });
       await fetch(
@@ -3972,7 +4169,7 @@ export class P2PDraftHost {
     }
     this.draftStarted = session.draftStarted;
     this.manualPause = session.manualPause ?? false;
-    this.draftCode = session.draftCode;
+    this.draftCode = session.draftCode || this.draftCode;
     this.draftSeed = hashStringToSeed(session.draftCode || this.roomCode || "draft");
     for (const binding of session.matchBindings ?? []) {
       this.matchBindings.set(binding.matchId, binding);
@@ -3986,11 +4183,26 @@ export class P2PDraftHost {
         revision: receipt.revision,
       });
     }
+    for (const record of session.acceptedDeckOwners ?? []) this.acceptedDeckOwners.set(record.seat, record);
     for (const receipt of session.deckSubmissionReceipts ?? []) {
       this.deckSubmissionReceipts.set(receipt.submissionId, {
         seat: receipt.seat,
         payloadFingerprint: receipt.payloadFingerprint,
+        acceptedRevision: receipt.acceptedRevision,
       });
+    }
+    if (session.draftSessionJson && this.deckSubmissionReceipts.size > 0) {
+      const restored = JSON.parse(session.draftSessionJson) as ExportedDraftSession;
+      for (const deck of Object.values(restored.submitted_decks ?? {})) {
+        const record = this.acceptedDeckOwners.get(deck.seat);
+        if (record?.copySelection && record.sideboardCopyIds === undefined && deck.accepted_copy_partition) {
+          this.acceptedDeckOwners.set(deck.seat, {
+            ...record,
+            sideboardCopyIds: deck.accepted_copy_partition.sideboard.map((copy) => copy.instance_id),
+          });
+        }
+
+      }
     }
     this.intergameCommands = new IntergameCommandController(session.intergameCommands ?? []);
     this.intergameCommands.recover();
@@ -4007,7 +4219,15 @@ export class P2PDraftHost {
       digests.set(seat, digest);
     }
     for (const { matchId, seat, launch } of session.matchLaunches ?? []) {
-      const binding = launch.binding ?? this.matchBindings.get(matchId);
+      const podBinding = this.matchBindings.get(matchId);
+      const binding = launch.binding ?? podBinding;
+      if (launch.type !== "Bot" && launch.roomAdmission &&
+        (session.kind !== this.kind || !session.draftSessionJson
+          || !ordinaryP2PDraftRoute(this.kind, launch.matchConfig)
+          || !podBinding || !launch.binding || !this.sameBinding(podBinding, launch.binding)
+          || launch.matchId !== matchId || !isDraftRoomLaunchForSeat(launch, seat))) {
+        throw new Error("Retained draft room does not match the pod route");
+      }
       if (!binding || binding.matchId !== matchId) continue;
       const recoveredLaunch = launch.binding ? launch : { ...launch, binding } as DraftMatchLaunch;
       let launches = this.matchLaunches.get(matchId);
@@ -4029,11 +4249,32 @@ export class P2PDraftHost {
 
     const draftSessionJson = session.draftSessionJson;
     if (draftSessionJson) {
+      // Ready before the retained workspaces below are reconciled or delivered.
+      if (!workspacePolicyPrepared()) await prepareWorkspacePolicy();
       const view = await this.awaitAdmittedHostView(() => this.adapter.importSession(draftSessionJson, 2));
+      this.restoredDeckSubmission = view.p2p_deck_submission;
+      const missingOwners = [...new Set([...this.deckSubmissionReceipts.values()].map(({ seat }) => seat))]
+        .filter((seat) => !this.acceptedDeckOwners.has(seat));
+      const commanderDecks = missingOwners.length > 0 && this.kind === "CommanderDraft"
+        ? Object.values((await this.exportDraftSession()).submitted_decks ?? {}) : [];
+      for (const seat of missingOwners) {
+        const current = seat === 0 ? view : await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(seat));
+        if (!current.submitted_main_deck) continue;
+        this.acceptedDeckOwners.set(seat, {
+          seat, revision: 1, submissionId: this.latestDeckReceipt(seat)?.[0],
+          mainDeck: current.submitted_main_deck,
+          commanders: commanderDecks.find((deck) => deck.seat === seat)?.commanders ?? [],
+          companion: current.submitted_companion ?? null,
+        });
+      }
+      if (session.matchLaunches?.some(({ launch }) => launch.type !== "Bot" && launch.roomAdmission)
+        && !usesExactP2PDraftDecks(view)) {
+        throw new Error("Retained draft room does not match the pod route");
+      }
       for (const seat of this.expiredDisconnectedSeats) {
         await this.awaitAdmittedHostView(() => this.adapter.setSeatConnected(seat, false));
       }
-      if (this.reconcileRetainedWorkspace(0, view.pool).changed) this.persistSession();
+      if (this.reconcileRetainedWorkspace(0, view).changed) this.persistSession();
       await this.recoverSettlementOutbox(view);
       if (this.rotateLegacyBotMatchAuthorities(view)) {
         await this.persistSessionStrict();
@@ -4139,7 +4380,7 @@ export class P2PDraftHost {
       });
       return view;
     }
-    return this.adapter.getViewForSeat(0);
+    return this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
   }
 
   /**

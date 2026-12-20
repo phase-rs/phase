@@ -8,6 +8,7 @@
 //! creature exists under Shelob's controller.
 
 use engine::game::effects::deal_damage;
+use engine::game::object_reads::Reader;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::process_triggers;
@@ -263,7 +264,7 @@ fn shelob_food_copy_riot_decline_gains_haste_and_settles() {
     assert!(token.keywords.contains(&Keyword::Haste));
     assert_eq!(
         token
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -285,7 +286,7 @@ fn shelob_food_copy_riot_accept_gets_counter_without_haste() {
     let token = shelob_food_copy(&runner);
     assert_eq!(
         token
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

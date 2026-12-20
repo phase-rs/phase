@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { render, within } from "@testing-library/react";
 
-import type { DraftCardInstance } from "../../../adapter/draft-adapter";
 import { ManaCurve } from "../ManaCurve";
 
 const DISTRIBUTION = [
@@ -9,38 +8,8 @@ const DISTRIBUTION = [
   { color: "Red" as const, count: 1, percentage: 50, display_percentage: 50 },
 ];
 
-const POOL: DraftCardInstance[] = [
-  {
-    instance_id: "one-drop",
-    name: "One Drop",
-    set_code: "tst",
-    collector_number: "1",
-    rarity: "common" as const,
-    colors: ["U"],
-    cmc: 1,
-    type_line: "Creature",
-  },
-  {
-    instance_id: "three-drop",
-    name: "Three Drop",
-    set_code: "tst",
-    collector_number: "2",
-    rarity: "common" as const,
-    colors: ["R"],
-    cmc: 3,
-    type_line: "Creature",
-  },
-  {
-    instance_id: "land",
-    name: "Red Land",
-    set_code: "tst",
-    collector_number: "3",
-    rarity: "common" as const,
-    colors: [],
-    cmc: 0,
-    type_line: "Land",
-  },
-];
+// The engine's curve buckets (0, 1, 2, 3, 4, 5, 6+): a one-drop and a three-drop.
+const CURVE = [0, 1, 0, 1, 0, 0, 0];
 
 function meterSemantics(curve: HTMLElement) {
   return within(curve).getAllByRole("meter").map((meter) => ({
@@ -55,8 +24,8 @@ describe("ManaCurve", () => {
   it("keeps all seven meter semantics in the compact presentation", () => {
     const { container } = render(
       <>
-        <ManaCurve pool={[...POOL]} cards={["One Drop", "Three Drop"]} colorDistribution={DISTRIBUTION} />
-        <ManaCurve pool={[...POOL]} cards={["One Drop", "Three Drop"]} colorDistribution={DISTRIBUTION} presentation="compact" />
+        <ManaCurve curve={CURVE} unavailableLabel="unavailable" colorDistribution={DISTRIBUTION} />
+        <ManaCurve curve={CURVE} unavailableLabel="unavailable" colorDistribution={DISTRIBUTION} presentation="compact" />
       </>,
     );
 
@@ -70,8 +39,8 @@ describe("ManaCurve", () => {
   it("uses explicit compact geometry while retaining the full curve labels", () => {
     const { container } = render(
       <>
-        <ManaCurve pool={[...POOL]} cards={["One Drop"]} colorDistribution={DISTRIBUTION} />
-        <ManaCurve pool={[...POOL]} cards={["One Drop"]} colorDistribution={DISTRIBUTION} presentation="compact" />
+        <ManaCurve curve={[0, 1, 0, 0, 0, 0, 0]} unavailableLabel="unavailable" colorDistribution={DISTRIBUTION} />
+        <ManaCurve curve={[0, 1, 0, 0, 0, 0, 0]} unavailableLabel="unavailable" colorDistribution={DISTRIBUTION} presentation="compact" />
       </>,
     );
 
@@ -94,8 +63,8 @@ describe("ManaCurve", () => {
   it("renders the supplied engine distribution independently of the mana curve", () => {
     const { container } = render(
       <ManaCurve
-        pool={POOL}
-        cards={["One Drop", "Red Land"]}
+        curve={[0, 1, 0, 0, 0, 0, 0]}
+        unavailableLabel="unavailable"
         colorDistribution={[
           { color: "Blue", count: 1, percentage: 33.25, display_percentage: 33 },
           { color: "Red", count: 2, percentage: 66.75, display_percentage: 67 },
@@ -109,5 +78,14 @@ describe("ManaCurve", () => {
       .toHaveAttribute("aria-valuenow", "1");
     expect(container.querySelector("[data-color-distribution]")).toHaveTextContent("U 33%");
     expect(container.querySelector("[data-color-distribution]")).toHaveTextContent("R 67%");
+  });
+
+  it("withholds the meters while the engine's curve is unavailable", () => {
+    const { container } = render(
+      <ManaCurve curve={null} unavailableLabel="Deck statistics are unavailable" colorDistribution={DISTRIBUTION} />,
+    );
+    expect(container.querySelectorAll("[role='meter']")).toHaveLength(0);
+    expect(container.querySelector("[data-mana-curve-unavailable]"))
+      .toHaveTextContent("Deck statistics are unavailable");
   });
 });

@@ -23,6 +23,7 @@
 //! CR 122.1 (counters) + CR 205.3i / CR 305.7 (every land type + mana abilities)
 //! + CR 205.3 (every creature type) + CR 601.2c / CR 603.3d (target selection).
 
+use engine::game::object_reads::Reader;
 use engine::types::counter::CounterType;
 use engine::types::mana::ManaCost;
 use engine::types::player::PlayerId;
@@ -83,12 +84,12 @@ fn omo_etb_grants_all_land_and_creature_types_through_pipeline() {
     assert!(
         outcome.counters(forest, everything_counter()) >= 1,
         "land should have an everything counter; counters = {:?}",
-        outcome.state().objects[&forest].counters
+        outcome.state().objects[&forest].counters(Reader::Outside)
     );
     assert!(
         outcome.counters(bear, everything_counter()) >= 1,
         "creature should have an everything counter; counters = {:?}",
-        outcome.state().objects[&bear].counters
+        outcome.state().objects[&bear].counters(Reader::Outside)
     );
 
     // CR 205.3i + CR 305.7: the land is now every land type (spot-check a

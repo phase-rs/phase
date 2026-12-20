@@ -32,6 +32,7 @@
 
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -56,8 +57,9 @@ fn effective_pt(runner: &mut GameRunner, id: ObjectId) -> (i32, i32) {
     evaluate_layers(runner.state_mut());
     let obj = &runner.state().objects[&id];
     (
-        obj.power.expect("leveler has power"),
-        obj.toughness.expect("leveler has toughness"),
+        obj.power(Reader::Outside).expect("leveler has power"),
+        obj.toughness(Reader::Outside)
+            .expect("leveler has toughness"),
     )
 }
 

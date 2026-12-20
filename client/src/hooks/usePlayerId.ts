@@ -201,6 +201,16 @@ function canActForWaitingState(
       (candidate) => candidate.authorized_actor === playerId,
     );
   if (owesDecision || semanticPlayer === playerId) return true;
+  // CR 805.10b: the combined attack declaration is team-owned — the engine
+  // publishes every living member entitled to submit it while the window sits
+  // on the representative. Membership alone cannot decide this: a departed
+  // teammate stays listed in `derived.teammates` but is never bound.
+  if (waitingFor?.type === "DeclareAttackers") {
+    const bindings = gameState.derived?.declare_attackers_decision_bindings;
+    if (bindings?.length) {
+      return bindings.some((binding) => binding.authorized_actor === playerId);
+    }
+  }
   return gameState.turn_decision_controller === playerId && semanticPlayer === gameState.active_player;
 }
 

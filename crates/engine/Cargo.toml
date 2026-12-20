@@ -11,10 +11,13 @@ documentation = "https://github.com/phase-rs/phase"
 [lib]
 name = "engine"
 
+# Bins and integration tests are not linted; `lib.rs` warns for the non-test library.
+[lints.clippy]
+disallowed_methods = "allow"
+
 [features]
 cli = ["tracing-subscriber", "phase-parser/cli"]
 audit = []
-forge = []
 proptest = ["dep:proptest"]
 # Exposes raw zone placement for test crates; never enabled by production consumers.
 test-support = ["phase-ast/test-support", "phase-parser/test-support", "dep:crc32fast", "dep:flate2"]

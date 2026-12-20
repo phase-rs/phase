@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::game::functioning_abilities::static_kind_present;
@@ -23,7 +24,7 @@ use crate::types::zones::Zone;
 
 use super::elimination::{DepartureResume, DepartureTriggers, LookedBackDeparture};
 use super::filter::{matches_target_filter, FilterContext};
-use super::speed::{controls_start_your_engines_in, set_speed};
+use super::speed::set_speed;
 use super::zones;
 
 const MAX_SBA_ITERATIONS: u32 = 9;
@@ -202,7 +203,7 @@ fn run_state_based_actions(
     let held_by_earlier_checks =
         crate::game::triggers::retire_departed_controller_contexts(state, held_by_earlier_checks);
     let queued_by_earlier_iterations = held_by_earlier_checks.len();
-    state.deferred_triggers.extend(held_by_earlier_checks);
+    crate::game::triggers::defer_pending(state, held_by_earlier_checks);
     // CR 704.3 + CR 603.10a: the state-based-action event is complete and stamped
     // as one simultaneous event, so the abilities a player's departure in it
     // triggered are collected now, once, against the observers latched before
@@ -240,7 +241,11 @@ fn run_state_based_action_iterations(
             .iter()
             .filter_map(|&id| {
                 let obj = state.objects.get(&id)?;
-                Some((id, obj.power?, obj.toughness?))
+                Some((
+                    id,
+                    obj.power(Reader::Outside)?,
+                    obj.toughness(Reader::Outside)?,
+                ))
             })
             .collect();
 
@@ -249,7 +254,9 @@ fn run_state_based_action_iterations(
         // Emit events for P/T changes (creatures only — skip objects that lost P/T).
         for (id, old_p, old_t) in &pt_snapshot {
             if let Some(obj) = state.objects.get(id) {
-                if let (Some(new_p), Some(new_t)) = (obj.power, obj.toughness) {
+                if let (Some(new_p), Some(new_t)) =
+                    (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
+                {
                     if new_p != *old_p || new_t != *old_t {
                         events.push(GameEvent::power_toughness_change(
                             *id,
@@ -289,7 +296,10 @@ fn run_state_based_action_iterations(
         for departure in std::mem::take(departed) {
             departure.collect(state, events, iteration_events_start);
         }
-        held_by_earlier_checks.extend(state.deferred_triggers.split_off(first_collected));
+        held_by_earlier_checks.extend(crate::game::triggers::withdraw_deferred(
+            state,
+            |index, _| index >= first_collected,
+        ));
         iteration_starts.push(iteration_events_start);
 
         // CR 704.3 + CR 104.4a + CR 704.5a-c + CR 704.6c: Every player-loss
@@ -495,15 +505,29 @@ fn run_state_based_action_iterations(
                 return (DepartureResume::Settled, performed || any_performed);
             }
 
-            // CR 704.5z: A player controlling Start your engines! gets speed 1 if they had none.
-            check_start_your_engines(state, events, &mut any_performed, &battlefield_snapshot);
-
-            // CR 702.131b: A player controlling an Ascend permanent with ten or more
-            // permanents gets the city's blessing for the rest of the game.
-            check_city_blessing(state, events, &mut any_performed, &battlefield_snapshot);
-            // CR 702.195a: A player with a Storied permanent and three historic
-            // permanents gets an enduring story for the rest of the game.
-            check_enduring_story(state, events, &mut any_performed, &battlefield_snapshot);
+            // CR 702.179a + CR 702.131b + CR 702.195a: a speed, once set, and both designations
+            // last for the rest of the game, so a player holding all three needs no walk.
+            if state.players.iter().any(|player| {
+                player.speed.is_none()
+                    || !state.city_blessing.contains(&player.id)
+                    || !state.enduring_story.contains(&player.id)
+            }) {
+                let statuses = designation_statuses(state, &battlefield_snapshot);
+                // CR 704.5aa: A player controlling Start your engines! gets speed 1 if they had none.
+                check_start_your_engines(state, events, &mut any_performed, &statuses);
+                // CR 702.131b: A player controlling an Ascend permanent with ten or more
+                // permanents gets the city's blessing for the rest of the game.
+                check_city_blessing(state, events, &mut any_performed, &statuses);
+                // CR 702.195a: A player with a Storied permanent and three historic
+                // permanents gets an enduring story for the rest of the game.
+                check_enduring_story(
+                    state,
+                    events,
+                    &mut any_performed,
+                    &statuses,
+                    &battlefield_snapshot,
+                );
+            }
         }
 
         // CR 704.5t: If a player's venture marker is on the bottommost room
@@ -562,19 +586,19 @@ fn run_state_based_action_iterations(
     (DepartureResume::Settled, performed)
 }
 
-/// CR 704.5z + CR 702.179a: If a player controls a permanent with start your engines!
+/// CR 704.5aa + CR 702.179a: If a player controls a permanent with start your engines!
 /// and has no speed, their speed becomes 1.
 fn check_start_your_engines(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
-    battlefield_snapshot: &[ObjectId],
+    statuses: &BTreeMap<PlayerId, DesignationStatus>,
 ) {
     let players_to_start: Vec<PlayerId> = state
         .players
         .iter()
         .filter(|player| player.speed.is_none())
-        .filter(|player| controls_start_your_engines_in(state, player.id, battlefield_snapshot))
+        .filter(|player| designation_status(statuses, player.id).start_your_engines)
         .map(|player| player.id)
         .collect();
 
@@ -593,7 +617,7 @@ fn check_city_blessing(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
-    battlefield_snapshot: &[ObjectId],
+    statuses: &BTreeMap<PlayerId, DesignationStatus>,
 ) {
     let players_to_bless: Vec<PlayerId> = state
         .players
@@ -601,8 +625,8 @@ fn check_city_blessing(
         .map(|p| p.id)
         .filter(|pid| !state.city_blessing.contains(pid))
         .filter(|pid| {
-            let status = ascend_status_in(state, *pid, battlefield_snapshot);
-            status.controls_ascend_permanent && status.permanents_controlled >= 10
+            let status = designation_status(statuses, *pid);
+            status.ascend && status.permanents >= 10
         })
         .collect();
 
@@ -620,32 +644,27 @@ fn check_enduring_story(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
+    statuses: &BTreeMap<PlayerId, DesignationStatus>,
     battlefield_snapshot: &[ObjectId],
 ) {
+    // CR 700.6: an object is historic if it has the legendary supertype, the artifact card type,
+    // or the Saga subtype.
     let historic_filter =
         TargetFilter::Typed(TypedFilter::permanent().properties(vec![FilterProp::Historic]));
+    let context = FilterContext::neutral();
     let players_to_designate: Vec<PlayerId> = state
         .players
         .iter()
         .map(|player| player.id)
         .filter(|player| !state.enduring_story.contains(player))
+        .filter(|player| designation_status(statuses, *player).storied)
         .filter(|player| {
-            let permanents: Vec<ObjectId> = battlefield_snapshot
+            battlefield_snapshot
                 .iter()
-                .copied()
                 .filter(|id| {
                     live_battlefield_object(state, id).is_some_and(|obj| obj.controller == *player)
+                        && matches_target_filter(state, **id, &historic_filter, &context)
                 })
-                .collect();
-            let context = FilterContext::neutral();
-            permanents.iter().any(|id| {
-                state
-                    .objects
-                    .get(id)
-                    .is_some_and(|obj| obj.has_keyword(&crate::types::keywords::Keyword::Storied))
-            }) && permanents
-                .iter()
-                .filter(|id| matches_target_filter(state, **id, &historic_filter, &context))
                 .count()
                 >= 3
         })
@@ -667,63 +686,72 @@ fn check_enduring_story(
 /// `state.city_blessing` before the sub-ability gate fires.
 pub(crate) fn apply_city_blessing_if_triggered(state: &mut GameState, events: &mut Vec<GameEvent>) {
     let mut any_performed = false;
-    check_city_blessing_eager(state, events, &mut any_performed);
+    let battlefield = state.battlefield_phased_in_ids();
+    let statuses = designation_statuses(state, &battlefield);
+    check_city_blessing(state, events, &mut any_performed, &statuses);
     if any_performed {
         crate::game::layers::flush_layers(state);
     }
 }
 
+/// CR 702.195a + CR 702.195c: Eagerly re-evaluate enduring stories, reading the permanents
+/// afresh so a blessing granted and flushed just before it is reflected.
 pub(crate) fn apply_enduring_story_if_triggered(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) {
     let mut any_performed = false;
     let battlefield = state.battlefield_phased_in_ids();
-    check_enduring_story(state, events, &mut any_performed, &battlefield);
+    let statuses = designation_statuses(state, &battlefield);
+    check_enduring_story(state, events, &mut any_performed, &statuses, &battlefield);
     if any_performed {
         crate::game::layers::flush_layers(state);
     }
 }
 
-fn check_city_blessing_eager(
-    state: &mut GameState,
-    events: &mut Vec<GameEvent>,
-    any_performed: &mut bool,
-) {
-    let battlefield = state.battlefield_phased_in_ids();
-    check_city_blessing(state, events, any_performed, &battlefield);
+/// CR 110.2: what the permanents one player controls give the designation checks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct DesignationStatus {
+    permanents: usize,
+    ascend: bool,
+    storied: bool,
+    start_your_engines: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct AscendStatus {
-    permanents_controlled: usize,
-    controls_ascend_permanent: bool,
-}
-
-/// CR 702.131b: Ascend checks both "you control ten or more permanents" and
-/// whether that player controls a permanent with ascend. Every battlefield
-/// object is a permanent (CR 110.1), so one battlefield pass can answer both.
 #[cfg(test)]
-fn ascend_status(state: &GameState, player: PlayerId) -> AscendStatus {
-    let battlefield = state.battlefield_phased_in_ids();
-    ascend_status_in(state, player, &battlefield)
+thread_local! {
+    /// Calls of `designation_statuses` on this thread.
+    static DESIGNATION_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn ascend_status_in(
+/// CR 110.2 + CR 702.26b: one pass over the snapshot's phased-in permanents, each credited to
+/// its controller. Every battlefield object is a permanent (CR 110.1).
+fn designation_statuses(
     state: &GameState,
-    player: PlayerId,
     battlefield_snapshot: &[ObjectId],
-) -> AscendStatus {
+) -> BTreeMap<PlayerId, DesignationStatus> {
+    use crate::types::keywords::Keyword;
+    #[cfg(test)]
+    DESIGNATION_WALKS.with(|walks| walks.set(walks.get() + 1));
     battlefield_snapshot
         .iter()
         .filter_map(|id| live_battlefield_object(state, id))
-        .filter(|obj| obj.controller == player)
-        .fold(AscendStatus::default(), |mut status, obj| {
-            status.permanents_controlled += 1;
-            status.controls_ascend_permanent |=
-                obj.has_keyword(&crate::types::keywords::Keyword::Ascend);
-            status
+        .fold(BTreeMap::new(), |mut statuses, obj| {
+            let status: &mut DesignationStatus = statuses.entry(obj.controller).or_default();
+            status.permanents += 1;
+            status.ascend |= obj.has_keyword(&Keyword::Ascend);
+            status.storied |= obj.has_keyword(&Keyword::Storied);
+            status.start_your_engines |= obj.has_keyword(&Keyword::StartYourEngines);
+            statuses
         })
+}
+
+/// A player who controls no permanent has the default status.
+fn designation_status(
+    statuses: &BTreeMap<PlayerId, DesignationStatus>,
+    player: PlayerId,
+) -> DesignationStatus {
+    statuses.get(&player).copied().unwrap_or_default()
 }
 
 /// CR 104.3b + CR 810.8a: Check if a player has active CantLoseTheGame protection
@@ -959,11 +987,11 @@ fn check_commander_zone_return(state: &mut GameState) {
     if let Some((commander_id, owner, current_zone)) =
         super::commander::commander_eligible_for_zone_return(state)
     {
-        state.waiting_for = WaitingFor::CommanderZoneChoice {
+        state.set_waiting_for(WaitingFor::CommanderZoneChoice {
             player: owner,
             commander_id,
             current_zone,
-        };
+        });
     }
 }
 
@@ -1049,8 +1077,9 @@ fn check_creature_deaths(
         .copied()
         .filter(|id| {
             live_battlefield_object(state, id).is_some_and(|obj| {
+                // CR 704.5f: a creature with toughness 0 or less is put into its owner's graveyard.
                 obj.card_types.core_types.contains(&CoreType::Creature)
-                    && obj.toughness.is_some_and(|t| t <= 0)
+                    && obj.toughness(Reader::Rule).is_some_and(|t| t <= 0)
             })
         })
         .map(CreatureDeathSba::ZeroToughness)
@@ -1068,11 +1097,13 @@ fn check_creature_deaths(
             .get(id)
             .is_some_and(|obj| obj.dealt_deathtouch_damage)
         {
-            state
-                .objects
-                .get_mut(id)
-                .expect("the deathtouch record was just read")
-                .dealt_deathtouch_damage = false;
+            crate::game::object_state::resolve_and_apply_object_edit(
+                state,
+                *id,
+                crate::types::resolved_commands::ResolvedObjectStatus::DealtDeathtouchDamage,
+                false,
+            )
+            .expect("a present object accepts its deathtouch clear");
         }
     }
     to_die.extend(lethal.into_iter().map(CreatureDeathSba::Destroy));
@@ -1096,7 +1127,7 @@ fn lethal_damage_candidates(state: &GameState, battlefield_snapshot: &[ObjectId]
                     && crate::game::lethal_damage::is_destroyed_by_lethal_damage(
                         state,
                         obj,
-                        obj.damage_marked,
+                        obj.damage_marked(Reader::Rule),
                         obj.dealt_deathtouch_damage,
                         &[],
                     )
@@ -1273,11 +1304,12 @@ fn perform_creature_deaths(
                     {
                         return;
                     }
-                    if let Some(obj) = state.objects.get_mut(&object_id) {
-                        if obj.zone == Zone::Battlefield {
-                            obj.damage_marked = 0;
-                            obj.dealt_deathtouch_damage = false;
-                        }
+                    if state
+                        .objects
+                        .get(&object_id)
+                        .is_some_and(|obj| obj.zone == Zone::Battlefield)
+                    {
+                        super::effects::remove_all_damage::heal_marked_damage(state, object_id);
                     }
                 }
                 if destroyed {
@@ -1314,6 +1346,8 @@ fn perform_creature_deaths(
         return;
     }
     // Scalar path: a death no replacement can pause needs no retained batch owner.
+    // CR 701.19a: each death still goes through the replacement pipeline, so a
+    // regeneration shield can intercept its destruction.
     let mut performed_ids = Vec::new();
     for &death in to_die {
         let id = death.object_id();
@@ -1412,18 +1446,22 @@ fn perform_creature_deaths(
                                 // suppress the CR 614.1c tail re-application) or a
                                 // true leave-and-re-enter (run the full battlefield-
                                 // entry reset instead of this scrub).
-                                if let Some(obj) = state.objects.get_mut(&object_id) {
-                                    if obj.zone == Zone::Battlefield {
-                                        obj.damage_marked = 0;
-                                        obj.dealt_deathtouch_damage = false;
-                                    }
+                                if state
+                                    .objects
+                                    .get(&object_id)
+                                    .is_some_and(|obj| obj.zone == Zone::Battlefield)
+                                {
+                                    super::effects::remove_all_damage::heal_marked_damage(
+                                        state, object_id,
+                                    );
                                 }
                             }
                         }
                         ReplacementResult::Prevented => {}
                         ReplacementResult::NeedsChoice(player) => {
-                            state.waiting_for =
-                                replacement::replacement_choice_waiting_for(player, state);
+                            state.set_waiting_for(replacement::replacement_choice_waiting_for(
+                                player, state,
+                            ));
                             return;
                         }
                     }
@@ -1437,11 +1475,11 @@ fn perform_creature_deaths(
                 *any_performed = true;
             }
             ReplacementResult::Prevented => {
-                // CR 701.19b: Regeneration prevented destruction — still counts as SBA performed.
+                // CR 701.19a: Regeneration prevented destruction — still counts as SBA performed.
                 *any_performed = true;
             }
             ReplacementResult::NeedsChoice(player) => {
-                state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
                 return;
             }
         }
@@ -1609,11 +1647,11 @@ fn check_legend_rule(
                 continue;
             }
 
-            state.waiting_for = WaitingFor::ChooseLegend {
+            state.set_waiting_for(WaitingFor::ChooseLegend {
                 player: player_id,
                 legend_name: name,
                 candidates: ids,
-            };
+            });
             // The modern path only parks its own prompt — nothing has moved, so
             // there is no unsettled event and the pass continues as it always has.
             return SbaPassControl::Continue;
@@ -2027,6 +2065,7 @@ fn world_acquisition_timestamp(
 
     // CR 613.7a: granted world — earliest active matching grant, `max`'d with
     // the recipient's own entry timestamp ("whichever is later").
+    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
     let earliest_grant = layers::collect_shared_active_continuous_effects(state)
         .into_iter()
         .filter(|effect| {
@@ -2117,6 +2156,7 @@ fn check_world_rule(
     // CR 613.7a: survivor = shortest time held = highest acquisition timestamp.
     // Safe: len >= 2. `newest`/`tied` are Copy and borrow `worlds` here, so the
     // borrow ends before the `into_iter()` consume below.
+    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
     let newest = worlds.iter().map(|(_, ts)| *ts).max().unwrap();
     // CR 704.5k: on a tie for newest (shortest time held), all of them die.
     let tied = worlds.iter().filter(|(_, ts)| *ts == newest).count() > 1;
@@ -2164,7 +2204,7 @@ fn check_zero_loyalty(
         .filter(|id| {
             live_battlefield_object(state, id).is_some_and(|obj| {
                 obj.card_types.core_types.contains(&CoreType::Planeswalker)
-                    && obj.loyalty.is_some_and(|l| l == 0)
+                    && obj.loyalty(Reader::Rule).is_some_and(|l| l == 0)
             })
         })
         .collect();
@@ -2250,7 +2290,7 @@ fn check_zero_defense(
             if !obj.card_types.core_types.contains(&CoreType::Battle) {
                 return false;
             }
-            if obj.defense.unwrap_or(0) != 0 {
+            if obj.defense(Reader::Rule).unwrap_or(0) != 0 {
                 return false;
             }
             // CR 704.5w: a non-Siege battle has no trigger-on-stack deferral —
@@ -2529,11 +2569,11 @@ fn check_battle_protector(
                 // the controller must choose. Pause the SBA fixpoint and yield
                 // a WaitingFor (mirrors `check_legend_rule`). The SBA re-runs
                 // on the next apply and finds any remaining battles.
-                state.waiting_for = WaitingFor::BattleProtectorChoice {
+                state.set_waiting_for(WaitingFor::BattleProtectorChoice {
                     player: controller,
                     battle_id,
                     candidates: legal_choices,
-                };
+                });
                 return;
             }
         }
@@ -2562,7 +2602,11 @@ fn check_saga_sacrifice(
                 Some(n) => n,
                 None => return false,
             };
-            let lore_count = obj.counters.get(&CounterType::Lore).copied().unwrap_or(0);
+            let lore_count = obj
+                .counters(Reader::Rule)
+                .get(&CounterType::Lore)
+                .copied()
+                .unwrap_or(0);
             if lore_count < final_ch {
                 return false;
             }
@@ -2598,7 +2642,11 @@ fn check_saga_sacrifice(
             Some(n) => n,
             None => continue,
         };
-        let lore_count = saga.counters.get(&CounterType::Lore).copied().unwrap_or(0);
+        let lore_count = saga
+            .counters(Reader::Rule)
+            .get(&CounterType::Lore)
+            .copied()
+            .unwrap_or(0);
         if lore_count < final_ch {
             continue;
         }
@@ -2638,12 +2686,12 @@ fn check_counter_cancellation(
             continue;
         };
         let p1p1 = obj
-            .counters
+            .counters(Reader::Rule)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
         let m1m1 = obj
-            .counters
+            .counters(Reader::Rule)
             .get(&CounterType::Minus1Minus1)
             .copied()
             .unwrap_or(0);
@@ -2681,7 +2729,7 @@ fn check_counter_cancellation(
 /// prepare-spell copy in exile while its prepared permanent remains on the
 /// battlefield; that exemption lives in the shared copy predicate.
 fn check_token_cease_to_exist(state: &mut GameState, any_performed: &mut bool) {
-    let tokens_to_remove: Vec<(
+    let mut tokens_to_remove: Vec<(
         crate::types::identifiers::ObjectId,
         Zone,
         crate::types::player::PlayerId,
@@ -2703,6 +2751,18 @@ fn check_token_cease_to_exist(state: &mut GameState, any_performed: &mut bool) {
         })
         .map(|(id, obj)| (*id, obj.zone, obj.owner))
         .collect();
+    // CR 704.3: the sweep is one simultaneous event, so its order carries no rule; zone order
+    // makes the recorded ceases a function of the board rather than of the object map's hashing.
+    if tokens_to_remove.len() > 1 {
+        let zones: BTreeSet<Zone> = tokens_to_remove.iter().map(|(_, zone, _)| *zone).collect();
+        let position: BTreeMap<ObjectId, usize> = zones
+            .into_iter()
+            .flat_map(|zone| super::targeting::zone_object_ids(state, zone))
+            .enumerate()
+            .map(|(index, id)| (id, index))
+            .collect();
+        tokens_to_remove.sort_by_key(|(id, _, _)| (position.get(id).copied(), *id));
+    }
 
     for (obj_id, zone, owner) in tokens_to_remove {
         // CR 704.5d: Token ceases to exist — not a zone change, no event emitted.
@@ -2885,16 +2945,8 @@ fn check_dungeon_completion(
         .collect();
 
     for (player, dungeon_id) in to_complete {
-        if let Some(progress) = state.dungeon_progress.get_mut(&player) {
-            progress.current_dungeon = None;
-            progress.current_room = 0;
-            progress.completed.insert(dungeon_id);
-            events.push(GameEvent::DungeonCompleted {
-                player_id: player,
-                dungeon: dungeon_id,
-            });
-            *any_performed = true;
-        }
+        crate::game::effects::venture::complete_dungeon(state, player, dungeon_id, events);
+        *any_performed = true;
     }
 }
 
@@ -2944,9 +2996,10 @@ mod tests {
             obj.chosen_attributes
                 .push(ChosenAttribute::Player(protector));
         }
-        obj.defense = Some(0);
+        obj.set_defense(Some(0));
         obj.base_defense = Some(0);
-        obj.counters.insert(CounterType::Defense, 0);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Defense, 0);
     }
 
     fn waiting_batch_for(
@@ -3052,8 +3105,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&other_source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
         let waiting = waiting_batch_for(other_source, controller);
 
@@ -3083,7 +3136,10 @@ mod tests {
             );
             make_zero_defense_battle(&mut state, id, PlayerId(1), true);
             if queued {
-                state.deferred_triggers = waiting_batch_for(id, controller);
+                state.deferred_triggers =
+                    crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(
+                        waiting_batch_for(id, controller),
+                    );
             }
 
             let mut events = Vec::new();
@@ -3145,6 +3201,7 @@ mod tests {
         )
         .expect("the fixture begins with no carrier installed");
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(ability),
             trigger_event: None,
@@ -3213,8 +3270,8 @@ mod tests {
         let id = create_object(state, card_id, owner, name.to_string(), Zone::Battlefield);
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.entered_battlefield_turn = Some(state.turn_number);
         id
     }
@@ -3425,7 +3482,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -3517,7 +3574,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -3530,7 +3587,7 @@ mod tests {
     fn sba_lethal_damage_creature_dies() {
         let mut state = setup();
         let id = create_creature(&mut state, CardId(1), PlayerId(0), "Bear", 2, 2);
-        state.objects.get_mut(&id).unwrap().damage_marked = 2;
+        state.objects.get_mut(&id).unwrap().set_damage_marked(2);
         let mut events = Vec::new();
 
         check_state_based_actions(&mut state, &mut events);
@@ -3543,7 +3600,7 @@ mod tests {
     fn sba_healthy_creature_survives() {
         let mut state = setup();
         let id = create_creature(&mut state, CardId(1), PlayerId(0), "Bear", 2, 2);
-        state.objects.get_mut(&id).unwrap().damage_marked = 1;
+        state.objects.get_mut(&id).unwrap().set_damage_marked(1);
         let mut events = Vec::new();
 
         check_state_based_actions(&mut state, &mut events);
@@ -4067,7 +4124,7 @@ mod tests {
         let mut state = setup();
         // Create a creature that will die from lethal damage
         let id = create_creature(&mut state, CardId(1), PlayerId(0), "Bear", 2, 2);
-        state.objects.get_mut(&id).unwrap().damage_marked = 3;
+        state.objects.get_mut(&id).unwrap().set_damage_marked(3);
 
         // Create an aura attached to that creature
         let aura_id = create_object(
@@ -4850,7 +4907,11 @@ mod tests {
         let mut state = setup();
         // Create a creature that will die
         let creature_id = create_creature(&mut state, CardId(1), PlayerId(0), "Bear", 2, 2);
-        state.objects.get_mut(&creature_id).unwrap().damage_marked = 3;
+        state
+            .objects
+            .get_mut(&creature_id)
+            .unwrap()
+            .set_damage_marked(3);
 
         // Create an aura attached to the creature
         let aura_id = create_object(
@@ -4886,8 +4947,8 @@ mod tests {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
         // CR 306.5b: loyalty field and counter map mirror each other.
-        obj.loyalty = Some(loyalty);
-        obj.counters
+        obj.set_loyalty(Some(loyalty));
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Loyalty, loyalty);
         obj.entered_battlefield_turn = Some(state.turn_number);
         id
@@ -5018,7 +5079,7 @@ mod tests {
             .objects
             .get_mut(&zero)
             .expect("zero-toughness creature exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Finality, 1);
         let lethal = create_creature(
             &mut state,
@@ -5032,7 +5093,7 @@ mod tests {
             .objects
             .get_mut(&lethal)
             .expect("lethal creature exists")
-            .damage_marked = 2;
+            .set_damage_marked(2);
 
         let redirect_source = create_object(
             &mut state,
@@ -5716,7 +5777,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 3);
         let mut events = Vec::new();
 
@@ -5737,7 +5798,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 2);
         let mut events = Vec::new();
 
@@ -5757,7 +5818,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 3);
 
         // Put a chapter trigger from this saga on the stack
@@ -5802,7 +5863,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 3);
 
         // Simulate a lore counter having just been added in this batch
@@ -5831,10 +5892,13 @@ mod tests {
                 .objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Lore, 3);
             if queued {
-                state.deferred_triggers = waiting_batch_for(id, PlayerId(0));
+                state.deferred_triggers =
+                    crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(
+                        waiting_batch_for(id, PlayerId(0)),
+                    );
             }
 
             let mut events = Vec::new();
@@ -5860,9 +5924,9 @@ mod tests {
         {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.damage_marked = 3; // lethal
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_damage_marked(3); // lethal
 
             // Add regeneration shield
             let shield = ReplacementDefinition::new(ReplacementEvent::Destroy)
@@ -5882,7 +5946,11 @@ mod tests {
         );
         // Damage cleared by regeneration
         let obj = state.objects.get(&id).unwrap();
-        assert_eq!(obj.damage_marked, 0, "Regeneration should remove damage");
+        assert_eq!(
+            obj.damage_marked(Reader::Outside),
+            0,
+            "Regeneration should remove damage"
+        );
         assert!(obj.tapped, "Regeneration should tap the creature");
         // Shield consumed
         assert!(obj.replacement_definitions[0].is_consumed);
@@ -6270,17 +6338,19 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.counters.insert(CounterType::Plus1Plus1, 3);
-        obj.counters.insert(CounterType::Minus1Minus1, 2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 3);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Minus1Minus1, 2);
 
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
 
         let obj = state.objects.get(&id).unwrap();
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -6288,7 +6358,7 @@ mod tests {
             "Should have 1 +1/+1 counter remaining"
         );
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1)
                 .copied()
                 .unwrap_or(0),
@@ -6313,18 +6383,27 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.counters.insert(CounterType::Plus1Plus1, 3);
-        obj.counters.insert(CounterType::Minus1Minus1, 2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 3);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Minus1Minus1, 2);
 
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
 
         // Reach guard: the SBA annihilated the pairs.
         let obj = state.objects.get(&id).unwrap();
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), Some(1));
-        assert!(!obj.counters.contains_key(&CounterType::Minus1Minus1));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(1)
+        );
+        assert!(!obj
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Minus1Minus1));
 
         let removals_of = |kind: CounterType| -> Vec<u32> {
             events
@@ -6356,20 +6435,25 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.counters.insert(CounterType::Plus1Plus1, 2);
-        obj.counters.insert(CounterType::Minus1Minus1, 2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 2);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Minus1Minus1, 2);
 
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
 
         let obj = state.objects.get(&id).unwrap();
         assert!(
-            !obj.counters.contains_key(&CounterType::Plus1Plus1),
+            !obj.counters(Reader::Outside)
+                .contains_key(&CounterType::Plus1Plus1),
             "Both counter types should be fully removed"
         );
-        assert!(!obj.counters.contains_key(&CounterType::Minus1Minus1));
+        assert!(!obj
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Minus1Minus1));
     }
 
     #[test]
@@ -6381,15 +6465,25 @@ mod tests {
             toughness: -1,
         };
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.counters.insert(CounterType::Plus1Plus1, 1);
-        obj.counters.insert(pt_counter.clone(), 1);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 1);
+        obj.counters_mut(Reader::Outside)
+            .insert(pt_counter.clone(), 1);
 
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
 
         let obj = state.objects.get(&id).unwrap();
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), Some(1));
-        assert_eq!(obj.counters.get(&pt_counter).copied(), Some(1));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(1)
+        );
+        assert_eq!(
+            obj.counters(Reader::Outside).get(&pt_counter).copied(),
+            Some(1)
+        );
     }
 
     // --- CR 704.5d: Token cease-to-exist tests ---
@@ -7093,7 +7187,14 @@ mod tests {
         for id in fillers.iter().take(5) {
             state.battlefield.retain(|bid| bid != id);
         }
-        assert_eq!(ascend_status(&state, PlayerId(0)).permanents_controlled, 5);
+        assert_eq!(
+            designation_status(
+                &designation_statuses(&state, &state.battlefield_phased_in_ids()),
+                PlayerId(0)
+            )
+            .permanents,
+            5
+        );
 
         let mut events2 = Vec::new();
         check_state_based_actions(&mut state, &mut events2);
@@ -7905,7 +8006,11 @@ mod tests {
     fn sba_city_blessing_late_guard_ignores_dead_ascend_permanent() {
         let mut state = setup();
         let ascender = add_ascend_permanent(&mut state, PlayerId(0), "Dead Ascender");
-        state.objects.get_mut(&ascender).unwrap().toughness = Some(0);
+        state
+            .objects
+            .get_mut(&ascender)
+            .unwrap()
+            .set_toughness(Some(0));
         for i in 0..9 {
             add_filler_permanent(&mut state, PlayerId(0), &format!("Filler{i}"));
         }
@@ -7967,7 +8072,7 @@ mod tests {
             .objects
             .get_mut(&augment)
             .expect("augment exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Finality, 1);
 
         let mut events = Vec::new();
@@ -8023,7 +8128,7 @@ mod tests {
         let mut state = setup();
         let creature = create_creature(&mut state, CardId(9906), PlayerId(0), "Touched", 2, 2);
         let obj = state.objects.get_mut(&creature).unwrap();
-        obj.damage_marked = 1;
+        obj.set_damage_marked(1);
         obj.dealt_deathtouch_damage = true;
 
         let mut events = Vec::new();
@@ -8043,7 +8148,11 @@ mod tests {
     fn sba_lethal_damage_destruction_has_no_source() {
         let mut state = setup();
         let creature = create_creature(&mut state, CardId(9910), PlayerId(0), "Burned", 2, 2);
-        state.objects.get_mut(&creature).unwrap().damage_marked = 2;
+        state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .set_damage_marked(2);
 
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
@@ -8069,7 +8178,7 @@ mod tests {
         );
         for creature in [zero, negative] {
             let obj = state.objects.get_mut(&creature).unwrap();
-            obj.damage_marked = 1;
+            obj.set_damage_marked(1);
             obj.dealt_deathtouch_damage = true;
         }
 
@@ -8102,7 +8211,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&stale).unwrap();
             obj.zone = Zone::Graveyard;
-            obj.damage_marked = 1;
+            obj.set_damage_marked(1);
             obj.dealt_deathtouch_damage = true;
         }
         state.players[0].graveyard.push_back(stale);
@@ -8148,7 +8257,7 @@ mod tests {
         let victim = create_creature(&mut state, CardId(1), PlayerId(0), "Resilient Bear", 2, 2);
         {
             let obj = state.objects.get_mut(&victim).unwrap();
-            obj.damage_marked = 2; // CR 704.5g: lethal damage.
+            obj.set_damage_marked(2); // CR 704.5g: lethal damage.
             let def = ReplacementDefinition::new(ReplacementEvent::Moved)
                 .destination_zone(Zone::Graveyard)
                 .valid_card(TargetFilter::SelfRef)
@@ -8223,7 +8332,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&victim]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -8233,8 +8342,205 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod designation_walk_tests {
+    use super::*;
+    use crate::game::scenario::GameScenario;
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::mana::{ManaType, ManaUnit};
+    use crate::types::phase::Phase;
+
+    const P0: PlayerId = PlayerId(0);
+    const P1: PlayerId = PlayerId(1);
+
+    /// P1: Twilight Prophet (Ascend), Bifur, Melodic Rider (Storied, legendary) and Howlsquad
+    /// Heavy (Start your engines!), Prophet entering first. P0: Sol Ring, Ornithopter, Darksteel
+    /// Relic and `p0_plains` Plains, none with a designation keyword.
+    fn attribution_board(
+        p0_plains: usize,
+        extra: impl FnOnce(&mut GameScenario),
+    ) -> (GameState, ObjectId) {
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let prophet = scenario.add_real_card(P1, "Twilight Prophet", Zone::Battlefield, db);
+        for name in ["Bifur, Melodic Rider", "Howlsquad Heavy"] {
+            scenario.add_real_card(P1, name, Zone::Battlefield, db);
+        }
+        for name in ["Sol Ring", "Ornithopter", "Darksteel Relic"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        for _ in 0..p0_plains {
+            scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+        }
+        extra(&mut scenario);
+        (scenario.build().state().clone(), prophet)
+    }
+
+    /// The attribution board with seven more Plains for P1.
+    fn ten_permanent_board() -> GameState {
+        let db = crate::test_support::shared_card_db();
+        attribution_board(7, |scenario| {
+            for _ in 0..7 {
+                scenario.add_real_card(P1, "Plains", Zone::Battlefield, db);
+            }
+        })
+        .0
+    }
+
+    /// The attribution board with two more historic permanents for P1.
+    fn three_historic_board() -> GameState {
+        let db = crate::test_support::shared_card_db();
+        attribution_board(7, |scenario| {
+            for name in ["Sol Ring", "Ornithopter"] {
+                scenario.add_real_card(P1, name, Zone::Battlefield, db);
+            }
+        })
+        .0
+    }
+
+    /// The attribution board with six Plains for P0, after P0's Act of Treason resolves on P1's
+    /// Twilight Prophet.
+    fn stolen_prophet_board() -> (GameState, ObjectId) {
+        let db = crate::test_support::shared_card_db();
+        let mut act = ObjectId(0);
+        let (state, prophet) = attribution_board(6, |scenario| {
+            act = scenario.add_real_card(P0, "Act of Treason", Zone::Hand, db);
+            scenario.with_mana_pool(
+                P0,
+                [ManaType::Red, ManaType::Colorless, ManaType::Colorless]
+                    .into_iter()
+                    .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+                    .collect(),
+            );
+        });
+        let mut runner = crate::game::scenario::GameRunner::from_state(state);
+        runner.cast(act).target_object(prophet).resolve();
+        (runner.state().clone(), prophet)
+    }
+
+    fn checked(mut state: GameState) -> GameState {
+        check_state_based_actions(&mut state, &mut Vec::new());
+        state
+    }
+
+    fn speeds(state: &GameState) -> Vec<Option<u8>> {
+        state.players.iter().map(|player| player.speed).collect()
+    }
+
+    /// CR 110.2 + CR 702.179a + CR 702.131b + CR 702.195a: each player's designations come from
+    /// the permanents that player controls: P1's Howlsquad Heavy starts P1's speed, and neither
+    /// P1's three permanents nor P0's ten, which carry no keyword, grant a blessing or a story.
+    #[test]
+    fn each_designation_reads_its_controllers_permanents() {
+        let state = checked(attribution_board(7, |_| {}).0);
+        assert_eq!(speeds(&state), vec![None, Some(1)]);
+        assert!(state.city_blessing.is_empty());
+        assert!(state.enduring_story.is_empty());
+    }
+
+    /// The attribution board's reach: seven more Plains give P1 the blessing (CR 702.131b), two
+    /// more historic permanents give P1 the story (CR 702.195a, CR 700.6), and a speed of 2 stays
+    /// 2 (CR 702.179a).
+    #[test]
+    fn the_attribution_board_grants_each_designation_one_change_away() {
+        let state = checked(ten_permanent_board());
+        assert_eq!(state.city_blessing, HashSet::from([P1]));
+        assert!(state.enduring_story.is_empty());
+
+        let state = checked(three_historic_board());
+        assert_eq!(*state.enduring_story, HashSet::from([P1]));
+        assert!(state.city_blessing.is_empty());
+
+        let (mut state, _) = attribution_board(7, |_| {});
+        state.players[1].speed = Some(2);
+        assert_eq!(speeds(&checked(state)), vec![None, Some(2)]);
+    }
+
+    /// CR 110.2: P0's Act of Treason ("Gain control of target creature until end of turn.") on
+    /// P1's Twilight Prophet makes ten permanents P0 controls, one with Ascend: P0 gets the city's
+    /// blessing and P1, its owner, does not (CR 702.131b).
+    #[test]
+    fn a_stolen_ascend_permanent_blesses_its_controller() {
+        let (state, prophet) = stolen_prophet_board();
+        assert_eq!(state.objects[&prophet].controller, P0, "reach: the theft");
+        assert_eq!(state.city_blessing, HashSet::from([P0]));
+    }
+
+    /// The per-player walk the one walk replaces, kept as the reference.
+    fn per_player_status(state: &GameState, player: PlayerId) -> DesignationStatus {
+        use crate::types::keywords::Keyword;
+        let mut status = DesignationStatus::default();
+        for obj in state
+            .battlefield_phased_in_ids()
+            .iter()
+            .filter_map(|id| live_battlefield_object(state, id))
+            .filter(|obj| obj.controller == player)
+        {
+            status.permanents += 1;
+            status.ascend = status.ascend || obj.has_keyword(&Keyword::Ascend);
+            status.storied = status.storied || obj.has_keyword(&Keyword::Storied);
+            status.start_your_engines =
+                status.start_your_engines || obj.has_keyword(&Keyword::StartYourEngines);
+        }
+        status
+    }
+
+    /// CR 110.2: on the mill dump and on each board above, every player's status from the one
+    /// walk equals the per-player walk's.
+    #[test]
+    fn the_one_walk_equals_the_per_player_walk() {
+        let attribution = attribution_board(7, |_| {}).0;
+        assert!(
+            per_player_status(&attribution, P1).ascend,
+            "reach: Prophet, entered first, gives P1 Ascend"
+        );
+        for state in [
+            crate::types::game_state::lazy_sample_and_shared_fence_tests::mill_dump(),
+            attribution,
+            ten_permanent_board(),
+            three_historic_board(),
+            stolen_prophet_board().0,
+        ] {
+            let statuses = designation_statuses(&state, &state.battlefield_phased_in_ids());
+            for player in &state.players {
+                assert_eq!(
+                    designation_status(&statuses, player.id),
+                    per_player_status(&state, player.id),
+                    "{:?}",
+                    player.id
+                );
+            }
+        }
+    }
+
+    /// CR 702.179a + CR 702.131b + CR 702.195a: when every player has a speed, the city's
+    /// blessing and an enduring story, all kept for the rest of the game, the check walks no
+    /// permanent; the same board without them is walked.
+    #[test]
+    fn holding_every_designation_skips_the_walk() {
+        let walks = |state: &mut GameState| {
+            DESIGNATION_WALKS.with(|walks| walks.set(0));
+            check_state_based_actions(state, &mut Vec::new());
+            DESIGNATION_WALKS.with(std::cell::Cell::get)
+        };
+        let (mut state, _) = attribution_board(7, |_| {});
+        assert!(walks(&mut state.clone()) > 0, "reach: the board is walked");
+        for player in [P0, P1] {
+            state.players[player.0 as usize].speed = Some(1);
+            state.city_blessing.insert(player);
+            state.enduring_story.insert(player);
+        }
+        assert_eq!(walks(&mut state), 0);
+        assert_eq!(speeds(&state), vec![Some(1), Some(1)]);
+        assert_eq!(state.city_blessing.len(), 2);
+        assert_eq!(state.enduring_story.len(), 2);
+    }
+}
+
 #[cfg(all(test, feature = "test-support"))]
 mod pt_report_arithmetic_tests {
+    use crate::game::object_reads::Reader;
     #[test]
     fn sba_deathtouch_record_clear_preserves_sharing() {
         use crate::game::{
@@ -8267,7 +8573,7 @@ mod pt_report_arithmetic_tests {
             .shares_object_with(&false_records.objects, bear));
 
         let object = state.objects.get_mut(&myr).unwrap();
-        object.damage_marked = 1;
+        object.set_damage_marked(1);
         object.dealt_deathtouch_damage = true;
         let true_record = state.clone();
         // CR 702.12b: indestructibility excludes Myr from destruction despite the damage record.
@@ -8279,7 +8585,7 @@ mod pt_report_arithmetic_tests {
         super::check_state_based_actions(&mut state, &mut events);
         assert!(!state.objects[&myr].dealt_deathtouch_damage);
         assert_eq!(state.objects[&myr].zone, Zone::Battlefield);
-        assert_eq!(state.objects[&myr].damage_marked, 1);
+        assert_eq!(state.objects[&myr].damage_marked(Reader::Outside), 1);
         assert_eq!(
             state.objects.unshared_ids(&true_record.objects),
             std::collections::BTreeSet::from([myr])
@@ -8313,8 +8619,8 @@ mod pt_report_arithmetic_tests {
             let mut state = s.build().state().clone();
             crate::game::layers::flush_layers(&mut state);
             let object = state.objects.get_mut(&bear).unwrap();
-            object.power = Some(old);
-            object.base_power = Some(new);
+            object.set_power(Some(old));
+            object.set_copiable_base_power(Some(new));
             state.layers_dirty.mark_full();
             let mut events = Vec::new();
             super::check_state_based_actions(&mut state, &mut events);
@@ -8328,8 +8634,8 @@ mod pt_report_arithmetic_tests {
             assert_eq!(report["data"]["power_delta"], delta);
             assert_eq!(report["data"]["toughness_delta"], 0);
             assert_eq!(report["data"]["toughness"], 2);
-            assert_eq!(state.objects[&bear].power, Some(new));
-            assert_eq!(state.objects[&bear].toughness, Some(2));
+            assert_eq!(state.objects[&bear].power(Reader::Outside), Some(new));
+            assert_eq!(state.objects[&bear].toughness(Reader::Outside), Some(2));
             assert_eq!(state.objects[&bear].zone, Zone::Battlefield);
         }
     }

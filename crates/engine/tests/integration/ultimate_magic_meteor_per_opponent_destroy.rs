@@ -17,6 +17,7 @@
 //! destroyed — including the creatures its own damage step published as a
 //! tracked set (CR 608.2c + CR 609.3).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::types::ability::{
@@ -434,7 +435,10 @@ fn foretold_meteor_destroys_one_chosen_artifact_or_land_per_opponent() {
     for id in [p1_land, p2_art, p0_art, p0_land, p2_giant] {
         assert!(on_battlefield(&runner, id), "{id:?} was not chosen");
     }
-    assert_eq!(runner.state().objects[&p2_giant].damage_marked, 7);
+    assert_eq!(
+        runner.state().objects[&p2_giant].damage_marked(Reader::Outside),
+        7
+    );
     assert!(
         !on_battlefield(&runner, p1_bear),
         "the 2/2 died to 7 damage"
@@ -486,7 +490,10 @@ fn meteor_cast_from_hand_chooses_and_destroys_nothing() {
         "reach: the damage step published a set containing the 2/8: {:?}",
         runner.state().tracked_object_sets
     );
-    assert_eq!(runner.state().objects[&wall].damage_marked, 7);
+    assert_eq!(
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
+        7
+    );
     assert!(
         on_battlefield(&runner, wall),
         "the 2/8 survives: nothing was chosen"
@@ -749,7 +756,8 @@ fn damaged_artifact_creature_is_offered_and_destroyed_once() {
         |r, cards| {
             if cards.contains(&golem) {
                 let obj = &r.state().objects[&golem];
-                offered_while_damaged = obj.damage_marked == 7 && obj.zone == Zone::Battlefield;
+                offered_while_damaged =
+                    obj.damage_marked(Reader::Outside) == 7 && obj.zone == Zone::Battlefield;
                 vec![golem]
             } else {
                 vec![cards[0]]
@@ -2779,7 +2787,7 @@ fn cast_from_exile_gate_holds_after_a_counter_order_pause() {
     assert_eq!(zone_of(&runner, relic), Some(Zone::Graveyard));
     for wall in [first, second] {
         assert_eq!(
-            runner.state().objects[&wall].damage_marked,
+            runner.state().objects[&wall].damage_marked(Reader::Outside),
             0,
             "replaced damage"
         );

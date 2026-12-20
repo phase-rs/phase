@@ -3,6 +3,7 @@ use engine::game::casting::activated_ability_definitions;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::resolve_effect;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
@@ -12,6 +13,7 @@ use engine::types::ability::{
 };
 use engine::types::ability_visit::{visit_ability_def, visit_trigger};
 use engine::types::actions::GameAction;
+use engine::types::game_state::CounterRemovalResponse;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
@@ -545,7 +547,7 @@ fn prison_barricade_attacks_only_after_paid_kicker() {
         );
         assert_eq!(
             object
-                .counters
+                .counters(Reader::Outside)
                 .get(&engine::types::CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1067,7 +1069,7 @@ Saddle 3 (Tap any number of other creatures you control with total power 3 or mo
 
 #[test]
 fn tetravite_refuses_aura_movement() {
-    use engine::types::game_state::CounterRemoveChoice;
+    use engine::types::game_state::CounterCostChoice;
     use engine::types::CounterType;
 
     let db = shared_card_db().expect("fixture database");
@@ -1128,19 +1130,18 @@ fn tetravite_refuses_aura_movement() {
                     .unwrap();
             }
             WaitingFor::RemoveCountersChoice {
-                player,
-                source_id,
-                available,
-                ..
+                player, available, ..
             } => {
-                assert_eq!((player, source_id), (P0, source));
-                assert!(available.contains(&(CounterType::Plus1Plus1, 3)));
+                assert_eq!(player, P0);
+                assert!(available.iter().any(|budget| budget.object_id == source
+                    && budget.counters.contains(&(CounterType::Plus1Plus1, 3))));
                 runner
                     .act(GameAction::ChooseCountersToRemove {
-                        selections: vec![CounterRemoveChoice {
+                        response: CounterRemovalResponse::Remove(vec![CounterCostChoice {
+                            object_id: source,
                             counter_type: CounterType::Plus1Plus1,
                             count: 1,
-                        }],
+                        }]),
                     })
                     .unwrap();
                 removed = true;
@@ -1152,7 +1153,7 @@ fn tetravite_refuses_aura_movement() {
     assert_eq!(runner.state().phase, Phase::PreCombatMain);
     assert_priority(&runner, P0);
     assert_eq!(
-        runner.state().objects[&source].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&source].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         2
     );
     let token = token_named(&runner, "Tetravite");
@@ -1690,7 +1691,13 @@ fn vronos_keeps_the_animation_and_evasion_on_the_chosen_artifact() {
         Some(Duration::Permanent),
     );
     let recipient = &runner.state().objects[&chosen];
-    assert_eq!((recipient.power, recipient.toughness), (Some(9), Some(9)));
+    assert_eq!(
+        (
+            recipient.power(Reader::Outside),
+            recipient.toughness(Reader::Outside)
+        ),
+        (Some(9), Some(9))
+    );
     assert!(recipient
         .card_types
         .core_types
@@ -2009,7 +2016,7 @@ fn venser_still_prevents_blocks_on_both_attackers_after_dress_down() {
     runner.activate(venser, 1).resolve();
     assert_priority(&runner, P0);
     assert_eq!(
-        runner.state().objects[&venser].counters[&CounterType::Loyalty],
+        runner.state().objects[&venser].counters(Reader::Outside)[&CounterType::Loyalty],
         2
     );
     resolve_dress_down(&mut runner, dress);
@@ -2074,7 +2081,13 @@ fn artful_dodge_still_prevents_blocks_after_turn_to_frog() {
     assert_priority(&runner, P0);
     let creature = &runner.state().objects[&attacker];
     // CR 613.4b: Turn to Frog sets the creature's base P/T to 1/1.
-    assert_eq!((creature.power, creature.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            creature.power(Reader::Outside),
+            creature.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
     assert_eq!(creature.color, [Blue]);
     assert_eq!(creature.card_types.subtypes, ["Frog"]);
     // CR 613.1f + CR 611.2c: The creature loses its abilities and keeps the rule effect.
@@ -2266,7 +2279,10 @@ fn petroglyphs_counts_panic_target_but_excludes_a_quoted_ability() {
     evaluate_layers(runner.state_mut());
     let size = |runner: &GameRunner, id: ObjectId| {
         let creature = &runner.state().objects[&id];
-        (creature.power, creature.toughness)
+        (
+            creature.power(Reader::Outside),
+            creature.toughness(Reader::Outside),
+        )
     };
     assert_eq!(size(&runner, control), (Some(4), Some(4)));
     assert_eq!(size(&runner, bears), (Some(4), Some(4)));
@@ -2433,7 +2449,13 @@ fn wind_drake_gains_petroglyphs_pump_and_keeps_panic_restriction_after_dress_dow
     evaluate_layers(runner.state_mut());
     let creature = &runner.state().objects[&drake];
     assert!(creature.keywords.contains(&Keyword::Flying));
-    assert_eq!((creature.power, creature.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            creature.power(Reader::Outside),
+            creature.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     runner.advance_to_combat();
     runner
         .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
@@ -2455,7 +2477,13 @@ fn wind_drake_gains_petroglyphs_pump_and_keeps_panic_restriction_after_dress_dow
     let creature = &runner.state().objects[&drake];
     // CR 109.3 + CR 611.2c + CR 613.1f: With flying removed, the Drake has no abilities.
     assert!(!creature.keywords.contains(&Keyword::Flying));
-    assert_eq!((creature.power, creature.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (
+            creature.power(Reader::Outside),
+            creature.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(4))
+    );
     reach_blocks(&mut runner, P1);
     assert!(runner.declare_blockers(&[(drake, attacker)]).is_err());
     runner.declare_blockers(&[(other, attacker)]).unwrap();
@@ -2899,7 +2927,10 @@ fn forbidding_spirit_attack_tax_survives_humility() {
         .resolve()
         .assert_zone(&[humility], Zone::Battlefield);
     assert_priority(&runner, P0);
-    assert_eq!(runner.state().objects[&spirit].power, Some(1));
+    assert_eq!(
+        runner.state().objects[&spirit].power(Reader::Outside),
+        Some(1)
+    );
 
     advance_to_player_main(&mut runner, P1);
     runner.advance_to_combat();
@@ -3291,7 +3322,10 @@ fn legend_of_arena_wizard_keeps_cost_reduction_under_humility_until_cleanup() {
                 .any(|subtype| subtype == "Wizard")
         })
         .expect("chapter I creates a Wizard");
-    assert_eq!(runner.state().objects[&wizard].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&wizard].power(Reader::Outside),
+        Some(2)
+    );
 
     float_mana(&mut runner, P0, &[White; 4]);
     runner
@@ -3299,7 +3333,10 @@ fn legend_of_arena_wizard_keeps_cost_reduction_under_humility_until_cleanup() {
         .resolve()
         .assert_zone(&[humility], Zone::Battlefield);
     assert_priority(&runner, P0);
-    assert_eq!(runner.state().objects[&wizard].power, Some(1));
+    assert_eq!(
+        runner.state().objects[&wizard].power(Reader::Outside),
+        Some(1)
+    );
     assert!(runner.state().objects[&wizard]
         .card_types
         .subtypes
@@ -3390,7 +3427,10 @@ fn teyo_attack_direction_survives_imprisoned_in_the_moon() {
         .unwrap();
     runner.advance_until_stack_empty();
     assert_priority(&runner, P0);
-    assert_eq!(runner.state().objects[&teyo].loyalty, Some(1));
+    assert_eq!(
+        runner.state().objects[&teyo].loyalty(Reader::Outside),
+        Some(1)
+    );
     assert_eq!(
         runner.state().objects[&teyo].chosen_direction(),
         Some(SeatDirection::Left)

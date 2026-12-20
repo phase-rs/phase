@@ -1,8 +1,9 @@
 import type { DerivedViews, GameObject, ObjectId } from "../../adapter/types.ts";
 import type { BattlefieldCardDisplay, TapRotation } from "../../stores/preferencesStore.ts";
+import { PERMANENT_SPRING, springPeakMultiplier } from "./permanentSpring.ts";
 
 // Keep the renderer and its scrollport's swept bounds on the same spring.
-export const PERMANENT_SPRING = { type: "spring", stiffness: 300, damping: 20, mass: 1 } as const;
+export { PERMANENT_SPRING };
 
 /** The "mtga" tilt is the 8 degrees MTG Arena draws. Classic is a quarter turn, which compact boards soften to avoid crowding. */
 export function permanentTapAngle(compactHeight: boolean, rotation: TapRotation): number {
@@ -10,7 +11,7 @@ export function permanentTapAngle(compactHeight: boolean, rotation: TapRotation)
 }
 
 /** Whether a row reserves room above and below for this tilt. A small tilt does not (its corners use the space between rows, as in
- * MTG Arena, so cards keep their size); a quarter turn does. */
+ * MTG Arena); a quarter turn does. A creature row keeps a small tilt's corner free on its line side only (BattlefieldRow). */
 const reservesBlock = (angle: number) => angle > 45;
 
 // Renderer offsets also used by the scrollport's paint envelope.
@@ -46,8 +47,8 @@ export function permanentKeywordStrip(
   const width = `calc(var(${face}-w) * ${faceScale})`;
   const height = `calc(var(${face}-h) * ${faceScale})`;
   const badgeSize = artCrop
-    ? `clamp(11px, calc(${width} * 0.22), 22px)`
-    : `clamp(13px, calc(${width} * 0.2), 26px)`;
+    ? `clamp(11px, calc(${width} * 0.22), calc(22px * var(--deco-scale, var(--screen-scale))))`
+    : `clamp(13px, calc(${width} * 0.2), calc(26px * var(--deco-scale, var(--screen-scale))))`;
   const maxVisible = artCrop ? 4 : 5;
   const cells = Math.min(keywordCount, maxVisible);
   const { top, leftOverlap, gap, detailFontScale, detailOffset } = KEYWORD_STRIP_GEOMETRY;
@@ -84,7 +85,7 @@ export function permanentPaintEnvelope(
   path.add(objectId);
   const outsets = [object.class_level != null ? "5px" : "0px"];
   let rotations = 1;
-  if (object.attachments.length > 0) outsets.push(`${PERMANENT_BADGE_OUTSET_PX}px`);
+  if (object.attachments.length > 0) outsets.push(`calc(${PERMANENT_BADGE_OUTSET_PX}px * var(--deco-scale, var(--screen-scale)))`);
   const starts: string[] = [];
   const ends: string[] = [];
   const inlines: string[] = [];
@@ -94,16 +95,16 @@ export function permanentPaintEnvelope(
     const peek = attachmentPeekPx(index);
     // This center offset rotates with its ancestors, not with the child itself.
     const offset = tapOffsetSweep(peek, tapAngle * path.size);
-    starts.push(`calc(${offset.blockStart}px + ${child.blockStart})`);
-    ends.push(`calc(${offset.blockEnd}px + ${child.blockEnd})`);
-    inlines.push(`calc(${peek}px + ${child.inline})`);
+    starts.push(`calc(${offset.blockStart}px * var(--deco-scale, var(--screen-scale)) + ${child.blockStart})`);
+    ends.push(`calc(${offset.blockEnd}px * var(--deco-scale, var(--screen-scale)) + ${child.blockEnd})`);
+    inlines.push(`calc(${peek}px * var(--deco-scale, var(--screen-scale)) + ${child.inline})`);
     // A nested permanent can rotate independently inside its rotating host.
     rotations = Math.max(rotations, child.rotations + 1);
   });
   const exileCount = derived?.linked_exile_ids?.[objectId]?.length ?? 0;
   if (exileCount > 0) {
     // Ghosts offset in BOTH axes. Include the collapsed +N badge as well.
-    outsets.push(`${Math.SQRT2 * exileCount * EXILE_GHOST_OFFSET_PX + PERMANENT_BADGE_OUTSET_PX}px`);
+    outsets.push(`calc(${Math.SQRT2 * exileCount * EXILE_GHOST_OFFSET_PX + PERMANENT_BADGE_OUTSET_PX}px * var(--deco-scale, var(--screen-scale)))`);
   }
   const strip = permanentKeywordStrip(
     display, showKeywordStrip, derived?.battlefield_keyword_badges?.[objectId]?.length ?? 0, faceScale,
@@ -122,12 +123,8 @@ export function permanentPaintEnvelope(
   };
 }
 
-// The first peak of an underdamped spring starting at rest. Untapping has the
-// same overshoot on the other side of zero; absolute angles cover both sweeps.
-const SWEEP_MULTIPLIER = 1 + Math.exp(
-  -Math.PI * PERMANENT_SPRING.damping
-  / Math.sqrt(4 * PERMANENT_SPRING.stiffness * PERMANENT_SPRING.mass - PERMANENT_SPRING.damping ** 2),
-);
+// Untapping has the same overshoot on the other side of zero; absolute angles cover both sweeps.
+const SWEEP_MULTIPLIER = springPeakMultiplier(PERMANENT_SPRING);
 
 /** Keep the edge tween inside the spring sweep already reserved by the rows.
  * The same angular bound also covers independently rotating attachments.

@@ -78,6 +78,7 @@ pub(crate) mod engine_stack;
 pub mod end_continuous_effect;
 pub(crate) mod exert;
 pub(crate) mod exile_links;
+pub mod extremum;
 pub mod filter;
 // CR 710: Kamigawa flip cards (flipping, alternative-face application).
 pub mod flip;
@@ -135,10 +136,12 @@ mod conspiracy_tests;
 mod merge_tests;
 pub mod morph;
 pub mod mulligan;
+pub mod object_reads;
 pub mod object_state;
 pub(crate) mod off_zone_characteristics;
 pub mod pairing;
 pub mod perf_counters;
+pub mod period_batch;
 pub mod period_confirm;
 // Tests for `archenemy` live in a sibling file (declared here, not in
 // `archenemy.rs`, so `archenemy.rs` stays implementation-only).
@@ -156,6 +159,7 @@ pub mod planechase;
 #[path = "planechase_tests.rs"]
 mod planechase_tests;
 pub mod planeswalker;
+pub(crate) mod player_damage_history;
 pub mod players;
 pub(crate) mod pre_entry_view;
 pub(crate) mod precast_copy_shortcut;
@@ -186,6 +190,7 @@ pub mod quantity;
 pub mod replacement;
 pub mod replay;
 pub(crate) mod resolution_prompt;
+pub(crate) mod restore_history_scan;
 pub mod restrictions;
 pub(crate) mod retarget_completion;
 pub mod room;
@@ -275,7 +280,8 @@ pub use bracket_explanation::{
 #[cfg(feature = "test-support")]
 pub use casting_costs::{
     alternative_mana_payable_with_nothing_held, oracle_alternative_reservation_verdict,
-    ReservationVerdict, RESERVATION_PROBE_BUDGET,
+    oracle_alternative_reservation_verdict_with_budget, ReservationVerdict,
+    RESERVATION_PROBE_BUDGET,
 };
 pub use casting_costs::{extract_mana_leg, extract_x_mana_cost, max_x_value};
 pub use deck_loading::{

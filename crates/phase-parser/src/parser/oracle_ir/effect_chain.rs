@@ -28,6 +28,31 @@ use crate::types::keywords::Keyword;
 use crate::types::mana::ManaExpiry;
 use crate::types::zones::Zone;
 
+fn effect_has_unbound_instruction_amount(effect: &Effect) -> bool {
+    let mut found = false;
+    effect.for_each_quantity_expr(&mut |expr| {
+        found |= expr.any_ref(&mut |qty| {
+            matches!(qty, QuantityRef::InstructionResultAmount { producer: None })
+        });
+    });
+    effect.for_each_nested_definition(&mut |_, def| {
+        found |= def_has_unbound_instruction_amount(def);
+    });
+    found
+}
+
+fn def_has_unbound_instruction_amount(def: &AbilityDefinition) -> bool {
+    effect_has_unbound_instruction_amount(&def.effect)
+        || def
+            .sub_ability
+            .as_deref()
+            .is_some_and(def_has_unbound_instruction_amount)
+        || def
+            .else_ability
+            .as_deref()
+            .is_some_and(def_has_unbound_instruction_amount)
+}
+
 /// Chain-level IR: the complete parsed representation of an effect chain before assembly.
 ///
 /// Output of `parse_effect_chain_ir` (Plan 02). Consumed by `lower_effect_chain_ir`
@@ -1242,7 +1267,7 @@ impl ClauseIr {
 }
 
 impl ClauseDisposition {
-    fn is_plain_emit(&self) -> bool {
+    pub(crate) fn is_plain_emit(&self) -> bool {
         matches!(
             self,
             Self::Emit {
@@ -2097,6 +2122,35 @@ impl ClauseDraft<'_> {
                 }
             } else {
                 self.parsed.effect = Effect::unimplemented("create", &self.source_text);
+            }
+        }
+        // CR 608.2c + CR 608.2h: the compound's shared amount is the
+        // result of one preceding removal instruction in this chain.
+        if effect_has_unbound_instruction_amount(&self.parsed.effect)
+            || self
+                .parsed
+                .sub_ability
+                .as_deref()
+                .is_some_and(def_has_unbound_instruction_amount)
+        {
+            let qualifier = crate::parser::oracle_effect::shared_counter_removal_qualifier(
+                &self.source_text.to_ascii_lowercase(),
+            );
+            let mut producers = self.builder.clauses.iter().filter_map(|clause| {
+                let Effect::RemoveCounter { counter_type, .. } = &clause.parsed.effect else {
+                    return None;
+                };
+                Some((clause.id, counter_type))
+            });
+            let first = producers.next().filter(|(_, counter_type)| {
+                qualifier.is_some_and(|kind| kind.is_none() || &kind == *counter_type)
+            });
+            if let (Some((producer, _)), None) = (first, producers.next()) {
+                reads_return_result = Some((producer, InstructionResultRead::Amount));
+            } else {
+                self.parsed.effect =
+                    Effect::unimplemented("shared_equal_to_quantity_compound", &self.source_text);
+                self.parsed.sub_ability = None;
             }
         }
         let span = self.builder.locate(&self.source_text);

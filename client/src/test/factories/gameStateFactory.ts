@@ -104,6 +104,7 @@ type SeparatePilesPartitionWaitingFor = Extract<WaitingFor, { type: "SeparatePil
 type SeparatePilesChoiceWaitingFor = Extract<WaitingFor, { type: "SeparatePilesChoice" }>;
 type LearnChoiceWaitingFor = Extract<WaitingFor, { type: "LearnChoice" }>;
 type EachPlayerCopyChosenWaitingFor = Extract<WaitingFor, { type: "EachPlayerCopyChosenSelection" }>;
+type RemoveCountersWaitingFor = Extract<WaitingFor, { type: "RemoveCountersChoice" }>;
 type WaitingForWithData = Extract<WaitingFor, { data: object }>;
 
 /**
@@ -545,6 +546,14 @@ export const discardChoiceWaitingForFactory =
       source_id: 1,
       effect_kind: "Discard",
     },
+  }));
+
+export class RemoveCountersWaitingForFactory extends PlayerWaitingForFactory<RemoveCountersWaitingFor> {}
+
+export const removeCountersWaitingForFactory =
+  RemoveCountersWaitingForFactory.define((): RemoveCountersWaitingFor => ({
+    type: "RemoveCountersChoice",
+    data: { player: 0, available: [], pending_effect: {} },
   }));
 
 export class ConniveDiscardWaitingForFactory extends PlayerWaitingForFactory<ConniveDiscardWaitingFor> {}
@@ -1027,6 +1036,10 @@ export class WaitingForVariantFactory extends Factory<WaitingFor, WaitingForTran
     return this.variant(discardChoiceWaitingForFactory.withData(data).build());
   }
 
+  removeCounters(data: Partial<RemoveCountersWaitingFor["data"]> = {}) {
+    return this.variant(removeCountersWaitingForFactory.withData(data).build());
+  }
+
   conniveDiscard(data: Partial<ConniveDiscardWaitingFor["data"]> = {}) {
     return this.variant(conniveDiscardWaitingForFactory.withData(data).build());
   }
@@ -1366,6 +1379,10 @@ export class GameStateFactory extends Factory<GameState> {
 
   discardChoice(data: Partial<DiscardChoiceWaitingFor["data"]> = {}) {
     return this.waitingFor(waitingForFactory.discardChoice(data).build());
+  }
+
+  removeCounters(data: Partial<RemoveCountersWaitingFor["data"]> = {}) {
+    return this.waitingFor(waitingForFactory.removeCounters(data).build());
   }
 
   conniveDiscard(data: Partial<ConniveDiscardWaitingFor["data"]> = {}) {

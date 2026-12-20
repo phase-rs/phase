@@ -4042,7 +4042,7 @@ fn cant_be_blocked_static_split_keeps_chosen_color_filter() {
             TargetFilter::Typed(tf)
                 if tf.properties
                     .iter()
-                    .any(|prop| matches!(prop, FilterProp::IsChosenColor))
+                    .any(|prop| matches!(prop, FilterProp::IsChosenColor { .. }))
         ),
         "expected IsChosenColor blocker filter, got {filter:?}"
     );
@@ -8694,7 +8694,7 @@ fn static_creature_spells_of_chosen_type_cost_less_carries_chosen_creature_type(
     assert!(
         tf.properties
             .iter()
-            .any(|p| matches!(p, FilterProp::IsChosenCreatureType)),
+            .any(|p| matches!(p, FilterProp::IsChosenCreatureType { .. })),
         "creature chosen-type reduction must carry IsChosenCreatureType, got {:?}",
         tf.properties
     );
@@ -17306,7 +17306,7 @@ fn continuous_mods_grant_chosen_color_hexproof_and_block_restriction() {
     assert!(
         tf.properties
             .iter()
-            .any(|prop| matches!(prop, FilterProp::IsChosenColor)),
+            .any(|prop| matches!(prop, FilterProp::IsChosenColor { .. })),
         "missing IsChosenColor filter prop in {tf:?}"
     );
 }
@@ -17876,14 +17876,17 @@ fn graveyard_cast_permission_oathsworn_vampire_if_gate() {
         Some(StaticCondition::QuantityComparison {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::LifeGainedThisTurn { player },
+                    qty:
+                        QuantityRef::LifeGained {
+                            basis: crate::types::ability::LifeGainBasis::ThisTurn(player),
+                        },
                 },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 1 },
         }) => {
             assert_eq!(player, PlayerScope::Controller);
         }
-        other => panic!("expected LifeGainedThisTurn >= 1 condition, got {other:?}"),
+        other => panic!("expected LifeGained >= 1 condition, got {other:?}"),
     }
 }
 
@@ -24393,24 +24396,117 @@ fn static_unrelated_text_not_must_attack() {
 }
 
 #[test]
-fn map_keyword_all_creature_types_returns_changeling() {
-    // CR 702.73a: "all creature types" is the Changeling CDA effect.
-    assert_eq!(map_keyword("all creature types"), Some(Keyword::Changeling));
-    assert_eq!(map_keyword("All Creature Types"), Some(Keyword::Changeling));
+fn map_keyword_all_creature_types_is_not_a_keyword() {
+    // CR 205.3 + CR 613.1d: "all creature types" is a layer-4 type grant, not
+    // the Changeling keyword. Explicit "changeling" still maps to the keyword.
+    assert_eq!(map_keyword("all creature types"), None);
+    assert!(is_all_creature_types_phrase("All Creature Types"));
+    // The phrase must be the whole member: Mutavault's "all creature types
+    // until end of turn" is not.
+    assert!(!is_all_creature_types_phrase(
+        "all creature types until end of turn"
+    ));
+    assert_eq!(map_keyword("changeling"), Some(Keyword::Changeling));
 }
 
 #[test]
-fn gain_all_creature_types_produces_add_keyword_changeling() {
+fn gain_all_creature_types_produces_add_all_creature_types() {
     let mods = parse_continuous_modifications("gain all creature types");
     assert!(
-        mods.iter().any(|m| matches!(
+        mods.contains(&ContinuousModification::AddAllCreatureTypes),
+        "Should produce AddAllCreatureTypes, got: {mods:?}"
+    );
+    assert!(
+        !mods.iter().any(|m| matches!(
             m,
             ContinuousModification::AddKeyword {
                 keyword: Keyword::Changeling
             }
         )),
-        "Should produce AddKeyword(Changeling), got: {mods:?}"
+        "must not grant the Changeling keyword, got: {mods:?}"
     );
+}
+
+/// CR 205.3m + CR 613.1d: a "gain(s) all creature types" conjunct yields one
+/// layer-4 grant in every position of a coordinated predicate, beside the
+/// conjuncts around it, and never the Changeling keyword.
+#[test]
+fn all_creature_types_grant_conjunct_in_every_position() {
+    for (text, keyword) in [
+        // The sole conjunct.
+        ("Target creature gains all creature types until end of turn", None),
+        // The tail after a pump (Volatile Claws, Blades of Velis Vel).
+        (
+            "Until end of turn, creatures you control get +2/+0 and gain all creature types",
+            None,
+        ),
+        // An interior conjunct before a trailing keyword grant (Wings of Velis Vel).
+        (
+            "Until end of turn, target creature has base power and toughness 4/4, gains all creature types, and gains flying",
+            Some(Keyword::Flying),
+        ),
+    ] {
+        let mods = parse_continuous_modifications(text);
+        assert_eq!(
+            mods.iter()
+                .filter(|m| **m == ContinuousModification::AddAllCreatureTypes)
+                .count(),
+            1,
+            "{text}: {mods:?}"
+        );
+        assert!(
+            !mods.contains(&ContinuousModification::AddKeyword {
+                keyword: Keyword::Changeling
+            }),
+            "{text}: {mods:?}"
+        );
+        if let Some(keyword) = keyword {
+            assert!(
+                mods.contains(&ContinuousModification::AddKeyword { keyword }),
+                "{text}: {mods:?}"
+            );
+        }
+    }
+}
+
+/// CR 205.1a + CR 613.1d: "loses all creature types" removes the creature
+/// subtypes in layer 4. It neither grants them nor strips a printed Changeling
+/// ability (CR 702.73a), which keeps applying first as a CDA (CR 613.3).
+#[test]
+fn lose_all_creature_types_is_a_type_removal_only() {
+    let mods = parse_continuous_modifications(
+        "Target creature loses all creature types until end of turn",
+    );
+    assert_eq!(
+        mods.iter()
+            .filter(|m| **m
+                == ContinuousModification::RemoveAllSubtypes {
+                    set: crate::types::card_type::SubtypeSet::Creature
+                })
+            .count(),
+        1,
+        "{mods:?}"
+    );
+    assert!(
+        !mods.contains(&ContinuousModification::AddAllCreatureTypes),
+        "{mods:?}"
+    );
+    assert!(
+        !mods.iter().any(|m| matches!(
+            m,
+            ContinuousModification::RemoveKeyword { .. }
+                | ContinuousModification::AddKeyword { .. }
+        )),
+        "{mods:?}"
+    );
+}
+
+#[test]
+fn has_changeling_still_grants_keyword() {
+    let mods = parse_continuous_modifications("has changeling");
+    assert!(mods.contains(&ContinuousModification::AddKeyword {
+        keyword: Keyword::Changeling
+    }));
 }
 
 #[test]
@@ -26723,7 +26819,7 @@ fn cant_cast_spells_of_chosen_color() {
         Some(TargetFilter::Typed(tf)) => assert!(
             tf.properties
                 .iter()
-                .any(|p| matches!(p, FilterProp::IsChosenColor)),
+                .any(|p| matches!(p, FilterProp::IsChosenColor { .. })),
             "chosen-color cast prohibition must scope to the chosen color; got {:?}",
             tf.properties
         ),
@@ -28272,7 +28368,7 @@ fn static_chosen_color_pump() {
         Some(TargetFilter::Typed(tf)) => {
             assert_eq!(tf.controller, Some(ControllerRef::You));
             assert!(
-                tf.properties.contains(&FilterProp::IsChosenColor),
+                tf.properties.contains(&FilterProp::CHOSEN_COLOR),
                 "Expected IsChosenColor property"
             );
         }
@@ -28290,7 +28386,7 @@ fn static_chosen_type_pump() {
         Some(TargetFilter::Typed(tf)) => {
             assert_eq!(tf.controller, Some(ControllerRef::Opponent));
             assert!(
-                tf.properties.contains(&FilterProp::IsChosenCreatureType),
+                tf.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
                 "Expected IsChosenCreatureType property"
             );
         }
@@ -28316,7 +28412,7 @@ fn all_creatures_engineered_plague_preserves_chosen_type_shape() {
     assert_eq!(
         def.affected,
         Some(TargetFilter::Typed(
-            TypedFilter::creature().properties(vec![FilterProp::IsChosenCreatureType])
+            TypedFilter::creature().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE])
         ))
     );
 }
@@ -28373,7 +28469,7 @@ fn all_creatures_synthetic_artist_qualifier_does_not_widen_shape() {
     assert_eq!(
         recognized.affected,
         Some(TargetFilter::Typed(
-            TypedFilter::creature().properties(vec![FilterProp::IsChosenCreatureType])
+            TypedFilter::creature().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE])
         ))
     );
 }
@@ -28950,6 +29046,7 @@ fn static_players_may_spend_mana_as_any_color() {
         StaticMode::SpendManaAsAnyColor {
             spell_filter: None,
             activation_source_filter: None,
+            input_type: None,
             concession: crate::types::ability::ManaSpendPermission::AnyColor,
         }
     );
@@ -28965,6 +29062,7 @@ fn static_you_may_spend_mana_as_any_color_still_parses() {
         StaticMode::SpendManaAsAnyColor {
             spell_filter: None,
             activation_source_filter: None,
+            input_type: None,
             concession: crate::types::ability::ManaSpendPermission::AnyColor,
         }
     );
@@ -34097,7 +34195,7 @@ fn top_of_library_cast_permission_realmwalker() {
             assert!(tf
                 .properties
                 .iter()
-                .any(|p| matches!(p, FilterProp::IsChosenCreatureType)));
+                .any(|p| matches!(p, FilterProp::IsChosenCreatureType { .. })));
         }
         other => panic!("expected Typed filter, got {other:?}"),
     }
@@ -38479,13 +38577,16 @@ fn will_scion_of_peace_activated_ability_parses_clean() {
         panic!("expected a single GrantStaticAbility");
     };
     let StaticMode::ModifyCost {
-        dynamic_count: Some(QuantityRef::LifeGainedThisTurn { .. }),
+        dynamic_count:
+            Some(QuantityRef::LifeGained {
+                basis: crate::types::ability::LifeGainBasis::ThisTurn(_),
+            }),
         spell_filter: Some(TF::Typed(tf)),
         ..
     } = &definition.mode
     else {
         panic!(
-            "expected ModifyCost keyed to LifeGainedThisTurn, got {:?}",
+            "expected ModifyCost keyed to LifeGained, got {:?}",
             definition.mode
         );
     };
@@ -47067,5 +47168,51 @@ fn mass_reanimation_riders_quoted_type_grant_preserves_original_case() {
                     && definition.effect.unimplemented_description().is_none()
         )),
         "{modifications:?}"
+    );
+}
+
+#[test]
+fn zurgo_grants_the_prohibition_to_warrior_tokens_only_in_its_controllers_end_step() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        r#"Mobilize 2 (Whenever this creature attacks, create two tapped and attacking 1/1 red Warrior creature tokens. Sacrifice them at the beginning of the next end step.)
+During your end step, Warrior tokens you control have "This token can't be sacrificed.""#,
+        "Zurgo, Thunder's Decree",
+        &["Mobilize".into()],
+        &["Creature".into()],
+        &["Orc".into(), "Warrior".into()],
+    );
+    let [grant] = parsed.statics.as_slice() else {
+        panic!("expected one grant, got {:?}", parsed.statics);
+    };
+    assert_eq!(grant.mode, StaticMode::Continuous);
+    assert_eq!(
+        grant.condition,
+        Some(StaticCondition::And {
+            conditions: vec![
+                StaticCondition::DuringYourTurn,
+                StaticCondition::CurrentPhaseIs {
+                    phases: vec![Phase::End]
+                }
+            ],
+        })
+    );
+    assert_eq!(
+        grant.affected,
+        Some(TargetFilter::Typed(
+            TypedFilter::default()
+                .subtype("Warrior".into())
+                .properties(vec![FilterProp::Token])
+                .controller(ControllerRef::You)
+        ))
+    );
+    let [ContinuousModification::GrantStaticAbility { definition }] =
+        grant.modifications.as_slice()
+    else {
+        panic!("expected a granted static, got {:?}", grant.modifications);
+    };
+    assert_eq!(definition.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        definition.mode,
+        StaticMode::Other("CantBeSacrificed".into())
     );
 }

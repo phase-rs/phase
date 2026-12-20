@@ -16,7 +16,9 @@ import {
   buildGameState,
   buildStackEntry,
   targetSelectionWaitingForFactory,
+  waitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
+import { envelopeAutoPass, passTurnEnvelopes } from "../../../test/factories/passTurnEnvelopes.ts";
 import { TurnStatusLine } from "../TurnStatusLine.tsx";
 
 function createGameState(o: { active_player?: number; phase?: Phase; stack?: StackEntry[] } = {}) {
@@ -59,6 +61,60 @@ describe("TurnStatusLine", () => {
     useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false, playerNames: new Map() });
     usePriorityAttentionStore.getState().publish({ cue: "none", chimeCount: 0 });
     usePreferencesStore.setState({ priorityAlertVisual: initialVisualPreference });
+  });
+
+  it("asks the attacking seat to choose attackers instead of naming priority", () => {
+    setup({ seat: 0, waitingFor: { type: "DeclareAttackers", data: { player: 0, valid_attacker_ids: [] } } });
+    render(<TurnStatusLine />);
+
+    expect(screen.getByRole("status").textContent).toContain("Choose attackers");
+  });
+
+  it.each([
+    { decision: "attackers", waitingFor: { type: "DeclareAttackers", data: { player: 0, valid_attacker_ids: [101] } }, expected: "Choose attackers" },
+    { decision: "blockers", waitingFor: { type: "DeclareBlockers", data: { player: 0, valid_blocker_ids: [], valid_block_targets: {} } }, expected: "Your priority" },
+    { decision: "targets", waitingFor: targetSelectionWaitingForFactory.forPlayer(0).build(), expected: "Your priority" },
+  ] satisfies { decision: string; waitingFor: WaitingFor; expected: string }[])(
+    "keeps the viewer's $decision prompt while Pass turn remains armed",
+    ({ waitingFor, expected }) => {
+      setup({ seat: 0, waitingFor });
+      const state = createGameState();
+      useGameStore.setState({
+        gameState: { ...state, auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } },
+      });
+      render(<TurnStatusLine />);
+
+      expect(screen.getByRole("status")).toHaveTextContent(expected);
+    },
+  );
+
+  it.each([
+    { request: "not armed", envelope: null },
+    { request: "held for a response", envelope: passTurnEnvelopes.heldOwnSeat },
+  ])("shows ordinary priority when Pass turn is $request", ({ envelope }) => {
+    setup({ seat: 0, waitingFor: waitingForFactory.priority(0).build(), state: { stack: ONE_STACK_ENTRY } });
+    if (envelope) {
+      useGameStore.setState({
+        gameState: { ...createGameState({ stack: ONE_STACK_ENTRY }), auto_pass: envelopeAutoPass(envelope) },
+        viewerInteraction: envelope.viewerInteraction,
+      });
+    }
+    render(<TurnStatusLine />);
+
+    expect(within(screen.getByRole("status")).getByText("Your priority", { exact: true })).toBeVisible();
+  });
+
+  it("shows ordinary priority at a window the engine stopped at while the request stays armed", () => {
+    const envelope = passTurnEnvelopes.plainOwnRequest;
+    setup({ seat: 0, waitingFor: waitingForFactory.priority(0).build(), state: { stack: ONE_STACK_ENTRY } });
+    useGameStore.setState({
+      gameState: { ...createGameState({ stack: ONE_STACK_ENTRY }), auto_pass: envelopeAutoPass(envelope) },
+      viewerInteraction: envelope.viewerInteraction,
+      autoPassRecommended: false,
+    });
+    render(<TurnStatusLine />);
+
+    expect(screen.getByRole("status").textContent).toContain("Your priority");
   });
 
   // The consent dialog is the prompt; calling it priority, or naming the

@@ -254,7 +254,13 @@ describe("StackDisplay real grouped surfaces", () => {
     expect(renderedIds()).toEqual([10, 11, 12]);
     expect(screen.queryByText("×3")).toBeNull();
     expect(screen.getByText("Stack").parentElement).toHaveTextContent("3");
-    await waitFor(() => expect(container.querySelectorAll(`img[src="/${V}.jpg"]`)).toHaveLength(3));
+    // Each row shows art at once: the viewer's while the printings are held, or, once a printing is admitted (this file's gate
+    // opens once for all its tests), that printing's own image without waiting on the visual-pack repository.
+    await waitFor(() => {
+      const shown = Array.from(container.querySelectorAll("img[src]"), (img) => img.getAttribute("src"));
+      expect(shown).toHaveLength(3);
+      for (const src of shown) expect(src).toMatch(new RegExp(`^/${V}\\.jpg$|${A}|${B}`));
+    });
     admitCatalog();
     await waitFor(() => {
       expect(row(10).querySelector("img")).toHaveAttribute("src", `/${A}.jpg`);
@@ -326,6 +332,60 @@ describe("StackDisplay real grouped surfaces", () => {
     // Asked for again, it opens.
     act(() => row(shut).focus());
     expect(expanded()).toEqual([shut]);
+  });
+
+  // Review round 5: a stack entry owns the stack's preview only when the store took its request. A
+  // focus dropped while a refusal holds previews back must not let that entry's Escape or blur close
+  // another entry's long-pressed request.
+  it("keeps one entry's long-pressed request when another entry's suppressed focus is closed", () => {
+    vi.useFakeTimers();
+    try {
+      seed({ sourceKind: "emblem", grouped: false });
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+      const expanded = () => renderedIds().filter((id) =>
+        row(id).querySelector('[data-testid="stack-callout-toggle"]')?.getAttribute("aria-expanded") === "true");
+      act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+
+      fireEvent.pointerDown(row(10), { button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "touch" });
+      act(() => vi.advanceTimersByTime(500));
+      fireEvent.pointerUp(row(10), { button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "touch" });
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 1010, previewSticky: true });
+
+      act(() => row(12).focus());
+      // Reach guard: the second entry's bubble is open, so Escape has something to close.
+      expect(expanded()).toContain(12);
+      fireEvent.keyDown(row(12), { key: "Escape" });
+      act(() => row(12).blur());
+      act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 1010, previewSticky: true });
+    } finally {
+      act(() => useUiStore.getState().dismissPreview());
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not reopen a long-pressed request after the entry that owns it closes it", () => {
+    vi.useFakeTimers();
+    try {
+      seed({ sourceKind: "emblem", grouped: false });
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+      act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+
+      fireEvent.pointerDown(row(12), { button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "touch" });
+      act(() => vi.advanceTimersByTime(500));
+      fireEvent.pointerUp(row(12), { button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "touch" });
+      expect(useUiStore.getState().inspectedObjectId).toBe(1012);
+
+      act(() => row(12).focus());
+      fireEvent.keyDown(row(12), { key: "Escape" });
+      act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    } finally {
+      act(() => useUiStore.getState().dismissPreview());
+      vi.useRealTimers();
+    }
   });
 
   // Review, 2026-12-06: a group card drawn for several stack entries is shut when any of them is,

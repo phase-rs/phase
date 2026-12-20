@@ -72,6 +72,11 @@ async function editLayout(page: Page, seats: number, scale = 1) {
     .or(page.getByRole("button", { name: "Visual", exact: true })).click();
   await page.getByRole("button", { name: "Customize layout…", exact: true }).click();
   await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  // The toolbar takes an in-flow row. Its first paint precedes the frame's
+  // ResizeObserver update; don't include that reflow in a grip gesture.
+  await expect.poll(() => page.locator("[data-board-grid]").evaluate((grid) =>
+    Math.abs(grid.getBoundingClientRect().bottom - grid.parentElement!.getBoundingClientRect().bottom),
+  )).toBeLessThan(1);
 }
 
 /** The widget's rendered translation, its box, and what the player has saved for it. */
@@ -83,7 +88,7 @@ async function placement(widget: Locator, key: "actionRail" | "playerPiles") {
     const layout = JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout;
     return {
       x: Math.round(matrix.e), y: Math.round(matrix.f),
-      left: box.left, right: box.right, centre: box.left + box.width / 2, bottom: box.bottom, width: box.width, height: box.height,
+      left: box.left, right: box.right, bottom: box.bottom, width: box.width, height: box.height,
       offset: (layout?.widgets?.[key] ?? { dx: 0, dy: 0 }) as { dx: number; dy: number },
       scale: (layout?.scales?.[key] ?? 1) as number,
     };
@@ -170,10 +175,8 @@ for (const { width, height, seats, input } of SCREENS) {
         expect((after.scale - before.scale) * (grow ? 1 : -1)).toBeGreaterThan(0.2);
         expect(after.offset).toEqual(before.offset);
         expect({ x: after.x, y: after.y }).toEqual({ x: before.x, y: before.y });
-        // It scales from its docked corner, so that corner stays where it was.
-        // Held upright the rail spans the screen and scales from its bottom centre.
-        const anchor = grow ? corner : "centre";
-        expect(Math.abs(after[anchor] - before[anchor])).toBeLessThan(1);
+        // Both orientations use the same dock corner, even on the full-width rail.
+        expect(Math.abs(after[corner] - before[corner])).toBeLessThan(1);
         expect(Math.abs(after.bottom - before.bottom)).toBeLessThan(1);
       });
     }
@@ -218,12 +221,42 @@ for (const { width, height, input } of SCREENS.filter((screen) => screen.seats =
   });
 }
 
+test("the compact rail's resize hitbox stays inside the widget during a drag", async ({ page }) => {
+  await page.setViewportSize({ width: 812, height: 375 });
+  await editLayout(page, 2);
+  const widget = page.locator('[data-flex-zone="actionRail"]');
+  const grip = widget.getByRole("slider", { name: "Resize", exact: true });
+  const before = (await widget.boundingBox())!;
+  // The clipped dock limits repositioning, not scaling. Pull the bottom-left
+  // grip outward; a press in the middle would drag the rail instead.
+  const from = await centre(grip);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x - 90, from.y, { steps: 12 });
+  await expect.poll(async () => (await widget.boundingBox())!.height).toBeGreaterThan(before.height + 20);
+  const held = (await widget.boundingBox())!;
+  expect(held.y).toBeLessThan(before.y - 20);
+  const hit = (await grip.boundingBox())!;
+  expect(hit.x).toBeGreaterThanOrEqual(held.x);
+  expect(hit.x + hit.width).toBeLessThanOrEqual(held.x + held.width);
+  expect(hit.y).toBeGreaterThanOrEqual(held.y);
+  expect(hit.y + hit.height).toBeLessThanOrEqual(held.y + held.height);
+  await page.mouse.up();
+});
+
 test("dragging the action rail itself still moves it", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await editLayout(page, 2);
   const widget = page.locator('[data-flex-zone="actionRail"]');
   const before = await placement(widget, "actionRail");
-  await mouseDrag(page, { x: before.left + before.width / 2, y: before.bottom - before.height / 2 }, -200, -100);
+  // Grab the rail itself: the middle of the widget, or the nearest point to it that the rail owns
+  // (the taller two-row panel puts its middle under the hand's full-width resize handle).
+  const grabY = await widget.evaluate((node, [x, ys]) => {
+    const hit = (ys as number[]).find((y) => node.contains(document.elementFromPoint(x as number, y)));
+    return hit ?? null;
+  }, [before.left + before.width / 2, [0.5, 0.35, 0.65, 0.2, 0.8].map((f) => before.bottom - before.height * f)] as const);
+  expect(grabY, "some point of the rail is the rail's own").not.toBeNull();
+  await mouseDrag(page, { x: before.left + before.width / 2, y: grabY! }, -200, -100);
   const after = await placement(widget, "actionRail");
   expect(after.offset.dx).toBeLessThan(before.offset.dx - 150);
   expect(after.offset.dy).toBeLessThan(before.offset.dy - 50);

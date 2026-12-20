@@ -1,6 +1,7 @@
-use std::collections::HashSet;
+use crate::game::object_reads::Reader;
+use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::game_object::{
@@ -398,7 +399,7 @@ fn materialize_catalog_token_payload(
     materialized.source = TokenAbilitySource::CatalogRulesText;
     materialized.rules_text = Some(rules_text.to_string());
     let (static_definitions, modifications, unparsed_lines) =
-        catalog_rules_text_abilities(rules_text, &preset.body.display_name);
+        catalog_rules_text_abilities_memoized(rules_text, &preset.body.display_name);
     materialized.static_definitions = static_definitions;
     materialized.unparsed_rules_text_lines = unparsed_lines;
 
@@ -890,13 +891,13 @@ pub(crate) fn propose_token_instruction(
             } else {
                 let candidates = token_host_candidates(state, ability, index, token_owner);
                 if candidates.len() > 1 {
-                    state.waiting_for = WaitingFor::ChooseTokenHost {
+                    state.set_waiting_for(WaitingFor::ChooseTokenHost {
                         player: ability.controller,
                         source_id: ability.source_id,
                         legal_targets: candidates,
                         pending_ability: Box::new(ability.clone()),
                         chosen_hosts,
-                    };
+                    });
                     return TokenBatchProposal::Parked;
                 }
                 candidates.into_iter().next()
@@ -973,8 +974,9 @@ pub(crate) fn resolve_with_token_hosts(
                     state.last_created_token_ids = Vec::new();
                 }
                 ReplacementResult::NeedsChoice(player) => {
-                    state.waiting_for =
-                        crate::game::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(
+                        crate::game::replacement::replacement_choice_waiting_for(player, state),
+                    );
                     return Ok(());
                 }
             }
@@ -991,14 +993,18 @@ pub(crate) fn resolve_with_token_hosts(
                     }
                 )
             }) {
-                if let Some((&id, _)) = state.tracked_object_sets.iter().max_by_key(|(id, _)| id.0)
-                {
-                    state.tracked_object_sets.remove(&id);
+                #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
+                let latest = state
+                    .tracked_object_sets
+                    .iter()
+                    .max_by_key(|(id, _)| id.0)
+                    .map(|(&id, _)| id);
+                if let Some(id) = latest {
                     // CR 608.2c: drop the consumed set's member-cause provenance too so
                     // the side map never outlives its `tracked_object_sets` entry.
-                    state.tracked_set_member_causes.remove(&id);
-                    state.tracked_set_participants.remove(&id);
-                    state.tracked_set_member_origins.remove(&id);
+                    crate::game::ledger::rewrite_tracked_set(state, id, |row| {
+                        *row = crate::types::resolved_commands::TrackedSetRow::default();
+                    });
                 }
             }
 
@@ -2423,6 +2429,9 @@ pub fn apply_resolved_token_creation(
             ResolvedTokenBody::Spec { .. } => inject_resolved_token_abilities(state, object_id),
         }
     }
+    // The replayed birth appends to this turn's token ledgers, as each live
+    // birth does after ability injection.
+    crate::game::restrictions::record_token_created_into(state, object_id, birth_zone);
     // CR 400.7 + CR 608.2i: the resolve path records the birth through
     // `restrictions::record_zone_change` (`push_committed_token_entry_events`),
     // which appends to this turn's zone-change ledger and assigns the entry's
@@ -2483,7 +2492,7 @@ pub fn apply_resolved_token_creation(
 /// already skips objects that carry this CDA, so the token must carry the same
 /// one printed cards synthesize. Idempotent: the two materialization seams
 /// (spec statics, then the keyword merge) may both run.
-fn ensure_changeling_cda(object: &mut GameObject) {
+pub(crate) fn ensure_changeling_cda(object: &mut GameObject) {
     if !object
         .keywords
         .iter()
@@ -2498,12 +2507,7 @@ fn ensure_changeling_cda(object: &mut GameObject) {
         .base_static_definitions
         .iter()
         .chain(object.static_definitions.iter_all())
-        .any(|definition| {
-            definition.characteristic_defining
-                && definition
-                    .modifications
-                    .contains(&ContinuousModification::AddAllCreatureTypes)
-        });
+        .any(crate::database::synthesis::is_changeling_cda);
     if already_present {
         return;
     }
@@ -2543,20 +2547,20 @@ pub(crate) fn materialize_token_spec_body(
         || !ch.colors.is_empty()
         || !ch.keywords.is_empty();
     if has_attrs {
-        object.power = ch.power;
-        object.toughness = ch.toughness;
+        object.set_power(ch.power);
+        object.set_toughness(ch.toughness);
         object.base_name = ch.display_name.clone();
-        object.base_power = ch.power;
-        object.base_toughness = ch.toughness;
-        object.layer_base_power = ch.power;
-        object.layer_base_toughness = ch.toughness;
+        object.set_copiable_base_power(ch.power);
+        object.set_copiable_base_toughness(ch.toughness);
+        object.set_layer_base_power(ch.power);
+        object.set_layer_base_toughness(ch.toughness);
         // CR 306.5b + CR 306.5c: record the token's printed loyalty; live loyalty
         // stays counter-derived. Placing entry loyalty counters from this value is
         // not yet done for tokens. Mirrors `printed_cards::apply_face`, so a
         // planeswalker token and a card-backed planeswalker carry loyalty identically.
-        object.loyalty = ch.loyalty;
+        object.set_loyalty(ch.loyalty);
         object.printed_loyalty = ch.loyalty.map(PrintedLoyalty::Fixed);
-        object.base_loyalty = object.loyalty;
+        object.base_loyalty = object.loyalty(Reader::Bookkeeping);
         object.base_printed_loyalty = object.printed_loyalty;
         object.card_types = CardType {
             supertypes: ch.supertypes.clone(),
@@ -2765,6 +2769,10 @@ pub(crate) fn grant_copy_extra_keywords(object: &mut GameObject, keywords: &[Key
             object.base_keywords.push(kw.clone());
         }
     }
+    // CR 702.73a + CR 604.3a: Changeling acquired through a copy effect is the
+    // characteristic-defining ability (Dominion Infiltration's "a copy of that
+    // creature, except it has changeling").
+    ensure_changeling_cda(object);
 }
 
 pub(crate) fn reserve_liminal_token_object(
@@ -2944,9 +2952,9 @@ pub(crate) fn continue_liminal_copy_token_batch(
     continuation: Option<LiminalCopyTokenContinuation>,
     events: &mut Vec<GameEvent>,
 ) -> bool {
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     super::counters::retire_exhausted_counter_additions(state);
     record_copy_batch_ledger_on_active_copy_token(state);
     let Some(continuation) = continuation else {
@@ -3515,7 +3523,7 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
                     post_actions,
                 ),
             );
-                    state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+                    state.set_waiting_for(WaitingFor::ReturnAsAuraTarget {
                         player: chooser,
                         source_id: entry.source_id,
                         returned_id: entry_ref,
@@ -3532,7 +3540,7 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
                             entry.source_id,
                             chooser,
                         )),
-                    };
+                    });
                     return false;
                 }
             }
@@ -4905,8 +4913,8 @@ fn token_member_host_passes_projected_legality(
     projection.card_types.subtypes = attrs.subtypes;
     projection.card_types.supertypes = attrs.supertypes;
     projection.keywords = attrs.keywords;
-    projection.power = attrs.power;
-    projection.toughness = attrs.toughness;
+    projection.set_power(attrs.power);
+    projection.set_toughness(attrs.toughness);
     // CR 111.3 + CR 111.10: the complete authority reads the attacher's
     // intrinsic payload — the Enchant filter is `Keyword::Enchant` on the
     // token, and the script/fallback attrs never carry it. Mirror exactly
@@ -5795,6 +5803,7 @@ fn junk_ability() -> AbilityDefinition {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             },
             target: TargetFilter::TrackedSet {
                 id: TrackedSetId(0),
@@ -6515,14 +6524,42 @@ fn apply_token_ability_payload(obj: &mut GameObject, materialized: TokenAbilityM
     ensure_changeling_cda(obj);
 }
 
-fn catalog_rules_text_abilities(
-    rules_text: &str,
-    card_name: &str,
-) -> (
+/// A catalog rules text's parsed statics, modifications and unparsed lines.
+type CatalogParse = (
     Vec<StaticDefinition>,
     Vec<ContinuousModification>,
     Vec<String>,
-) {
+);
+
+// The parse is a pure function of its two inputs and its keys come from the
+// static token catalog, so the memo is process-wide like the catalog and
+// bounded by it.
+static CATALOG_RULES_TEXT_PARSES: Mutex<BTreeMap<(String, String), CatalogParse>> =
+    Mutex::new(BTreeMap::new());
+
+/// [`catalog_rules_text_abilities`], parsed once per (rules text, printed name).
+fn catalog_rules_text_abilities_memoized(rules_text: &str, card_name: &str) -> CatalogParse {
+    let key = (rules_text.to_owned(), card_name.to_owned());
+    if let Some(parse) = CATALOG_RULES_TEXT_PARSES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&key)
+    {
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_catalog_rules_text_memo_hit();
+        return parse.clone();
+    }
+    let parse = catalog_rules_text_abilities(rules_text, card_name);
+    CATALOG_RULES_TEXT_PARSES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key, parse.clone());
+    parse
+}
+
+fn catalog_rules_text_abilities(rules_text: &str, card_name: &str) -> CatalogParse {
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_catalog_rules_text_parse();
     // CR 201.5 + CR 201.5a: A card's Oracle text uses its name to refer to
     // itself, and a granted ability that refers to its granter by name refers
     // only to that specific granter. Token catalog rules text is parsed
@@ -7516,8 +7553,8 @@ mod tests {
         let obj = &state.objects[&state.battlefield[0]];
 
         assert_eq!(obj.name, "Soldier");
-        assert_eq!(obj.power, Some(1));
-        assert_eq!(obj.toughness, Some(1));
+        assert_eq!(obj.power(Reader::Outside), Some(1));
+        assert_eq!(obj.toughness(Reader::Outside), Some(1));
         assert!(obj.card_types.core_types.contains(&CoreType::Creature));
         assert_eq!(obj.color, vec![ManaColor::White]);
         assert_eq!(obj.card_id, CardId(0));
@@ -7546,7 +7583,7 @@ mod tests {
         assert_eq!(obj.name, "Treasure");
         assert!(obj.card_types.core_types.contains(&CoreType::Artifact));
         assert!(!obj.card_types.core_types.contains(&CoreType::Creature));
-        assert_eq!(obj.power, None);
+        assert_eq!(obj.power(Reader::Outside), None);
     }
 
     #[test]
@@ -7555,7 +7592,7 @@ mod tests {
         let obj = &state.objects[&state.battlefield[0]];
 
         assert_eq!(obj.name, "Dragon");
-        assert_eq!(obj.power, Some(4));
+        assert_eq!(obj.power(Reader::Outside), Some(4));
         assert!(obj.keywords.contains(&Keyword::Flying));
         assert_eq!(obj.color, vec![ManaColor::Red]);
     }
@@ -7593,7 +7630,7 @@ mod tests {
 
         let obj = &state.objects[&state.battlefield[0]];
         assert_eq!(obj.name, "Soldier");
-        assert_eq!(obj.power, Some(1));
+        assert_eq!(obj.power(Reader::Outside), Some(1));
         assert!(obj.card_types.core_types.contains(&CoreType::Creature));
     }
 
@@ -7688,8 +7725,8 @@ mod tests {
         for &obj_id in &state.battlefield {
             let obj = &state.objects[&obj_id];
             assert_eq!(obj.name, "Soldier");
-            assert_eq!(obj.power, Some(1));
-            assert_eq!(obj.toughness, Some(1));
+            assert_eq!(obj.power(Reader::Outside), Some(1));
+            assert_eq!(obj.toughness(Reader::Outside), Some(1));
             assert_eq!(obj.card_id, CardId(0));
         }
 
@@ -7736,8 +7773,8 @@ mod tests {
         assert_eq!(obj.name, "Treasure");
         assert!(obj.card_types.core_types.contains(&CoreType::Artifact));
         assert!(obj.card_types.subtypes.iter().any(|i| i == "Treasure"));
-        assert_eq!(obj.power, None);
-        assert_eq!(obj.toughness, None);
+        assert_eq!(obj.power(Reader::Outside), None);
+        assert_eq!(obj.toughness(Reader::Outside), None);
     }
 
     #[test]
@@ -8407,8 +8444,8 @@ mod tests {
                 core_types: vec![CoreType::Creature],
                 subtypes: vec!["Eldrazi".to_string(), "Drone".to_string()],
             };
-            obj.power = Some(2);
-            obj.toughness = Some(3);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(3));
             obj.trigger_definitions = parsed.triggers.clone().into();
             Arc::make_mut(&mut obj.base_trigger_definitions).extend(parsed.triggers.clone());
         }
@@ -8480,7 +8517,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&chrysalis]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -9291,12 +9328,12 @@ mod tests {
             obj.is_token = true;
             obj.token_image_ref = preset.token_image_ref.clone();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         inject_catalog_token_abilities(&mut state, obj_id);
 
-        state.objects.get_mut(&obj_id).unwrap().damage_marked = 1;
+        state.objects.get_mut(&obj_id).unwrap().set_damage_marked(1);
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
         process_triggers(&mut state, &events);
@@ -9358,8 +9395,8 @@ mod tests {
             obj.is_token = true;
             obj.token_image_ref = preset.token_image_ref.clone();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         inject_catalog_token_abilities(runner.state_mut(), pest);
 
@@ -12312,10 +12349,10 @@ mod tests {
             build_catalog_token(&mut state, "Pilot", "6c112277-fd0b-5566-a5f5-0f59216e0444");
         {
             let obj = state.objects.get_mut(&obj_id).unwrap();
-            obj.power = Some(1);
-            obj.toughness = Some(1);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
         }
 
         assert!(
@@ -12371,10 +12408,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&obj_id).unwrap();
             obj.is_token = true;
-            obj.power = Some(1);
-            obj.toughness = Some(1);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
             obj.token_image_ref = aetherdrift_pilot.token_image_ref.clone();
             // The creating effect (Shorikai/Kotori) already granted the crew-only
             // static via its `with "..."` clause.
@@ -12490,10 +12527,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&bear).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
 
         let equip_def = injected_equip_ability(&state.objects[&cragflame])
@@ -12519,12 +12556,12 @@ mod tests {
         crate::game::layers::evaluate_layers(&mut state);
         let buffed = &state.objects[&bear];
         assert_eq!(
-            buffed.power,
+            buffed.power(Reader::Outside),
             Some(3),
             "equipped creature gets +1/+1 (power)"
         );
         assert_eq!(
-            buffed.toughness,
+            buffed.toughness(Reader::Outside),
             Some(3),
             "equipped creature gets +1/+1 (toughness)"
         );
@@ -12878,6 +12915,58 @@ mod tests {
         );
     }
 
+    fn rendered(parse: &CatalogParse) -> serde_json::Value {
+        serde_json::to_value(parse).expect("the parsed token abilities serialize")
+    }
+
+    /// A memoized catalog parse equals the fresh parse, and a repeated
+    /// (text, name) is served from the memo without parsing.
+    #[test]
+    fn a_memoized_catalog_parse_equals_the_fresh_parse() {
+        const TREASURE: &str = "{T}, Sacrifice this token: Add one mana of any color.";
+        let fresh = rendered(&catalog_rules_text_abilities(TREASURE, "Treasure"));
+        let first = rendered(&catalog_rules_text_abilities_memoized(TREASURE, "Treasure"));
+        let before = crate::game::perf_counters::token_catalog_snapshot();
+        let second = catalog_rules_text_abilities_memoized(TREASURE, "Treasure");
+        let counted = crate::game::perf_counters::token_catalog_snapshot().since(before);
+        assert_eq!(first, fresh);
+        assert_eq!(rendered(&second), fresh);
+        assert_eq!(
+            counted,
+            crate::game::perf_counters::TokenCatalogCounters {
+                parses: 0,
+                memo_hits: 1,
+            }
+        );
+    }
+
+    /// CR 201.5 + CR 201.5a: the printed name is part of the memo key, so one
+    /// text memoized under two names gives each name its own parse. No catalog
+    /// text shared by two printed names names either of its own printed names,
+    /// so the pairing is constructed from the nearest printed case, Rock's text.
+    #[test]
+    fn a_memoized_catalog_parse_keys_on_the_printed_name() {
+        const ROCK: &str = "Equipped creature has \"{1}, {T}, Sacrifice Rock: This creature deals 2 damage to any target.\"\nEquip {1}";
+        let fresh_rock = rendered(&catalog_rules_text_abilities(ROCK, "Rock"));
+        let fresh_treasure = rendered(&catalog_rules_text_abilities(ROCK, "Treasure"));
+        assert_ne!(
+            fresh_rock, fresh_treasure,
+            "reach-guard: the name changes the parse"
+        );
+        assert!(
+            fresh_rock.to_string().contains("GrantingObject"),
+            "reach-guard: Rock's own name reaches the granter reference: {fresh_rock}"
+        );
+        assert_eq!(
+            rendered(&catalog_rules_text_abilities_memoized(ROCK, "Rock")),
+            fresh_rock
+        );
+        assert_eq!(
+            rendered(&catalog_rules_text_abilities_memoized(ROCK, "Treasure")),
+            fresh_treasure
+        );
+    }
+
     /// CR 201.5a: a self-grant whose body names the token where the masker refuses the name
     /// is unparsed too, since an object that later acquires the ability would read itself.
     #[test]
@@ -13165,7 +13254,11 @@ mod tests {
         state
             .objects
             .get(&zabu)
-            .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+            .and_then(|o| {
+                o.counters(Reader::Outside)
+                    .get(&CounterType::Plus1Plus1)
+                    .copied()
+            })
             .unwrap_or(0)
     }
 
@@ -13258,10 +13351,10 @@ mod tests {
         let id = create_object(state, CardId(0), owner, name.to_string(), Zone::Battlefield);
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(pt);
-        obj.toughness = Some(pt);
-        obj.base_power = Some(pt);
-        obj.base_toughness = Some(pt);
+        obj.set_power(Some(pt));
+        obj.set_toughness(Some(pt));
+        obj.set_copiable_base_power(Some(pt));
+        obj.set_copiable_base_toughness(Some(pt));
         id
     }
 
@@ -13315,7 +13408,7 @@ mod tests {
             .iter()
             .map(|id| {
                 state.objects[id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0)
@@ -13717,8 +13810,8 @@ mod attach_host_authority_tests {
             Zone::Battlefield,
         );
         obj.is_token = true;
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
         obj.base_color = vec![crate::types::mana::ManaColor::Red];
         obj.base_card_types.subtypes = vec!["Goblin".to_string()];
         obj
@@ -13740,8 +13833,8 @@ mod attach_host_authority_tests {
         let mut obj = art_fixture();
         // Pumped P/T, a color setter, an anthem keyword grant, and a granted
         // activated ability: all live-layer, none of it printed.
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
         obj.color = vec![crate::types::mana::ManaColor::Blue];
         obj.keywords = vec![Keyword::Flying];
         obj.abilities = Arc::new(vec![treasure_ability()]);

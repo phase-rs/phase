@@ -15,11 +15,13 @@ use engine::ai_support::{
     PaymentContinuationBatchStatus, PaymentContinuationRoot, PaymentContinuationState,
 };
 use engine::game::casting::can_cast_object_now;
+use engine::game::object_reads::Reader;
 use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::turn_control::authorized_submitter;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastOpponentChoicePurpose, CastPaymentMode, DeferredLifeGainCost, StackEntryKind, WaitingFor,
@@ -238,7 +240,7 @@ fn cast_loop(
 }
 
 fn power(runner: &GameRunner, id: ObjectId) -> Option<i32> {
-    runner.state().objects[&id].power
+    runner.state().objects[&id].power(Reader::Outside)
 }
 
 fn tapped(runner: &GameRunner, id: ObjectId) -> bool {
@@ -702,7 +704,8 @@ fn v9c_recipient_prompt_stays_affiliated_with_payer_cast() {
             .expect("Doctor Strange candidate"),
         _ => unreachable!(),
     };
-    f.runner
+    let answered = f
+        .runner
         .act(GameAction::ChooseReplacement {
             index: strange_index,
         })
@@ -715,6 +718,28 @@ fn v9c_recipient_prompt_stays_affiliated_with_payer_cast() {
     );
     assert!(state.stack.iter().any(|e| e.id == f.inv));
     assert!(state.pending_deferred_life_cost_resume.is_none());
+
+    // CR 119.3 + CR 120.3f: the cost's gain is not lifelink damage, so the gain the
+    // replacement prompt's answer settles names no damage source.
+    let gains: Vec<_> = answered
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::LifeChanged {
+                player_id,
+                amount,
+                damage_source,
+                ..
+            } if *player_id == P1 && *amount > 0 => Some(damage_source.0),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        gains,
+        vec![None],
+        "one unnamed gain for the recipient: {:?}",
+        answered.events
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1583,12 +1608,15 @@ fn v20_alternative_cast_owes_spheres_tax() {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the engine authors the Forest's mana selection");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("tap the Forest for mana");
     assert_eq!(runner.state().players[0].mana_pool.total(), 1);
     assert_eq!(runner.life(P1), p1_before, "not paid before the commit");

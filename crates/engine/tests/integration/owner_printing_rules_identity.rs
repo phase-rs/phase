@@ -380,12 +380,15 @@ fn tap(runner: &mut GameRunner, land: ObjectId) {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the engine offers the land's mana ability while paying");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("tap the land");
 }
 
@@ -2394,7 +2397,7 @@ fn prompt_identity_ignores_nested_printing_but_not_lki_power() {
         if let Some(code) = code {
             stamp(&mut state, bear, code);
         }
-        state.objects.get_mut(&bear).unwrap().power = Some(power);
+        state.objects.get_mut(&bear).unwrap().set_power(Some(power));
         let record = state.objects[&bear].snapshot_for_zone_change(
             bear,
             Some(Zone::Battlefield),

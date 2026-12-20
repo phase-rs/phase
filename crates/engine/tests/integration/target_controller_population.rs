@@ -1,6 +1,7 @@
 //! Controller-relative damage populations use the sole target's live controller.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCondition, AbilityCost, Effect, GameRestriction, TapCreaturesRequirement,
@@ -104,7 +105,7 @@ fn population(target_controller: PlayerId, x: u32, players: u8) {
     cast(&mut runner, fff, target, x);
     // CR 120.3e + CR 120.8: only X is marked on the target, including X=0.
     assert_eq!(
-        runner.state().objects[&target].damage_marked,
+        runner.state().objects[&target].damage_marked(Reader::Outside),
         x,
         "target takes X once"
     );
@@ -112,14 +113,15 @@ fn population(target_controller: PlayerId, x: u32, players: u8) {
         let expected = u32::from(PlayerId(index as u8) == target_controller);
         for peer in group {
             assert_eq!(
-                runner.state().objects[peer].damage_marked,
+                runner.state().objects[peer].damage_marked(Reader::Outside),
                 expected,
                 "peer {peer:?}, controller {index}"
             );
         }
     }
     assert_eq!(
-        runner.state().objects[&peers[target_controller.0 as usize][0]].damage_marked,
+        runner.state().objects[&peers[target_controller.0 as usize][0]]
+            .damage_marked(Reader::Outside),
         1,
         "positive reach: the matching population took damage"
     );
@@ -179,9 +181,18 @@ fn live_controller_change_in_response() {
     finished(&runner);
     assert!(disabled(&runner));
     // CR 608.2h + CR 110.2: read current controller, not owner or announcement state.
-    assert_eq!(runner.state().objects[&target].damage_marked, 3);
-    assert_eq!(runner.state().objects[&new_peer].damage_marked, 1);
-    assert_eq!(runner.state().objects[&old_peer].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        3
+    );
+    assert_eq!(
+        runner.state().objects[&new_peer].damage_marked(Reader::Outside),
+        1
+    );
+    assert_eq!(
+        runner.state().objects[&old_peer].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 #[test]
@@ -234,7 +245,10 @@ fn removed_sole_target_prevents_entire_spell_resolution() {
         assert_eq!(runner.state().objects[&fff].zone, Zone::Graveyard);
         // CR 608.2b: no legal targets means neither the restriction nor splash resolves.
         assert!(!disabled(&runner));
-        assert_eq!(runner.state().objects[&peer].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&peer].damage_marked(Reader::Outside),
+            0
+        );
     }
     population(P1, 3, 2);
 }
@@ -264,7 +278,7 @@ fn hexproof_response_makes_the_only_target_illegal() {
     ));
     assert_eq!(runner.state().objects[&defense].zone, Zone::Graveyard);
     assert_eq!(
-        runner.state().objects[&target].power,
+        runner.state().objects[&target].power(Reader::Outside),
         Some(2),
         "Defense applied its printed boost"
     );
@@ -273,8 +287,14 @@ fn hexproof_response_makes_the_only_target_illegal() {
     assert_eq!(runner.state().objects[&fff].zone, Zone::Graveyard);
     // CR 608.2b: the sole target is illegal, so the whole spell fails to resolve.
     assert!(!disabled(&runner));
-    assert_eq!(runner.state().objects[&target].damage_marked, 0);
-    assert_eq!(runner.state().objects[&peer].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&peer].damage_marked(Reader::Outside),
+        0
+    );
     population(P1, 3, 2);
 }
 
@@ -290,8 +310,14 @@ fn lethal_head_keeps_its_identity_until_the_splash_finishes() {
     cast(&mut runner, fff, target, 3);
     // CR 704.4 + CR 120.5: lethal damage does not remove the head mid-resolution.
     assert_eq!(runner.state().objects[&target].zone, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&peer].damage_marked, 1);
-    assert_eq!(runner.state().objects[&unrelated].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&peer].damage_marked(Reader::Outside),
+        1
+    );
+    assert_eq!(
+        runner.state().objects[&unrelated].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 #[test]
@@ -302,7 +328,10 @@ fn empty_population_still_resolves_the_head() {
     let fff = spell(&mut scenario);
     let mut runner = scenario.build();
     cast(&mut runner, fff, target, 3);
-    assert_eq!(runner.state().objects[&target].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        3
+    );
 }
 
 #[test]
@@ -366,15 +395,27 @@ fn shieldmates_blessing_prevents_three_damage_and_fff_bypasses_it_for_the_turn()
             .assert_zone(&[peer_shock], Zone::Graveyard);
         finished(&runner);
         // CR 615.7: the shield protects only the selected recipient, not its peers.
-        assert_eq!(runner.state().objects[&peer].damage_marked, 2);
-        assert_eq!(runner.state().objects[&target].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&peer].damage_marked(Reader::Outside),
+            2
+        );
+        assert_eq!(
+            runner.state().objects[&target].damage_marked(Reader::Outside),
+            0
+        );
         assert_eq!(remaining_prevention_capacity(&runner, target), 3);
 
         if prevent_disabled {
             cast(&mut runner, fff, target, 3);
             // CR 615.12: unpreventable damage neither is prevented nor reduces the shield.
-            assert_eq!(runner.state().objects[&target].damage_marked, 3);
-            assert_eq!(runner.state().objects[&peer].damage_marked, 3);
+            assert_eq!(
+                runner.state().objects[&target].damage_marked(Reader::Outside),
+                3
+            );
+            assert_eq!(
+                runner.state().objects[&peer].damage_marked(Reader::Outside),
+                3
+            );
             assert_eq!(remaining_prevention_capacity(&runner, target), 3);
         }
         for (shock, expected_damage, expected_capacity) in [
@@ -404,11 +445,11 @@ fn shieldmates_blessing_prevents_three_damage_and_fff_bypasses_it_for_the_turn()
                 expected_capacity
             );
             assert_eq!(
-                runner.state().objects[&target].damage_marked,
+                runner.state().objects[&target].damage_marked(Reader::Outside),
                 expected_damage
             );
             assert_eq!(
-                runner.state().objects[&peer].damage_marked,
+                runner.state().objects[&peer].damage_marked(Reader::Outside),
                 if prevent_disabled { 3 } else { 2 }
             );
         }
@@ -417,8 +458,14 @@ fn shieldmates_blessing_prevents_three_damage_and_fff_bypasses_it_for_the_turn()
         assert_eq!(runner.state().phase, Phase::Upkeep);
         finished(&runner);
         // CR 514.2: cleanup removes marked damage and ends both this-turn effects.
-        assert_eq!(runner.state().objects[&target].damage_marked, 0);
-        assert_eq!(runner.state().objects[&peer].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&target].damage_marked(Reader::Outside),
+            0
+        );
+        assert_eq!(
+            runner.state().objects[&peer].damage_marked(Reader::Outside),
+            0
+        );
         assert!(!disabled(&runner), "this-turn restriction expires");
         assert_eq!(remaining_prevention_capacity(&runner, target), 0);
         add_mana(&mut runner, P0, ManaType::Red, 1);
@@ -430,7 +477,7 @@ fn shieldmates_blessing_prevents_three_damage_and_fff_bypasses_it_for_the_turn()
             .assert_zone(&[expired_shield_shock], Zone::Graveyard);
         finished(&runner);
         assert_eq!(
-            runner.state().objects[&target].damage_marked,
+            runner.state().objects[&target].damage_marked(Reader::Outside),
             2,
             "the previous turn's shield no longer prevents damage"
         );
@@ -455,7 +502,7 @@ fn shieldmates_blessing_prevents_three_damage_and_fff_bypasses_it_for_the_turn()
         finished(&runner);
         // CR 514.2 + CR 615.7: fresh prevention works after FFF's prohibition ends.
         assert_eq!(
-            runner.state().objects[&target].damage_marked,
+            runner.state().objects[&target].damage_marked(Reader::Outside),
             2,
             "a fresh shield prevents the new Shock after cleanup"
         );
@@ -486,9 +533,18 @@ fn alpha_brawl_preserves_source_relative_other_without_self_damage() {
     assert!(!outcome.events().iter().any(|event| matches!(event,
         GameEvent::DamageDealt { source_id, target: TargetRef::Object(id), .. }
         if *source_id == source && *id == source)));
-    assert_eq!(runner.state().objects[&peer].damage_marked, 3);
-    assert_eq!(runner.state().objects[&source].damage_marked, 2);
-    assert_eq!(runner.state().objects[&unrelated].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&peer].damage_marked(Reader::Outside),
+        3
+    );
+    assert_eq!(
+        runner.state().objects[&source].damage_marked(Reader::Outside),
+        2
+    );
+    assert_eq!(
+        runner.state().objects[&unrelated].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 // Synthetic Oracle probes mirror the parser's independent-body fixtures.
@@ -510,14 +566,17 @@ fn assert_ability_population(
 ) {
     finished(runner);
     // CR 120.3e: the targeted instruction marks two; "other" excludes it from splash.
-    assert_eq!(runner.state().objects[&target].damage_marked, 2);
     assert_eq!(
-        runner.state().objects[&hit].damage_marked,
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        2
+    );
+    assert_eq!(
+        runner.state().objects[&hit].damage_marked(Reader::Outside),
         1,
         "positive reach: the target controller's other creature took splash"
     );
     assert_eq!(
-        runner.state().objects[&spared].damage_marked,
+        runner.state().objects[&spared].damage_marked(Reader::Outside),
         0,
         "the other controller's creature is outside the population"
     );
@@ -640,7 +699,10 @@ fn activated_ability_runtime_population() {
     let mut runner = scenario.build();
     activate_population(&mut runner, source, target);
     assert_ability_population(&runner, target, opposing_peer, own_peer);
-    assert_eq!(runner.state().objects[&source].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&source].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 #[test]
@@ -666,7 +728,10 @@ fn granted_activated_ability_runtime_population() {
     priority(&mut runner, P0);
     activate_population(&mut runner, source, target);
     assert_ability_population(&runner, target, opposing_peer, own_peer);
-    assert_eq!(runner.state().objects[&source].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&source].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 fn upkeep_population(override_sentence: &str) {
@@ -688,7 +753,10 @@ fn upkeep_population(override_sentence: &str) {
     choose_trigger_population_target(&mut runner, source, target);
     runner.advance_until_stack_empty();
     assert_ability_population(&runner, target, opposing_peer, own_peer);
-    assert_eq!(runner.state().objects[&source].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&source].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 #[test]
@@ -757,7 +825,7 @@ fn in_chain_reflexive_clause_population(change_controller: bool) {
             .expect("finish the parent and enqueue its reflexive trigger");
     }
     assert_eq!(
-        runner.state().objects[&target].damage_marked,
+        runner.state().objects[&target].damage_marked(Reader::Outside),
         0,
         "the reflexive trigger has not resolved while announcing its target"
     );
@@ -793,7 +861,7 @@ fn in_chain_reflexive_clause_population(change_controller: bool) {
     };
     assert_ability_population(&runner, target, hit, spared);
     assert_eq!(
-        runner.state().objects[&source].damage_marked,
+        runner.state().objects[&source].damage_marked(Reader::Outside),
         u32::from(change_controller)
     );
 }
@@ -909,7 +977,7 @@ fn split_reflexive_population(change_controller: bool) {
     assert!(runner.state().objects[&source].tapped);
     assert!(runner.state().objects[&own_peer].tapped);
     assert_eq!(
-        runner.state().objects[&target].damage_marked,
+        runner.state().objects[&target].damage_marked(Reader::Outside),
         0,
         "payment does not resolve the reflexive damage"
     );
@@ -943,7 +1011,7 @@ fn split_reflexive_population(change_controller: bool) {
     };
     assert_ability_population(&runner, target, hit, spared);
     assert_eq!(
-        runner.state().objects[&source].damage_marked,
+        runner.state().objects[&source].damage_marked(Reader::Outside),
         u32::from(change_controller)
     );
 }
@@ -991,5 +1059,8 @@ fn exert_reflexive_trigger_runtime_population() {
     choose_trigger_population_target(&mut runner, source, target);
     runner.advance_until_stack_empty();
     assert_ability_population(&runner, target, opposing_peer, own_peer);
-    assert_eq!(runner.state().objects[&source].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&source].damage_marked(Reader::Outside),
+        0
+    );
 }

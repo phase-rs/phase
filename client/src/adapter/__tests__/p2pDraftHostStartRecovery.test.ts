@@ -5,6 +5,12 @@ const { clearDraftHostSession, loadDraftHostSession, saveDraftHostSession } = vi
   loadDraftHostSession: vi.fn(async () => ({ type: "absent" })),
   saveDraftHostSession: vi.fn<(id: string, session: unknown) => Promise<void>>(async () => {}),
 }));
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 vi.mock("../../services/draftPersistence", () => ({
   clearDraftHostSession,
   loadDraftHostSession,
@@ -168,8 +174,8 @@ describe("P2PDraftHost start recovery", () => {
     // Queued by something earlier than this start, so the option above cannot
     // be what suppresses it.
     (host as unknown as { pendingDraftSnapshot: unknown }).pendingDraftSnapshot = {
-      persistenceId: "start-recovery",
-      draftSessionJson: "SESSION-STALE",
+      snapshot: { persistenceId: "start-recovery", draftSessionJson: "SESSION-STALE" },
+      deckRevision: undefined,
     };
     saveDraftHostSession
       .mockRejectedValueOnce(new Error("IndexedDB unavailable"))

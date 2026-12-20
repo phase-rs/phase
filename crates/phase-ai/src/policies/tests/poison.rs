@@ -4,6 +4,7 @@
 //! The `verdict` path runs against a real `PolicyContext` built over a
 //! multiplayer `GameState`, mirroring the `energy_payoff` policy-test shape.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
@@ -144,8 +145,8 @@ fn creature_object(
         subtypes: Vec::new(),
     };
     object.keywords = keywords;
-    object.power = Some(power);
-    object.toughness = Some(power.max(1));
+    object.set_power(Some(power));
+    object.set_toughness(Some(power.max(1)));
     state.layers_dirty = LayersDirty::Clean;
     oid
 }
@@ -2097,8 +2098,9 @@ fn vraska_board(
         [vec![vraska], extra(s)].concat()
     });
     let obj = runner.state_mut().objects.get_mut(&ids[0]).unwrap();
-    obj.loyalty = Some(9);
-    obj.counters.insert(CounterType::Loyalty, 9);
+    obj.set_loyalty(Some(9));
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, 9);
     (runner, ids)
 }
 

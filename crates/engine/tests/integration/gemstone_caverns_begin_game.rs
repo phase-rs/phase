@@ -22,6 +22,7 @@
 use engine::database::card_db::CardDatabase;
 use engine::game::deck_loading::create_object_from_card_face;
 use engine::game::mana_abilities::is_mana_ability;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::{apply, start_game_with_starting_player};
@@ -340,10 +341,13 @@ fn gemstone_caverns_accept_enters_with_luck_counter_and_prompts_exile() {
     // {T} ability would only ever tap for {C}.
     let luck = CounterType::Generic("luck".to_string());
     assert_eq!(
-        state.objects[&gemstone_id].counters.get(&luck).copied(),
+        state.objects[&gemstone_id]
+            .counters(Reader::Outside)
+            .get(&luck)
+            .copied(),
         Some(1),
         "Gemstone Caverns must enter with one luck counter, got counters {:?}",
-        state.objects[&gemstone_id].counters,
+        state.objects[&gemstone_id].counters(Reader::Outside),
     );
 
     let WaitingFor::EffectZoneChoice {
@@ -410,7 +414,10 @@ fn gemstone_caverns_accept_enters_with_luck_counter_and_prompts_exile() {
         "Gemstone Caverns remains on the battlefield after the exile rider"
     );
     assert_eq!(
-        state.objects[&gemstone_id].counters.get(&luck).copied(),
+        state.objects[&gemstone_id]
+            .counters(Reader::Outside)
+            .get(&luck)
+            .copied(),
         Some(1),
         "Gemstone Caverns retains its luck counter after the exile rider"
     );
@@ -524,13 +531,13 @@ fn gemstone_caverns_without_luck_makes_colorless_despite_controller_luck_elsewhe
         .expect("exported Gemstone Caverns must include an activated mana ability");
     assert!(
         !runner.state().objects[&gemstone]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&luck),
         "Gemstone Caverns must begin this scenario without a luck counter"
     );
     assert_eq!(
         runner.state().objects[&other_permanent]
-            .counters
+            .counters(Reader::Outside)
             .get(&luck)
             .copied(),
         Some(1),

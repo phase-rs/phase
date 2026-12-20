@@ -354,6 +354,7 @@ mod tests {
                     blocker_constraints: Default::default(),
                     must_be_blocked_targets: Default::default(),
                     block_capacities: Default::default(),
+                    block_draft_rooms: Default::default(),
                 },
                 &dummy_action
             ),
@@ -405,6 +406,7 @@ mod tests {
                         penalty: engine::types::mana::ManaSourcePenalty::None,
                         taps_for_mana: Vec::new(),
                     },
+                    payment_mode: CastPaymentMode::Auto,
                 }
             ),
             DecisionKind::ActivateManaAbility

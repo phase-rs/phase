@@ -9,6 +9,7 @@
 //! "another", the whole while-gate was dropped, and the stun counter landed on
 //! every attack — even with a second Dinosaur on the battlefield.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::actions::GameAction;
@@ -26,7 +27,7 @@ const HAMMERSKULL: &str = "Whenever this creature attacks while you don't contro
 
 fn stun(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Stun)
         .copied()
         .unwrap_or(0)

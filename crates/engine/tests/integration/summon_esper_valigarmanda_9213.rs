@@ -18,6 +18,7 @@
 //! exile link is the production one.
 
 use engine::game::casting::spell_objects_available_to_cast;
+use engine::game::object_reads::Reader;
 use engine::game::planeswalker::can_activate_loyalty_ability;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -378,7 +379,7 @@ fn choose_chapter_one(runner: &mut GameRunner, cards: &[ObjectId]) {
 
 fn lore(runner: &GameRunner, saga: ObjectId) -> u32 {
     runner.state().objects[&saga]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0)
@@ -1464,7 +1465,7 @@ fn a_linked_card_with_no_mana_cost_retains_the_alternative_when_its_source_is_sa
         let (grantor, fodder) = ids.expect("the creatures are on the battlefield");
         assert_eq!(runner.state().objects[&grantor].name, "Warped Space");
         assert_eq!(
-            runner.state().objects[&grantor].power,
+            runner.state().objects[&grantor].power(Reader::Outside),
             Some(6),
             "Opalescence uses the unlocked right door's printed {{4}}{{R}}{{R}}"
         );
@@ -1719,7 +1720,12 @@ fn legacy_pending_save(state: &engine::types::game_state::GameState) -> serde_js
         match value {
             serde_json::Value::Object(fields) => {
                 let own = usize::from(fields.remove("alternative_cost_election").is_some());
-                own + fields.values_mut().map(omit_election).sum::<usize>()
+                // A pre-election journal held no prompt commands, so its copies stay current.
+                own + fields
+                    .iter_mut()
+                    .filter(|(key, _)| *key != "resolved_rules_journal")
+                    .map(|(_, child)| omit_election(child))
+                    .sum::<usize>()
             }
             serde_json::Value::Array(values) => values.iter_mut().map(omit_election).sum(),
             _ => 0,
@@ -1904,6 +1910,7 @@ fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapte
             runner
                 .act(GameAction::SetPriorityPassingMode {
                     mode: engine::types::game_state::PriorityPassingMode::FullControl,
+                    boundary: None,
                 })
                 .expect("change an independent preference during payment");
             let order: Vec<_> = runner.state().players[0]
@@ -1933,7 +1940,10 @@ fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapte
                     .expect("Forest mana selection during the payment window");
             let library_command_start = runner.state().resolved_rules_journal.entries().len();
             runner
-                .act(GameAction::TapLandForMana { selection })
+                .act(GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                })
                 .expect("activate Forest after earlier spell cost");
             assert!(runner.state().objects[&forest].tapped);
             assert_eq!(
@@ -2275,7 +2285,10 @@ fn a_linked_kicker_cast_locks_its_floor_before_replacement_ordering_sacrifices()
                 ids = Some((trinisphere, target, forests));
             });
         let (trinisphere, target, forests) = ids.unwrap();
-        assert_eq!(runner.state().objects[&trinisphere].power, Some(3));
+        assert_eq!(
+            runner.state().objects[&trinisphere].power(Reader::Outside),
+            Some(3)
+        );
         assert!(!runner.state().objects[&trinisphere].tapped);
         runner
             .act(GameAction::SelectCards {
@@ -2328,7 +2341,10 @@ fn a_linked_kicker_cast_locks_its_floor_before_replacement_ordering_sacrifices()
                     .find(|selection| selection.source.object_id == forest)
                     .expect("each untapped Forest is an authoritative mana source");
             runner
-                .act(GameAction::TapLandForMana { selection })
+                .act(GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                })
                 .expect("activate Forest for the locked total");
         }
         runner
@@ -2740,6 +2756,10 @@ fn canceling_a_linked_cast_preserves_its_parent_when_the_first_input_pays_life()
         engine::game::perf_counters::cast_undo_record_snapshot().cast_start_reference_checks > 0,
         "reach: the selecting input folded its cast-start boundary"
     );
+    assert!(
+        engine::game::perf_counters::cast_undo_record_snapshot().cast_start_boundary_checks > 0,
+        "the cast-start boundary was checked against the complete-state boundary"
+    );
 }
 
 /// Verbatim Oracle text (MTGJSON `text`): U+2014 row separators, U+2212 minus signs.
@@ -2762,7 +2782,6 @@ fn force_next_d6(runner: &mut GameRunner, face: u8) {
         .expect("a seed exists for every face");
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 
@@ -3166,4 +3185,88 @@ fn linked_paid_casts_refuse_mana_triggers_but_preserve_ordinary_triggers() {
             ));
         }
     }
+}
+
+/// Bring to Light, verbatim (`client/public/card-data.json`).
+const BRING_TO_LIGHT: &str = "Converge \u{2014} Search your library for a creature, instant, \
+or sorcery card with mana value less than or equal to the number of colors of mana spent to cast \
+this spell, exile that card, then shuffle. You may cast that card without paying its mana cost.";
+
+/// Opt, verbatim (`client/public/card-data.json`).
+const OPT: &str = "Scry 1. (Look at the top card of your library. You may put that card on the \
+bottom.)\nDraw a card.";
+
+/// CR 601.2a + CR 608.2d: the search answer exiles Opt and then tests that its
+/// offered cast is possible by starting it, so that cast start differs from the
+/// action boundary in listed members and the journal.
+#[test]
+fn a_cast_start_after_an_exile_in_the_same_action_matches_the_complete_boundary() {
+    let _reference = engine::game::CastUndoReferenceCheck::enable();
+    engine::game::perf_counters::reset();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for color in [
+        engine::types::mana::ManaColor::Green,
+        engine::types::mana::ManaColor::Blue,
+        engine::types::mana::ManaColor::Green,
+        engine::types::mana::ManaColor::Green,
+        engine::types::mana::ManaColor::Green,
+    ] {
+        scenario.add_basic_land(P0, color);
+    }
+    let bring = scenario
+        .add_spell_to_hand_from_oracle(P0, "Bring to Light", false, BRING_TO_LIGHT)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green, ManaCostShard::Blue],
+            generic: 3,
+        })
+        .id();
+    let opt = scenario
+        .add_spell_to_library_top(P0, "Opt", true)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 0,
+        })
+        .from_oracle_text(OPT)
+        .id();
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&bring].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: bring,
+            card_id,
+            targets: vec![],
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("cast Bring to Light with two colors");
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::SearchChoice { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    let checks =
+        || engine::game::perf_counters::cast_undo_record_snapshot().cast_start_boundary_checks;
+    assert_eq!(checks(), 0);
+    runner
+        .act(GameAction::SelectCards { cards: vec![opt] })
+        .expect("find Opt");
+    assert_eq!(runner.state().objects[&opt].zone, Zone::Exile);
+    assert!(
+        checks() > 0,
+        "the search answer's cast start was checked against the complete-state boundary"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("cast Opt without paying its mana cost");
+    assert_eq!(runner.state().objects[&opt].zone, Zone::Stack);
 }

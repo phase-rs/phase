@@ -155,9 +155,7 @@ fn continuation_for_remaining(
         return None;
     }
 
-    let tracked_set_id = crate::types::identifiers::TrackedSetId(state.next_tracked_set_id);
-    state.next_tracked_set_id += 1;
-    state.tracked_object_sets.insert(tracked_set_id, remaining);
+    let tracked_set_id = super::publish_new_tracked_set(state, remaining, None);
 
     Some(
         ResolvedAbility::new(
@@ -222,13 +220,13 @@ fn advance_explore_all(
         return resolve_single_explorer(state, ability, chosen, remaining, events);
     }
 
-    state.waiting_for = WaitingFor::ExploreChoice {
+    state.set_waiting_for(WaitingFor::ExploreChoice {
         player,
         source_id: ability.source_id,
         choosable,
         remaining,
         pending_effect: Box::new(ability.clone()),
-    };
+    });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),
         source_id: ability.source_id,
@@ -304,7 +302,7 @@ pub fn resolve(
             return Ok(());
         }
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             return Ok(());
         }
     }
@@ -439,7 +437,8 @@ pub(crate) fn resolve_explore_effect(
         //   - keep 1 -> kept_destination (top of library, "put it back")
         //   - keep 0 -> rest_destination (graveyard)
         // The card must NEVER go to hand for a nonland explore.
-        state.waiting_for = WaitingFor::DigChoice {
+        state.set_waiting_for(WaitingFor::DigChoice {
+            mode: crate::types::game_state::DigChoiceMode::Select,
             player: controller,
             library_owner: controller,
             selectable_cards: vec![top_card_id],
@@ -466,7 +465,7 @@ pub(crate) fn resolve_explore_effect(
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
-        };
+        });
 
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),
@@ -531,9 +530,9 @@ pub fn handle_choice(
     // internal neutral sentinel here, not a mid-resolution priority grant; the
     // resolving ability grants the active player priority only after it finishes.
     priority::reset_priority(state);
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
 
     let remaining: Vec<ObjectId> = remaining
         .iter()
@@ -552,6 +551,7 @@ pub fn handle_choice(
 mod tests {
     use super::*;
     use crate::game::engine;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityDefinition, AbilityKind, ControllerRef, Effect, QuantityExpr, ReplacementDefinition,
@@ -690,7 +690,7 @@ mod tests {
         // DigChoice, with the second explore stashed as a continuation.
         assert_eq!(
             state.objects[&explorer]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -717,7 +717,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&explorer]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -747,7 +747,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&explorer]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -863,13 +863,15 @@ mod tests {
         // C1's first explore paused on its DigChoice; C1 has one counter, C2 none.
         assert_eq!(
             state.objects[&c1]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
         );
         assert_eq!(
-            state.objects[&c2].counters.get(&CounterType::Plus1Plus1),
+            state.objects[&c2]
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
             None
         );
 
@@ -879,14 +881,16 @@ mod tests {
 
         assert_eq!(
             state.objects[&c1]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
             "C1's two explores must be consecutive — C2 must not interleave between them"
         );
         assert_eq!(
-            state.objects[&c2].counters.get(&CounterType::Plus1Plus1),
+            state.objects[&c2]
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
             None,
             "C2 must not have explored until C1's doubled explore fully completes"
         );
@@ -897,7 +901,7 @@ mod tests {
         engine::apply_as_current(&mut state, GameAction::SelectCards { cards: vec![] }).unwrap();
         assert_eq!(
             state.objects[&c1]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -905,7 +909,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&c2]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -999,7 +1003,7 @@ mod tests {
         }
         assert!(
             !state.objects[&explorer]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "the explore must not run until the scry choice resolves"
         );
@@ -1019,7 +1023,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&explorer]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -1043,8 +1047,12 @@ mod tests {
             "Jadelight Ranger".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&explorer).unwrap().power = Some(2);
-        state.objects.get_mut(&explorer).unwrap().toughness = Some(1);
+        state.objects.get_mut(&explorer).unwrap().set_power(Some(2));
+        state
+            .objects
+            .get_mut(&explorer)
+            .unwrap()
+            .set_toughness(Some(1));
         state
             .objects
             .get_mut(&explorer)
@@ -1076,7 +1084,7 @@ mod tests {
 
         // CR 701.44a: Land revealed — no counter on explorer
         assert!(!state.objects[&explorer]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1));
         // Land moved to hand
         assert!(state.players[0].hand.contains(&land_id));
@@ -1125,7 +1133,7 @@ mod tests {
 
         // CR 701.44a: Nonland revealed — explorer gets +1/+1 counter
         assert_eq!(
-            state.objects[&explorer].counters[&CounterType::Plus1Plus1],
+            state.objects[&explorer].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             1
         );
 
@@ -1290,7 +1298,7 @@ mod tests {
 
         // With empty library, explorer still gets +1/+1 counter
         assert_eq!(
-            state.objects[&explorer].counters[&CounterType::Plus1Plus1],
+            state.objects[&explorer].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             1
         );
     }
@@ -1356,7 +1364,7 @@ mod tests {
             "explore completion event should identify the exploring permanent"
         );
         assert_eq!(
-            state.objects[&target].counters[&CounterType::Plus1Plus1],
+            state.objects[&target].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             1,
             "targeted explore should put the counter on the chosen creature"
         );
@@ -1541,7 +1549,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&ranger]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -1561,7 +1569,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&ranger]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),

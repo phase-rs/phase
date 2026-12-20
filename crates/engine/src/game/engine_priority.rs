@@ -3,7 +3,10 @@ use crate::types::game_state::{GameState, PendingCostMoveResume, WaitingFor};
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 
-use super::engine::{begin_pending_trigger_target_selection, check_exile_returns, EngineError};
+use super::engine::{
+    begin_pending_trigger_target_selection, check_exile_returns, CarrierSettlement, EngineError,
+    SpellFinalPartRun,
+};
 use super::match_flow;
 use super::players;
 use super::sba;
@@ -228,7 +231,7 @@ pub(super) fn run_post_action_pipeline_after_resumed_resolution_cast(
     }
     // CR 603.2c: the answered action's announcement already claimed this
     // `SpellCast`, so settle queues it once and this pass's scan skips it.
-    state.waiting_for = wait.clone();
+    state.set_waiting_for(wait.clone());
     if !settle_pending_resolution_completion(state, events) {
         return Ok(state.waiting_for.clone());
     }
@@ -520,8 +523,14 @@ fn run_post_action_pipeline_core(
     // CR 117.3b + CR 117.5: set only when this pass retires its exact carrier.
     let mut completion_recipient = None;
     let carrier_before_final_part = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
-    let final_part_ran = super::engine::run_spell_final_part_if_due(state, events)
+    let final_part_run =
+        super::engine::run_spell_final_part_if_due_for_priority_boundary(state, events);
+    let final_part_ran = !matches!(final_part_run, SpellFinalPartRun::NotRun)
         || final_part_boundary == SpellFinalPartBoundary::RanBeforePass;
+    let carrier_settlement_deferred = matches!(
+        final_part_run,
+        SpellFinalPartRun::Completed(CarrierSettlement::DeferredUntilAfterPlacement)
+    );
     if carrier_before_final_part.is_some()
         && state.resolving_stack_entry.is_none()
         && matches!(state.waiting_for, WaitingFor::Priority { .. })
@@ -1038,7 +1047,7 @@ fn run_post_action_pipeline_core(
             triggers::can_drain_deferred_triggers(state, drain_policy)
         };
         if queue_drains {
-            batch.append(&mut state.deferred_triggers);
+            batch.extend(triggers::withdraw_deferred(state, |_, _| true));
         }
         // CR 603.12: the `Any` scope over an empty slice would expire every
         // live reflexive delayed trigger, so only real answer events select it.
@@ -1064,7 +1073,17 @@ fn run_post_action_pipeline_core(
             batch.extend(state_triggers);
         }
         if let Some(wf) = place_priority_batch(state, batch, answer_delayed_events, events) {
-            state.waiting_for = wf;
+            state.set_waiting_for(wf);
+        }
+        if carrier_settlement_deferred && matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+            super::engine::settle_resolving_stack_entry_after_continuation_resume(state);
+            if carrier_before_final_part.is_some()
+                && state.resolving_stack_entry.is_none()
+                && matches!(state.waiting_for, WaitingFor::Priority { .. })
+            {
+                effective_default = state.waiting_for.clone();
+                completion_recipient = completed_priority_recipient(state);
+            }
         }
     }
 
@@ -1130,7 +1149,7 @@ fn run_post_action_pipeline_core(
             state.consumed_before_priority_trigger_events.clear();
             // CR 603.3c + CR 603.3d: a trigger this pass placed still announces its choices.
             if let Some(waiting_for) = begin_pending_trigger_target_selection(state, events)? {
-                state.waiting_for = waiting_for;
+                state.set_waiting_for(waiting_for);
                 persist_carried_recipient_across_prompt(
                     state,
                     priority_recipient,
@@ -1168,7 +1187,7 @@ fn run_post_action_pipeline_core(
     }
 
     if let Some(waiting_for) = begin_pending_trigger_target_selection(state, events)? {
-        state.waiting_for = waiting_for.clone();
+        state.set_waiting_for(waiting_for.clone());
         persist_carried_recipient_across_prompt(state, priority_recipient, completion_recipient);
         return Ok(waiting_for);
     }
@@ -1296,9 +1315,10 @@ pub(crate) fn queue_collected_triggers(
     let origin = parked_batch_origin(&state.waiting_for);
     let mut contexts = Vec::new();
     collection.commit_into(state, &mut contexts);
-    let first_new_context = state.deferred_triggers.len();
-    state.deferred_triggers.extend(contexts);
-    triggers::stamp_deferred_triggers_from(state, first_new_context, origin);
+    for context in &mut contexts {
+        context.batch_origin = origin;
+    }
+    triggers::defer_pending(state, contexts);
     super::announcement_triggers::claim_ordinary_collected_span(state, events, 0, events.len());
 }
 
@@ -1537,7 +1557,7 @@ fn ensure_terminal_cast_spell_triggers_collected(
     triggers::collect_triggers_into_deferred(state, &[event]);
 }
 
-fn flush_pending_priority_intercepts(
+pub(super) fn flush_pending_priority_intercepts(
     state: &mut GameState,
     outgoing: WaitingFor,
     semantic_caster: Option<crate::types::player::PlayerId>,
@@ -1927,6 +1947,7 @@ mod tests {
                     player_id: PlayerId(0),
                     amount: 1,
                     applied: HashSet::new(),
+                    damage_source: Default::default(),
                 }));
             state.waiting_for = replacement_wf;
             let events = vec![minimal_zone_changed(
@@ -1948,7 +1969,7 @@ mod tests {
             prevention_tally: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
-            unpreventable_counter_riders: Vec::new(),
+            unpreventable_damage_riders: Vec::new(),
             phase_c_remnant: None,
         }));
         let wf = combat_state.waiting_for.clone();
@@ -2026,11 +2047,11 @@ mod tests {
             {
                 let obj = state.objects.get_mut(&victim).unwrap();
                 obj.card_types.core_types.push(CoreType::Creature);
-                obj.base_power = Some(2);
-                obj.base_toughness = Some(2);
-                obj.power = Some(2);
-                obj.toughness = Some(2);
-                obj.damage_marked = 2;
+                obj.set_copiable_base_power(Some(2));
+                obj.set_copiable_base_toughness(Some(2));
+                obj.set_power(Some(2));
+                obj.set_toughness(Some(2));
+                obj.set_damage_marked(2);
             }
             // Exiled card linked "until victim leaves the battlefield" so
             // `check_exile_returns` runs and emits a `ZoneChanged` event between
@@ -2345,6 +2366,9 @@ mod announcement_settlement_tests {
     /// takes the installing branch.
     fn construction_prompt(player: PlayerId) -> WaitingFor {
         WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             player,
             choice_type: crate::types::ability::ChoiceType::OddOrEven,
             options: Vec::new(),

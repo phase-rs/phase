@@ -1,6 +1,7 @@
 use crate::game::effects::counters::{
     add_counter_with_replacement, stash_pending_counter_completion,
 };
+use crate::game::object_reads::Reader;
 use crate::game::quantity::resolve_quantity;
 use crate::types::ability::{
     Effect, EffectError, EffectKind, QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetRef,
@@ -74,7 +75,7 @@ pub fn resolve(
             continuation.target_choice_timing = TargetChoiceTiming::Resolution;
             state
                 .park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
-            state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
                 prior_choices: Default::default(),
                 player: controller,
                 cards: tied,
@@ -83,7 +84,7 @@ pub fn resolve(
                 constraint: None,
                 source_id,
                 reciprocal_role: None,
-            };
+            });
             Ok(())
         }
     }
@@ -109,10 +110,11 @@ pub(crate) fn least_toughness_creatures(state: &GameState, controller: PlayerId)
             {
                 return None;
             }
-            Some((obj_id, obj.toughness.unwrap_or(0)))
+            Some((obj_id, obj.toughness(Reader::Ability).unwrap_or(0)))
         })
         .collect();
-    let Some(min_toughness) = creatures.iter().map(|(_, t)| *t).min() else {
+    let Some(min_toughness) = crate::game::extremum::least(creatures.iter().map(|(_, t)| *t))
+    else {
         return Vec::new();
     };
     creatures
@@ -205,10 +207,10 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(toughness);
-        obj.power = Some(1);
-        obj.toughness = Some(toughness);
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(toughness));
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(toughness));
         id
     }
 
@@ -257,7 +259,12 @@ mod tests {
 
         // Counters placed on the smallest creature
         let obj = state.objects.get(&small).unwrap();
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), Some(2));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(2)
+        );
         // Should NOT be waiting for a choice
         assert!(
             !matches!(state.waiting_for, WaitingFor::ChooseFromZoneChoice { .. }),

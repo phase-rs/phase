@@ -1,6 +1,7 @@
+use crate::game::object_reads::Reader;
 use std::cell::OnceCell;
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::game::casting;
 use crate::game::combat::AttackTarget;
@@ -9,9 +10,10 @@ use crate::game::effects::prepare;
 use crate::game::keywords;
 use crate::game::mana_sources;
 use crate::game::mulligan;
+use crate::game::play_trace::AnswerOptionality;
 use crate::types::ability::{
     ChoiceType, ChooseFromZoneConstraint, CounterCostSelection, ObjectSelectionCardinality,
-    TapCreaturesSelectionMode, TargetRef,
+    SharedQuality, SharedQualityRelation, TapCreaturesSelectionMode, TargetRef,
 };
 use crate::types::actions::{
     CastChoice, GameAction, LearnOption, MulliganChoice, OutsideGameSelection,
@@ -22,9 +24,9 @@ use crate::types::card_type::CoreType;
 use crate::types::counter::CounterMatch;
 use crate::types::game_state::{
     CastOfferKind, CastPaymentMode, CastingVariant, CompanionDeclaration, ConvokeMode, CostResume,
-    CounterCostChoice, CounterMoveChoice, CounterRemoveChoice, GameState, MulliganDecisionPhase,
-    PayCostKind, PayableResource, PendingMulliganAction, RetargetScope, RetargetSlotAddress,
-    TargetSelectionSlot, WaitingFor,
+    CounterCostChoice, CounterMoveChoice, CounterRemovalBudget, CounterRemovalResponse, DamageRow,
+    DistributionScope, GameState, MulliganDecisionPhase, PayCostKind, PendingMulliganAction,
+    RetargetScope, RetargetSlotAddress, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::MAX_INTERACTION_LIST_LEN;
@@ -32,6 +34,7 @@ use crate::types::mana::ManaType;
 use crate::types::match_config::DeckCardCount;
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
+use crate::types::un_actions::SayPhraseReport;
 use crate::types::zones::Zone;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +82,11 @@ pub struct CandidateAction {
 
 const SELECTION_POOL_CAP: usize = 12;
 const SELECTION_CANDIDATE_CAP: usize = 64;
+/// With up to 15 name representatives, every legal representative singleton
+/// and pair fits (1 + 15 + 105 = 121, including the empty choice). Larger
+/// pools get representative singletons first, then pairs in relevance order,
+/// up to this cap. Additional copies and swaps share the remaining budget.
+pub const DISTINCT_NAME_CANDIDATE_CAP: usize = 128;
 
 /// Bounds for gang-block proposal enumeration against a CR 509.1b
 /// minimum-blocker restriction. Sized so the widest realistic case stays cheap:
@@ -329,34 +337,33 @@ fn counter_move_distribution_candidates(
 // wants finer counter-shedding control.
 fn counter_removal_candidates(
     player: PlayerId,
-    available: &[(crate::types::counter::CounterType, u32)],
+    available: &[CounterRemovalBudget],
     max_total: Option<u32>,
+    optionality: AnswerOptionality,
 ) -> Vec<CandidateAction> {
-    let mut actions = vec![candidate(
-        GameAction::ChooseCountersToRemove { selections: vec![] },
-        TacticalClass::Selection,
-        Some(player),
-    )];
+    let make_candidate = |response| {
+        candidate(
+            GameAction::ChooseCountersToRemove { response },
+            TacticalClass::Selection,
+            Some(player),
+        )
+    };
+    let mut actions = vec![make_candidate(CounterRemovalResponse::Remove(Vec::new()))];
+    if optionality == AnswerOptionality::Optional {
+        actions.push(make_candidate(CounterRemovalResponse::Decline));
+    }
     let mut budget = max_total.unwrap_or(u32::MAX);
-    let remove_all: Vec<CounterRemoveChoice> = available
+    let remove_all: Vec<_> = available
         .iter()
-        .filter_map(|(counter_type, count)| {
-            let take = (*count).min(budget);
-            budget -= take;
-            (take > 0).then(|| CounterRemoveChoice {
-                counter_type: counter_type.clone(),
-                count: take,
-            })
+        .flat_map(CounterRemovalBudget::rows)
+        .filter_map(|row| {
+            let count = row.count.min(budget);
+            budget -= count;
+            (count > 0).then_some(CounterCostChoice { count, ..row })
         })
         .collect();
     if !remove_all.is_empty() {
-        actions.push(candidate(
-            GameAction::ChooseCountersToRemove {
-                selections: remove_all,
-            },
-            TacticalClass::Selection,
-            Some(player),
-        ));
+        actions.push(make_candidate(CounterRemovalResponse::Remove(remove_all)));
     }
     actions
 }
@@ -518,8 +525,9 @@ pub fn candidate_actions_exact(state: &GameState) -> Vec<CandidateAction> {
             player,
             available,
             max_total,
+            optionality,
             ..
-        } => counter_removal_candidates(*player, available, *max_total),
+        } => counter_removal_candidates(*player, available, *max_total, *optionality),
         // CR 603.3b: Trigger ordering enumeration. Full n! permutations explode
         // (8! = 40320) so cap at n <= 4 (24 perms); larger groups generate only
         // identity + reverse, which is enough variety for search lookahead to
@@ -1133,7 +1141,10 @@ pub fn candidate_actions_broad_with_probe(
                 selection.current_slot,
                 &selection.current_legal_targets,
             );
-            if state.waiting_for.allows_cancel_cast() {
+            if state
+                .waiting_for
+                .allows_cancel_cast(state.pending_cast.as_deref())
+            {
                 actions.push(candidate(
                     GameAction::CancelCast,
                     TacticalClass::Pass,
@@ -1159,13 +1170,35 @@ pub fn candidate_actions_broad_with_probe(
             valid_attack_targets,
             valid_attack_targets_by_attacker,
             ..
-        } => attacker_actions(
-            state,
-            *player,
-            valid_attacker_ids,
-            valid_attack_targets,
-            valid_attack_targets_by_attacker.as_ref(),
-        ),
+        } => {
+            // CR 805.10b: the combined attack declaration is team-owned —
+            // every living member needs the proposals with their own
+            // semantic owner, mirroring the Priority arm. Holder-stamped
+            // declarations are dropped from a teammate's contract by the
+            // owner filter, leaving an AI teammate no legal action (the
+            // driver then faults and wedges the game).
+            if crate::game::topology::side_takes_shared_turn(state, *player) {
+                let mut actions = Vec::new();
+                for member in crate::game::topology::team_members(state, *player) {
+                    actions.extend(attacker_actions(
+                        state,
+                        member,
+                        valid_attacker_ids,
+                        valid_attack_targets,
+                        valid_attack_targets_by_attacker.as_ref(),
+                    ));
+                }
+                actions
+            } else {
+                attacker_actions(
+                    state,
+                    *player,
+                    valid_attacker_ids,
+                    valid_attack_targets,
+                    valid_attack_targets_by_attacker.as_ref(),
+                )
+            }
+        }
         WaitingFor::DeclareBlockers {
             player,
             valid_blocker_ids,
@@ -1718,12 +1751,26 @@ pub fn candidate_actions_broad_with_probe(
             constraint,
             ..
         } => {
-            let sizes = if *up_to {
-                (0..=*count).collect()
+            let sizes = (if *up_to { 0 } else { *count })..=*count;
+            if let Some(
+                constraint @ ChooseFromZoneConstraint::SharesQualities {
+                    qualities,
+                    relation: SharedQualityRelation::DoesNotShare,
+                },
+            ) = constraint
+            {
+                distinct_quality_select_card_candidates(
+                    state, *player, cards, *count, *up_to, qualities, constraint,
+                )
             } else {
-                vec![*count]
-            };
-            constrained_select_card_candidates(state, *player, cards, sizes, constraint.as_ref())
+                constrained_select_card_candidates(
+                    state,
+                    *player,
+                    cards,
+                    sizes,
+                    constraint.as_ref(),
+                )
+            }
         }
         // CR 701.4a: behold picks exactly one beholdable object. Each candidate is
         // a single-object `SelectCards`. The choice is rational-neutral for the
@@ -1901,15 +1948,26 @@ pub fn candidate_actions_broad_with_probe(
             // Offer a few valid kept-subsets within the cap: keep nothing
             // (sacrifice all) and a greedy subset that keeps the most creatures
             // (lowest power first while the running total fits the cap).
-            let power = |id: &ObjectId| state.objects.get(id).and_then(|o| o.power).unwrap_or(0);
+            let power = |id: &ObjectId| {
+                state
+                    .objects
+                    .get(id)
+                    .and_then(|o| o.power(Reader::Outside))
+                    .unwrap_or(0)
+            };
             let mut by_power = eligible.clone();
             by_power.sort_by_key(power);
             let mut greedy = Vec::new();
-            let mut total = 0i32;
+            // CR 107.1b: negative power counts, so the running total is signed and
+            // exact (i64, as `arithmetic::sum_exact_i64` adds): later positive powers
+            // cancel earlier negative ones even past the i32 limits. The action check
+            // (`choose_and_sacrifice_rest::total_power`) sums the same powers exactly
+            // and narrows once, so it accepts every subset offered here.
+            let mut total = 0i64;
             for id in by_power {
-                let p = power(&id);
-                if total + p <= *cap {
-                    total += p;
+                let next = total.saturating_add(i64::from(power(&id)));
+                if next <= i64::from(*cap) {
+                    total = next;
                     greedy.push(id);
                 }
             }
@@ -2303,13 +2361,17 @@ pub fn candidate_actions_broad_with_probe(
             count,
             cards,
             up_to,
+            min_count,
             unless_filter,
             source_id,
             ..
         } => {
-            // CR 701.9b: When up_to, generate combinations for all valid sizes 0..=count.
+            // CR 701.9b: the discarding player chooses the cards. When up_to,
+            // generate combinations for every size min_count..=count: the
+            // floor is 0 for "up to N" / "any number" (CR 107.1c: "any number"
+            // includes zero) and 1 for the card's own "one or more" wording.
             let sizes = if *up_to {
-                (0..=*count).collect()
+                (*min_count..=*count).collect()
             } else {
                 vec![*count]
             };
@@ -3060,6 +3122,43 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*player),
             )))
             .collect(),
+        // Un-card (no CR entry) + CR 118.12a: a TIMED spoken payment (Toy
+        // Boat's "Say \"Toy Boat\" quickly") is paid by host-stamped
+        // `GameAction::SayPhrase` observations. Offer the next saying and the
+        // explicit decline. The projected saying is a pure function of state —
+        // it never reads a clock, so the payload (and its interaction action
+        // id) is identical on every read and the projection runs on hosts with
+        // no `std` clock (browser WASM). `at_ms` is a placeholder: the
+        // authoritative submission boundary stamps the instant the action is
+        // submitted (`GameAction::stamped_by_host`). The sequence continues
+        // from the last ACCEPTED one, not from the count of sayings, so a
+        // number skipped by a lost attempt never makes the next saying stale.
+        WaitingFor::UnlessPayment { player, cost, .. }
+            if crate::game::un_actions::is_timed_saying(cost) =>
+        {
+            let payment = state.say_payment.as_ref();
+            let payment_id = payment.map_or(0, |p| p.id);
+            let next_seq = payment
+                .and_then(|p| p.last_seq)
+                .map_or(1, |seq| seq.saturating_add(1));
+            vec![
+                candidate(
+                    GameAction::SayPhrase {
+                        payment: payment_id,
+                        seq: next_seq,
+                        at_ms: 0,
+                        report: SayPhraseReport::Saying,
+                    },
+                    TacticalClass::Selection,
+                    Some(*player),
+                ),
+                candidate(
+                    GameAction::PayUnlessCost { pay: false },
+                    TacticalClass::Selection,
+                    Some(*player),
+                ),
+            ]
+        }
         // CR 118.12: "Counter unless pays" — opponent chooses pay or decline.
         WaitingFor::UnlessPayment { player, .. } => {
             let mut answers = vec![candidate(
@@ -3697,6 +3796,21 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*player),
             )]
         }
+        WaitingFor::DistributeAmong {
+            player,
+            total,
+            scope: DistributionScope::DamageReplacement { rows, .. },
+            ..
+        } => redirect_distributions(*total, rows)
+            .into_iter()
+            .map(|distribution| {
+                candidate(
+                    GameAction::DistributeAmong { distribution },
+                    TacticalClass::Replacement,
+                    Some(*player),
+                )
+            })
+            .collect(),
         // CR 601.2d: Distribute — the even split as default, plus a lethal-first
         // split so a division that actually kills its targets exists in the
         // candidate set. The even split whiffs whenever the pool spreads below
@@ -3707,7 +3821,7 @@ pub fn candidate_actions_broad_with_probe(
             player,
             total,
             targets,
-            scope: scope @ crate::types::game_state::DistributionScope::ResolutionCandidates { .. },
+            scope: scope @ DistributionScope::ResolutionCandidates { .. },
             ..
         } => resolution_division_distributions(
             state,
@@ -3729,7 +3843,7 @@ pub fn candidate_actions_broad_with_probe(
             player,
             total,
             targets,
-            scope: crate::types::game_state::DistributionScope::AnnouncedTargets,
+            scope: DistributionScope::AnnouncedTargets,
             ..
         } => {
             if targets.is_empty() {
@@ -3834,36 +3948,6 @@ pub fn candidate_actions_broad_with_probe(
                 )
             })
             .collect(),
-        // CR 732.2a: an accepted object-growth loop collapses into a finite count the
-        // controller names. Offer only N=1 rather than the whole `min..=max` range: the AI
-        // never wants a huge pile, and one candidate bounds search regardless of how wide
-        // the prompt is. Must precede the general arm below.
-        //
-        // CR 732.2c: `max` is NOT a fixed 1000 — it is the count the table accepted
-        // (`pending_materialization_count`), and a 0 in it reaches this prompt. No live path
-        // writes one: a shortcut answered at a count of zero performs nothing and stashes
-        // nothing, so it mints no prompt at all. A save written before that swallow decodes
-        // its 0 through the production restore and arrives here. Clamp, or the generator's
-        // sole candidate is rejected by the reducer's `amount > max` guard and the AI has no
-        // legal action at this prompt.
-        //
-        // AI-reachable: the `WaitingFor::LoopShortcut` arm below proposes a capacity-valued
-        // `Fixed` against a bounded offer that publishes no pins, and only a `Fixed` count routes
-        // through `materialize_fixed_shortcut` — the single path that registers the stash
-        // `turns.rs` turns into this prompt. A human-declared shortcut in a mixed game reaches
-        // this prompt too.
-        WaitingFor::PayAmountChoice {
-            player,
-            resource: PayableResource::LoopCollapse { .. },
-            max,
-            ..
-        } => vec![candidate(
-            GameAction::SubmitPayAmount {
-                amount: (*max).min(1),
-            },
-            TacticalClass::Selection,
-            Some(*player),
-        )],
         // CR 107.1c + CR 107.14: Enumerate every legal amount in [min, max].
         // AI search layer picks among these; for a damage-scaling effect like
         // Galvanic Discharge the evaluator prefers the maximum (most damage).
@@ -4054,12 +4138,8 @@ pub fn candidate_actions_broad_with_probe(
             period,
             ..
         } => {
-            let unprovable = schema.headroom
-                == crate::analysis::decision_template::RepresentableHeadroom::Unmeasured
-                && certificate.per_cycle.is_none()
-                && period.is_empty()
-                && schema.iteration_count
-                    != crate::analysis::decision_template::IterationCount::WithoutEnd;
+            let unprovable =
+                crate::analysis::loop_check::offer_proves_no_count(schema, certificate, period);
             // Emit only the quantity choices the offer can actually take. A bounded offer gets
             // `Fixed` at the published capacity below when its pin set permits a
             // `template: None` declaration; where neither applies, `DeclineShortcut` really is
@@ -4178,8 +4258,9 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*proposer),
             ),
         ],
-        // CR 732.2b: the pre-cast route is accepted, or shortened at a breakpoint issued to this
-        // responder.
+        // CR 732.2b: the pre-cast route is accepted or shortened at an issued breakpoint.
+        // Every issued breakpoint is a candidate here. The filter asks the live
+        // admission gate whether the responder has a different game choice.
         WaitingFor::RespondToPrecastCopyShortcut {
             player,
             epoch,
@@ -4248,7 +4329,7 @@ pub(crate) fn power_threshold_witness(
             return None;
         }
         chosen.push(id);
-        total += power;
+        total = total.saturating_add(power);
         if total >= threshold {
             return Some(chosen);
         }
@@ -4317,14 +4398,34 @@ fn semantic_candidate_actions_with_probe(
         actions.extend(candidate_actions_broad_with_probe(state, probe));
     }
 
-    let allows_cancel_cast = state.waiting_for.allows_cancel_cast()
-        || (matches!(state.waiting_for, WaitingFor::DistributeAmong { .. })
-            && state.pending_cast.is_some());
+    let allows_cancel_cast = state
+        .waiting_for
+        .allows_cancel_cast(state.pending_cast.as_deref())
+        || (matches!(
+            state.waiting_for,
+            WaitingFor::DistributeAmong {
+                scope: DistributionScope::AnnouncedTargets,
+                ..
+            }
+        ) && state
+            .pending_cast
+            .as_deref()
+            .is_some_and(|pending| !pending.activation_cost_committed));
     // `allows ⟹ has` for every cast state, so a `has_pending_cast` conjunct
     // here would be redundant; keyword-activation announcements (CR 602.2b)
     // allow cancel without a pending cast, and this generic push is their
     // single offer site.
-    if allows_cancel_cast && !matches!(state.waiting_for, WaitingFor::TargetSelection { .. }) {
+    // An X turn-up can always be completed for zero. Withdrawal is only
+    // offered to humans (legal_actions_full), never as a search alternative.
+    // `TargetSelection` and `ManaAbilityManaPayment` emit their own cancel in
+    // their broad arms, so the generic push must not duplicate them.
+    if allows_cancel_cast
+        && !state.waiting_for.is_turn_face_up_announcement()
+        && !matches!(
+            state.waiting_for,
+            WaitingFor::TargetSelection { .. } | WaitingFor::ManaAbilityManaPayment { .. }
+        )
+    {
         if let Some(player) = state.waiting_for.acting_player() {
             actions.push(candidate(
                 GameAction::CancelCast,
@@ -5142,22 +5243,17 @@ pub(crate) fn priority_actions_with_probe(
         if !object.face_down || object.controller != player {
             continue;
         }
-        match crate::game::morph::turn_face_up_offer(state, player, object_id) {
-            Some(crate::game::morph::TurnFaceUpOffer::Ready) => {
-                actions.push(candidate(
-                    GameAction::TurnFaceUp { object_id, x: 0 },
-                    TacticalClass::Ability,
-                    Some(player),
-                ));
-            }
-            // CR 107.3d: the player chooses X immediately before paying, so a
-            // flat action list has no value to offer. Announcing one here would
-            // be the engine choosing for them. Stated rather than silently
-            // dropped: Warbreak Trumpeter, Bane of the Living and Aurelia's
-            // Vindicator stay unofferable until the client can announce an X for
-            // a special action.
-            Some(crate::game::morph::TurnFaceUpOffer::RequiresChosenX) | None => {}
-        }
+        let x = match crate::game::morph::turn_face_up_offer(state, player, object_id) {
+            Some(crate::game::morph::TurnFaceUpOffer::Ready) => Some(0),
+            // CR 107.3d: offer the announcement, not a value chosen for the player.
+            Some(crate::game::morph::TurnFaceUpOffer::RequiresChosenX(_)) => None,
+            None => continue,
+        };
+        actions.push(candidate(
+            GameAction::TurnFaceUp { object_id, x },
+            TacticalClass::Ability,
+            Some(player),
+        ));
     }
 
     // CR 702.106c / CR 116.2j / CR 905.4a: turning a face-down hidden agenda conspiracy in
@@ -5168,7 +5264,10 @@ pub(crate) fn priority_actions_with_probe(
             crate::game::morph::turn_face_up_offer(state, player, object_id)
         {
             actions.push(candidate(
-                GameAction::TurnFaceUp { object_id, x: 0 },
+                GameAction::TurnFaceUp {
+                    object_id,
+                    x: Some(0),
+                },
                 TacticalClass::Ability,
                 Some(player),
             ));
@@ -5863,21 +5962,11 @@ pub(super) fn suspend_payment_candidates_are_exhaustive(
         WaitingFor::ManaPayment {
             convoke_mode: None, ..
         } => actions.iter().all(|action| match action {
-            // Candidate mana activations use Auto. A nested mana leg can have
-            // a different manually funded route that this list doesn't offer.
-            GameAction::ActivateAbility { .. } => {
+            // Candidate mana activations, land taps included, use Auto. A nested
+            // mana leg can have a different manually funded route that this
+            // list doesn't offer.
+            GameAction::ActivateAbility { .. } | GameAction::TapLandForMana { .. } => {
                 casting::activates_mana_ability_without_mana_payment(state, action)
-            }
-            GameAction::TapLandForMana { selection } => {
-                selection.ability_index.is_none_or(|ability_index| {
-                    state
-                        .objects
-                        .get(&selection.source.object_id)
-                        .and_then(|source| source.abilities.get(ability_index))
-                        .is_some_and(|ability| {
-                            crate::game::mana_abilities::mana_sub_cost_of(&ability.cost).is_none()
-                        })
-                })
             }
             GameAction::PassPriority | GameAction::CancelCast => true,
             _ => false,
@@ -5990,6 +6079,189 @@ fn constrained_select_card_candidates(
         .collect()
 }
 
+/// CR 201.2b + CR 608.2d: bounded selections of a chosen set with disjoint qualities.
+/// Under a name-only constraint, keep the first card per name as its representative.
+/// Sample nonlands first, then descending mana value, breaking ties by prompt order.
+/// For name-only up-to choices of two or more cards, prioritize representative
+/// singletons and pairs across the full pool, then the greedy set and bounded
+/// larger combinations. Other prompts start with the bounded sample and
+/// backfill uncovered representatives and the greedy set when eligible.
+/// Remaining capacity can offer copy singletons and same-name swaps, which can
+/// differ in game state such as Skullbriar's retained counters (CR 101.1 and 122.2).
+fn distinct_quality_select_card_candidates(
+    state: &GameState,
+    player: PlayerId,
+    cards: &[ObjectId],
+    count: usize,
+    up_to: bool,
+    qualities: &[SharedQuality],
+    constraint: &ChooseFromZoneConstraint,
+) -> Vec<CandidateAction> {
+    let legal = |combo: &[ObjectId]| {
+        crate::game::effects::choose_from_zone::selection_satisfies_constraint(
+            state,
+            combo,
+            Some(constraint),
+        )
+    };
+    // CR 201.2b: Cards with a name in common cannot be chosen together.
+    // Group only for a name-only constraint, since copies can differ in
+    // other qualities as well as in state such as retained counters.
+    let groups_by_name = matches!(qualities, [SharedQuality::Name]);
+    let mut name_groups = HashMap::<_, Vec<ObjectId>>::new();
+    let mut representatives: Vec<_> = cards
+        .iter()
+        .copied()
+        .filter(|id| {
+            let Some(object) = state.objects.get(id).filter(|_| groups_by_name) else {
+                return true;
+            };
+            let mut names: Vec<_> = crate::game::filter::object_shared_quality_values_public(
+                object,
+                &SharedQuality::Name,
+                &state.all_creature_types,
+            )
+            .into_iter()
+            .collect();
+            names.sort_unstable();
+            // A nameless object shares no name, so it stays individually eligible.
+            if names.is_empty() {
+                return true;
+            }
+            let group = name_groups.entry(names).or_default();
+            group.push(*id);
+            group.len() == 1
+        })
+        .collect();
+    // CR 205.2a + CR 202.3: Use card type and mana value as relevance proxies
+    // so pools with many distinct land names leave room for nonlands. CR 202.3d:
+    // a split card off the stack has the combined mana value of its halves.
+    representatives.sort_by_key(|id| {
+        state.objects.get(id).map_or((true, Reverse(0)), |object| {
+            (
+                object.card_types.core_types.contains(&CoreType::Land),
+                Reverse(object.effective_mana_value()),
+            )
+        })
+    });
+    let prioritize_pairs = groups_by_name && up_to && count >= 2;
+    let cap = if prioritize_pairs {
+        DISTINCT_NAME_CANDIDATE_CAP
+    } else {
+        SELECTION_CANDIDATE_CAP
+    };
+    let mut selections = if prioritize_pairs {
+        (0..=2)
+            .flat_map(|size| LazyCombinations::new(&representatives, size))
+            .filter(|combo| legal(combo))
+            .take(cap)
+            .collect()
+    } else {
+        let mut selections = bounded_combinations_for_sizes(
+            &representatives,
+            (if up_to { 0 } else { count })..=count,
+            SELECTION_POOL_CAP,
+            cap,
+        );
+        selections.retain(|combo| legal(combo));
+        if up_to && count > 0 {
+            for &card in &representatives {
+                if selections.len() >= cap {
+                    break;
+                }
+                if !selections.iter().flatten().any(|&id| id == card)
+                    && legal(std::slice::from_ref(&card))
+                {
+                    selections.push(vec![card]);
+                }
+            }
+        }
+        selections
+    };
+    if selections.len() < cap {
+        let mut maximal = Vec::new();
+        for &card in &representatives {
+            if maximal.len() == count {
+                break;
+            }
+            maximal.push(card);
+            if !legal(&maximal) {
+                maximal.pop();
+            }
+        }
+        if maximal.len() >= 2 && (up_to || maximal.len() == count) && !selections.contains(&maximal)
+        {
+            selections.push(maximal);
+        }
+    }
+    if prioritize_pairs && selections.len() < cap {
+        let remaining = cap - selections.len();
+        // Allow one extra result in case the greedy set is also in the sample.
+        let mut larger = bounded_combinations_for_sizes(
+            &representatives,
+            3..=count.min(SELECTION_POOL_CAP),
+            SELECTION_POOL_CAP,
+            remaining + 1,
+        );
+        larger.retain(|combo| legal(combo) && !selections.contains(combo));
+        larger.truncate(remaining);
+        selections.extend(larger);
+    }
+    if up_to && count > 0 {
+        for &card in cards {
+            if selections.len() >= cap {
+                break;
+            }
+            let singleton = vec![card];
+            if !selections.contains(&singleton) && legal(&singleton) {
+                selections.push(singleton);
+            }
+        }
+    }
+    if groups_by_name && selections.len() < cap {
+        let siblings_by_representative: HashMap<_, _> = name_groups
+            .values()
+            .filter(|group| group.len() > 1)
+            .map(|group| (group[0], &group[1..]))
+            .collect();
+        if !siblings_by_representative.is_empty() {
+            // Visit only the selections from the earlier passes, so each
+            // additional candidate differs from its original by one swap.
+            'selections: for index in 0..selections.len() {
+                if selections[index].len() < 2 {
+                    continue;
+                }
+                let original = selections[index].clone();
+                for (position, card) in original.iter().enumerate() {
+                    let Some(&siblings) = siblings_by_representative.get(card) else {
+                        continue;
+                    };
+                    for &sibling in siblings {
+                        let mut swapped = original.clone();
+                        swapped[position] = sibling;
+                        if legal(&swapped) && !selections.contains(&swapped) {
+                            selections.push(swapped);
+                            if selections.len() == cap {
+                                break 'selections;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    selections
+        .into_iter()
+        .map(|cards| {
+            candidate(
+                GameAction::SelectCards { cards },
+                TacticalClass::Selection,
+                Some(player),
+            )
+        })
+        .collect()
+}
+
 /// CR 401.4 + CR 608.2d + CR 702.60a: The bottom-order response is a full
 /// permutation of the revealed pile. The owner of those cards may arrange them
 /// in any order (CR 401.4). `bounded_select_card_permutations` yields bounded
@@ -6019,45 +6291,20 @@ fn remove_counter_cost_distribution_candidate(
 ) -> Vec<CandidateAction> {
     let mut remaining = count;
     let mut distribution = Vec::new();
-    for &object_id in cards {
+    for mut row in crate::game::effects::counters::counter_removal_budgets(
+        state,
+        cards.iter().copied(),
+        counter_type,
+    )
+    .iter()
+    .flat_map(CounterRemovalBudget::rows)
+    {
         if remaining == 0 {
             break;
         }
-        let Some(obj) = state.objects.get(&object_id) else {
-            continue;
-        };
-        let mut available: Vec<_> = match counter_type {
-            CounterMatch::OfType(counter_type) => obj
-                .counters
-                .get(counter_type)
-                .copied()
-                .into_iter()
-                .map(|count| (counter_type.clone(), count))
-                .collect(),
-            CounterMatch::Any => obj
-                .counters
-                .iter()
-                .map(|(counter_type, count)| (counter_type.clone(), *count))
-                .collect(),
-        };
-        // Issue #4878: `obj.counters` is a default-RandomState HashMap; sort by
-        // CounterType so the emitted distribution's content is a function of
-        // game state, not per-process hash iteration order.
-        available.sort_by(|a, b| a.0.cmp(&b.0));
-        for (counter_type, available) in available {
-            if remaining == 0 {
-                break;
-            }
-            let assigned = available.min(remaining);
-            if assigned > 0 {
-                distribution.push(CounterCostChoice {
-                    object_id,
-                    counter_type,
-                    count: assigned,
-                });
-                remaining -= assigned;
-            }
-        }
+        row.count = row.count.min(remaining);
+        remaining -= row.count;
+        distribution.push(row);
     }
     if remaining == 0 {
         vec![candidate(
@@ -6598,15 +6845,13 @@ where
     let mut actions = Vec::new();
     for size in 1..=creatures_with_power.len() {
         for combo in combinations_generic(&ids, size) {
-            let total: i32 = combo
-                .iter()
-                .filter_map(|id| {
+            let total =
+                crate::game::arithmetic::sum_saturating_i32(combo.iter().filter_map(|id| {
                     creatures_with_power
                         .iter()
                         .find(|(cid, _)| cid == id)
                         .map(|(_, p)| *p)
-                })
-                .sum();
+                }));
             if satisfies(total) {
                 actions.push(candidate(wrap(combo), TacticalClass::Utility, Some(player)));
                 if actions.len() >= MAX_CANDIDATES {
@@ -7105,6 +7350,48 @@ fn lethal_top_up(state: &GameState, target: &TargetRef) -> Option<u32> {
     Some(needed.saturating_sub(1))
 }
 
+/// CR 614.9: enumerate bounded shares in occurrence order, including zeros.
+/// Each prefix leaves enough capacity for the remainder. Iterative backtracking
+/// bounds the work even with many simultaneous recipients or a large shield.
+fn redirect_distributions(total: u32, rows: &[DamageRow]) -> Vec<Vec<(TargetRef, u32)>> {
+    const LIMIT: usize = 32;
+    let mut suffix = vec![0u32; rows.len() + 1];
+    for (index, row) in rows.iter().enumerate().rev() {
+        suffix[index] = suffix[index + 1].saturating_add(row.max);
+    }
+    if total == 0 || total > suffix[0] {
+        return Vec::new();
+    }
+
+    let mut distributions = Vec::new();
+    let mut shares = Vec::with_capacity(rows.len());
+    let mut remaining = total;
+    loop {
+        // Extend the prefix with the smallest feasible value at every row.
+        for (index, row) in rows.iter().enumerate().skip(shares.len()) {
+            let share = remaining.saturating_sub(suffix[index + 1]);
+            shares.push((row.recipient.clone(), share));
+            remaining -= share;
+        }
+        distributions.push(shares.clone());
+        if distributions.len() == LIMIT {
+            return distributions;
+        }
+        // Advance the rightmost row with room for one more point.
+        loop {
+            let Some((target, share)) = shares.pop() else {
+                return distributions;
+            };
+            remaining += share;
+            if share < remaining.min(rows[shares.len()].max) {
+                shares.push((target, share + 1));
+                remaining -= share + 1;
+                break;
+            }
+        }
+    }
+}
+
 /// CR 608.2d + CR 704.5g: legal alternatives for an untargeted resolution-time
 /// division of `total` among ANY number of `candidates` (each chosen one gets at
 /// least one). Unlike the announce-time arm, no candidate is owed a share, so
@@ -7516,7 +7803,6 @@ mod tests {
         StaticDefinition, TargetFilter, TargetRef, TypedFilter,
     };
     use crate::types::format::FormatConfig;
-    use crate::types::game_state::LoopCollapseAxis;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::keywords::{Keyword, KeywordKind};
     use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -7669,8 +7955,8 @@ mod tests {
         );
         let object = state.objects.get_mut(&id).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(1);
-        object.toughness = Some(toughness);
+        object.set_power(Some(1));
+        object.set_toughness(Some(toughness));
         object.mana_cost = match generic {
             0 => ManaCost::NoCost,
             generic => ManaCost::Cost {
@@ -8171,6 +8457,7 @@ mod tests {
                 mandatory: false,
                 residual_board_delta: crate::analysis::resource::BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema: crate::analysis::decision_template::ShortcutDecisionSchema::default(),
             declaration: None,
@@ -8303,6 +8590,55 @@ mod tests {
         assert_eq!(pass_actions, 2);
     }
 
+    /// CR 805.10b: the combined attack declaration is team-owned — every
+    /// proposal is stamped for every living member, mirroring the Priority
+    /// owners above. Pre-fix every declaration carried the holder alone, so
+    /// the owner filter dropped them all from a teammate's contract and an
+    /// AI teammate faulted instead of declaring.
+    #[test]
+    fn two_hg_declare_attackers_actions_offer_every_proposal_per_living_teammate() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.active_player = PlayerId(0);
+        state.phase = Phase::DeclareAttackers;
+        let make_attacker = |state: &mut GameState, card: u64| -> ObjectId {
+            let id = create_object(
+                state,
+                CardId(card),
+                PlayerId(0),
+                format!("Attacker {card}"),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.summoning_sick = false;
+            id
+        };
+        let a1 = make_attacker(&mut state, 1);
+        let a2 = make_attacker(&mut state, 2);
+        state.waiting_for = WaitingFor::DeclareAttackers {
+            player: PlayerId(0),
+            valid_attacker_ids: vec![a1, a2],
+            valid_attack_targets: vec![AttackTarget::Player(PlayerId(2))],
+            valid_attack_targets_by_attacker: None,
+            attacker_constraints: Default::default(),
+        };
+
+        let mut owners: Vec<Option<PlayerId>> = candidate_actions(&state)
+            .iter()
+            .filter(|candidate| matches!(candidate.action, GameAction::DeclareAttackers { .. }))
+            .map(|candidate| candidate.metadata.semantic_owner)
+            .collect();
+        assert!(
+            !owners.is_empty(),
+            "the window must yield declaration candidates"
+        );
+        owners.sort();
+        owners.dedup();
+        assert_eq!(owners, vec![Some(PlayerId(0)), Some(PlayerId(1))]);
+    }
+
     // CR 702.xxx: Prepare (Strixhaven) — the AI candidate enumerator must
     // surface a `CastPreparedCopy` action for every prepared creature under
     // the acting player's control while they hold priority. Without this an
@@ -8330,8 +8666,8 @@ mod tests {
             "Big".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&small).unwrap().power = Some(3);
-        state.objects.get_mut(&big).unwrap().power = Some(5);
+        state.objects.get_mut(&small).unwrap().set_power(Some(3));
+        state.objects.get_mut(&big).unwrap().set_power(Some(5));
         let vehicle = crate::types::identifiers::ObjectId(99);
 
         let actions = crew_vehicle_candidates(&state, p0, vehicle, 3, &[small, big]);
@@ -8362,9 +8698,9 @@ mod tests {
         let a = create_object(&mut state, CardId(1), p0, "A".into(), Zone::Battlefield);
         let b = create_object(&mut state, CardId(2), p0, "B".into(), Zone::Battlefield);
         let c = create_object(&mut state, CardId(3), p0, "C".into(), Zone::Battlefield);
-        state.objects.get_mut(&a).unwrap().power = Some(2);
-        state.objects.get_mut(&b).unwrap().power = Some(2);
-        state.objects.get_mut(&c).unwrap().power = Some(2);
+        state.objects.get_mut(&a).unwrap().set_power(Some(2));
+        state.objects.get_mut(&b).unwrap().set_power(Some(2));
+        state.objects.get_mut(&c).unwrap().set_power(Some(2));
         let vehicle = crate::types::identifiers::ObjectId(99);
 
         let actions = crew_vehicle_candidates(&state, p0, vehicle, 3, &[a, b, c]);
@@ -8419,7 +8755,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&c).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
+        obj.set_power(Some(2));
         c
     }
 
@@ -8568,7 +8904,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&vehicle).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
+            obj.set_power(Some(4));
         }
 
         assert!(
@@ -8597,8 +8933,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&c).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.goaded_by.insert(PlayerId(1));
             ids.push(c);
         }
@@ -8972,43 +9308,6 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: at a `PayableResource::LoopCollapse` prompt the AI enumerates ONLY
-    /// the default N=1 — never the 1000-wide `min..=max` range (which would explode
-    /// search). Drives the real `candidate_actions` production entry point.
-    ///
-    /// REVERT-PROBE: delete the `LoopCollapse` arm in
-    /// `candidate_actions_broad_with_probe` → the general PayAmountChoice arm
-    /// enumerates `0..=1000` → this single-candidate assertion FLIPS.
-    #[test]
-    fn pay_amount_loop_collapse_offers_only_default_one() {
-        let state = GameState {
-            waiting_for: WaitingFor::PayAmountChoice {
-                player: PlayerId(0),
-                resource: PayableResource::LoopCollapse {
-                    axis: LoopCollapseAxis::Tokens,
-                },
-                min: 0,
-                max: 1000,
-                accumulated: 0,
-                source_id: crate::types::identifiers::ObjectId(0),
-                pending_mana_ability: None,
-            },
-            ..GameState::new_two_player(42)
-        };
-        let pay_amounts: Vec<u32> = candidate_actions(&state)
-            .iter()
-            .filter_map(|a| match a.action {
-                GameAction::SubmitPayAmount { amount } => Some(amount),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            pay_amounts,
-            vec![1],
-            "LoopCollapse offers only the default N=1, not the 1000-wide range"
-        );
-    }
-
     #[test]
     fn declare_attackers_includes_pass_and_all_attack() {
         // PLAN-v3 completion contract: candidate generation routes each proposal
@@ -9030,8 +9329,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.summoning_sick = false;
             id
         };
@@ -9082,8 +9381,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&attacker).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.summoning_sick = false;
         }
         let first = AttackTarget::Player(PlayerId(1));
@@ -9142,8 +9441,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.summoning_sick = false;
             obj.goaded_by.insert(goader);
             id
@@ -9201,8 +9500,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.summoning_sick = false;
             id
         };
@@ -9274,6 +9573,9 @@ mod tests {
         names.extend((0..10_000).map(|i| format!("Bulk Card {i}")));
         state.all_card_names = names.into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -9298,6 +9600,9 @@ mod tests {
     fn card_name_prompt(mut state: GameState, names: Vec<String>) -> GameState {
         state.all_card_names = names.into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -9407,6 +9712,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let cards: Vec<ObjectId> = (1..=20).map(ObjectId).collect();
         state.waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: PlayerId(0),
             cards,
@@ -10004,14 +10310,14 @@ mod tests {
         assert!(actions.iter().any(|candidate| {
             matches!(
                 &candidate.action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == island
             )
         }));
         assert!(!actions.iter().any(|candidate| {
             matches!(
                 &candidate.action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == blank_land
             )
         }));
@@ -11315,6 +11621,7 @@ mod tests {
                 mandatory: false,
                 residual_board_delta: crate::analysis::resource::BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema: ShortcutDecisionSchema {
                 suggested_declaration: None,
@@ -11491,6 +11798,7 @@ mod tests {
             ],
         };
         state.waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             privacy_zones: None,
             player: PlayerId(0),
@@ -11653,6 +11961,68 @@ mod tests {
         for combo in &combos {
             assert_eq!(combo.len(), 15);
         }
+    }
+
+    #[test]
+    fn distinct_name_sampler_ranks_room_by_combined_mana_value() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::mana::ManaUnit;
+
+        let db = crate::test_support::shared_card_db();
+        let mut setup = GameScenario::new();
+        let mana = [
+            ManaType::White,
+            ManaType::White,
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Green,
+            ManaType::Green,
+        ]
+        .into_iter()
+        .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+        .collect();
+        setup
+            .at_phase(Phase::PreCombatMain)
+            .with_mana_pool(P0, mana);
+        let eerie = setup.add_real_card(P0, "Eerie Ultimatum", Zone::Hand, db);
+        let lagac = setup.add_real_card(P0, "Spitfire Lagac", Zone::Graveyard, db);
+        let room = setup.add_real_card(P0, "Dollmaker's Shop", Zone::Graveyard, db);
+        let mut runner = setup.build();
+        runner
+            .act(GameAction::CastSpell {
+                object_id: eerie,
+                card_id: runner.state().objects[&eerie].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+        runner.resolve_top();
+        let state = runner.state();
+        let WaitingFor::ChooseFromZoneChoice { cards, .. } = &state.waiting_for else {
+            panic!("expected Eerie's resolution choice");
+        };
+        assert_eq!(cards.as_slice(), &[lagac, room]);
+        assert_eq!(state.objects[&room].effective_mana_value(), 8);
+
+        #[cfg(feature = "test-support")]
+        let before = crate::game::perf_counters::selection_combination_snapshot();
+        let singletons: Vec<_> = candidate_actions_broad(state)
+            .into_iter()
+            .filter_map(|candidate| match candidate.action {
+                GameAction::SelectCards { cards } if cards.len() == 1 => Some(cards[0]),
+                _ => None,
+            })
+            .collect();
+        #[cfg(feature = "test-support")]
+        assert_eq!(
+            crate::game::perf_counters::selection_combination_snapshot().materialized
+                - before.materialized,
+            4,
+            "the sampler materializes the empty set, two singletons, and one pair"
+        );
+        assert_eq!(singletons, [room, lagac]);
     }
 
     #[test]

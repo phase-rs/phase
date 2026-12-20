@@ -127,10 +127,13 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
     );
   }
 
+  // The name bar's ceilings grow with the screen above 1920×1080, like the
+  // counters and P/T box below. The compact branch is under 500px tall, where
+  // the screen scale is always 1.
   const headerHeight = isCompactHeight
     ? "clamp(8px, calc(var(--art-crop-h) * 0.16), 12px)"
-    : "clamp(8px, calc(var(--art-crop-h) * 0.18), 20px)";
-  const headerInlinePadding = "clamp(3px, calc(var(--art-crop-w) * 0.045), 6px)";
+    : "clamp(8px, calc(var(--art-crop-h) * 0.18), calc(20px * var(--screen-scale)))";
+  const headerInlinePadding = "clamp(3px, calc(var(--art-crop-w) * 0.045), calc(6px * var(--screen-scale)))";
   const headerStyle = {
     height: headerHeight,
     paddingInline: headerInlinePadding,
@@ -138,26 +141,26 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
   const headerTextStyle = {
     fontSize: isCompactHeight
       ? "clamp(6.5px, calc(var(--art-crop-h) * 0.105), 8px)"
-      : "clamp(6.5px, calc(var(--art-crop-h) * 0.105), 11.5px)",
+      : "clamp(6.5px, calc(var(--art-crop-h) * 0.105), calc(11.5px * var(--screen-scale)))",
   } as CSSProperties;
   const counterStyle = {
-    width: "clamp(13px, calc(var(--art-crop-w) * 0.24), 20px)",
-    height: "clamp(13px, calc(var(--art-crop-w) * 0.24), 20px)",
-    fontSize: "clamp(6.5px, calc(var(--art-crop-h) * 0.085), 9px)",
+    width: "clamp(13px, calc(var(--art-crop-w) * 0.24), calc(20px * var(--screen-scale)))",
+    height: "clamp(13px, calc(var(--art-crop-w) * 0.24), calc(20px * var(--screen-scale)))",
+    fontSize: "clamp(6.5px, calc(var(--art-crop-h) * 0.085), calc(9px * var(--screen-scale)))",
   } as CSSProperties;
   const ptOuterStyle = {
-    padding: "clamp(1px, calc(var(--art-crop-h) * 0.018), 2px)",
+    padding: "clamp(1px, calc(var(--art-crop-h) * 0.018), calc(2px * var(--screen-scale)))",
   } as CSSProperties;
   const ptInnerStyle = {
-    minWidth: "clamp(1.55rem, calc(var(--art-crop-w) * 0.42), 2.75rem)",
-    paddingInline: "clamp(4px, calc(var(--art-crop-w) * 0.075), 8px)",
-    paddingBlock: "clamp(0px, calc(var(--art-crop-h) * 0.012), 1px)",
+    minWidth: "clamp(1.55rem, calc(var(--art-crop-w) * 0.42), calc(2.75rem * var(--screen-scale)))",
+    paddingInline: "clamp(4px, calc(var(--art-crop-w) * 0.075), calc(8px * var(--screen-scale)))",
+    paddingBlock: "clamp(0px, calc(var(--art-crop-h) * 0.012), calc(1px * var(--screen-scale)))",
   } as CSSProperties;
   const ptNumStyle = {
-    fontSize: "clamp(9px, calc(var(--art-crop-h) * 0.145), 14px)",
+    fontSize: "clamp(9px, calc(var(--art-crop-h) * 0.145), calc(14px * var(--screen-scale)))",
   } as CSSProperties;
   const ptSlashStyle = {
-    fontSize: "clamp(8px, calc(var(--art-crop-h) * 0.13), 13px)",
+    fontSize: "clamp(8px, calc(var(--art-crop-h) * 0.13), calc(13px * var(--screen-scale)))",
   } as CSSProperties;
 
   return (
@@ -182,8 +185,12 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
             className={`w-full flex items-center shrink-0 z-10 border-b border-black/40 shadow-[0_1px_2px_rgba(0,0,0,0.4)] ${isToken ? 'bg-black/10' : ''}`}
             style={headerStyle}
           >
+            {/* `truncate` clips at the padding edge: the padding shows accents on
+                capitals and the tails of g, y and p, and equal negative margins keep
+                the name in place. The shortest phone bars (about 8px) still lose the
+                accents to the card frame's own clip. */}
             <span
-              className={`font-extrabold tracking-tight leading-none truncate mt-[1px] ${lightText ? 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]' : isToken ? 'text-[#1a1a1a] drop-shadow-[0_1px_1px_rgba(255,255,255,0.6)]' : 'text-[#111] drop-shadow-[0_1px_0_rgba(255,255,255,0.5)]'}`}
+              className={`font-extrabold tracking-tight leading-none truncate mt-[calc(1px-0.3em)] pt-[0.3em] pb-[0.25em] -mb-[0.25em] ${lightText ? 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]' : isToken ? 'text-[#1a1a1a] drop-shadow-[0_1px_1px_rgba(255,255,255,0.6)]' : 'text-[#111] drop-shadow-[0_1px_0_rgba(255,255,255,0.5)]'}`}
               style={headerTextStyle}
             >
               {cardName}
@@ -253,7 +260,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
               {hasDfc && (
                 <button
                   type="button"
-                  className="absolute bottom-1 left-4 z-30 bg-gray-900/90 border border-gray-500 rounded-sm px-1 py-0.5 text-[8px] font-bold text-gray-300 hover:bg-gray-700 hover:text-white cursor-pointer shadow-md"
+                  className="game-scaled-chrome absolute bottom-1 left-4 z-30 bg-gray-900/90 border border-gray-500 rounded-sm px-1 py-0.5 text-[8px] font-bold text-gray-300 hover:bg-gray-700 hover:text-white cursor-pointer shadow-md"
                   onMouseEnter={isMobile ? undefined : () => inspectObject(objectId, 1)}
                   onMouseLeave={isMobile ? undefined : () => inspectObject(objectId, 0)}
                 >
@@ -267,7 +274,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
 
       {/* 5a. CLASS LEVEL BADGE (CR 716) — gold-leaf bookmark */}
       {obj.class_level != null && (
-        <div className="absolute -bottom-[3px] -left-[3px] z-20 flex items-center justify-center">
+        <div className="game-scaled-chrome absolute -bottom-[3px] -left-[3px] z-20 flex items-center justify-center">
           <div className="rounded-t-[3px] rounded-b-none bg-gradient-to-b from-amber-950 to-stone-900 px-1.5 pt-[3px] pb-[5px] border border-amber-800/60 shadow-[inset_0_1px_1px_rgba(255,255,255,0.15),0_2px_4px_rgba(0,0,0,0.8)] clip-bookmark">
             <span className="font-serif font-bold text-amber-300 text-[10px] leading-none drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]">
               {toRoman(obj.class_level)}
@@ -278,7 +285,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
 
       {/* 5b. GOLDEN DEVOTION/TRACKER BADGE */}
       {!isToken && devotionValue != null && (
-        <div className="absolute -bottom-[2px] -left-[2px] z-20 flex items-center justify-center">
+        <div className="game-scaled-chrome absolute -bottom-[2px] -left-[2px] z-20 flex items-center justify-center">
           <div className="w-[18px] h-[18px] rounded-[2px] bg-gradient-to-br from-[#f2cc59] to-[#c78b1e] border border-[#4a350d] flex items-center justify-center shadow-[inset_0_1px_1px_rgba(255,255,255,0.7),inset_0_-1px_1px_rgba(0,0,0,0.3),0_2px_4px_rgba(0,0,0,0.8)]">
              <span className="font-bold text-[#1a1304] text-[12px] leading-none drop-shadow-[0_1px_0_rgba(255,255,255,0.3)] mt-[1px]">
                {devotionValue}
@@ -331,7 +338,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
           className="absolute z-30"
           style={{
             position: "absolute",
-            fontSize: "clamp(13px, calc(var(--art-crop-h) * 0.19), 22px)",
+            fontSize: "clamp(13px, calc(var(--art-crop-h) * 0.19), calc(22px * var(--screen-scale)))",
             bottom: "-5px",
             ...(ptDisplay ? { left: "-5px" } : { right: "-5px" }),
           }}

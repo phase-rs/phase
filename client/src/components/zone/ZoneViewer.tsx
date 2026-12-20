@@ -24,10 +24,9 @@ import {
 import { CASTABLE_AFFORDANCE_ACTIVE } from "../../viewmodel/castableAffordance.ts";
 import {
   collectObjectActions,
-  isManaObjectAction,
+  delveActionsForObject,
   isPlayOrCastAction,
   resolveSingleActionDispatch,
-  zoneSurfaceActionsForObject,
 } from "../../viewmodel/cardActionChoice.ts";
 import { DebugCardContextMenu } from "../chrome/DebugCardContextMenu.tsx";
 import { debugContextMenuPoint } from "../chrome/debugContextMenuPosition.ts";
@@ -66,7 +65,7 @@ export function ZoneViewer({
   const waitingFor = useGameStore((s) => s.waitingFor);
   const dispatch = useGameStore((s) => s.dispatch);
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
-  const inspectObject = useUiStore((s) => s.inspectObject);
+  const dismissPreview = useUiStore((s) => s.dismissPreview);
   const setPendingAbilityChoice = useUiStore((s) => s.setPendingAbilityChoice);
   const openDebugContextMenu = useUiStore((s) => s.openDebugContextMenu);
   const debugInteractionMode = useUiStore((s) => s.debugInteractionMode);
@@ -92,11 +91,7 @@ export function ZoneViewer({
 
   const hasPriority = waitingFor?.type === "Priority" && canActForWaitingState;
 
-  const canDelveFromGraveyard =
-    zone === "graveyard"
-    && canActForWaitingState
-    && waitingFor?.type === "ManaPayment"
-    && waitingFor.data.convoke_mode === "Delve";
+  const canDelveFromGraveyard = zone === "graveyard" && canActForWaitingState;
 
   const currentLegalTargets = useMemo(() => {
     const targets = new Set<number>();
@@ -120,7 +115,9 @@ export function ZoneViewer({
       // immediately and the focused pile may disappear only when the engine's
       // later snapshot removes its final card.
       onPrepareActionClose?.();
-      inspectObject(null);
+      // The viewer unmounts with the cast, so no leave will follow: close at once,
+      // even while a refusal holds hover previews back.
+      dismissPreview();
       const auto = resolveSingleActionDispatch(actions, target);
       if (auto) {
         dispatch(auto);
@@ -129,7 +126,7 @@ export function ZoneViewer({
       }
       onClose();
     },
-    [dispatch, inspectObject, onClose, onPrepareActionClose, setPendingAbilityChoice],
+    [dispatch, dismissPreview, onClose, onPrepareActionClose, setPendingAbilityChoice],
   );
 
   const zoneLabel = t(ZONE_TITLE_KEYS[zone]);
@@ -174,12 +171,10 @@ export function ZoneViewer({
               // viewer — `legalActionsByObject` (engine authority, keyed to the
               // player the permission was granted to) is the sole gate.
               const castActions = hasPriority
-                ? zoneSurfaceActionsForObject(legalActionsByObject, obj, obj.id)
+                ? collectObjectActions(legalActionsByObject, obj.id)
                 : [];
               const delveActions = canDelveFromGraveyard
-                ? collectObjectActions(legalActionsByObject, obj.id).filter((action) =>
-                    isManaObjectAction(action, obj),
-                  )
+                ? delveActionsForObject(waitingFor, legalActionsByObject, obj)
                 : [];
               const isValidTarget = currentLegalTargets.has(obj.id);
               // CR 406.3 + CR 702.75a + CR 702.143e: a face-down card sitting

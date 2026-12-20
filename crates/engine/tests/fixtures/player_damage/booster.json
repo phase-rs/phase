@@ -1,0 +1,111 @@
+{
+  "data": {
+    "Booster Tutor": [
+      {
+        "name": "Booster Tutor",
+        "manaCost": "{B}",
+        "colors": [
+          "B"
+        ],
+        "colorIdentity": [
+          "B"
+        ],
+        "text": "Open a sealed Magic booster pack, reveal the cards, and put one of them into your hand. (Remove that card from your deck before beginning a new game.)",
+        "layout": "normal",
+        "type": "Instant",
+        "types": [
+          "Instant"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "manaValue": 1.0,
+        "identifiers": {
+          "scryfallOracleId": "a6eab631-77d8-4fc2-9305-a299ecf33e46"
+        }
+      }
+    ],
+    "Gollum, Obsessed Stalker": [
+      {
+        "name": "Gollum, Obsessed Stalker",
+        "manaCost": "{1}{B}",
+        "colors": [
+          "B"
+        ],
+        "colorIdentity": [
+          "B"
+        ],
+        "power": "1",
+        "toughness": "1",
+        "text": "Skulk (This creature can't be blocked by creatures with greater power.)\nAt the beginning of your end step, each opponent dealt combat damage this game by a creature named Gollum, Obsessed Stalker loses life equal to the amount of life you gained this turn.",
+        "layout": "normal",
+        "type": "Legendary Creature — Halfling Horror",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Halfling",
+          "Horror"
+        ],
+        "supertypes": [
+          "Legendary"
+        ],
+        "keywords": [
+          "Skulk"
+        ],
+        "manaValue": 2.0,
+        "identifiers": {
+          "scryfallOracleId": "95d59a06-5144-4da3-8a9c-846b087975b9"
+        }
+      }
+    ],
+    "Plains": [
+      {
+        "name": "Plains",
+        "colors": [],
+        "colorIdentity": [
+          "W"
+        ],
+        "text": "({T}: Add {W}.)",
+        "layout": "normal",
+        "type": "Basic Land — Plains",
+        "types": [
+          "Land"
+        ],
+        "subtypes": [
+          "Plains"
+        ],
+        "supertypes": [
+          "Basic"
+        ],
+        "manaValue": 0.0,
+        "identifiers": {
+          "scryfallOracleId": "bc71ebf6-2056-41f7-be35-b2e5c34afa99"
+        }
+      }
+    ],
+    "Sacred Nectar": [
+      {
+        "name": "Sacred Nectar",
+        "manaCost": "{1}{W}",
+        "colors": [
+          "W"
+        ],
+        "colorIdentity": [
+          "W"
+        ],
+        "text": "You gain 4 life.",
+        "layout": "normal",
+        "type": "Sorcery",
+        "types": [
+          "Sorcery"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "manaValue": 2.0,
+        "identifiers": {
+          "scryfallOracleId": "30870ee5-6ad7-48a9-983e-d3b018f2344f"
+        }
+      }
+    ]
+  }
+}

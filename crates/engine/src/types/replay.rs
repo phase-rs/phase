@@ -4,7 +4,7 @@ use super::actions::GameAction;
 use super::format::FormatConfig;
 use super::match_config::MatchConfig;
 use super::player::PlayerId;
-use crate::game::deck_loading::DeckList;
+use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 
 /// Version 3 adds atomic Resolve All boundaries and verified AI pass markers.
 /// Version 2 recordings remain readable because they contain neither feature.
@@ -28,13 +28,21 @@ use crate::game::deck_loading::DeckList;
 /// Version 9 records the seat named by an interaction or ordinary AI priority
 /// pass. Older untyped passes are rejected when they could replay with different
 /// attribution. Verified AI passes already carried their owner.
-pub const REPLAY_FORMAT_VERSION: u32 = 9;
+/// Version 10 preserves the exact seat registrations used to load Limited decks.
+/// Version 11 ends Auto-pass when its owner's next turn begins, and resumes the
+/// beginning-of-game queue when the player an opening-hand exile choice waits on
+/// concedes (CR 103.6 + CR 103.8). Versions 2–10 did neither, so `ReplayPlayer`
+/// rejects an older recording that selects Auto-pass, or that holds such a
+/// concession while the game continues; a concession that ends the game replays
+/// as before (CR 104.1). A concession at the opt-in prompt is not covered.
+pub const REPLAY_FORMAT_VERSION: u32 = 11;
 
 /// First format version that records the named owner of a priority pass.
 pub const OWNED_PRIORITY_PASS_FORMAT_VERSION: u32 = 9;
 
-/// First format version recorded with Auto-pass as a full pass.
-pub const FULL_AUTO_PASS_FORMAT_VERSION: u32 = 8;
+/// First format version with Auto-pass ending at its owner's next turn, and with
+/// the beginning-of-game queue resumed after its chooser concedes.
+pub const AUTO_PASS_EXPIRY_FORMAT_VERSION: u32 = 11;
 
 pub const STICKER_SELECTION_FORMAT_VERSION: u32 = 6;
 
@@ -67,6 +75,8 @@ pub struct ReplayHeader {
     /// `None` when the game was started with empty libraries (no deck data
     /// supplied), mirroring `initialize_game`'s `deck_data: null` path.
     pub deck_data: Option<DeckList>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_registrations: Option<Vec<Option<AcceptedLimitedRegistration>>>,
 }
 
 /// One submitted-and-accepted action, in submission order.
@@ -207,6 +217,7 @@ mod tests {
 
     fn header() -> ReplayHeader {
         ReplayHeader {
+            accepted_registrations: None,
             format_config: FormatConfig::standard(),
             match_config: MatchConfig::default(),
             player_count: 2,

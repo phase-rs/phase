@@ -89,6 +89,7 @@
   },
   "pickTimer": {
     "label": "Pick Timer",
+    "review": "Review Timer",
     "seconds": "{{count}}s"
   },
   "pickStatus": {
@@ -187,7 +188,7 @@
     "scaleReset": "Reset pack scale",
     "scaleIncrease": "Increase pack scale",
     "pickToDeck": "Pick {{card}} to Deck",
-    "pickToSideboard": "Pick {{card}} to Sideboard"
+    "pickToSideboard": "Pick {{card}} to Pool"
   },
   "sealedOpening": {
     "title": "Open your sealed pool",
@@ -251,6 +252,7 @@
   },
   "workspace": {
     "locked": "Pick in progress.",
+    "deckBar": "Deck {{count}}",
     "shell": { "label": "Deck workspace", "show": "Show Deck workspace", "hide": "Hide deck workspace", "title": "Build your deck" },
     "view": { "label": "Workspace view", "board": "Board", "compact": "Compact" },
     "preview": { "label": "Card preview", "none": "None", "follow": "Follow", "side": "Side", "shift": "Shift" },
@@ -259,18 +261,18 @@
       "deck_few": "Deck ({{count}} cards)",
       "deck_many": "Deck ({{count}} cards)",
       "deck_other": "Deck ({{count}} cards)",
-      "sideboard_one": "Sideboard ({{count}} card)",
-      "sideboard_few": "Sideboard ({{count}} cards)",
-      "sideboard_many": "Sideboard ({{count}} cards)",
-      "sideboard_other": "Sideboard ({{count}} cards)"
+      "sideboard_one": "Pool ({{count}} card)",
+      "sideboard_few": "Pool ({{count}} cards)",
+      "sideboard_many": "Pool ({{count}} cards)",
+      "sideboard_other": "Pool ({{count}} cards)"
     },
-    "empty": { "sideboard": "No cards in the sideboard" },
+    "empty": { "sideboard": "No cards in the pool" },
     "sideboard": {
-      "expand_one": "Show sideboard ({{count}} card)",
-      "expand_few": "Show sideboard ({{count}} cards)",
-      "expand_many": "Show sideboard ({{count}} cards)",
-      "expand_other": "Show sideboard ({{count}} cards)",
-      "collapse": "Hide sideboard"
+      "expand_one": "Show pool ({{count}} card)",
+      "expand_few": "Show pool ({{count}} cards)",
+      "expand_many": "Show pool ({{count}} cards)",
+      "expand_other": "Show pool ({{count}} cards)",
+      "collapse": "Hide pool"
     },
     "pool": {
       "label": "Card pool",
@@ -286,13 +288,13 @@
         "deck_few": "Deck ({{count}})",
         "deck_many": "Deck ({{count}})",
         "deck_other": "Deck ({{count}})",
-        "sideboard_one": "Sideboard ({{count}})",
-        "sideboard_few": "Sideboard ({{count}})",
-        "sideboard_many": "Sideboard ({{count}})",
-        "sideboard_other": "Sideboard ({{count}})"
+        "sideboard_one": "Pool ({{count}})",
+        "sideboard_few": "Pool ({{count}})",
+        "sideboard_many": "Pool ({{count}})",
+        "sideboard_other": "Pool ({{count}})"
       }
     },
-    "compact": { "sideboardRegion": "Compact sideboard" },
+    "compact": { "sideboardRegion": "Compact pool" },
     "toolbar": { "label": "Board layout" },
     "layout": { "label": "Layout", "columns": "Columns", "maxPerRow": "Max columns per row", "decreaseMaxPerRow": "Decrease max columns per row", "increaseMaxPerRow": "Increase max columns per row" },
     "sort": { "label": "Group by", "group": "Group by", "cmc": "Mana value", "color": "Color", "rarity": "Rarity", "type": "Type" },
@@ -314,7 +316,7 @@
       "inspect": "Inspect {{card}}",
       "moveToZone": "Move {{card}} to {{zone}}"
     },
-    "zone": { "deck": "Deck", "sideboard": "Sideboard" },
+    "zone": { "deck": "Deck", "sideboard": "Pool" },
     "drop": { "zone": "Drop into this zone", "column": "Drop into this column", "row": "Drop into this row" },
     "drag": {
       "started": "Dragging {{card}}.",
@@ -340,6 +342,20 @@
     "versus": "vs"
   },
   "limitedDeck": {
+    "clearDeck": "Clear deck",
+    "undoClear": "Undo",
+    "basicLandsCount_one": "Basic lands ({{count}})",
+    "returnedToPool_one": "Returned {{count}} card to Pool",
+    "removedAdditions_one": "Removed {{count}} addition",
+    "basicLandsCount_few": "Basic lands ({{count}})",
+    "returnedToPool_few": "Returned {{count}} cards to Pool",
+    "removedAdditions_few": "Removed {{count}} additions",
+    "basicLandsCount_many": "Basic lands ({{count}})",
+    "returnedToPool_many": "Returned {{count}} cards to Pool",
+    "removedAdditions_many": "Removed {{count}} additions",
+    "basicLandsCount_other": "Basic lands ({{count}})",
+    "returnedToPool_other": "Returned {{count}} cards to Pool",
+    "removedAdditions_other": "Removed {{count}} additions",
     "poolHeading": "Pool ({{count}})",
     "searchPool": "Search your pool...",
     "allAdded": "All cards added to deck.",
@@ -389,6 +405,15 @@
     "setCompanion": "Set as companion",
     "compatibilityPending": "Checking deck compatibility...",
     "compatibilityUnavailable": "Deck compatibility is unavailable right now — try again before submitting.",
+    "statisticsPending": "Reading deck statistics...",
+    "statisticsUnavailable": "Deck statistics are unavailable right now — some cards could not be identified.",
+    "addCards": "Add Cards",
+    "cards": "Cards",
+    "queueReduced": "Fewer copies can be added now, so the queue was reduced. Review it and add again.",
+    "queueRefused": "Some copies could not be added. The rest are still queued.",
+    "cardDetailsPending": "Loading card details — snow basics are listed with the others for now.",
+    "cardDataUnavailable": "Card details could not be loaded, so deck statistics and Clear are unavailable.",
+    "retryCardData": "Retry",
     "grantedFiller": "Your pool also includes up to {{maximum}} × {{name}}, usable only as your commander."
   },
   "landing": {
@@ -424,6 +449,8 @@
     "guestPodInProgress": "Joined Pod Ready to Reconnect",
     "podLabel": "{{kind}} Pod",
     "guestPodLabel": "Draft Pod",
+    "serverPodInProgress": "Server Draft in Progress",
+    "serverPodLabel": "Server-Hosted Pod",
     "seatCount_one": "{{count}} seat",
     "seatCount_few": "{{count}} seats",
     "seatCount_many": "{{count}} seats",
@@ -684,6 +711,9 @@
     "incompatible": "This draft is incompatible with your protocol version.",
     "unreadable": "This saved draft cannot be read, so it cannot be resumed.",
     "recoverySave": "Could not save draft recovery details",
+    "selectSetFirst": "Select a set first.",
+    "displayNameRequired": "Enter a display name.",
+    "roomCodeRequired": "Enter a room code.",
     "retry": "Try Reconnecting"
   },
   "spectator": {

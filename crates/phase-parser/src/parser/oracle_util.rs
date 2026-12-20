@@ -24,7 +24,8 @@ use nom::multi::many_till;
 use nom::sequence::{preceded, terminated};
 
 use super::oracle_effect::token::parse_complete_token_keyword_list;
-use crate::types::text_grammar::{oracle_subtypes, parse_subtype_entry};
+use crate::types::text_grammar::oracle_subtypes;
+pub use crate::types::text_grammar::parse_creature_subtype;
 pub use crate::types::text_grammar::{parse_subtype, OUTLAW_SUBTYPES};
 
 /// CR 108.3 + CR 102.3: "you don't own" — owned by anyone other than the
@@ -540,7 +541,7 @@ pub fn parse_count_expr(
         {
             let lower = rest.to_lowercase();
             if let Some(description) = strip_where_x_is_clause(&lower) {
-                if let Some(binding) = nom_quantity::bind_where_x_player_population(
+                if let Some(binding) = nom_quantity::bind_where_x_player_quantity(
                     description,
                     &super::oracle_ir::context::PlayerAntecedents::default(),
                 ) {
@@ -660,7 +661,7 @@ fn parse_count_expr_prefix(
             // outside an actually-paid-X cost — a silent no-op (issue #720).
             if let Some(description) = strip_where_x_is_clause(rest_lower) {
                 let binding = super::oracle_effect::lower::WhereXBinding::bare(Some(description));
-                let resolved = match binding.resolve_player_population(description) {
+                let resolved = match binding.resolve_player_quantity(description) {
                     Some(bound) => Some(bound?),
                     None => parse_cda_quantity(description),
                 };
@@ -1182,7 +1183,7 @@ fn bind_where_x_count_slot(
     let player_antecedents = ctx.player_antecedents();
     let player_binding = WhereXBinding::new(Some(quantity), &player_antecedents);
     let owner_rung;
-    let (x, binding) = match player_binding.resolve_player_population(quantity) {
+    let (x, binding) = match player_binding.resolve_player_quantity(quantity) {
         Some(bound) => (bound.ok()?, player_binding),
         None => {
             owner_rung = PlayerAntecedents::characteristic_owner_only(ctx);
@@ -1753,32 +1754,6 @@ pub(crate) fn is_supertype_word(candidate_lower: &str) -> bool {
     )
 }
 
-/// CR 205.3m creature-only subtype vocabulary, loaded from the committed
-/// `oracle-subtypes.json` (creature subtypes only — before the noncreature
-/// merge that `ORACLE_SUBTYPES` applies). Sorted longest-first so multi-word
-/// types (e.g. "Time Lord") match before shorter prefixes.
-static CREATURE_ONLY_SUBTYPES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
-    let mut creature: Vec<String> =
-        serde_json::from_str(include_str!("../../../phase-ast/data/oracle-subtypes.json"))
-            .expect("oracle-subtypes.json well-formed");
-    creature.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    creature
-});
-
-/// Try to match a *creature* subtype (CR 205.3m) at the start of `text`.
-/// Returns `(canonical_name, bytes_consumed)` or `None`. Unlike `parse_subtype`,
-/// which also matches noncreature subtypes (Aura, Saga, Equipment, …), this is
-/// restricted to creature types — the correct vocabulary for "secretly choose
-/// <T1>, <T2>, or <T3>" candidate enumeration.
-pub fn parse_creature_subtype(text: &str) -> Option<(String, usize)> {
-    for subtype in CREATURE_ONLY_SUBTYPES.iter() {
-        if let Some(parsed) = parse_subtype_entry(text, subtype) {
-            return Some(parsed);
-        }
-    }
-    None
-}
-
 /// Infer the core type for a known subtype name.
 ///
 /// Artifact subtypes (Treasure, Food, Clue, Blood, Gold, Map, Equipment,
@@ -2222,6 +2197,68 @@ fn unmask_ring_tempts_you_phrase(text: String) -> String {
 }
 
 const KEYWORD_ACTION_PLACEHOLDER: &str = "\u{E0001}";
+const SAY_PHRASE_PLACEHOLDER: &str = "\u{E0005}";
+
+/// Un-card (no CR entry): the grammatical form that introduces VERBATIM player
+/// speech — a speech verb (`say` / `says`), a space, and a double-quoted phrase
+/// (Toy Boat's "Say \"Toy Boat\" quickly", Rod of Spanking's "unless that
+/// player says \"…\""). Returns the byte offset of the quoted body (just past
+/// the opening quote) and the body's byte length.
+///
+/// Recognition is grammatical, so it is a nom combinator like the adjacent
+/// named-literal recognizers rather than a string-tail check. The caller scans
+/// word boundaries, which is what keeps `essay "…"` out without a manual
+/// boundary test here.
+fn parse_say_phrase_literal(input: &str) -> OracleResult<'_, (usize, usize)> {
+    let (after_verb, _) = alt((tag::<_, _, OracleError<'_>>("says "), tag("say "))).parse(input)?;
+    let (after_open, _) = tag("\"").parse(after_verb)?;
+    let body_start = input.len() - after_open.len();
+    let (after_body, body) = take_until("\"").parse(after_open)?;
+    let (rest, _) = tag("\"").parse(after_body)?;
+    Ok((rest, (body_start, body.len())))
+}
+
+/// Offset of the next spoken phrase's body and its length, tried at each word
+/// boundary of `lower` (the shared scan idiom).
+fn next_say_phrase_literal(lower: &str) -> Option<(usize, usize)> {
+    nom_primitives::scan_at_word_boundaries_with_offset(lower, parse_say_phrase_literal)
+        .map(|(offset, (body_start, body_len), _)| (offset + body_start, body_len))
+}
+
+/// Un-card: a phrase a player must SAY is verbatim speech, not a card-name
+/// reference — CR 201.5 governs a name written in rules text, not words spoken
+/// aloud. Toy Boat prints `Cumulative upkeep—Say "Toy Boat" quickly.`, and
+/// without this mask the card's own name inside the quote collapses to `~`, so
+/// the payer would be asked to say "~". Mask the quoted body of every `say …`
+/// here and restore it after normalization; [`parse_say_phrase_payment`]
+/// (in the effect parser) then sees the printed phrase.
+fn mask_say_phrase_literal_spans(text: &str) -> (String, Vec<String>) {
+    let lower = text.to_ascii_lowercase();
+    let mut masked = String::with_capacity(text.len());
+    let mut originals: Vec<String> = Vec::new();
+    let mut rest = text;
+    let mut lower_rest = lower.as_str();
+    while let Some((body_start, body_len)) = next_say_phrase_literal(lower_rest) {
+        let body_end = body_start + body_len;
+        masked.push_str(&rest[..body_start]);
+        masked.push_str(SAY_PHRASE_PLACEHOLDER);
+        originals.push(rest[body_start..body_end].to_string());
+        rest = &rest[body_end..];
+        lower_rest = &lower_rest[body_end..];
+    }
+    masked.push_str(rest);
+    (masked, originals)
+}
+
+/// Restore the verbatim spoken phrases masked by
+/// [`mask_say_phrase_literal_spans`], in the order they were captured.
+fn unmask_say_phrase_literal_spans(text: String, originals: &[String]) -> String {
+    let mut result = text;
+    for original in originals {
+        result = result.replacen(SAY_PHRASE_PLACEHOLDER, original, 1);
+    }
+    result
+}
 const CARD_NAMED_LITERAL_PLACEHOLDER: &str = "\u{E0002}";
 const KEYWORD_ACTION_WALKER_PLACEHOLDER: &str = "\u{E0003}";
 
@@ -3137,6 +3174,10 @@ pub fn normalize_card_name_refs_reporting(
         Some((masked, originals)) => (masked, originals),
         None => (pre, Vec::new()),
     };
+    // Speech ("say X") must be masked BEFORE named literals ("named X") because
+    // a say phrase can contain a named pattern (e.g., "say 'named Foo'"). If
+    // named literals are masked first, they would consume part of the say phrase.
+    let (text, say_phrase_originals) = mask_say_phrase_literal_spans(&text);
     let (text, card_named_originals) = mask_card_named_literal_spans(&text);
     let (text, walker_originals) = mask_keyword_action_walker_names(&text);
     // Strip A- prefix (Alchemy rebalanced cards in MTGJSON)
@@ -3442,7 +3483,10 @@ pub fn normalize_card_name_refs_reporting(
     result = result.replace("named ~", &format!("named {effective_name_str}"));
 
     result = unmask_keyword_action_walker_names(result, &walker_originals);
+    // Restore in reverse masking order: speech is masked before named literals,
+    // so named literals must be unmasked first, then speech.
     result = unmask_card_named_literal_spans(result, &card_named_originals);
+    result = unmask_say_phrase_literal_spans(result, &say_phrase_originals);
     result = unmask_card_name_keyword_action(result, &kw_action_originals);
     (unmask_ring_tempts_you_phrase(result), refused_lines)
 }
@@ -3901,6 +3945,79 @@ mod tests {
         assert_eq!(
             normalized,
             "Whenever ~ is put into a graveyard from the battlefield, you may attach it to the Curse attached to enchanted player."
+        );
+    }
+
+    #[test]
+    fn normalize_say_phrase_preserves_verbatim_speech() {
+        // Un-card (no CR entry): Toy Boat's own name inside the words the payer
+        // must say is literal speech, not a CR 201.5 self-reference.
+        assert_eq!(
+            normalize_card_name_refs("Cumulative upkeep—Say \"Toy Boat\" quickly.", "Toy Boat"),
+            "Cumulative upkeep—Say \"Toy Boat\" quickly."
+        );
+    }
+
+    #[test]
+    fn normalize_say_phrase_restores_a_named_literal_inside_the_speech() {
+        // The named literal (ending at the sentence's period, inside the
+        // quote) is masked first and the spoken phrase around it second; both
+        // must come back, in that nesting, verbatim.
+        let text = "Say \"Find a card named Grizzly Bears. Now!\": Draw a card.";
+        assert_eq!(normalize_card_name_refs(text, "Talking Sign"), text);
+    }
+
+    #[test]
+    fn normalize_say_phrase_preserves_exact_punctuation() {
+        assert_eq!(
+            normalize_card_name_refs(
+                "At the beginning of your upkeep, you may say \"Ach! Hans, run! It's the . . .\" and the name of a creature card.",
+                "Ach! Hans, Run!",
+            ),
+            "At the beginning of your upkeep, you may say \"Ach! Hans, run! It's the . . .\" and the name of a creature card."
+        );
+    }
+
+    #[test]
+    fn normalize_say_phrase_handles_case_and_says() {
+        assert_eq!(
+            normalize_card_name_refs("SAY \"Ow\" and SAYS \"Ow\".", "Ow"),
+            "SAY \"Ow\" and SAYS \"Ow\"."
+        );
+    }
+
+    #[test]
+    fn normalize_say_phrase_preserves_each_of_multiple_quotes() {
+        assert_eq!(
+            normalize_card_name_refs(
+                "Say \"I'm rubber, you're glue. Everything bounces off me and sticks to you.\": Change the target of target spell.",
+                "I'm Rubber, You're Glue",
+            ),
+            "Say \"I'm rubber, you're glue. Everything bounces off me and sticks to you.\": Change the target of target spell."
+        );
+    }
+
+    #[test]
+    fn normalize_say_phrase_keeps_granted_ability_adjacency() {
+        assert_eq!(
+            normalize_card_name_refs(
+                "Say \"Goblin S.W.A.T. Team\": Put a +1/+1 counter on this creature. Activate only once each turn.",
+                "Goblin S.W.A.T. Team",
+            ),
+            // The `this creature` self-reference is the ordinary `~`
+            // normalization; only the spoken name is protected.
+            "Say \"Goblin S.W.A.T. Team\": Put a +1/+1 counter on ~. Activate only once each turn."
+        );
+    }
+
+    #[test]
+    fn normalize_say_phrase_requires_the_whole_speech_verb() {
+        // `essay` merely ends in "say": the recognizer matches the verb at a
+        // word boundary, so this quote is not speech and the name still
+        // normalizes as a reference.
+        assert_eq!(
+            normalize_card_name_refs("Write an essay \"Ow\".", "Ow"),
+            "Write an essay \"~\"."
         );
     }
 

@@ -300,17 +300,10 @@ jobs:
 
       - name: Add swap for parallel test-binary compilation
         id: swap
-        # The large test crates compile at the same time and can need more than
-        # the runner's 16 GB. GitHub places some jobs on AWS hosts, which reportedly
-        # have no swap on ubuntu-26.04 (Azure hosts have 3 GiB), and there the
-        # runner itself dies: "The hosted runner lost communication with the server".
-        # A job cannot choose its host, and the build can still fit without swap,
-        # so a failure here does not fail the job.
+        # Parallel test compilation can exceed the runner's 16 GB. Extra swap
+        # is best-effort so the memory-limited build can still run if it fails.
         continue-on-error: true
         run: |
-          if [ -z "$(swapon --show --noheadings)" ]; then
-            echo "built-in=none" >> "$GITHUB_OUTPUT"
-          fi
           cat /proc/vmstat > "$RUNNER_TEMP/vmstat-before-build"
           df -h /
           sudo fallocate -l 16G /swapfile-build
@@ -320,11 +313,9 @@ jobs:
           swapon --show
           free -h
 
-      - name: Use two build jobs on a runner without built-in swap
-        # A runner was still lost with the swap step in place, so also compile fewer
-        # large test crates at once on the hosts that ship without swap. A lost
-        # runner's log is gone, but whether this step ran or was skipped stays visible.
-        if: steps.swap.outputs.built-in == 'none'
+      - name: Limit archive build concurrency and memory
+        # Runners with built-in swap have also disappeared during compilation.
+        # Leave room for the runner agent by limiting the build on every host.
         run: |
           echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
           # Cap the build 2.5 GB below the machine's memory. If it needs more, the
@@ -334,10 +325,7 @@ jobs:
           awk '/^MemTotal:/ { printf "%d\n", ($2 - 2500000) * 1024 }' /proc/meminfo | sudo tee "$cgroup/memory.max"
           echo "BUILD_CGROUP=$cgroup" >> "$GITHUB_ENV"
 
-      - name: Record the state of a runner without built-in swap
-        # Temporary: remove this step and the upload once the cause of the lost
-        # runners is known.
-        if: steps.swap.outputs.built-in == 'none'
+      - name: Record archive runner state
         run: |
           {
             echo "swap step: ${{ steps.swap.outcome }}"
@@ -355,7 +343,7 @@ jobs:
 
       - name: Upload the runner state
         # Uploaded before the build because a lost runner's log is gone.
-        if: steps.swap.outputs.built-in == 'none'
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: archive-build-runner-state-${{ github.run_attempt }}
@@ -367,14 +355,12 @@ jobs:
         # This is the only Rust test compilation. The archive includes all
         # test binaries and their runtime dependencies for the shard jobs.
         run: |
-          if [ -n "$BUILD_CGROUP" ]; then
-            while sleep 15; do
-              echo "[build memory] $(cat "$BUILD_CGROUP/memory.current") swap $(cat "$BUILD_CGROUP/memory.swap.current") $(grep MemAvailable /proc/meminfo) $(head -n 1 /proc/pressure/io) $(df --output=avail -h / | tail -n 1)"
-            done &
-            sampler=$!
-            trap 'kill "$sampler"; cat "$BUILD_CGROUP/memory.events"' EXIT
-            echo $$ | sudo tee "$BUILD_CGROUP/cgroup.procs" > /dev/null
-          fi
+          while sleep 15; do
+            echo "[build memory] $(cat "$BUILD_CGROUP/memory.current") swap $(cat "$BUILD_CGROUP/memory.swap.current") $(grep MemAvailable /proc/meminfo) $(head -n 1 /proc/pressure/io) $(df --output=avail -h / | tail -n 1)"
+          done &
+          sampler=$!
+          trap 'kill "$sampler"; cat "$BUILD_CGROUP/memory.events"' EXIT
+          echo $$ | sudo tee "$BUILD_CGROUP/cgroup.procs" > /dev/null
           cargo nextest archive --profile ci --workspace --exclude phase-tauri --features engine/proptest --archive-file nextest-archive.tar.zst
 
       - name: Report memory and disk use from the archive build
@@ -424,7 +410,7 @@ jobs:
           retention-days: 1
 
   rust-test:
-    name: Rust tests (shard ${{ matrix.shard }}/4)
+    name: Rust tests (shard ${{ matrix.shard }}/5)
     needs: rust-test-build
     runs-on: ubuntu-latest
     # A shard hit the 30-minute ceiling after over 10 minutes of archive setup;
@@ -1249,7 +1235,8 @@ jobs:
   frontend:
     name: Frontend (lint, type-check, test)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # A merge group reached the coverage report as the 15-minute limit expired.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1405,16 +1392,21 @@ jobs:
   browser-tests:
     # Every spec under client/e2e/ against the built client on the real WASM
     # engines, served by `vite preview`. The suite runs on one worker, so it is
-    # split across shards: run whole, it grew past 30 minutes on top of the
-    # ~17-minute engine build and hit the job ceiling on every run.
-    name: Browser tests (real WASM, shard ${{ matrix.shard }}/3)
+    # split across nine shards: run whole, it grew past 30 minutes on top of the
+    # ~17-minute engine build and hit the job ceiling on every run. The first
+    # two-worker attempt timed out in a stack-review hover test; a retry passed.
+    # At six shards the suite (~170 test-minutes) left shards at 23-33 minutes,
+    # so most main runs timed out and skipped the staging deploy. Grow the
+    # shard count rather than the ceiling: this job runs for fork pull requests,
+    # so 30 minutes stays the per-job bound and nine shards run ~22 each.
+    name: Browser tests (real WASM, shard ${{ matrix.shard }}/9)
     needs: browser-wasm
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1461,7 +1453,7 @@ jobs:
         # another (no serial describe; the one beforeAll builds a fixed save
         # and may rerun), and the config's single worker still runs each
         # shard's tests one at a time.
-        run: pnpm test:e2e --fully-parallel --shard=${{ matrix.shard }}/3
+        run: pnpm test:e2e --fully-parallel --shard=${{ matrix.shard }}/9
         working-directory: client
 
       - name: Upload browser test traces

@@ -1130,8 +1130,9 @@ fn draw_through_replacement_with_applied(
         }
         ReplacementResult::Prevented => {}
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(*player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                *player, state,
+            ));
         }
     }
     (result, substitute_prompt)
@@ -1676,6 +1677,7 @@ mod tests {
                 filter: None,
                 selection: crate::types::ability::CardSelectionMode::Random,
                 unless_filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),

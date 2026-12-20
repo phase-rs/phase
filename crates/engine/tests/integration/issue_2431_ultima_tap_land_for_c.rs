@@ -28,7 +28,7 @@ fn tap_land_action(
     )
     .into_iter()
     .find(|action| {
-        matches!(action, GameAction::TapLandForMana { selection }
+        matches!(action, GameAction::TapLandForMana { selection, .. }
             if selection.source.object_id == object_id)
     })
     .expect("land must expose semantic mana action")
@@ -87,16 +87,16 @@ fn ultima_tap_land_for_c_doubles_colorless_mana() {
         let obj = runner.state_mut().objects.get_mut(&land).unwrap();
         obj.card_types.core_types = vec![CoreType::Land];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
         Arc::make_mut(&mut obj.abilities);
     }
 
     let action = tap_land_action(runner.state(), land);
     let expected_selection = match &action {
-        GameAction::TapLandForMana { selection } => selection.clone(),
+        GameAction::TapLandForMana { selection, .. } => selection.clone(),
         other => panic!("expected TapLandForMana, got {other:?}"),
     };
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
@@ -111,7 +111,7 @@ fn ultima_tap_land_for_c_doubles_colorless_mana() {
         &entries[..],
         [engine::game::TraceEntry {
             kind: engine::game::EntryKind::Play {
-                action: GameAction::TapLandForMana { selection },
+                action: GameAction::TapLandForMana { selection, .. },
                 ..
             },
             ..

@@ -1,3 +1,6 @@
+// AI search scores answer no game rule's greatest or least.
+#![allow(clippy::disallowed_methods)]
+
 mod candidates;
 mod combat_withdrawal;
 mod context;
@@ -50,14 +53,16 @@ pub(crate) use candidates::retarget_response_exists;
 pub use candidates::{
     balanced_pile_partition, candidate_actions, candidate_actions_broad, candidate_actions_exact,
     candidate_actions_with_probe, retarget_actions, ActionMetadata, CandidateAction, TacticalClass,
+    DISTINCT_NAME_CANDIDATE_CAP,
 };
 pub use combat_withdrawal::{
     activation_may_yield_combat_withdrawal, combat_withdrawal_fact_for_current_target,
     CombatWithdrawalFact, CombatWithdrawalTargetRole,
 };
 pub use context::{
-    apply_ai_action_proposal, build_decision_context, build_decision_context_for_semantic_owner,
-    AiDecisionContext, AiDecisionContract, AiProposalApplication,
+    ai_decision_state, apply_ai_action_proposal, build_decision_context,
+    build_decision_context_for_semantic_owner, AiDecisionContext, AiDecisionContract,
+    AiProposalApplication,
 };
 pub use copy::{
     copy_effect_adds_flying, copy_target_filter, copy_target_mana_value_ceiling,
@@ -507,6 +512,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                         source: crate::types::identifiers::ObjectIncarnationRef { object_id, .. },
                         ..
                     },
+                    ..
             },
         )
         | (
@@ -1067,19 +1073,26 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 ..
             },
             GameAction::SelectCards { cards: chosen },
-        )
-        | (
+        ) => {
+            let exact = if *up_to { None } else { Some(*count) };
+            selection_mismatch(chosen, cards, exact) || (*up_to && chosen.len() > *count)
+        }
+        (
             WaitingFor::DiscardChoice {
                 player: _,
                 cards,
                 count,
                 up_to,
+                min_count,
                 ..
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
+            // An "up to" choice spans `min_count..=count` (0 for "any number", CR 107.1c; 1 for "one or more").
             let exact = if *up_to { None } else { Some(*count) };
-            selection_mismatch(chosen, cards, exact) || (*up_to && chosen.len() > *count)
+            selection_mismatch(chosen, cards, exact)
+                || (*up_to && chosen.len() > *count)
+                || (*up_to && chosen.len() < *min_count)
         }
         // Turtle Team-Up: like DiscardChoice, plus the contribution floor
         // (Krang's minimum) when `up_to`.
@@ -1170,12 +1183,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                     Some(1)
                 },
             ) || min_total_power.is_some_and(|threshold| {
-                chosen
-                    .iter()
-                    .filter_map(|id| state.objects.get(id))
-                    .map(|object| object.power.unwrap_or(0))
-                    .sum::<i32>()
-                    < threshold
+                crate::game::sacrifice::selected_total_power(state, chosen) < threshold
             })
         }
         (
@@ -1418,7 +1426,7 @@ fn grouped_mana_requires_priority(state: &GameState, player: PlayerId) -> bool {
     mana_sources::mana_actions_for_player(state, player, ManaActivationPurpose::Explicit)
         .iter()
         .any(|action| match action {
-            GameAction::TapLandForMana { selection } => {
+            GameAction::TapLandForMana { selection, .. } => {
                 tap_land_action_would_queue_non_mana_trigger(
                     state,
                     player,
@@ -1582,6 +1590,7 @@ fn classify_flat_priority_action(action: &GameAction) -> FlatPriorityActionClass
         | GameAction::RespondToSpliceOffer { .. }
         | GameAction::DecideOptionalEffectAndRemember { .. }
         | GameAction::PayUnlessCost { .. }
+        | GameAction::SayPhrase { .. }
         | GameAction::ChooseUnlessCostBranch { .. }
         | GameAction::ChooseActivationCostBranch { .. }
         | GameAction::PayCombatTax { .. }
@@ -1747,20 +1756,89 @@ pub fn has_meaningful_priority_action(state: &GameState, actions: &[GameAction])
 /// layers flushed, plus that state's flat priority actions. Mirrors
 /// `game::engine`'s `no_living_player_has_meaningful_priority_action` recipe,
 /// scoped to the single polled player.
-pub fn shortcut_probe(
+fn shortcut_probe(
     state: &GameState,
     polled_player: PlayerId,
 ) -> (casting::PriorityCastProbe, Vec<GameAction>) {
     let mut probe_state = state.clone();
     probe_state.auto_pass.clear();
-    probe_state.priority_player = polled_player;
-    probe_state.waiting_for = WaitingFor::Priority {
-        player: polled_player,
-    };
+    // CR 723.5: the polled player holds priority; their controller submits.
+    crate::game::public_state::sync_waiting_for(
+        &mut probe_state,
+        &WaitingFor::Priority {
+            player: polled_player,
+        },
+    );
     layers::flush_layers(&mut probe_state);
     let probe = casting::PriorityCastProbe::from_flushed_state(probe_state, polled_player);
     let actions = flat_priority_actions_with_probe(probe.state(), Some(&probe));
     (probe, actions)
+}
+
+/// Which of the actions available at the probed place a Shorten gate counts as "a different
+/// choice" than the proposed pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChoiceReading {
+    /// The loop family's reading: only a meaningful priority action counts, so mana-only and
+    /// pass-equivalent activations never make a loop shortenable at every mana tap.
+    LoopFirewall,
+    /// The pre-cast family's reading: every legal action other than the pass counts: the
+    /// meaningful ones, any other validated entry of the flat priority list (a hand- or
+    /// graveyard-zone mana ability such as Elvish Spirit Guide's), and a mana ability on the
+    /// board map.
+    EveryLegalAction,
+}
+
+/// CR 732.2b + CR 732.2c: whether `seat` has a game choice at `at` other than the pass the shortcut
+/// proposed for it (CR 117.3d). The one body both Shorten gates read; `reading` says which actions
+/// count, and nothing else differs between the two readings. `LoopFirewall` is the meaningful-action
+/// test alone, as before; `EveryLegalAction` is a superset of it.
+fn has_different_choice(at: &GameState, seat: PlayerId, reading: ChoiceReading) -> bool {
+    let (probe, actions) = shortcut_probe(at, seat);
+    let meaningful = has_meaningful_priority_action(probe.state(), &actions);
+    match reading {
+        ChoiceReading::LoopFirewall => meaningful,
+        ChoiceReading::EveryLegalAction => {
+            meaningful
+                || flat_list_holds_a_non_pass_action(&actions)
+                || has_activatable_mana_action(probe.state())
+        }
+    }
+}
+
+/// True when the validated flat priority list holds any action other than the pass. The list is
+/// the one the candidate generator built for the probed seat, so this reads the generator's own
+/// authority for off-battlefield mana abilities (hand: CR 605.1a + CR 113.6b, an ability that states
+/// its zone functions only there) instead of a second predicate.
+fn flat_list_holds_a_non_pass_action(actions: &[GameAction]) -> bool {
+    actions
+        .iter()
+        .any(|action| classify_flat_priority_action(action) != FlatPriorityActionClass::Pass)
+}
+
+/// True when the seat at `state`'s priority has an untapped, usable mana ability on the grouped
+/// board map (`activatable_object_mana_actions`, the list the board offers and
+/// `interaction::actor_candidates` adds as explicit mana).
+fn has_activatable_mana_action(state: &GameState) -> bool {
+    matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && !activatable_object_mana_actions(state).is_empty()
+}
+
+/// The loop family's reading of CR 732.2b: a different choice is a meaningful priority action, and
+/// standalone mana does not count. The loop path's `extend_shorten_run` asks this; it is
+/// unchanged by the pre-cast reading below.
+pub fn has_different_priority_choice(at: &GameState, seat: PlayerId) -> bool {
+    has_different_choice(at, seat, ChoiceReading::LoopFirewall)
+}
+
+/// The pre-cast family's reading of CR 732.2b: any validated priority action other than the pass
+/// (including a hand- or graveyard-zone mana ability), or any activatable mana ability on the board
+/// map, is a different game choice (CR 732.1: "either taking an action or passing priority";
+/// CR 605.3a and CR 117.1d: a player may activate a mana ability whenever they have priority).
+/// Undoing a mana tap is a takeback, not counted here. A payable turn-up counts with
+/// or without X: the player can announce X through the offered action (CR 107.3d).
+pub fn has_different_game_choice(at: &GameState, seat: PlayerId) -> bool {
+    has_different_choice(at, seat, ChoiceReading::EveryLegalAction)
 }
 
 /// CR 732.2c: the priority state `seat` reaches when the reducer takes `shorten` and every later
@@ -1919,7 +1997,7 @@ fn beneficial_mana_tap_trigger_hold(
         // component is trivially satisfied); an `ActivateAbility` may be a
         // non-tap mana ability, so consult the ability's cost.
         let mana_source = match action {
-            GameAction::TapLandForMana { selection } => selection.source.object_id,
+            GameAction::TapLandForMana { selection, .. } => selection.source.object_id,
             GameAction::ActivateAbility {
                 source_id,
                 ability_index,
@@ -2577,6 +2655,9 @@ fn with_flat_legal_actions<R>(
                 Some(&priority_probe_storage),
             )
         }
+        // These candidates are protocol answers, not actions on the current
+        // board. The admission gate replays its own boundary and needs the live memo.
+        WaitingFor::RespondToPrecastCopyShortcut { .. } => (state, None),
         _ if state.layers_dirty.is_dirty() => {
             flushed_storage = {
                 let mut state = state.clone();
@@ -2600,6 +2681,12 @@ fn with_flat_legal_actions<R>(
             target_selection_actions_without_simulation(state)
                 .unwrap_or_else(|| flat_priority_actions_with_probe(state, priority_probe))
         };
+
+    // Withdrawal is a human escape, not a tactical answer: offering it to
+    // search would permit an endless open/cancel cycle at a shortened place.
+    if state.waiting_for.is_turn_face_up_announcement() {
+        actions.push(GameAction::CancelCast);
+    }
 
     // This preference-setting action is intentionally excluded from AI candidate
     // generation: it changes future prompt behavior rather than making a tactical
@@ -3480,7 +3567,7 @@ mod tests {
         assert_eq!(serde_json::to_value(runner.state()).unwrap(), original);
         let (_, _, grouped) = legal_actions_full(runner.state());
         let action = grouped[&forest].iter().find(|action| matches!(action,
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
                 if selection.taps_for_mana.iter().any(|selected|
                     selected.source.object_id == aura
                     && selected.production_override == crate::types::game_state::ProductionOverride::SingleColor(ManaType::Green))))
@@ -3593,7 +3680,7 @@ mod tests {
             assert_eq!(probe.players[0].mana_pool.count_color(ManaType::Green), 2);
             let (_, _, grouped) = legal_actions_full(runner.state());
             let action = grouped[&forest].iter().find(|action| matches!(action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.taps_for_mana.iter().any(|selected|
                         selected.production_override == crate::types::game_state::ProductionOverride::SingleColor(ManaType::Green))))
                 .unwrap().clone();
@@ -3717,7 +3804,7 @@ mod tests {
                 }
                 let (_, _, grouped) = legal_actions_full(runner.state());
                 let action = grouped[&nykthos].iter().find(|action| matches!(action,
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                         if selection.mana_type == ManaType::Green
                         && selection.taps_for_mana.iter().any(|selected|
                             selected.source.object_id == aura
@@ -3844,7 +3931,7 @@ mod tests {
             GameAction::PassPriority,
             GameAction::TurnFaceUp {
                 object_id: ObjectId(999),
-                x: 0,
+                x: Some(0),
             },
         ]
     }
@@ -4002,7 +4089,7 @@ mod tests {
     ) -> bool {
         grouped.get(&object_id).is_some_and(|actions| {
             actions.iter().any(|action| {
-                matches!(action, GameAction::TapLandForMana { selection }
+                matches!(action, GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == object_id)
             })
         })
@@ -4655,19 +4742,19 @@ mod tests {
             "subtype-only basic land fallback must remain tappable"
         );
         assert!(grouped.get(&dual).is_some_and(|actions| actions.iter().any(
-            |action| matches!(action, GameAction::TapLandForMana { selection }
+            |action| matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == dual
                     && selection.ability_index == Some(blue_idx))
         )));
         assert!(grouped.get(&dual).is_some_and(|actions| actions.iter().any(
-            |action| matches!(action, GameAction::TapLandForMana { selection }
+            |action| matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == dual
                     && selection.ability_index == Some(black_idx))
         )));
         assert!(
             !flat
                 .iter()
-                .any(|action| matches!(action, GameAction::TapLandForMana { selection } if selection.source.object_id == forest)),
+                .any(|action| matches!(action, GameAction::TapLandForMana { selection, .. } if selection.source.object_id == forest)),
             "flat legal actions stay free of land mana actions"
         );
         assert!(
@@ -4697,7 +4784,7 @@ mod tests {
         let sources: Vec<_> = shortcut
             .iter()
             .map(|action| match action {
-                GameAction::TapLandForMana { selection } => selection.source.object_id,
+                GameAction::TapLandForMana { selection, .. } => selection.source.object_id,
                 other => panic!("unexpected shortcut action: {other:?}"),
             })
             .collect();
@@ -4821,7 +4908,7 @@ mod tests {
 
         assert!(
             grouped.get(&skycloud).is_some_and(|actions| actions.iter().any(
-                |action| matches!(action, GameAction::TapLandForMana { selection }
+                |action| matches!(action, GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == skycloud
                         && selection.ability_index == Some(0))
             )),
@@ -5240,6 +5327,62 @@ mod tests {
                 ));
             }
         }
+    }
+
+    /// An up-to `DiscardChoice` over two cards with floor `min_count`.
+    fn up_to_discard_prompt(min_count: usize, cards: Vec<ObjectId>) -> WaitingFor {
+        WaitingFor::DiscardChoice {
+            player: PlayerId(0),
+            count: 2,
+            cards,
+            source_id: ObjectId(100),
+            effect_kind: EffectKind::Discard,
+            up_to: true,
+            min_count,
+            unless_filter: None,
+            discard_frame: None,
+            occurrence_owner: None,
+            noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
+        }
+    }
+
+    /// A floored "discard one or more" prompt (a minimum set by the card's own
+    /// text) offers the AI only selections of at least `min_count` cards and
+    /// the cheap validity check rejects the empty answer; the floor-0 control
+    /// ("any number", CR 107.1c) keeps the empty selection.
+    #[test]
+    fn floored_discard_choice_candidates_and_validity_honor_min_count() {
+        let mut state = GameState::new_two_player(42);
+        let a = create_object(&mut state, CardId(1), PlayerId(0), "A".into(), Zone::Hand);
+        let b = create_object(&mut state, CardId(2), PlayerId(0), "B".into(), Zone::Hand);
+        let selections = |state: &GameState| -> Vec<Vec<ObjectId>> {
+            candidate_actions(state)
+                .into_iter()
+                .filter_map(|candidate| match candidate.action {
+                    GameAction::SelectCards { cards } => Some(cards),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        state.waiting_for = up_to_discard_prompt(1, vec![a, b]);
+        let floored = selections(&state);
+        assert!(!floored.is_empty(), "the floored prompt has candidates");
+        assert!(
+            floored.iter().all(|cards| !cards.is_empty()),
+            "no empty selection below the floor: {floored:?}"
+        );
+        assert!(floored.iter().any(|cards| cards.len() == 2));
+        let empty = GameAction::SelectCards { cards: vec![] };
+        assert!(cheap_reject_candidate(&state, &empty));
+        assert!(!cheap_reject_candidate(
+            &state,
+            &GameAction::SelectCards { cards: vec![a] }
+        ));
+
+        state.waiting_for = up_to_discard_prompt(0, vec![a, b]);
+        assert!(selections(&state).iter().any(|cards| cards.is_empty()));
+        assert!(!cheap_reject_candidate(&state, &empty));
     }
 
     #[test]
@@ -7727,7 +7870,7 @@ mod tests {
         assert!(
             land_actions.iter().any(|action| matches!(
                 action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == land_id
             )),
             "expected TapLandForMana in grouped actions, got {land_actions:?}"
@@ -7753,7 +7896,7 @@ mod tests {
         let tap_action = land_actions
             .iter()
             .find(|action| {
-                matches!(action, GameAction::TapLandForMana { selection }
+                matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == land_id)
             })
             .cloned()
@@ -7783,6 +7926,9 @@ mod tests {
         // A "choose a player" prompt (CR 601.2b) with NO offered options — the
         // engine can produce no legal `ChooseOption`, so no submitter can act.
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),

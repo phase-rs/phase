@@ -5,7 +5,8 @@ import {
   isAuthorityRemote,
   useGameStore,
 } from "../stores/gameStore";
-import { holdsFullControl, usePreferencesStore } from "../stores/preferencesStore";
+import { effectivePriorityPassingMode, selectPriorityMode } from "../stores/effectivePriorityPassingMode";
+import { holdsFullControl } from "../stores/preferencesStore";
 import { useUiStore } from "../stores/uiStore";
 import { actionsEqual, dispatchAction, reportActionError, undoLastAction } from "../game/dispatch";
 import { dispatchPassTurn } from "../game/passTurnRequest";
@@ -231,8 +232,9 @@ export function useKeyboardShortcuts({
           e.preventDefault();
           // The selected priority mode is the single source: F flips between
           // Full Control and Standard (the engine is told through the sync).
-          usePreferencesStore.getState().setPriorityPassingMode(
-            holdsFullControl(usePreferencesStore.getState()) ? "Standard" : "FullControl",
+          // From a live Auto-pass it goes to Full Control.
+          selectPriorityMode(
+            holdsFullControl(effectivePriorityPassingMode()) ? "Standard" : "FullControl",
           );
           break;
 
@@ -278,7 +280,7 @@ export function useKeyboardShortcuts({
           // The same engine-published answer as Enter.
           if (canCancelAutoPass) {
             dispatchAction({ type: "CancelAutoPass" });
-          } else if (waitingFor?.type === "ManaPayment") {
+          } else if (waitingFor?.type === "ManaPayment" && gameState?.allows_cancel_cast !== false) {
             dispatch({ type: "CancelCast" });
           } else if (waitingFor?.type === "TargetSelection") {
             dispatch({ type: "CancelCast" });

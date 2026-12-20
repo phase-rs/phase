@@ -2,6 +2,7 @@
 
 use crate::support::shared_card_db;
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::PendingTriggerDispatchOrigin;
@@ -1545,7 +1546,7 @@ fn salt_vampire_does_not_recollect_the_war_doctors_exile_observer() {
     paused_at_source(board.runner.state(), board.creature);
     assert_eq!(
         board.runner.state().objects[&board.observer]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied()
             .unwrap_or(0),
@@ -1569,7 +1570,7 @@ fn salt_vampire_does_not_recollect_the_war_doctors_exile_observer() {
     assert!(drawn_by(&events, P1).is_empty());
     assert_eq!(
         board.runner.state().objects[&board.observer]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied()
             .unwrap_or(0),

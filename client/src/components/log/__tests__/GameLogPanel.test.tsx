@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineSnapshot, GameLogEntry } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { GAME_Z } from "../../../constants/ui.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import {
   buildGameState,
@@ -90,7 +91,8 @@ describe("GameLogPanel", () => {
 
     const drawer = screen.getByRole("heading", { name: "Game Log" }).closest("aside");
     expect(drawer).not.toBeNull();
-    expect(drawer).toHaveClass("relative", "z-40");
+    expect(drawer).toHaveClass("relative");
+    expect(drawer!.style.zIndex).toBe(String(GAME_Z.gameLog));
   });
 
   it("follows appended entries only when the reader is at the bottom", () => {
@@ -116,8 +118,32 @@ describe("GameLogPanel", () => {
     act(() => useGameStore.setState({ logHistory: [...useGameStore.getState().logHistory, entry(2, "Unread event")] }));
 
     expect(log.scrollTop).toBe(24);
-    expect(screen.getByRole("button", { name: "Jump to latest (1)" })).toBeInTheDocument();
+    const jump = screen.getByRole("button", { name: "Jump to latest (1)" });
+    // The shortcut must stay reachable without scrolling past unread entries.
+    expect(screen.getByRole("group", { name: "Log view" })).toContainElement(jump);
+    fireEvent.click(jump);
+    expect(log.scrollTop).toBe(280);
+    expect(jump).not.toBeInTheDocument();
     expect(requestFrame).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the unread shortcut until both scrollports reveal the latest event", () => {
+    render(<GameLogPanel />);
+    const log = entriesRegion();
+    const body = log.parentElement!;
+    setScrollMetrics(log, { clientHeight: 100, scrollHeight: 200, scrollTop: 100 });
+    setScrollMetrics(body, { clientHeight: 100, scrollHeight: 200, scrollTop: 0 });
+    act(() => useGameStore.setState({ logHistory: [...useGameStore.getState().logHistory, entry(1, "Unread event")] }));
+    fireEvent.scroll(log);
+    const jump = screen.getByRole("button", { name: "Jump to latest (1)" });
+    setScrollMetrics(log, { clientHeight: 100, scrollHeight: 200, scrollTop: 0 });
+    fireEvent.scroll(log);
+    body.scrollTop = 100;
+    fireEvent.scroll(body);
+    expect(jump).toBeInTheDocument();
+    log.scrollTop = 100;
+    fireEvent.scroll(log);
+    expect(jump).not.toBeInTheDocument();
   });
 
   it("tracks unread entries after the capped history rolls and clears them for a reset history", () => {

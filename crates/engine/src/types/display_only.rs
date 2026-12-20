@@ -9,14 +9,14 @@
 //! Canonical prompt identities use [`canonical_digest`] on the delivered rules projection:
 //! recursively sorted JSON object keys, preserved array order, and serde_json scalar bytes.
 
-use std::fmt;
+#[cfg(test)]
 use std::hash::{Hash, Hasher};
 
 use serde::ser::{
     Error as _, Serialize, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant,
     SerializeTuple, SerializeTupleStruct, SerializeTupleVariant, Serializer,
 };
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::value::Serializer as ValueSerializer;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -77,88 +77,8 @@ pub fn canonical_digest(value: &Value) -> CanonicalDigest {
     CanonicalDigest(format!("{:x}", Sha256::digest(canonical_json_bytes(value))))
 }
 
-/// The serde newtype name the rules projection recognizes: a reserved serialization name,
-/// not a Rust identifier, so no type should be given it (a `#[serde(rename)]` could, and a
-/// repository grep keeps it to this one definition). Every wire codec renders a named
-/// newtype as its inner value, so the name never reaches a serialized form.
-const DISPLAY_ONLY_MARKER: &str = "$phase_engine::private::DisplayOnly";
-
-/// A value shown to players that no rule and no AI decision may read.
-///
-/// Placement rule: a carrier holds `DisplayOnly<Option<T>>` (the whole optional inside the
-/// wrapper), never `Option<DisplayOnly<T>>`, because an outer `Option` is visible to derived
-/// equality and to the rules projection. Each carrier field is
-/// `#[serde(default, skip_serializing_if = "DisplayOnly::is_none")]`, and the transparent
-/// serde form preserves only the inner shape, so an empty carrier is absent from the wire.
-/// A carrier is a named struct or struct-variant field only: never `#[serde(flatten)]`, never
-/// a map value, a sequence or tuple element, an enum newtype payload or the root. A map
-/// value's entry is dropped by the projection, so map membership would become invisible;
-/// serde's flatten and internally tagged serializers forward the inner value without the
-/// newtype name, so a flattened or internally tagged payload `DisplayOnly` is projected in
-/// full.
-///
-/// Reads are explicit through [`DisplayOnly::get`]; there is deliberately no `Deref`, so a
-/// predicate that reads display data is visible to review and to grep.
-#[derive(Clone, Copy, Default)]
-pub struct DisplayOnly<T>(T);
-
-impl<T> DisplayOnly<T> {
-    pub const fn new(value: T) -> Self {
-        Self(value)
-    }
-
-    pub fn get(&self) -> &T {
-        &self.0
-    }
-
-    pub fn into_inner(self) -> T {
-        self.0
-    }
-}
-
-impl<T> DisplayOnly<Option<T>> {
-    /// The absent-when-empty predicate for `skip_serializing_if` on a carrier field.
-    pub fn is_none(&self) -> bool {
-        self.0.is_none()
-    }
-}
-
-/// Always equal: display data never takes part in rules-state equality (CR 104.4b).
-impl<T> PartialEq for DisplayOnly<T> {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-impl<T> Eq for DisplayOnly<T> {}
-
-/// Constant hash, consistent with the always-true equality.
-impl<T> Hash for DisplayOnly<T> {
-    fn hash<H: Hasher>(&self, _state: &mut H) {}
-}
-
-/// Constant text in both `{:?}` and `{:#?}`, so no Debug-keyed identity or golden text
-/// depends on the display data.
-impl<T> fmt::Debug for DisplayOnly<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("DisplayOnly(..)")
-    }
-}
-
-/// Wire-transparent: every codec renders the named newtype as its inner value, and the
-/// name is the marker the rules projection recognizes.
-impl<T: Serialize> Serialize for DisplayOnly<T> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_newtype_struct(DISPLAY_ONLY_MARKER, &self.0)
-    }
-}
-
-/// Reads the inner shape; the marker is only needed to write.
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for DisplayOnly<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        T::deserialize(deserializer).map(Self)
-    }
-}
+pub use phase_ast::types::display_only::DisplayOnly;
+use phase_ast::types::display_only::DISPLAY_ONLY_MARKER;
 
 /// The serialization the rules and the AI may compare or hash: `value`'s ordinary serde_json
 /// serialization with every [`DisplayOnly`] value omitted, recognized by its marker on the

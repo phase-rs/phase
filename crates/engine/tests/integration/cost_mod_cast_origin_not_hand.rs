@@ -684,7 +684,7 @@ fn silent_blade_oni_free_cast_from_the_opponents_hand_pays_thalias_tax_without_s
         let tap = activatable_mana_actions_for_player(r.state(), P0)
             .into_iter()
             .find(|action| {
-                matches!(action, GameAction::TapLandForMana { selection }
+                matches!(action, GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == island)
             })
             .expect("the Island must be available to pay Thalia's tax");
@@ -2145,6 +2145,7 @@ fn garth_disenchant_copy_with_interrupter_scenario() -> (GameRunner, ObjectId, O
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
         });
     (r, garth, lotus, exiled_disenchant)
 }
