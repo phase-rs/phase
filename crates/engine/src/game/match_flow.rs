@@ -430,7 +430,7 @@ pub fn apply_trusted_match_settlement(
             });
     state.sideboard_submitted.clear();
     state.next_game_chooser = None;
-    state.waiting_for = WaitingFor::GameOver { winner };
+    state.set_waiting_for(WaitingFor::GameOver { winner });
 
     // The settlement is a terminal authority of its own, entered outside any
     // active resolver, as `apply_trusted_match_forfeit` is.
