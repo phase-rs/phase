@@ -1,3 +1,4 @@
+import { BAR_REFIT_EVENT } from "./barRefit";
 import {
   useCallback,
   useEffect,
@@ -452,6 +453,9 @@ export function PlayerBar({
     };
     const onWindowResize = () => remeasure(true);
     window.addEventListener("resize", onWindowResize);
+    // A reserve that changed says so (barRefit.ts): the width guard skips it when the slot's room did not move.
+    const onReserveChange = () => remeasure();
+    window.addEventListener(BAR_REFIT_EVENT, onReserveChange);
     const observer =
       typeof ResizeObserver === "undefined" || slot === null
         ? null
@@ -486,6 +490,7 @@ export function PlayerBar({
     return () => {
       disposed = true;
       window.removeEventListener("resize", onWindowResize);
+      window.removeEventListener(BAR_REFIT_EVENT, onReserveChange);
       observer?.disconnect();
       mutations?.disconnect();
     };

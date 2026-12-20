@@ -50,6 +50,7 @@ import { useDraftStore } from "../stores/draftStore";
 import { loadActiveQuickDraft } from "../services/quickDraftPersistence";
 import type { DraftMatchResult } from "../services/quickDraftPersistence";
 import { useRailDragBounds } from "../hooks/useRailDragBounds.ts";
+import { requestBarRefit } from "../components/hud/barRefit";
 import { usePlayerHudBounds } from "../hooks/usePlayerHudBounds.ts";
 import { useNudgeYieldsToOpponentRows } from "../hooks/useNudgeYieldsToOpponentRows.ts";
 import { HAND_BAND_FLOOR, useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResolvedGridRows.ts";
@@ -1784,6 +1785,8 @@ function GamePageContent({
   const reservesRail = !isMobile && !isSpectatorMode;
   const railDragBounds = useRailDragBounds(reservesRail);
   const playerHudBounds = usePlayerHudBounds(slimBar);
+  // The docked log and the piles' scale change the room beside the bar: it refits in this commit, before paint.
+  useLayoutEffect(() => { requestBarRefit(); }, [logPanelOpen, playerPilesScale]);
   useLayoutEffect(() => {
     const page = containerRef.current;
     if (!page || !reservesRail) return;
@@ -1847,6 +1850,8 @@ function GamePageContent({
       // the panel keeps the size it had, and looks again when the pointer leaves (the card observers fire as it settles).
       const handHeld = document.querySelector(`[data-flex-zone='playerHandRow'] :is([data-hand-card], [data-card-hover]):hover`) !== null;
       if (handHeld) return;
+      // The reserve beside the bar is written: the bar refits now, before this frame is painted.
+      requestBarRefit();
       if (Number.isFinite(cap)) page.style.setProperty("--corner-grow-cap", String(Math.max(1, Math.floor(cap * 100) / 100)));
       else page.style.removeProperty("--corner-grow-cap");
       // Cards size and slide to their places after a change, and each card's own
