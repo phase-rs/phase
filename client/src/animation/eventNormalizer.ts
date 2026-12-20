@@ -944,7 +944,7 @@ function findFallbackRun(
 
 /** The spells announced in `events` whose cast is still pending after them. */
 function pausedSpellAnnouncements(events: GameEvent[], state: AnnouncementState | null | undefined): Set<number> {
-  if (!state?.has_pending_cast) return new Set();
+  // The engine's is_pending mark is the whole test: an Assist prompt pauses a spell the has_pending_cast flag does not cover.
   const pending = pendingCastObjectId(state);
   if (pending === null) return new Set();
   const cast = new Set(events.flatMap((event) => (event.type === "SpellCast" ? [event.data.object_id] : [])));

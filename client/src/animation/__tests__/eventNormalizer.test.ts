@@ -881,11 +881,21 @@ describe("normalizeEvents", () => {
       expect(steps[0].effects.map((effect) => effect.event)).toEqual([pushed(7)]);
     });
 
+    it("V7-3: an Assist pause still announces its spell: the engine's is_pending mark decides, not has_pending_cast", () => {
+      // Assist parks the spell in state.pending_cast, which has_pending_cast does not cover.
+      const steps = normalizeEvents([pushed(7)], { announcementState: { ...paused, has_pending_cast: false } });
+
+      expect(steps).toHaveLength(1);
+      expect(steps[0].effects.map((effect) => effect.event)).toEqual([pushed(7)]);
+    });
+
     it("V7-3: an announcement is skipped once cast in the same batch, for an ability, with no pending cast, or without flights", () => {
       expect(normalizeEvents([pushed(7), cast], { announcementState: paused }).flatMap((step) => step.effects))
         .toEqual([expect.objectContaining({ event: cast })]);
       expect(normalizeEvents([pushed(8)], { announcementState: paused })).toEqual([]);
-      expect(normalizeEvents([pushed(7)], { announcementState: { ...paused, has_pending_cast: false } })).toEqual([]);
+      expect(normalizeEvents([pushed(7)], { announcementState: { ...paused, derived: { stack_entry_details: {
+        "7": { source_name: "Lightning Bolt", kind_label: "Spell", is_pending: false },
+      } } } })).toEqual([]);
       expect(normalizeEvents([pushed(7)], { announcementState: null })).toEqual([]);
     });
   });

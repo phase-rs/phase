@@ -201,7 +201,7 @@ describe("StackTargetArcs", () => {
     anchor("data-stack-entry", "7", 500);
     anchor("data-object-id", "42", 100);
     const bear = gameObjectFactory.withId(42).named("Grizzly Bears").creature(2, 2).onBattlefield().build();
-    useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(bear) }) });
+    setGameStoreForTest({ gameState: buildGameState({ objects: buildObjectMap(bear) }) });
     const view = render(arcs(false));
     act(() => { vi.advanceTimersByTime(400); });
     expect(path()).toBeTruthy();

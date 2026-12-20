@@ -51,7 +51,10 @@ it("clips and turns a Classic return into an opponent's hand row like a draw", (
   // seat's life plate and turns as the resting card back already does.
   expect(plateLayer.style.clipPath).toContain("100px 20px");
   expect(plateLayer.style.clipPath).toContain("300px 80px");
-  expect((shell.firstElementChild as HTMLElement).style.transform).toBe("rotate(180deg)");
+  const [arrival, departure] = Array.from((shell.firstElementChild as HTMLElement).children) as HTMLElement[];
+  // The stack face departs upright; the arriving back is the one that turns.
+  expect(departure.style.transform).toBe("");
+  expect(arrival.style.transform).toBe("rotate(180deg)");
 
   advance(260);
   expect(stripLayer.style.clipPath).toBe(

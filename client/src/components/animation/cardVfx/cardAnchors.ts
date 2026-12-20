@@ -458,8 +458,10 @@ export function viewportCardPose(el: HTMLElement | null): CardPose | null {
   return pose && pose.w > 0 && pose.h > 0 ? pose : null;
 }
 
-function seatFallbackPose(ownerId: PlayerId): CardPose | null {
-  const hand = firstRendered(`[data-draw-hand="${ownerId}"]`);
+/** A destination that is not rendered falls back to the seat's HUD; only a hand
+ *  destination may also fall back to the hand. */
+function seatFallbackPose(ownerId: PlayerId, toHand: boolean): CardPose | null {
+  const hand = toHand ? firstRendered(`[data-draw-hand="${ownerId}"]`) : null;
   const seat = viewportCardPose(hand) ?? viewportCardPose(playerHudSurface(ownerId));
   if (!seat) return null;
   const w = Math.min(80, seat.w);
@@ -479,12 +481,12 @@ export function boardFlightEndpoint(route: CardFlightRoute, id: ObjectId, layer?
     if (own) return viewportCardPose(own);
     const node = ownNode(route, id);
     if (node && !isDrawerHandCard(node)) return viewportCardPose(node);
-    return seatFallbackPose(ownerId);
+    return seatFallbackPose(ownerId, true);
   }
   const own = route.to === "Hand" ? drawHandSurface(id, route.ownerId) ?? ownNode(route, id) : ownNode(route, id);
   const target = viewportCardPose(own) ?? viewportCardPose(provisionalNode(route));
   if (target) return target;
-  return seatFallbackPose(route.ownerId);
+  return seatFallbackPose(route.ownerId, route.to === "Hand");
 }
 
 const reviewHandSelector = (ownerId: PlayerId) =>

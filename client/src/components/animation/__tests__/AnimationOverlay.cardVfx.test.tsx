@@ -35,6 +35,7 @@ import type { CardVfxSpec } from "../cardVfx/cardVfxSpecs.ts";
 import type { CardVfxLayerHandle } from "../cardVfx/CardVfxLayer.tsx";
 import type { ParticleCanvasHandle } from "../ParticleCanvas.tsx";
 import { QuietRemovalAnimation } from "../QuietRemovalAnimation.tsx";
+import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 
 const layer = vi.hoisted(() => ({
   supported: undefined as boolean | undefined,
@@ -970,7 +971,7 @@ describe("pending cast hold", () => {
         },
       },
     });
-    act(() => useGameStore.setState({ gameState: pending }));
+    setGameStoreForTest({ gameState: pending });
     renderOverlay();
     expect(document.querySelector(`[data-pending-cast-hold="${X}"]`)).not.toBeNull();
     const hold = document.querySelector(`[data-pending-cast-hold="${X}"]`);
@@ -1026,7 +1027,7 @@ describe("pending cast hold", () => {
         },
       },
     };
-    act(() => useGameStore.setState({ gameState: pending }));
+    setGameStoreForTest({ gameState: pending });
     renderOverlay();
     expect(castArcs()).toEqual([]);
 
