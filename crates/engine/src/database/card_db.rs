@@ -2818,7 +2818,8 @@ mod tests {
         // (Equipment is an artifact type). Because those non-creature types also
         // appear on pure non-creature faces (basic Forest, an Equipment
         // artifact), the corpus subtraction must drop them and keep only the
-        // genuine creature types (Dryad, Construct). Gating on the *face*'s core
+        // genuine creature types, here made up (Testdryad, Testconstruct) so the
+        // committed vocabulary cannot supply them. Gating on the *face*'s core
         // type alone (the pre-fix behavior) leaks Forest/Equipment into the
         // creature vocabulary and corrupts Changeling / Coat of Arms / Morophon.
         let mut map = serde_json::Map::new();
@@ -2827,14 +2828,14 @@ mod tests {
                 "dryad arbor",
                 "Dryad Arbor",
                 &["Land", "Creature"][..],
-                &["Forest", "Dryad"][..],
+                &["Forest", "Testdryad"][..],
             ),
             ("forest", "Forest", &["Land"][..], &["Forest"][..]),
             (
                 "equip construct",
                 "Walking Toolbox",
                 &["Artifact", "Creature"][..],
-                &["Equipment", "Construct"][..],
+                &["Equipment", "Testconstruct"][..],
             ),
             (
                 "swiftfoot boots",
@@ -2863,12 +2864,12 @@ mod tests {
         let db = CardDatabase::from_json_str(&json).unwrap();
         let vocab = db.creature_type_vocabulary();
         assert!(
-            vocab.iter().any(|i| i == "Dryad"),
-            "Dryad is a creature type and must survive, got {vocab:?}"
+            vocab.iter().any(|i| i == "Testdryad"),
+            "Testdryad is a creature type and must survive, got {vocab:?}"
         );
         assert!(
-            vocab.iter().any(|i| i == "Construct"),
-            "Construct is a creature type and must survive, got {vocab:?}"
+            vocab.iter().any(|i| i == "Testconstruct"),
+            "Testconstruct is a creature type and must survive, got {vocab:?}"
         );
         assert!(
             !vocab.iter().any(|i| i == "Forest"),
@@ -2904,7 +2905,12 @@ mod tests {
             "grizzly bears": face("Grizzly Bears", &["Creature"], &["Bear"]),
             "old fogey": face("Old Fogey", &[], &["Dinosaur"]),
             "xyru specter": face("Xyru Specter", &[], &["Specter"]),
-            "playtest phrase": face("Playtest Phrase", &["Creature"], &["of", "Human?"]),
+            "miss demeanor": face(
+                "Miss Demeanor",
+                &["Creature"],
+                &["Lady", "of", "Proper", "Etiquette"],
+            ),
+            "the good time sleuth": face("The Good Time Sleuth", &["Creature"], &["Human?"]),
         })
         .to_string();
         let db = CardDatabase::from_json_str(&json).unwrap();

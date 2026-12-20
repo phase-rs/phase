@@ -883,7 +883,7 @@ fn changeling_in_graveyard_is_not_targetable_as_vehicle_with_kindred_vehicle_in_
     assert!(hostile_state
         .all_creature_types
         .iter()
-        .any(|t| t == "Wizard"));
+        .any(|t| t == "Testwizard"));
     let h_greasefang = find_p0(&hostile_state, "Greasefang, Okiba Boss");
     let h_automaton = find_p0(&hostile_state, "Universal Automaton");
     let mut h_events = Vec::new();
