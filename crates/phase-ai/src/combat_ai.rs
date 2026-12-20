@@ -8750,15 +8750,15 @@ mod tests {
         );
     }
 
-    /// CR 101.2 + CR 104.2a + CR 704.5a: the policy never sends an alpha strike
-    /// the engine witness certifies as non-lethal because an effect keeps the
-    /// defending player in the game.
+    /// CR 101.2 + CR 104.2a + CR 704.5a: the policy never promotes an alpha strike
+    /// on an engine witness that an effect keeping the defending player in the game
+    /// makes non-lethal.
     ///
     /// Two Boggart Brutes ("Menace (This creature can't be blocked except by two
     /// or more creatures.)") into P1 at 3 life, who controls Platinum Angel
     /// ("Flying / You can't lose the game and your opponents can't win the
-    /// game.") with and without Grizzly Bears. Every declaration leaves P1 at 0
-    /// or less life, but the Angel survives each one (CR 702.111b), so P1 is
+    /// game.") with and without Grizzly Bears. Every legal declaration (CR 702.111b)
+    /// leaves P1 at 0 or less life, but the Angel survives each one, so P1 is
     /// still in the game. With the Bears, the Angel and the Bears can double-block
     /// one Brute, which makes this alpha strike hostile, so without a lethal
     /// witness the policy abstains. Without the Bears no legal block exists, so
