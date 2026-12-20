@@ -3102,6 +3102,14 @@ test("a wider font keeps the spell window's panel and controls the same size", a
   expect(before.controls).toEqual([40, 28, 28]);
   await page.addStyleTag({ content: "[data-action-button-panel] button { letter-spacing: 0.12em; }" });
   expect(await measure()).toEqual(before);
+  // The labels refit to the new font on the next frames (useCornerLabelFit): the sizes above hold at once, the words once
+  // the labels have been measured again.
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    let frames = 4;
+    const tick = () => (--frames > 0 ? requestAnimationFrame(tick) : resolve());
+    requestAnimationFrame(tick);
+  }));
+  expect(await measure()).toEqual(before);
   expectCleanPanel(await measureCornerPanel(page), { touch: false });
 });
 

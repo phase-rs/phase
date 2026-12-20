@@ -21,16 +21,50 @@ function fitLabel(button: HTMLElement, panelWidth: number): void {
   button.style.lineHeight = "";
   const style = getComputedStyle(button);
   const base = Number.parseFloat(style.fontSize);
-  const room = button.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
-  label.style.whiteSpace = "nowrap";
-  const need = label.scrollWidth;
-  label.style.whiteSpace = "";
+  // Fractional widths: a whole-pixel scrollWidth reads a label a fraction too wide as fitting, and it then wraps.
+  const px = (value: string) => Number.parseFloat(value) || 0;
+  // Rects carry the corner's zoom; the computed padding and border do not, so they are scaled to match.
+  const outer = button.getBoundingClientRect().width;
+  // The used width (border box, unzoomed, fractional) against the drawn one.
+  const used = style.boxSizing === "border-box" ? px(style.width) : px(style.width) + px(style.paddingLeft) + px(style.paddingRight) + px(style.borderLeftWidth) + px(style.borderRightWidth);
+  const zoom = used > 0 ? outer / used : 1;
+  const room = outer - zoom * (px(style.paddingLeft) + px(style.paddingRight) + px(style.borderLeftWidth) + px(style.borderRightWidth));
+  // The label's whole width on one line: an offer's label may shrink in its row (min-width 0), so for the reading it
+  // is laid out at its own size, then handed back.
+  const saved = label.getAttribute("style");
+  label.style.cssText += ";white-space:nowrap;max-width:none;width:max-content;min-width:max-content;flex:none";
+  const need = label.getBoundingClientRect().width;
+  if (saved === null) label.removeAttribute("style");
+  else label.setAttribute("style", saved);
   button.dataset.cornerFit = fitKey(button, panelWidth);
-  if (!(base > 0) || room <= 0 || need <= room + 0.5) return;
+  delete button.dataset.cornerFitPx;
+  delete button.dataset.cornerFitWrap;
+  if (!(base > 0) || room <= 0 || need <= room + 0.01) return;
   const fitting = (base * room) / need;
   // Quarter pixels, rounded down, so the label is never drawn a hair too wide for its slot.
-  button.style.fontSize = `${Math.max(CORNER_LABEL_FLOOR_PX, Math.floor(fitting * 4) / 4)}px`;
-  if (fitting < CORNER_LABEL_FLOOR_PX) button.style.lineHeight = WRAPPED_LINE_HEIGHT;
+  const size = Math.max(CORNER_LABEL_FLOOR_PX, Math.floor(fitting * 4) / 4);
+  button.style.fontSize = `${size}px`;
+  button.dataset.cornerFitPx = String(size);
+  if (fitting < CORNER_LABEL_FLOOR_PX) {
+    button.style.lineHeight = WRAPPED_LINE_HEIGHT;
+    button.dataset.cornerFitWrap = "";
+  }
+}
+
+/**
+ * The offers are rows of equal standing, so they share one label size: the smallest any of them needs, and the tight
+ * line height if any of them wraps. Without it a list of two Licids alternates large and small names.
+ */
+function evenOffers(panel: HTMLElement): void {
+  const offers = Array.from(panel.querySelectorAll<HTMLElement>(".corner-action-offers > button:not(.corner-action-fading *)"));
+  const sizes = offers.map((button) => button.dataset.cornerFitPx).filter((size): size is string => size !== undefined).map(Number);
+  if (sizes.length === 0) return;
+  const size = `${Math.min(...sizes)}px`;
+  const wraps = offers.some((button) => button.dataset.cornerFitWrap !== undefined);
+  for (const button of offers) {
+    button.style.fontSize = size;
+    button.style.lineHeight = wraps ? WRAPPED_LINE_HEIGHT : "";
+  }
 }
 
 /** The panel's live buttons: not the pictures of the last ones fading out over them (useCornerMotion). */
@@ -58,6 +92,7 @@ export function useCornerLabelFit(panelRef: RefObject<HTMLElement | null>): void
         watched.current.add(label);
       }
     }
+    evenOffers(panel);
   });
 
   useLayoutEffect(() => {
@@ -72,6 +107,7 @@ export function useCornerLabelFit(panelRef: RefObject<HTMLElement | null>): void
       const width = panel.clientWidth;
       for (const button of pending) if (button.isConnected) fitLabel(button, width);
       pending.clear();
+      evenOffers(panel);
     };
     const resized = new ResizeObserver((entries) => {
       if (!panel.closest("[data-slim-corner]")) return;
