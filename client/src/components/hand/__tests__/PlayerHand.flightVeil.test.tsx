@@ -82,7 +82,30 @@ describe.each(surfaces)("PlayerHand flight veil: $name", ({ id, selector, remove
     const { container } = render(<PlayerHand />);
 
     expect(node(container)!.style.visibility).toBe("hidden");
+    expect(node(container)!.classList.contains("invisible")).toBe(true);
     expect(node(container)!.style.opacity).toBe("1");
+  });
+
+  it("stays hidden through its exit when the layout projection clears the inline visibility", () => {
+    const { container } = render(<PlayerHand />);
+    const surface = node(container)!;
+
+    // The real order: the board flight's veil is held before the zone commit
+    // removes the hand card and starts its exit. The exit runs while the
+    // fan re-lays out, and framer's layout projection writes its own styles
+    // onto the motion element every frame, resetting the inline visibility.
+    act(() => useAnimationStore.getState().veilFlight(id));
+    expect(surface.style.visibility).toBe("hidden");
+    act(() => remove());
+    surface.style.visibility = "";
+
+    expect(surface.classList.contains("invisible")).toBe(true);
+
+    // The flight settles while the exit fade is still running: the exit latch
+    // must keep it hidden without relying on the cleared inline style.
+    act(() => useAnimationStore.getState().unveilFlight(id));
+    surface.style.visibility = "";
+    expect(surface.classList.contains("invisible")).toBe(true);
   });
 
   it("keeps today's entrance when it mounts unveiled", () => {
@@ -128,6 +151,55 @@ describe.each(surfaces)("PlayerHand flight veil: $name", ({ id, selector, remove
     // Same node: the re-added card reused the exiting instance.
     expect(node(container)).toBe(surface);
     expect(node(container)!.style.visibility).toBe("");
+  });
+});
+
+describe("PlayerHand flight veil: launch takeover", () => {
+  it("keeps the hand copy hidden when it begins leaving in the same batch a board flight veils it", () => {
+    const { container } = render(<PlayerHand />);
+    const surface = container.querySelector<HTMLElement>(
+      `[data-hand-card][data-object-id="${HAND_CARD}"]`,
+    );
+
+    // The launch commit removes the card from the hand while the landing's
+    // flight takes the veil for it: its exit fade must never paint.
+    act(() => {
+      setGraveyardWingState({ hand: [] });
+      useAnimationStore.getState().veilFlight(HAND_CARD);
+    });
+
+    expect(surface).not.toBeNull();
+    expect(surface!.style.visibility).toBe("hidden");
+    act(() => useAnimationStore.getState().unveilFlight(HAND_CARD));
+  });
+
+  it("leaves the hand copy visible when it leaves the hand with no flight", () => {
+    const { container } = render(<PlayerHand />);
+    const surface = container.querySelector<HTMLElement>(
+      `[data-hand-card][data-object-id="${HAND_CARD}"]`,
+    );
+
+    act(() => setGraveyardWingState({ hand: [] }));
+
+    expect(surface).not.toBeNull();
+    expect(surface!.style.visibility).toBe("");
+    expect(surface!.classList.contains("invisible")).toBe(false);
+  });
+
+  it("hides an already-exiting hand copy once the flight veil reaches it", () => {
+    const { container } = render(<PlayerHand />);
+    const surface = container.querySelector<HTMLElement>(
+      `[data-hand-card][data-object-id="${HAND_CARD}"]`,
+    );
+
+    act(() => setGraveyardWingState({ hand: [] }));
+    expect(surface!.style.visibility).toBe("");
+
+    act(() => useAnimationStore.getState().veilFlight(HAND_CARD));
+
+    expect(surface).not.toBeNull();
+    expect(surface!.style.visibility).toBe("hidden");
+    act(() => useAnimationStore.getState().unveilFlight(HAND_CARD));
   });
 });
 

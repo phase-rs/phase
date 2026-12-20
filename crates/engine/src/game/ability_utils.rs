@@ -4281,33 +4281,45 @@ fn stamp_other_batch_source_targets(ability: &mut ResolvedAbility) {
     visit(ability, &mut Vec::new());
 }
 
-/// The positions of one chain node's target occurrences, except a
-/// per-opponent fanout's player headers.
-pub(crate) fn chain_node_positions(ability: &ResolvedAbility) -> Vec<usize> {
+/// The slots one chain node contributes, excluding a per-opponent fanout's
+/// player headers.
+fn chain_node_target_slots(ability: &ResolvedAbility) -> impl Iterator<Item = (usize, &TargetRef)> {
     let fanout = per_player_target_fanout_population(ability).is_some();
     ability
         .targets
         .iter()
         .enumerate()
-        .filter(|(_, target)| !fanout || matches!(target, TargetRef::Object(_)))
+        .filter(move |(_, target)| !fanout || matches!(target, TargetRef::Object(_)))
+}
+
+pub(crate) fn chain_node_positions(ability: &ResolvedAbility) -> Vec<usize> {
+    chain_node_target_slots(ability)
         .map(|(position, _)| position)
         .collect()
 }
 
-/// The targets one chain node contributes to [`flatten_targets_in_chain`]'s
-/// numbering: a per-opponent fanout contributes only its object targets.
-fn chain_node_targets(ability: &ResolvedAbility) -> Vec<TargetRef> {
-    chain_node_positions(ability)
-        .into_iter()
-        .map(|position| ability.targets[position].clone())
-        .collect()
+pub fn flatten_targets_in_chain(ability: &ResolvedAbility) -> Vec<TargetRef> {
+    map_targets_in_chain(ability, |_, target| target.clone())
 }
 
-pub fn flatten_targets_in_chain(ability: &ResolvedAbility) -> Vec<TargetRef> {
-    let mut targets = chain_node_targets(ability);
-    for (_, child) in ability.child_links() {
-        targets.extend(flatten_targets_in_chain(child));
+/// Project each flattened target occurrence with the node that holds it.
+pub(super) fn map_targets_in_chain<T>(
+    ability: &ResolvedAbility,
+    mut map: impl FnMut(&ResolvedAbility, &TargetRef) -> T,
+) -> Vec<T> {
+    fn append<T>(
+        node: &ResolvedAbility,
+        map: &mut impl FnMut(&ResolvedAbility, &TargetRef) -> T,
+        targets: &mut Vec<T>,
+    ) {
+        targets.extend(chain_node_target_slots(node).map(|(_, target)| map(node, target)));
+        for (_, child) in node.child_links() {
+            append(child, map, targets);
+        }
     }
+
+    let mut targets = Vec::new();
+    append(ability, &mut map, &mut targets);
     targets
 }
 

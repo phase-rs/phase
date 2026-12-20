@@ -44,7 +44,9 @@ import {
   HAND_REORDER_SELECTOR,
 } from "./handInsertionSlot.ts";
 import { useCastableZoneObjects } from "../../hooks/useCastableZoneObjects.ts";
+import { pendingCastForSeat } from "../../viewmodel/pendingCast.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
+import { useStillPendingCast } from "../../hooks/useStillPendingCast.ts";
 import { useRestingHover } from "../../hooks/useRestingHover.ts";
 import { ZONE_THEME, type ZoneTheme } from "../../viewmodel/zoneAffordance.ts";
 import { useCardOrganizer } from "../modal/cardChoice/useCardOrganizer.ts";
@@ -149,12 +151,9 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
   const manaPaymentPreviewRequestId = useRef(0);
 
-  // Hide the card being cast (shown on stack as preview during TargetSelection)
-  const pendingObjectId = useGameStore((s) => {
-    const wf = s.waitingFor;
-    if (wf?.type === "TargetSelection") return wf.data.pending_cast.object_id;
-    return null;
-  });
+  // Only this seat's own cast locks its hand: another seat's payment is not ours to wait on.
+  const pendingObjectId = useGameStore((s) => pendingCastForSeat(s.gameState, playerId));
+  const stillPendingId = useStillPendingCast();
 
   const canActForWaitingState = useCanActForWaitingState();
   const hasPriority = useGameStore((s) =>
@@ -180,9 +179,12 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   const flexEditMode = useUiStore((s) => s.flexEditMode);
   const stripTapThrough = slimBar && flexEditMode && !interactionDisabled;
   const handCardIds = useMemo(
-    () => (player?.hand ?? []).filter((id) => objects?.[id] && id !== pendingObjectId),
-    [player?.hand, objects, pendingObjectId],
+    () => (player?.hand ?? []).filter((id) => objects?.[id] && id !== stillPendingId),
+    [player?.hand, objects, stillPendingId],
   );
+  // A card left out of the fan shifts every slot after it, so a drop would name the wrong place.
+  const reorderLocked = pendingObjectId != null
+    || (stillPendingId != null && (player?.hand.includes(stillPendingId) ?? false));
 
   useEffect(() => {
     const interactionBegan = interactionDisabled && !interactionWasDisabledRef.current;
@@ -436,7 +438,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         info.point.y <= bounds.bottom;
       const show =
         !isMobile &&
-        pendingObjectId == null &&
+        !reorderLocked &&
         !organizeActive &&
         marker != null &&
         insideHand &&
@@ -456,7 +458,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         draggingIndexMV.set(-1);
       }
     },
-    [isMobile, pendingObjectId, organizeActive, arrowXRaw, arrowYRaw, arrowRotateRaw, arrowOpacity, insertionSlotMV, draggingIndexMV, cardHeightMV, exileCards.length, graveyardCards.length, companionCount],
+    [isMobile, reorderLocked, organizeActive, arrowXRaw, arrowYRaw, arrowRotateRaw, arrowOpacity, insertionSlotMV, draggingIndexMV, cardHeightMV, exileCards.length, graveyardCards.length, companionCount],
   );
 
   // The hand's release rule. The pointer decides (never the trailing card):
@@ -475,12 +477,12 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         source: "hand",
         offset,
         insideHand,
-        reorderAllowed: hand != null && pendingObjectId == null && !organizeActive,
+        reorderAllowed: hand != null && !reorderLocked && !organizeActive,
         eligible: hasPriority && playableObjectIds.has(objectId),
         disabled: interactionDisabled,
       });
     },
-    [hand, pendingObjectId, organizeActive, hasPriority, playableObjectIds, interactionDisabled],
+    [hand, reorderLocked, organizeActive, hasPriority, playableObjectIds, interactionDisabled],
   );
 
   const commitHandReorder = useCallback(
@@ -497,7 +499,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         hand,
         objectId as ObjectId,
         targetSlot,
-        pendingObjectId != null || organizeActive,
+        reorderLocked || organizeActive,
       );
       // Re-read the hand at drop time and drop the gesture when it no longer
       // matches, rather than replaying a slot index chosen against the old
@@ -519,7 +521,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         dispatchAction({ type: "ReorderHand", data: { order: nextOrder } }, playerId);
       }
     },
-    [hand, playerId, pendingObjectId, organizeActive],
+    [hand, playerId, reorderLocked, organizeActive],
   );
 
   const handleCardClick = useCallback(
@@ -1145,6 +1147,7 @@ const HandCard = memo(function HandCard({
     }
   }, [isDragging, carry.enabled, foilDragX, foilDragY]);
   const gesture = useCardGesture<HTMLDivElement>({
+    objectId,
     source: "hand",
     carry,
     // On mobile the hand surface (drawer / scrub) owns every touch.
@@ -1243,11 +1246,13 @@ const HandCard = memo(function HandCard({
       }}
       data-hand-held-source={isMobileDragged || undefined}
       aria-hidden={isMobileDragged || undefined}
+      // The class keeps the veil: a layout projection resets an inline
+      // visibility while the fan re-lays out around an exiting card.
       className={`relative leading-[0] select-none ${
         isMobileDragged ? "w-0 overflow-hidden opacity-0" : ""
       } ${
         isMobile ? "" : "cursor-pointer"
-      }`}
+      }${flightHidden ? " invisible" : ""}`}
       style={{
         marginLeft: isMobileDragged ? 0 : marginLeft,
         zIndex: layer.zIndex,
@@ -1428,6 +1433,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
   const nudgeRef = useRef<HTMLDivElement>(null);
   const carry = useCardCarry(rotation);
   const gesture = useCardGesture<HTMLDivElement>({
+    objectId,
     source: "wing",
     carry,
     draggable: true,
@@ -1503,7 +1509,9 @@ const ZoneFanCard = memo(function ZoneFanCard({
       onMouseLeave={(event) => {
         if (!hover.holding.current) onMouseLeave(objectId, event.relatedTarget);
       }}
-      className="relative cursor-grab active:cursor-grabbing leading-[0] select-none"
+      // The class keeps the veil: a layout projection resets an inline
+      // visibility while the fan re-lays out around an exiting card.
+      className={`relative cursor-grab active:cursor-grabbing leading-[0] select-none${flightHidden ? " invisible" : ""}`}
       style={{
         marginLeft,
         zIndex: layer.zIndex,

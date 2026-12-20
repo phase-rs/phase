@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, useId, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { CardType, ChoiceOutcomeTone, ObjectId } from "../../adapter/types.ts";
@@ -23,6 +23,8 @@ export interface ChoiceOption {
   /** Use the compact explanatory treatment when the label is the option's full content. */
   labelTone?: "primary" | "secondary";
   description?: string;
+  /** Keep the primary label as the accessible name when a hint is present. */
+  separateDescription?: boolean;
   /** Optional glyph rendered before the label (e.g. a loyalty badge). */
   icon?: ReactNode;
   /**
@@ -258,9 +260,12 @@ export function ChoiceModal({
       ownerPrintedRef={ownerPrintedRef}
     />
   ) : null);
+  const descriptionId = useId();
   const optionButtons = options.map((opt, index) => (
     <button
       key={opt.id}
+      aria-label={opt.separateDescription ? opt.label : undefined}
+      aria-describedby={opt.separateDescription && opt.description ? `${descriptionId}-${index}` : undefined}
       aria-disabled={opt.disabled || undefined}
       ref={index === landingIndex ? landingRef : undefined}
       onPointerDown={(event) => {
@@ -371,7 +376,7 @@ export function ChoiceModal({
         <RichLabel text={opt.label} size={opt.labelTone === "secondary" ? "xs" : "sm"} />
       </span>
       {opt.description && (
-        <p className="mt-1 text-xs text-slate-400">
+        <p id={opt.separateDescription ? `${descriptionId}-${index}` : undefined} className="mt-1 text-xs text-slate-400">
           <RichLabel text={opt.description} size="xs" />
         </p>
       )}
