@@ -57,7 +57,7 @@ export const presentBoardFlight = (
   const placementAtLaunch = () => {
     if (placement) return placement;
     const layer = route.to === "Hand"
-      ? handLandingLayer(route.ownerId)
+      ? handLandingLayer(route.ownerId, "return")
       : castFromDrawer ? "drawer" : "board";
     const opponentRow = route.to === "Hand" && layer === "board" && opponentHandRow(route.ownerId);
     placement = { layer, ...(opponentRow && { opponentRow: true }) };

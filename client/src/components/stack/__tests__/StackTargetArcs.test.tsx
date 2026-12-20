@@ -71,10 +71,10 @@ function anchor(attribute: string, value: string, x: number): HTMLElement {
   return el;
 }
 
-function arcs(leaving: boolean, detailsByEntry: Record<string, StackEntryDisplay> = details) {
+function arcs(leaving: boolean, detailsByEntry: Record<string, StackEntryDisplay> = details, entries = stack) {
   return (
     <StackPanelLeavingContext.Provider value={leaving}>
-      <StackTargetArcs stack={stack} activeEntryId={7} isCollapsed={false}
+      <StackTargetArcs stack={entries} activeEntryId={7} isCollapsed={false}
         detailsByEntry={detailsByEntry} stackEntryRepresentatives={representatives} />
     </StackPanelLeavingContext.Provider>
   );
@@ -138,7 +138,10 @@ describe("StackTargetArcs", () => {
     expect(path()).toMatch(/ 245 105$/);
   });
 
-  it("hides a veiled target's arrow when the post snapshot marks its slot no longer current", () => {
+  it.each([
+    { slot: "no longer current", entries: targetDetails(false) },
+    { slot: "missing", entries: { "7": { ...details["7"], targets: [] } } },
+  ])("hides a veiled target's arrow when its post snapshot slot is $slot", ({ entries }) => {
     anchor("data-stack-entry", "7", 500);
     anchor("data-object-id", "42", 100);
     setGameStoreForTest({ gameState: bearsSnapshot(1, true) });
@@ -147,13 +150,78 @@ describe("StackTargetArcs", () => {
     expect(path()).toBeTruthy();
 
     // Keep the object's fields identical: only the post slot authorizes hiding.
-    act(() => { useAnimationStore.getState().setAnimationNewState(bearsSnapshot(1, false)); });
+    const post = { ...bearsSnapshot(1), derived: { stack_entry_details: entries } };
+    act(() => { useAnimationStore.getState().setAnimationNewState(post); });
     expect(path()).toBeTruthy();
 
     let release: (() => void) | undefined;
     try {
       act(() => { release = holdFlightVeil(42); });
       expect(path()).toBeUndefined();
+    } finally {
+      act(() => release?.());
+    }
+  });
+
+  it.each([false, true])("keeps the last trigger's arrow hidden with an empty post stack (exit starts with snapshot: %s)", (exitWithSnapshot) => {
+    anchor("data-stack-entry", "7", 500);
+    anchor("data-object-id", "42", 100);
+    const target = { Object: 42 };
+    const triggered = [buildStackEntry({
+      id: 7,
+      source_id: 8,
+      kind: {
+        type: "TriggeredAbility",
+        data: { source_id: 8, source_name: "Oblivion Ring", ability: { targets: [target] } },
+      },
+    })];
+    const triggerDetails = {
+      "7": {
+        source_name: "Oblivion Ring",
+        kind_label: "Triggered Ability",
+        targets: [{ target, label: "Grizzly Bears" }],
+      },
+    };
+    const view = render(arcs(false, triggerDetails, triggered));
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(path()).toBeTruthy();
+
+    const post = buildGameState({
+      stack: [],
+      objects: buildObjectMap({ ...grizzlyBears(2), zone: "Exile" }),
+    });
+    let release: (() => void) | undefined;
+    try {
+      act(() => { release = holdFlightVeil(42); });
+      // The exit retains the trigger's props and frozen endpoints.
+      act(() => {
+        useAnimationStore.getState().setAnimationNewState(post);
+        if (exitWithSnapshot) view.rerender(arcs(true, triggerDetails, triggered));
+      });
+      expect(path()).toBeUndefined();
+      if (!exitWithSnapshot) view.rerender(arcs(true, triggerDetails, triggered));
+
+      act(() => release?.());
+      expect(path()).toBeUndefined();
+      act(() => { useAnimationStore.getState().setAnimationNewState(null); });
+      expect(path()).toBeUndefined();
+    } finally {
+      act(() => release?.());
+    }
+  });
+
+  it("keeps drawing a veiled target's arrow without a post snapshot", () => {
+    anchor("data-stack-entry", "7", 500);
+    anchor("data-object-id", "42", 100);
+    render(arcs(false));
+    act(() => { vi.advanceTimersByTime(400); });
+    const resting = path();
+    expect(resting).toBeTruthy();
+
+    let release: (() => void) | undefined;
+    try {
+      act(() => { release = holdFlightVeil(42); });
+      expect(path()).toBe(resting);
     } finally {
       act(() => release?.());
     }

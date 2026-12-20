@@ -43,9 +43,10 @@ interface ArcPosition {
   to: { x: number; y: number };
 }
 
-/** The engine's `current` flag is the only authority for target identity. The
- *  exit animation also reads the post snapshot the active flight is heading to:
- *  a veiled target whose post slot is no longer current hides before commit. */
+const NO_POST_TARGET_SLOTS: Readonly<Record<string, StackEntryDisplay>> = {};
+
+/** The engine's `current` flag is the only authority for target identity. A
+ *  veiled target also hides if the post snapshot drops its entry or slot. */
 function targetDepartsInFlight(
   target: ArcDatum,
   veiledIds: ReadonlySet<number>,
@@ -53,7 +54,7 @@ function targetDepartsInFlight(
 ): boolean {
   if (target.targetObjectId === undefined || !veiledIds.has(target.targetObjectId)) return false;
   const postSlot = postTargetSlots[String(target.stackEntryId)]?.targets?.[target.targetIndex];
-  return postSlot?.current === false;
+  return !postSlot || postSlot.current === false;
 }
 
 // ── Colors ───────────────────────────────────────────────────────────────
@@ -73,7 +74,9 @@ export function StackTargetArcs({
   const vfxQuality = usePreferencesStore((s) => s.vfxQuality);
   const veiledIds = useAnimationStore((s) => s.flightVeiledObjectIds);
   const flightVeilScopes = useAnimationStore((s) => s.flightVeilScopes);
-  const postTargetSlots = useAnimationStore((s) => s.animationNewState?.derived?.stack_entry_details);
+  const postTargetSlots = useAnimationStore((s) => s.animationNewState === null
+    ? null
+    : s.animationNewState.derived?.stack_entry_details ?? NO_POST_TARGET_SLOTS);
   // A hold reveals itself when its cast flight lands without changing the veil
   // it already holds in common with the flight, so re-read the hold on the
   // hold's own reveal tick rather than waiting for an unrelated render.
@@ -144,16 +147,22 @@ export function StackTargetArcs({
     }
   }, [arcData, flightVeilScopes, panelLeaving, veiledIds]);
 
-  // Every commit and veil asks again, but the arcs keep their identity until the
-  // answer changes: a new list restarts the position polling.
-  const departedKeys = postTargetSlots && veiledIds.size > 0
-    ? arcData.filter((arc) => targetDepartsInFlight(arc, veiledIds, postTargetSlots)).map((arc) => arc.key).join(" ")
+  // Carry target suppression from the last live render into the exit, then
+  // latch it until the retained rows are gone, even after the flight releases.
+  const exitDepartedArcs = useRef<ReadonlySet<string> | null>(null);
+  const latched = panelLeaving ? exitDepartedArcs.current : null;
+  const departureInFlight = postTargetSlots !== null && veiledIds.size > 0;
+  // Keep the arc list stable until the answer changes: a new list restarts polling.
+  const departedKeys = latched || departureInFlight
+    ? arcData.filter((arc) =>
+        latched?.has(arc.key) || (departureInFlight && targetDepartsInFlight(arc, veiledIds, postTargetSlots)),
+      ).map((arc) => arc.key).join(" ")
     : "";
-  const drawnArcs = useMemo(() => {
-    if (departedKeys === "") return arcData;
-    const departed = new Set(departedKeys.split(" "));
-    return arcData.filter((arc) => !departed.has(arc.key));
-  }, [arcData, departedKeys]);
+  const departed = useMemo(() => departedKeys === "" ? null : new Set(departedKeys.split(" ")), [departedKeys]);
+  useLayoutEffect(() => {
+    exitDepartedArcs.current = departed;
+  }, [departed]);
+  const drawnArcs = useMemo(() => departed ? arcData.filter((arc) => !departed.has(arc.key)) : arcData, [arcData, departed]);
 
   // A departed card's pile also answers for its id: a leaving panel keeps the ends it had.
   const positions = useStackArcPositions(drawnArcs, panelLeaving);
@@ -241,11 +250,11 @@ function useStackArcPositions(arcs: ArcDatum[], frozen: boolean): Map<string, Ar
   const stableCountRef = useRef(0);
 
   useEffect(() => {
+    if (frozen) return;
     if (arcs.length === 0) {
       setPositions(new Map());
       return;
     }
-    if (frozen) return;
 
     stableCountRef.current = 0;
     prevRectsRef.current = new Map();

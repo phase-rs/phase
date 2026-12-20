@@ -830,13 +830,14 @@ export interface DrawAnchors {
   opponentRow?: boolean;
 }
 
-/** Which hand surface a card arriving in `ownerId`'s hand lands on: the review
- *  row, the open mobile drawer, or the board. An opening drawer need not be on screen yet. */
-export function handLandingLayer(ownerId: PlayerId): DrawHandLayer {
+/** Draws use the same on-screen drawer as the pose prediction. A commit-owned
+ *  return can instead reserve the drawer layer and wait for it to slide in. */
+export function handLandingLayer(ownerId: PlayerId, arrival: "draw" | "return" = "draw"): DrawHandLayer {
   const review = firstRendered(reviewHandSelector(ownerId));
   const reviewBound = awaitsMulliganReview(useAnimationStore.getState().animationNewState, ownerId);
   if ((review && onScreen(review)) || reviewBound) return "review";
-  return drawerOpenFor(ownerId) ? "drawer" : "board";
+  const landsInDrawer = arrival === "return" ? drawerOpenFor(ownerId) : drawerHand(ownerId) !== null;
+  return landsInDrawer ? "drawer" : "board";
 }
 
 /** Whether `ownerId`'s hand is on screen as an opponent row. */
