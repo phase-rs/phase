@@ -1,5 +1,5 @@
 use crate::analysis::repetition_delta::{position_eq, tally_members, JournalLengths};
-use crate::game::game_object::{ObjectIdentityBindingExt, ObjectIncarnationRefExt};
+use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::object_reads::Reader;
 use crate::game::period_batch::{apply_slice_settling, with_tally};
 use crate::types::ability::{
@@ -19,9 +19,7 @@ use crate::types::game_state::{
     PendingCounterPostAction, PendingSpellResolution, StackEntry, StackEntryKind,
     StackPaidSnapshot, TargetSelectionSlot, TriggerSourceContext, WaitingFor,
 };
-use crate::types::identifiers::{
-    ObjectId, ObjectIdentityBinding, ObjectIncarnationRef, TriggerFiring,
-};
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TriggerFiring};
 use crate::types::player::PlayerId;
 use crate::types::resolution::ResolutionFrame;
 use crate::types::resolved_commands::{
@@ -4903,22 +4901,10 @@ fn resolve_keyword_action(
             paid_creature_ids,
         } => {
             consume_shared_saddle_payment(state, source, &paid_creature_ids);
-            let mount_id = source.object_id;
-            // CR 400.7 + CR 702.26d: phasing preserves the Mount's history.
-            // A new permanent at the same id inherits no riders.
-            if ObjectIdentityBinding::new(source, Zone::Battlefield).is_current(state) {
-                effects::saddle::mark_saddled(state, mount_id, paid_creature_ids, events);
-            } else if !paid_creature_ids.is_empty() {
-                // CR 702.171c: the creatures still paid the saddle cost.
-                events.push(GameEvent::Saddled {
-                    mount_id: None,
-                    source: Some(source),
-                    creatures: paid_creature_ids,
-                });
-            }
+            effects::saddle::mark_saddled(state, source, paid_creature_ids, events);
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::Saddle,
-                source_id: mount_id,
+                source_id: source.object_id,
                 subject: None,
             });
         }

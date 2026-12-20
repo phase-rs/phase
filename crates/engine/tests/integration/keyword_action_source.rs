@@ -558,6 +558,110 @@ fn payer_trigger_canyon_vaulter_after_saddle_flicker() {
     assert!(!r.state().objects[&vaulter].has_keyword(&Keyword::Flying));
 }
 
+// CR 400.7: the returned Canyon Vaulter is a different creature from the one that paid.
+#[test]
+fn departed_mount_returned_payer() {
+    let db = shared_card_db().expect("printed integration cards");
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let mount = s.add_real_card(P0, "Drover Grizzly", Zone::Battlefield, db);
+    let rider = s.add_real_card(P0, "Canyon Vaulter", Zone::Battlefield, db);
+    let destroy = s.add_real_card(P0, "Murder", Zone::Hand, db);
+    let blink = s.add_real_card(P0, "Cloudshift", Zone::Hand, db);
+    for _ in 0..3 {
+        s.add_basic_land(P0, ManaColor::Black);
+    }
+    s.add_basic_land(P0, ManaColor::White);
+    let mut r = s.build();
+    let before = r.state().objects[&rider].incarnation;
+    r.act(Activation::Saddle.action(mount, None)).unwrap();
+    assert!(matches!(&r.state().waiting_for,
+        WaitingFor::SaddleMount { player: P0, mount_id, eligible_creatures, .. }
+            if *mount_id == mount && eligible_creatures == &[rider]));
+    r.act(Activation::Saddle.action(mount, Some(rider)))
+        .unwrap();
+    assert!(r.state().objects[&rider].tapped);
+    assert_eq!(r.state().stack.len(), 1);
+    let entry = r.state().stack[0].id;
+
+    r.cast(destroy).target_object(mount).commit();
+    resolve(&mut r, destroy, [P0, P1]);
+    assert_eq!(r.state().objects[&mount].zone, Zone::Graveyard);
+    r.cast(blink).target_object(rider).commit();
+    resolve(&mut r, blink, [P0, P1]);
+    assert_eq!(r.state().objects[&rider].zone, Zone::Battlefield);
+    assert_ne!(r.state().objects[&rider].incarnation, before);
+    assert_eq!(r.state().stack.len(), 1);
+
+    let events = resolve(&mut r, entry, [P0, P1]);
+    assert!(
+        r.state().stack.is_empty(),
+        "the returned creature did not pay"
+    );
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, GameEvent::Saddled { .. })));
+}
+
+// CR 702.26d + CR 702.171b: phasing preserves the already-saddled Mount.
+// CR 400.7: the returned Canyon Vaulter is a different creature from the one that paid.
+#[test]
+fn already_saddled_phased_mount_retains_payment_history() {
+    let db = shared_card_db().expect("printed integration cards");
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let mount = s.add_real_card(P0, "Drover Grizzly", Zone::Battlefield, db);
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let rider = s.add_real_card(P0, "Canyon Vaulter", Zone::Battlefield, db);
+    let phase = s.add_real_card(P0, "Reality Ripple", Zone::Hand, db);
+    let blink = s.add_real_card(P0, "Cloudshift", Zone::Hand, db);
+    s.add_basic_land(P0, ManaColor::Blue);
+    s.add_basic_land(P0, ManaColor::Blue);
+    s.add_basic_land(P0, ManaColor::White);
+    let mut r = s.build();
+    let mount_before = r.state().objects[&mount].incarnation;
+    let rider_before = r.state().objects[&rider].incarnation;
+
+    r.act(Activation::Saddle.action(mount, None)).unwrap();
+    assert!(matches!(&r.state().waiting_for,
+        WaitingFor::SaddleMount { player: P0, mount_id, eligible_creatures, .. }
+            if *mount_id == mount && eligible_creatures.contains(&bears)));
+    r.act(Activation::Saddle.action(mount, Some(bears)))
+        .unwrap();
+    assert!(r.state().objects[&bears].tapped);
+    let first = r.state().stack[0].id;
+    resolve(&mut r, first, [P0, P1]);
+    assert!(r.state().stack.is_empty());
+    assert!(r.state().objects[&mount].is_saddled);
+    assert_eq!(r.state().objects[&mount].saddled_by, [bears]);
+
+    r.act(Activation::Saddle.action(mount, None)).unwrap();
+    assert!(matches!(&r.state().waiting_for,
+        WaitingFor::SaddleMount { player: P0, mount_id, eligible_creatures, .. }
+            if *mount_id == mount && eligible_creatures == &[rider]));
+    r.act(Activation::Saddle.action(mount, Some(rider)))
+        .unwrap();
+    assert!(r.state().objects[&rider].tapped);
+    let second = r.state().stack[0].id;
+    r.cast(phase).target_object(mount).commit();
+    resolve(&mut r, phase, [P0, P1]);
+    r.cast(blink).target_object(rider).commit();
+    resolve(&mut r, blink, [P0, P1]);
+    assert_eq!(r.state().objects[&rider].zone, Zone::Battlefield);
+    assert_ne!(r.state().objects[&rider].incarnation, rider_before);
+    assert_eq!(r.state().stack.len(), 1);
+    assert!(r.state().objects[&mount].is_phased_out());
+    assert_eq!(r.state().objects[&mount].incarnation, mount_before);
+
+    resolve(&mut r, second, [P0, P1]);
+    assert!(
+        r.state().stack.is_empty(),
+        "the returned creature did not pay"
+    );
+    assert!(r.state().objects[&mount].is_saddled);
+    assert_eq!(r.state().objects[&mount].saddled_by, [bears, rider]);
+}
+
 #[test]
 fn payer_trigger_tiana_only_modifies_the_original_vehicle() {
     for flicker in [false, true] {

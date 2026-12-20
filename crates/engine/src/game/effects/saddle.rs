@@ -26,45 +26,46 @@ use crate::types::zones::Zone;
 /// designation directly supplies no riders.
 pub fn mark_saddled(
     state: &mut GameState,
-    mount_id: ObjectId,
+    source: ObjectIncarnationRef,
     saddling_creatures: Vec<ObjectId>,
     events: &mut Vec<GameEvent>,
 ) {
+    let mount_id = source.object_id;
     let Some(mount) = state.objects.get_mut(&mount_id) else {
         return;
     };
     if mount.zone != Zone::Battlefield {
         return;
     }
-    let source = Some(ObjectIncarnationRef::from_object(mount));
-    // CR 702.171c: record the creatures that saddled this permanent (deduped,
-    // accumulated across same-turn saddles). Empty for effect-granted saddles.
-    for creature_id in &saddling_creatures {
-        if !mount.saddled_by.contains(creature_id) {
-            mount.saddled_by.push(*creature_id);
+    // CR 400.7 + CR 702.26d: the rider history belongs to the original
+    // permanent, which keeps its identity while phased out.
+    let same_incarnation = ObjectIncarnationRef::from_object(mount) == source;
+    if same_incarnation {
+        for creature_id in &saddling_creatures {
+            if !mount.saddled_by.contains(creature_id) {
+                mount.saddled_by.push(*creature_id);
+            }
         }
     }
-    // CR 702.26b + CR 702.26d: a phased-out Mount keeps its history
-    // but cannot become saddled. Only the paying creatures can trigger.
-    if mount.is_phased_out() {
-        if !saddling_creatures.is_empty() {
-            events.push(GameEvent::Saddled {
-                mount_id: None,
-                source,
-                creatures: saddling_creatures,
-            });
-        }
+    // Preserve the engine's resolution-time report guard on the battlefield slot.
+    if mount.is_saddled {
         return;
     }
-    // CR 702.171b: only a new designation triggers "becomes saddled".
-    if !mount.is_saddled {
+    // CR 400.7 + CR 702.26b: only the original, phased-in Mount can gain
+    // the designation. A report without a recipient requires paying creatures.
+    let mount_id = if same_incarnation && !mount.is_phased_out() {
         mount.is_saddled = true;
-        events.push(GameEvent::Saddled {
-            mount_id: Some(mount_id),
-            source,
-            creatures: saddling_creatures,
-        });
-    }
+        Some(mount_id)
+    } else if !saddling_creatures.is_empty() {
+        None
+    } else {
+        return;
+    };
+    events.push(GameEvent::Saddled {
+        mount_id,
+        source: Some(source),
+        creatures: saddling_creatures,
+    });
 }
 
 /// Resolve the object target(s) of a `BecomeSaddled` effect. Mirrors the
@@ -139,7 +140,13 @@ pub fn resolve(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     for object_id in resolve_object_targets(state, ability) {
-        mark_saddled(state, object_id, Vec::new(), events);
+        if let Some(source) = state
+            .objects
+            .get(&object_id)
+            .map(ObjectIncarnationRef::from_object)
+        {
+            mark_saddled(state, source, Vec::new(), events);
+        }
     }
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::BecomeSaddled,
@@ -250,8 +257,9 @@ mod tests {
             "Exiled Mount".to_string(),
             Zone::Exile,
         );
+        let source = ObjectIncarnationRef::from_object(&state.objects[&id]);
         let mut events = Vec::new();
-        mark_saddled(&mut state, id, Vec::new(), &mut events);
+        mark_saddled(&mut state, source, Vec::new(), &mut events);
         assert!(!state.objects[&id].is_saddled);
         assert!(events.is_empty());
     }
@@ -263,10 +271,11 @@ mod tests {
         // resolution in stack.rs).
         let mut state = GameState::new_two_player(42);
         let mount = battlefield_mount(&mut state);
+        let source = ObjectIncarnationRef::from_object(&state.objects[&mount]);
         let rider = ObjectId(55);
         let mut events = Vec::new();
-        mark_saddled(&mut state, mount, vec![rider], &mut events);
-        mark_saddled(&mut state, mount, vec![rider], &mut events);
+        mark_saddled(&mut state, source, vec![rider], &mut events);
+        mark_saddled(&mut state, source, vec![rider], &mut events);
         assert_eq!(state.objects[&mount].saddled_by, vec![rider]);
         // CR 702.171b: "becomes saddled" is a false→true transition — re-saddling
         // an already-saddled mount must not re-fire the trigger. Exactly one
