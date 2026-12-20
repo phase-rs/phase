@@ -115,6 +115,10 @@ pub struct QuantityContext<'a> {
     /// when it was made. A top-level `SelfRef` attack-history read names only
     /// that incarnation's declarations. `None` everywhere else.
     pub source_incarnation: Option<u64>,
+    /// CR 614.12 + CR 616.1: pre-choice player life snapshot for a staged
+    /// multi-member battlefield entry's condition/modifier reads. `None`
+    /// everywhere else (including all payment-affordability checks).
+    pub pre_choice_life: Option<&'a [crate::types::game_state::PreChoicePlayerLife]>,
 }
 
 impl<'a> QuantityContext<'a> {
@@ -134,6 +138,7 @@ impl<'a> QuantityContext<'a> {
             event_amount: None,
             granting_object: None,
             source_incarnation: None,
+            pre_choice_life: None,
         }
     }
 
@@ -4596,6 +4601,7 @@ fn ability_quantity_context(ability: &ResolvedAbility) -> QuantityContext<'_> {
         spell: None,
         granting_object: None,
         source_incarnation: None,
+        pre_choice_life: None,
     }
 }
 
@@ -4824,6 +4830,7 @@ pub fn resolve_quantity_with_parked_targets(
                 event_amount: None,
                 granting_object: None,
                 source_incarnation: None,
+                pre_choice_life: None,
             },
             &[],
             None,
@@ -5923,7 +5930,11 @@ fn resolve_ref_exact(
                 targets,
                 ability,
             ) {
-                Some(pid) => crate::game::players::team_life_total(state, pid),
+                Some(pid) => crate::game::players::team_life_total_with_override(
+                    state,
+                    pid,
+                    ctx.pre_choice_life,
+                ),
                 None => resolve_per_team_life(state, scope, controller, ctx, targets, ability),
             }
         }
@@ -5993,7 +6004,7 @@ fn resolve_ref_exact(
         // The difference is exact and saturates once.
         QuantityRef::LifeAboveStarting => player.map_or(0, |p| {
             i64_to_i32_saturating(
-                crate::game::players::team_life_sum(state, p.id)
+                crate::game::players::team_life_sum_with_override(state, p.id, ctx.pre_choice_life)
                     - i64::from(state.starting_life_total(p.id)),
             )
         }),
@@ -6066,20 +6077,25 @@ fn resolve_ref_exact(
         //
         // CR 500: `window` picks the live this-turn counter or the snapshot
         // latched at the turn boundary (`life_lost_last_turn`).
-        QuantityRef::LifeLost { player, window } => resolve_per_player_history_scalar(
-            state,
-            player,
-            controller,
-            ctx,
-            targets,
-            ability,
-            |p| {
-                u32_to_i32_saturating(match window {
-                    TurnWindow::ThisTurn => p.life_lost_this_turn,
-                    TurnWindow::LastTurn => p.life_lost_last_turn,
-                })
-            },
-        ),
+        QuantityRef::LifeLost { player, window } => {
+            let pre_choice_life = ctx.pre_choice_life;
+            resolve_per_player_history_scalar(
+                state,
+                player,
+                controller,
+                ctx,
+                targets,
+                ability,
+                |p| {
+                    u32_to_i32_saturating(match window {
+                        TurnWindow::ThisTurn => pre_choice_life
+                            .and_then(|entries| entries.iter().find(|e| e.player == p.id))
+                            .map_or(p.life_lost_this_turn, |e| e.life_lost_this_turn),
+                        TurnWindow::LastTurn => p.life_lost_last_turn,
+                    })
+                },
+            )
+        }
         // CR 700.8: Number of creatures in `player`'s party. The maximum
         // assignment of creatures to the four party slots (Cleric/Rogue/
         // Warrior/Wizard) is computed per CR 700.8b for creatures with
@@ -7539,15 +7555,24 @@ fn resolve_ref_exact(
         // scoped via PlayerScope (Π-4).
         QuantityRef::LifeGained {
             basis: LifeGainBasis::ThisTurn(player),
-        } => resolve_per_player_history_scalar(
-            state,
-            player,
-            controller,
-            ctx,
-            targets,
-            ability,
-            |p| u32_to_i32_saturating(p.life_gained_this_turn),
-        ),
+        } => {
+            let pre_choice_life = ctx.pre_choice_life;
+            resolve_per_player_history_scalar(
+                state,
+                player,
+                controller,
+                ctx,
+                targets,
+                ability,
+                |p| {
+                    u32_to_i32_saturating(
+                        pre_choice_life
+                            .and_then(|entries| entries.iter().find(|e| e.player == p.id))
+                            .map_or(p.life_gained_this_turn, |e| e.life_gained_this_turn),
+                    )
+                },
+            )
+        }
         // CR 121.1 + CR 800.4i + CR 102.3: draw history keeps departed opponents,
         // but a teammate's draws are not an opponent's.
         QuantityRef::CardsDrawnThisTurn { player } => resolve_per_player_history_scalar(
@@ -9026,6 +9051,7 @@ pub(crate) fn distinct_counter_kinds_among(
             // CR 201.5a: the definition's granter stamp, as every filter-derived read carries it.
             granting_object: filter_ctx.granting_object,
             source_incarnation: None,
+            pre_choice_life: None,
         };
         let targets = filter_ctx
             .ability
@@ -11295,23 +11321,27 @@ fn resolve_per_team_life(
         // `team_life_total` reads 0 (`shared_life_members` returns empty
         // for a departed player off-2HG), so leaving them in this fold lets
         // 0 win a `Min` read below every live player's actual life.
-        PlayerScope::Opponent { aggregate } => crate::game::players::aggregate_over_teams(
-            state,
-            state
-                .players
-                .iter()
-                .filter(|p| p.id != controller && !p.is_eliminated)
-                .map(|p| p.id),
-            *aggregate,
-        ),
+        PlayerScope::Opponent { aggregate } => {
+            crate::game::players::aggregate_over_teams_with_override(
+                state,
+                state
+                    .players
+                    .iter()
+                    .filter(|p| p.id != controller && !p.is_eliminated)
+                    .map(|p| p.id),
+                *aggregate,
+                ctx.pre_choice_life,
+            )
+        }
         // CR 102.1 + CR 104.3 + CR 104.5 + CR 800.4: aggregate over all
         // players' teams still in the game, optionally excluding the
         // `exclude` anchor ("each OTHER player").
         PlayerScope::AllPlayers { aggregate, exclude } => {
+            let pre_choice_life = ctx.pre_choice_life;
             let excluded_id = exclude.as_deref().and_then(|ex| {
                 resolve_single_player_scope(state, ex, controller, ctx, targets, ability)
             });
-            crate::game::players::aggregate_over_teams(
+            crate::game::players::aggregate_over_teams_with_override(
                 state,
                 state
                     .players
@@ -11319,6 +11349,7 @@ fn resolve_per_team_life(
                     .filter(|p| Some(p.id) != excluded_id && !p.is_eliminated)
                     .map(|p| p.id),
                 *aggregate,
+                pre_choice_life,
             )
         }
         _ => 0,

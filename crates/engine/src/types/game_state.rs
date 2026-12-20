@@ -10675,6 +10675,24 @@ impl PendingBatchDeliveries {
                 "only a battlefield-entering staged batch owns a pre-entry snapshot".to_string(),
             );
         }
+        if !staged.pre_choice_player_life.is_empty() {
+            if !staged
+                .members
+                .iter()
+                .any(|member| member.request.destination == Zone::Battlefield)
+            {
+                return Err(
+                    "only a battlefield-entering staged batch owns a pre-choice life snapshot"
+                        .to_string(),
+                );
+            }
+            let mut seen_players = HashSet::new();
+            for entry in &staged.pre_choice_player_life {
+                if !seen_players.insert(entry.player) {
+                    return Err("staged batch pre-choice life lists a player twice".to_string());
+                }
+            }
+        }
         let members = &staged.members;
         if members.is_empty() {
             return Err("staged batch delivery has no members".to_string());
@@ -11824,6 +11842,14 @@ pub struct StagedBatchDelivery {
     /// after every approved sibling has delivered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred_library_shuffles: Vec<StagedLibraryShuffle>,
+    /// CR 614.12 + CR 616.1: each player's life state captured before the
+    /// batch's first replacement choice for multi-member battlefield entries,
+    /// so a life payment on one co-entrant (e.g. a shock land) does not alter
+    /// entry replacement conditions on another co-entrant (e.g. Lakeside Shack).
+    /// Payment affordability (`can_pay_life_cost`, `as_enters_pay_terms`) still
+    /// reads live life (CR 118.3 + CR 119.4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pre_choice_player_life: Vec<PreChoicePlayerLife>,
     /// Derived lookup only. Cache warmth is neither persisted nor game state.
     #[serde(skip)]
     pub destruction_member_index: Option<HashMap<ObjectIncarnationRef, usize>>,
@@ -11855,6 +11881,7 @@ impl PartialEq for StagedBatchDelivery {
             population_devour_snapshot,
             replacement_destructions,
             deferred_library_shuffles,
+            pre_choice_player_life,
             destruction_member_index: _,
         } = self;
         *stage == other.stage
@@ -11866,6 +11893,7 @@ impl PartialEq for StagedBatchDelivery {
             && *population_devour_snapshot == other.population_devour_snapshot
             && *replacement_destructions == other.replacement_destructions
             && *deferred_library_shuffles == other.deferred_library_shuffles
+            && *pre_choice_player_life == other.pre_choice_player_life
     }
 }
 
@@ -11886,6 +11914,18 @@ pub struct StagedLibraryShuffle {
     pub count: std::num::NonZeroUsize,
 }
 
+/// CR 614.12 + CR 616.1: one player's life state captured before the first
+/// replacement choice of a multi-member simultaneous battlefield entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreChoicePlayerLife {
+    pub player: PlayerId,
+    pub life: i32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub life_lost_this_turn: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub life_gained_this_turn: u32,
+}
+
 /// Renders what `PartialEq` compares; the lookup cache is neither.
 impl std::fmt::Debug for StagedBatchDelivery {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -11899,6 +11939,7 @@ impl std::fmt::Debug for StagedBatchDelivery {
             population_devour_snapshot,
             replacement_destructions,
             deferred_library_shuffles,
+            pre_choice_player_life,
             destruction_member_index: _,
         } = self;
         formatter
@@ -11912,6 +11953,7 @@ impl std::fmt::Debug for StagedBatchDelivery {
             .field("population_devour_snapshot", population_devour_snapshot)
             .field("replacement_destructions", replacement_destructions)
             .field("deferred_library_shuffles", deferred_library_shuffles)
+            .field("pre_choice_player_life", pre_choice_player_life)
             .finish()
     }
 }
@@ -36469,6 +36511,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
     ($view:ident, $live:ident, replacement_destructions) => {};
+    ($view:ident, $live:ident, staged_pre_choice_life_override) => {};
     ($view:ident, $live:ident, $field:ident) => {
         $view.$field.clone_from(&$live.$field);
     };
@@ -36946,6 +36989,13 @@ declare_game_state! {
     /// Consumed before publishing a pause; neither serialized nor compared.
     #[serde(skip)]
     pub(crate) replacement_destructions: Option<Box<ReplacementDestructionConsult>>,
+    /// CR 614.12 + CR 616.1: lexical override for a detached staged battlefield
+    /// batch's member set and pre-choice player life snapshot while the
+    /// scheduler checks or reconsults a held decision with the owner off
+    /// `resolution_stack`. Restored within one call; never serialized.
+    #[serde(skip)]
+    pub(crate) staged_pre_choice_life_override:
+        Option<Box<(Vec<ObjectId>, Vec<PreChoicePlayerLife>)>>,
     /// CR 608.2f + CR 614.6: Active staged deliveries hold their own shuffles
     /// until all simultaneously approved moves have delivered.
     #[serde(skip)]
@@ -45705,6 +45755,39 @@ impl GameState {
             })
     }
 
+    /// CR 614.12 + CR 616.1: the pre-choice player life snapshot for a staged
+    /// multi-member battlefield entry that owns `entering_object`.
+    ///
+    /// Checking membership against `entering_object` ensures an unrelated nested
+    /// entry never inherits an outer batch's life totals, while any member of
+    /// this batch reads the batch's pre-choice life totals whether the owner is
+    /// detached (scheduler recheck/reconsult) or parked on `resolution_stack`
+    /// (answer resume).
+    pub(crate) fn pre_choice_player_life_for_entry(
+        &self,
+        entering_object: ObjectId,
+    ) -> Option<&[PreChoicePlayerLife]> {
+        if let Some(override_entry) = self.staged_pre_choice_life_override.as_deref() {
+            let (members, life) = override_entry;
+            if !life.is_empty() && members.contains(&entering_object) {
+                return Some(life.as_slice());
+            }
+        }
+        self.resolution_stack
+            .staged_batch_owners()
+            .filter_map(|batch| {
+                let staged = batch.staged.as_ref()?;
+                (staged.stage == BatchDeliveryStage::Approving
+                    && !staged.pre_choice_player_life.is_empty()
+                    && staged
+                        .members
+                        .iter()
+                        .any(|member| member.identity.object_id == entering_object))
+                .then_some(staged.pre_choice_player_life.as_slice())
+            })
+            .last()
+    }
+
     /// Begins a Devour co-entry in a frame that remains authoritative even
     /// when the ordinary iteration owner is absent.
     pub fn push_devour_change_zone_snapshot(&mut self, snapshot: HashSet<ObjectId>) {
@@ -50244,6 +50327,7 @@ impl GameState {
             replacement_may_cost_paused: false,
             staged_population_parent: None,
             replacement_destructions: None,
+            staged_pre_choice_life_override: None,
             staged_library_shuffle_captures: LazyBoxedVec::default(),
             deferred_entry_events: Vec::new(),
             unsettled_entry_batch_events: Vec::new(),
@@ -55001,6 +55085,7 @@ impl GameState {
             // object or incarnation id, so it is out of this class.
             staged_population_parent: _,
             replacement_destructions: _,
+            staged_pre_choice_life_override: _,
             staged_library_shuffle_captures: _,
             pending_token_battlefield_entry: _,
             layers_dirty: _,
@@ -56415,6 +56500,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         replacement_may_cost_paused: _,
         staged_population_parent: _,
         replacement_destructions: _,
+        staged_pre_choice_life_override: _,
         staged_library_shuffle_captures: _,
         deferred_entry_events: _,
         unsettled_entry_batch_events: _,
@@ -78869,6 +78955,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 asking: None,
                 replacement_destructions: Vec::new(),
                 deferred_library_shuffles: Vec::new(),
+                pre_choice_player_life: Vec::new(),
                 destruction_member_index: None,
             }),
             pre_entry_battlefield: None,

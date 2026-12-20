@@ -1532,7 +1532,7 @@ pub(crate) fn prune_controller_controls_source_on_leave(
 /// Construct via the associated functions, not a struct literal — the same
 /// convention `FilterContext` documents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ConditionContext {
+pub(crate) struct ConditionContext<'a> {
     /// CR 611.3a: the object the effect is evaluated AGAINST when that differs
     /// from its source (an Equipment's equipped creature, a remote grant's
     /// affected creature). Forwarded to `QuantityContext.recipient` and, when
@@ -1562,15 +1562,20 @@ pub(crate) struct ConditionContext {
     /// created (a turn-window play grant's granting source). Forwarded to
     /// `QuantityContext.source_incarnation`. `None` everywhere else.
     pub source_incarnation: Option<u64>,
+    /// CR 614.12 + CR 616.1: pre-choice player life snapshot forwarded to
+    /// `QuantityContext.pre_choice_life` when evaluating an entry replacement's
+    /// `OnlyIfStatic` condition during staged approval.
+    pub pre_choice_life: Option<&'a [crate::types::game_state::PreChoicePlayerLife]>,
 }
 
-impl ConditionContext {
+impl<'a> ConditionContext<'a> {
     /// No anchors bound.
     pub(crate) const NONE: Self = Self {
         recipient: None,
         declared_attack: None,
         ability_holder: None,
         source_incarnation: None,
+        pre_choice_life: None,
     };
 
     /// CR 611.3a recipient anchor only.
@@ -1580,6 +1585,7 @@ impl ConditionContext {
             declared_attack: None,
             ability_holder: None,
             source_incarnation: None,
+            pre_choice_life: None,
         }
     }
 
@@ -1590,6 +1596,7 @@ impl ConditionContext {
             declared_attack: None,
             ability_holder: Some(player),
             source_incarnation: None,
+            pre_choice_life: None,
         }
     }
 
@@ -1602,6 +1609,16 @@ impl ConditionContext {
     /// CR 400.7: add the source incarnation an effect latched at creation.
     pub(crate) const fn with_source_incarnation(mut self, incarnation: Option<u64>) -> Self {
         self.source_incarnation = incarnation;
+        self
+    }
+
+    /// CR 614.12 + CR 616.1: add the pre-choice player life snapshot for a
+    /// staged simultaneous battlefield entry condition.
+    pub(crate) const fn with_pre_choice_life(
+        mut self,
+        pre_choice_life: Option<&'a [crate::types::game_state::PreChoicePlayerLife]>,
+    ) -> Self {
+        self.pre_choice_life = pre_choice_life;
         self
     }
 
@@ -1697,7 +1714,7 @@ fn designation_is_held(state: &GameState, designation: Designation) -> bool {
 fn static_condition_has_unanswerable_designation_anchor(
     state: &GameState,
     condition: &StaticCondition,
-    context: ConditionContext,
+    context: ConditionContext<'_>,
 ) -> bool {
     condition.has_unanswerable_designation_anchor(|designation, scope| {
         context.binds_designation_scope(scope) && designation_is_held(state, designation)
@@ -1712,7 +1729,7 @@ fn designation_player(
     scope: &PlayerScope,
     controller: PlayerId,
     _source_id: ObjectId,
-    context: ConditionContext,
+    context: ConditionContext<'_>,
 ) -> Option<PlayerId> {
     match scope {
         PlayerScope::Controller => Some(controller), // CR 109.5.
@@ -2833,7 +2850,7 @@ pub(crate) fn evaluate_condition_with_context(
     condition: &StaticCondition,
     controller: PlayerId,
     source_id: ObjectId,
-    context: ConditionContext,
+    context: ConditionContext<'_>,
 ) -> bool {
     if static_condition_has_unanswerable_designation_anchor(state, condition, context)
         || condition.has_unanswerable_attack_endpoint()
@@ -2861,7 +2878,7 @@ fn evaluate_condition_inner(
     condition: &StaticCondition,
     controller: PlayerId,
     source_id: ObjectId,
-    context: ConditionContext,
+    context: ConditionContext<'_>,
 ) -> bool {
     match condition {
         StaticCondition::DevotionGE { colors, threshold } => {
@@ -2905,6 +2922,7 @@ fn evaluate_condition_inner(
                     QuantityContext {
                         recipient: context.recipient,
                         source_incarnation: context.source_incarnation,
+                        pre_choice_life: context.pre_choice_life,
                         ..QuantityContext::new(source_id)
                     },
                 )
@@ -2920,6 +2938,7 @@ fn evaluate_condition_inner(
                 QuantityContext {
                     recipient: context.recipient,
                     source_incarnation: context.source_incarnation,
+                    pre_choice_life: context.pre_choice_life,
                     ..QuantityContext::new(source_id)
                 },
             );

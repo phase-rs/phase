@@ -611,6 +611,9 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         // A replacement consult's scratch, installed and restored within one call, so `None`
         // between actions.
         replacement_destructions: _,
+        // A staged approval scheduler scratch, installed and restored within one call, so `None`
+        // between actions.
+        staged_pre_choice_life_override: _,
         // Per-member shuffle captures are popped before returning from delivery.
         staged_library_shuffle_captures: _,
         deferred_entry_events,

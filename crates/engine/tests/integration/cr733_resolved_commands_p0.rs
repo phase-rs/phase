@@ -215,6 +215,19 @@ fn authority_matrix() -> Value {
             }],
             "composition_policy": "semantic keyed edit; rotate from damage_dealt_this_turn only at a committed turn boundary after turn-skip exits."
         }));
+    // The compressed P0 snapshot predates the lexical pre-choice life override
+    // (`staged_pre_choice_life_override`): installed and restored within one
+    // synchronous scheduler recheck/reconsult call from the detached staged
+    // owner's `pre_choice_player_life`, never serialized and never persisted.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "staged_pre_choice_life_override",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::zone_pipeline::with_staged_pre_choice_life",
+            "derivability": "A synchronous lexical view of a detached staged battlefield batch's pre_choice_player_life (CR 614.12 + CR 616.1): installed and restored within one scheduler check/reconsult call and never serialized, so no command carries it."
+        }));
     // The resolution_stack row owns the rules operands of frame transitions.
     // The nested pending_look, predecessor_look and completed_look are derived
     // DisplayOnly values. record_frame_transition omits them from the journal

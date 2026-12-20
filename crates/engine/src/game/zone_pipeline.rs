@@ -3151,6 +3151,25 @@ fn new_staged_batch(
         .enumerate()
         .map(|(index, req)| new_staged_member(state, index, req))
         .collect();
+    // CR 614.12 + CR 616.1: capture each player's life state before the first
+    // choice of a multi-member battlefield entry so a life payment on one
+    // co-entrant (e.g. a shock land) does not change entry replacement
+    // conditions on another co-entrant (e.g. Lakeside Shack).
+    let pre_choice_player_life =
+        if reqs.len() >= 2 && reqs.iter().any(|req| req.to == Zone::Battlefield) {
+            state
+                .players
+                .iter()
+                .map(|p| crate::types::game_state::PreChoicePlayerLife {
+                    player: p.id,
+                    life: p.life,
+                    life_lost_this_turn: p.life_lost_this_turn,
+                    life_gained_this_turn: p.life_gained_this_turn,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
     StagedBatchDelivery {
         stage: BatchDeliveryStage::Approving,
         members,
@@ -3161,6 +3180,7 @@ fn new_staged_batch(
         population_devour_snapshot: None,
         replacement_destructions: Vec::new(),
         deferred_library_shuffles: Vec::new(),
+        pre_choice_player_life,
         destruction_member_index: None,
     }
 }
@@ -3501,6 +3521,33 @@ fn admit_replacement_destructions(state: &GameState, owner: &mut PendingBatchDel
 }
 
 /// CR 400.6: detached consultation hands child work back to the same owner.
+/// CR 614.12 + CR 616.1: expose a detached staged battlefield batch's
+/// pre-choice player life snapshot while the scheduler checks or reconsults a
+/// member's entry replacements with `owner` off `resolution_stack`.
+fn with_staged_pre_choice_life<R>(
+    state: &mut GameState,
+    staged: Option<&StagedBatchDelivery>,
+    f: impl FnOnce(&mut GameState) -> R,
+) -> R {
+    let Some(staged) = staged.filter(|s| {
+        s.stage == BatchDeliveryStage::Approving && !s.pre_choice_player_life.is_empty()
+    }) else {
+        return f(state);
+    };
+    let members: Vec<ObjectId> = staged
+        .members
+        .iter()
+        .map(|member| member.identity.object_id)
+        .collect();
+    let life = staged.pre_choice_player_life.clone();
+    let outer = state
+        .staged_pre_choice_life_override
+        .replace(Box::new((members, life)));
+    let result = f(state);
+    state.staged_pre_choice_life_override = outer;
+    result
+}
+
 fn consult_staged_replacements(
     state: &mut GameState,
     owner: &mut PendingBatchDeliveries,
@@ -3508,7 +3555,8 @@ fn consult_staged_replacements(
     consult: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> ReplacementResult,
 ) -> ReplacementResult {
     let outer = state.replacement_destructions.replace(Box::default());
-    let result = consult(state, events);
+    let result =
+        with_staged_pre_choice_life(state, owner.staged.as_ref(), |state| consult(state, events));
     let output =
         std::mem::replace(&mut state.replacement_destructions, outer).expect("lexical output");
     owner
@@ -4123,7 +4171,8 @@ fn schedule_staged_decisions(
         let member = &staged.members[index];
         let identity = member.identity;
         let decision = member.held_decision.clone().expect("held");
-        if !reconsulted.contains(&identity) && !held_decision_stands(state, &decision) {
+        if !reconsulted.contains(&identity) && !held_decision_stands(state, Some(staged), &decision)
+        {
             reconsulted.push(identity);
             return reconsult_held_decision(state, owner, index, events);
         }
@@ -4173,20 +4222,24 @@ fn held_decision_is_void(state: &GameState, member: &StagedBatchMember) -> bool 
 /// only while that replacement would raise the same prompt now: the same
 /// eligible opponents, options or payable maximum
 /// (`held_entry_prompt_is_current`).
-fn held_decision_stands(state: &mut GameState, decision: &HeldReplacementDecision) -> bool {
+fn held_decision_stands(
+    state: &mut GameState,
+    staged: Option<&StagedBatchDelivery>,
+    decision: &HeldReplacementDecision,
+) -> bool {
     if !crate::game::players::is_alive(state, decision.chooser)
         || !replacement::replacement_event_survives(state, &decision.pending.proposed)
     {
         return false;
     }
     match &decision.prompt {
-        HeldDecisionPrompt::Replacement => {
+        HeldDecisionPrompt::Replacement => with_staged_pre_choice_life(state, staged, |state| {
             let published = state.pending_replacement.replace(decision.pending.clone());
             let stands =
                 !replacement::pending_replacement_needs_reconsult(state, Some(decision.chooser));
             state.pending_replacement = published;
             stands
-        }
+        }),
         HeldDecisionPrompt::Raised(prompt) => {
             replacement::held_entry_prompt_is_current(state, &decision.pending, prompt)
         }
@@ -4861,7 +4914,7 @@ pub(crate) fn publish_selected_staged_decision(
         .held_decision
         .clone()
         .expect("held");
-    if !held_decision_stands(state, &decision) {
+    if !held_decision_stands(state, owner.staged.as_ref(), &decision) {
         // The chosen decision changed since it was held: consult it again in
         // place. CR 101.4c: what is left of it for the same player is the
         // decision they chose to make first, so it is asked now; anything else
@@ -7624,7 +7677,9 @@ fn settle_held_decisions_after_departure(
         let Some(decision) = member.held_decision.as_deref() else {
             continue;
         };
-        if held_decision_is_void(state, member) || !held_decision_stands(state, decision) {
+        if held_decision_is_void(state, member)
+            || !held_decision_stands(state, Some(staged), decision)
+        {
             fallen.push(index);
         }
     }
@@ -18902,6 +18957,7 @@ mod staged_batch_tests {
             asking: None,
             replacement_destructions: Vec::new(),
             deferred_library_shuffles: Vec::new(),
+            pre_choice_player_life: Vec::new(),
             destruction_member_index: None,
         };
         state.push_batch_delivery(PendingBatchDeliveries {
@@ -20704,6 +20760,7 @@ mod staged_batch_tests {
             asking,
             replacement_destructions: Vec::new(),
             deferred_library_shuffles: Vec::new(),
+            pre_choice_player_life: Vec::new(),
             destruction_member_index: None,
         };
         state.push_batch_delivery(PendingBatchDeliveries {

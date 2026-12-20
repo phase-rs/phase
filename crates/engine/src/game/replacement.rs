@@ -12092,6 +12092,14 @@ fn evaluate_replacement_condition(
     affected_object_id: Option<ObjectId>,
     event: &ProposedEvent,
 ) -> bool {
+    let pre_choice_life = match event {
+        ProposedEvent::ZoneChange {
+            object_id,
+            to: Zone::Battlefield,
+            ..
+        } => state.pre_choice_player_life_for_entry(*object_id),
+        _ => None,
+    };
     let pre_entry_view = matches!(
         event,
         ProposedEvent::ZoneChange {
@@ -12112,6 +12120,7 @@ fn evaluate_replacement_condition(
         pre_entry_view.as_ref().map_or(state, |view| view.board()),
         affected_object_id,
         event,
+        pre_choice_life,
     )
 }
 
@@ -12122,6 +12131,7 @@ fn evaluate_replacement_condition_on(
     state: &GameState,
     affected_object_id: Option<ObjectId>,
     event: &ProposedEvent,
+    pre_choice_life: Option<&[crate::types::game_state::PreChoicePlayerLife]>,
 ) -> bool {
     match condition {
         ReplacementCondition::Not { condition } => {
@@ -12135,6 +12145,7 @@ fn evaluate_replacement_condition_on(
                     state,
                     affected_object_id,
                     event,
+                    pre_choice_life,
                 )
         }
         ReplacementCondition::And { conditions } => conditions.iter().all(|condition| {
@@ -12145,6 +12156,7 @@ fn evaluate_replacement_condition_on(
                 state,
                 affected_object_id,
                 event,
+                pre_choice_life,
             )
         }),
         // CR 702.37b: true iff the in-flight PAID turn-face-up published this
@@ -12202,7 +12214,8 @@ fn evaluate_replacement_condition_on(
         // the OR over players is "any team total <= N".
         ReplacementCondition::UnlessPlayerLifeAtMost { amount } => {
             let any_player_low = state.players.iter().any(|p| {
-                crate::game::players::team_life_total(state, p.id) <= u32_to_i32_saturating(*amount)
+                crate::game::players::team_life_total_with_override(state, p.id, pre_choice_life)
+                    <= u32_to_i32_saturating(*amount)
             });
             !any_player_low
         }
@@ -12283,8 +12296,9 @@ fn evaluate_replacement_condition_on(
             }
             // CR 608.2c: resolve with the scoped-player context so `ScopedPlayer`
             // filters bind to the entering/affected object's controller.
-            let ctx =
+            let mut ctx =
                 replacement_condition_quantity_ctx(state, source_id, affected_object_id, event);
+            ctx.pre_choice_life = pre_choice_life;
             let lhs_val = crate::game::quantity::resolve_quantity_with_ctx(
                 state,
                 lhs,
@@ -12344,8 +12358,9 @@ fn evaluate_replacement_condition_on(
             // CR 608.2c: resolve with the scoped-player context so `ScopedPlayer`
             // filters bind to the entering/affected object's controller (Land
             // Equilibrium's LHS "an opponent who controls at least as many lands").
-            let ctx =
+            let mut ctx =
                 replacement_condition_quantity_ctx(state, source_id, affected_object_id, event);
+            ctx.pre_choice_life = pre_choice_life;
             let lhs_val = crate::game::quantity::resolve_quantity_with_ctx(
                 state,
                 lhs,
@@ -12359,7 +12374,13 @@ fn evaluate_replacement_condition_on(
         // CR 604.2 + CR 611.3a: a printed "while <state>" read live by the static
         // condition authority (Jared Carthalion, True Heir; Outfitted Jouster).
         ReplacementCondition::OnlyIfStatic { condition } => {
-            super::layers::evaluate_condition(state, condition, controller, source_id)
+            super::layers::evaluate_condition_with_context(
+                state,
+                condition,
+                controller,
+                source_id,
+                super::layers::ConditionContext::NONE.with_pre_choice_life(pre_choice_life),
+            )
         }
         ReplacementCondition::HasMaxSpeed => super::speed::has_max_speed(state, controller),
         // CR 702.138b–c: check whether the entering permanent escaped.
@@ -16145,9 +16166,18 @@ fn extract_etb_counters_from_effect(
                 ProposedEvent::OutsideGameCardEntry { entry_ref, .. } => Some(*entry_ref),
                 _ => None,
             };
+            let pre_choice_life = match event {
+                ProposedEvent::ZoneChange {
+                    object_id,
+                    to: Zone::Battlefield,
+                    ..
+                } => state.pre_choice_player_life_for_entry(*object_id),
+                _ => None,
+            };
             let ctx = crate::game::quantity::QuantityContext {
                 entering,
                 scoped_player,
+                pre_choice_life,
                 ..crate::game::quantity::QuantityContext::new(source_id)
             };
             let n = match count {
@@ -16176,9 +16206,18 @@ fn extract_etb_counters_from_effect(
                 // replacement, as it would exist on the battlefield; for a floating
                 // rider, the installing ability's controller latched as
                 // `source_controller`).
+                let pre_choice_life = match event {
+                    ProposedEvent::ZoneChange {
+                        object_id,
+                        to: Zone::Battlefield,
+                        ..
+                    } => state.pre_choice_player_life_for_entry(*object_id),
+                    _ => None,
+                };
                 let ctx = crate::game::quantity::QuantityContext {
                     entering: event.affected_object_id(),
                     scoped_player,
+                    pre_choice_life,
                     ..crate::game::quantity::QuantityContext::new(source_id)
                 };
                 let n =
