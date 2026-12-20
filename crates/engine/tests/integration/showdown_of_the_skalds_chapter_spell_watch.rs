@@ -20,9 +20,11 @@
 //!     end of P0's next turn, and no longer.
 //!   - CR 603.7b: chapters II and III each create a delayed triggered ability
 //!     with the stated duration "this turn", so it triggers on every spell P0
-//!     casts for the rest of that turn. CR 514.2: "this turn" effects end in
-//!     that turn's cleanup step, so a spell P0 casts on a later turn (here, an
-//!     instant on the opponent's turn) adds no counter.
+//!     casts for the rest of that turn, including an instant cast in the end
+//!     step after a main-phase spell already triggered it. CR 514.2: "this
+//!     turn" effects end in that turn's cleanup step, which follows the end
+//!     step (CR 513.1), so a spell P0 casts on a later turn (here, an instant
+//!     on the opponent's turn) adds no counter.
 //!   - CR 603.7a: the watcher is created by the chapter ability's resolution;
 //!     it is not printed on the Saga, so chapter III's watcher keeps working
 //!     after CR 714.4 sacrifices the Saga. (CR 603.7e: its source is the Saga
@@ -62,8 +64,10 @@ struct Table {
     bear: ObjectId,
     /// P0's library, top first: [`TOP_FOUR`] and then the draws.
     library: Vec<ObjectId>,
-    /// P0's hand besides the Saga: three Memnites and a Giant Growth.
+    /// P0's hand besides the Saga: three Memnites and two Giant Growths, one
+    /// for the watcher's end step and one for the turn after.
     memnites: Vec<ObjectId>,
+    end_step_giant_growth: ObjectId,
     giant_growth: ObjectId,
     /// P1's Grizzly Bears and Giant Growth (with a Forest to cast it).
     p1_bear: ObjectId,
@@ -85,6 +89,7 @@ fn table() -> Table {
     let memnites = (0..3)
         .map(|_| scenario.add_real_card(P0, MEMNITE, Zone::Hand, db))
         .collect();
+    let end_step_giant_growth = scenario.add_real_card(P0, GIANT_GROWTH, Zone::Hand, db);
     let giant_growth = scenario.add_real_card(P0, GIANT_GROWTH, Zone::Hand, db);
     // Libraries start empty and each card is added at the bottom, so the first
     // card added is the top card.
@@ -108,6 +113,7 @@ fn table() -> Table {
         bear,
         library,
         memnites,
+        end_step_giant_growth,
         giant_growth,
         p1_bear,
         p1_giant_growth,
@@ -151,18 +157,19 @@ fn resolve_stack(runner: &mut GameRunner) {
 }
 
 /// Pass priority (declaring no attackers and no blockers) until `holder` holds
-/// priority in turn `turn`'s precombat main phase and `stack_ready` accepts the
-/// stack size. Panics on any other prompt.
+/// priority in turn `turn`'s `phase` and `stack_ready` accepts the stack size.
+/// Panics on any other prompt.
 fn walk_until(
     runner: &mut GameRunner,
     turn: u32,
+    phase: Phase,
     holder: PlayerId,
     stack_ready: impl Fn(usize) -> bool,
 ) {
     for _ in 0..400 {
         let state = runner.state();
         if state.turn_number == turn
-            && state.phase == Phase::PreCombatMain
+            && state.phase == phase
             && stack_ready(state.stack.len())
             && matches!(state.waiting_for, WaitingFor::Priority { player } if player == holder)
         {
@@ -183,7 +190,7 @@ fn walk_until(
         }
     }
     panic!(
-        "never reached turn {turn}'s main phase: {:?}",
+        "never reached turn {turn}'s {phase:?}: {:?}",
         runner.state().waiting_for
     );
 }
@@ -191,7 +198,28 @@ fn walk_until(
 /// Walk to turn `turn`'s precombat main phase with an empty stack and `holder`
 /// holding priority.
 fn walk_to_main(runner: &mut GameRunner, turn: u32, holder: PlayerId) {
-    walk_until(runner, turn, holder, |len| len == 0);
+    walk_until(runner, turn, Phase::PreCombatMain, holder, |len| len == 0);
+}
+
+/// Walk to P0's end step of the current turn with an empty stack, and cast
+/// `instant` there on `target`. CR 513.1: the active player receives priority
+/// in the end step, before the cleanup step (CR 514.2) ends "this turn"
+/// effects.
+fn cast_in_end_step(runner: &mut GameRunner, instant: ObjectId, target: ObjectId) {
+    let turn = runner.state().turn_number;
+    assert_eq!(runner.state().active_player, P0);
+    walk_until(runner, turn, Phase::End, P0, |len| len == 0);
+    cast_and_resolve(runner, instant, target);
+    assert_eq!(
+        (runner.state().turn_number, runner.state().phase),
+        (turn, Phase::End),
+        "still the same turn's end step"
+    );
+    assert_eq!(
+        zone(runner, instant),
+        Zone::Graveyard,
+        "reach guard: the end step instant resolved"
+    );
 }
 
 /// Walk to P0's turn `turn`, where CR 714.3c adds the lore counter that
@@ -199,7 +227,7 @@ fn walk_to_main(runner: &mut GameRunner, turn: u32, holder: PlayerId) {
 fn walk_to_chapter(runner: &mut GameRunner, saga: ObjectId, turn: u32, chapter: u32) {
     // CR 117.3a: the chapter ability is on the stack when P0 first receives
     // priority in the precombat main phase.
-    walk_until(runner, turn, P0, |len| len == 1);
+    walk_until(runner, turn, Phase::PreCombatMain, P0, |len| len == 1);
     assert_eq!(runner.state().active_player, P0);
     assert_eq!(
         lore(runner, saga),
@@ -331,6 +359,7 @@ fn chapter_two_watcher_counts_each_spell_that_turn_only() {
         saga,
         bear,
         memnites,
+        end_step_giant_growth,
         giant_growth,
         ..
     } = table();
@@ -353,6 +382,15 @@ fn chapter_two_watcher_counts_each_spell_that_turn_only() {
     cast_and_resolve(&mut runner, memnites[2], bear);
     assert_eq!(plus_counters(&runner, bear), 2);
 
+    // CR 513.1 + CR 514.2: the end step comes before the cleanup step, so the
+    // watcher still triggers on an instant P0 casts there.
+    cast_in_end_step(&mut runner, end_step_giant_growth, bear);
+    assert_eq!(
+        plus_counters(&runner, bear),
+        3,
+        "the end step instant adds a counter"
+    );
+
     // CR 514.2: the watcher ended in that turn's cleanup step. On the
     // opponent's turn P0 casts Giant Growth on the bear: no counter.
     walk_to_main(&mut runner, first + 3, P0);
@@ -365,13 +403,13 @@ fn chapter_two_watcher_counts_each_spell_that_turn_only() {
     );
     assert_eq!(
         plus_counters(&runner, bear),
-        2,
+        3,
         "a spell cast on a later turn adds no counter"
     );
     assert_eq!(
         runner.state().objects[&bear].power(Reader::Outside),
-        Some(7),
-        "reach guard: Giant Growth's +3/+3 applies to the 2/2 with two counters"
+        Some(8),
+        "reach guard: Giant Growth's +3/+3 applies to the 2/2 with three counters"
     );
 }
 
@@ -382,6 +420,7 @@ fn chapter_three_watcher_outlives_the_sacrificed_saga_and_ends_with_its_turn() {
         saga,
         bear,
         memnites,
+        end_step_giant_growth,
         giant_growth,
         ..
     } = table();
@@ -403,6 +442,15 @@ fn chapter_three_watcher_outlives_the_sacrificed_saga_and_ends_with_its_turn() {
     cast_and_resolve(&mut runner, memnites[0], bear);
     assert_eq!(plus_counters(&runner, bear), 1);
 
+    // CR 603.7b: the watcher triggers again on a second spell that turn, and
+    // CR 513.1 + CR 514.2: it is still live in the end step.
+    cast_in_end_step(&mut runner, end_step_giant_growth, bear);
+    assert_eq!(
+        plus_counters(&runner, bear),
+        2,
+        "the end step instant adds a second counter"
+    );
+
     // CR 514.2: the next turn, P0's instant adds no counter.
     walk_to_main(&mut runner, first + 5, P0);
     assert_eq!(runner.state().active_player, P1);
@@ -412,7 +460,11 @@ fn chapter_three_watcher_outlives_the_sacrificed_saga_and_ends_with_its_turn() {
         Zone::Graveyard,
         "reach guard: Giant Growth resolved"
     );
-    assert_eq!(plus_counters(&runner, bear), 1);
+    assert_eq!(
+        plus_counters(&runner, bear),
+        2,
+        "a spell cast on a later turn adds no counter"
+    );
 }
 
 #[test]
