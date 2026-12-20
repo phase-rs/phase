@@ -990,7 +990,7 @@ fn card_database_creature_type_vocabulary_excludes_canonical_noncreature_subtype
             CardType {
                 supertypes: Vec::new(),
                 core_types: vec![CoreType::Artifact, CoreType::Creature],
-                subtypes: vec!["customgadget".to_string(), "Rat".to_string()],
+                subtypes: vec!["customgadget".to_string(), "Testrat".to_string()],
             },
             Some((2, 2)),
             &[],
@@ -1006,10 +1006,15 @@ fn card_database_creature_type_vocabulary_excludes_canonical_noncreature_subtype
     }
     let db = CardDatabase::from_json_str(&serde_json::Value::Object(entries).to_string())
         .expect("CardDatabase loads test faces");
-    assert_eq!(
-        db.creature_type_vocabulary(),
-        &["Dryad", "Pilot", "Rat", "Wizard"]
-    );
+    let vocabulary = db.creature_type_vocabulary();
+    for creature_type in ["Dryad", "Pilot", "Testrat", "Wizard"] {
+        assert!(vocabulary.iter().any(|t| t == creature_type));
+    }
+    for noncreature_type in ["Forest", "Vehicle", "CustomGadget"] {
+        assert!(!vocabulary
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(noncreature_type)));
+    }
 }
 
 /// Production-path step-entry target-lock & CR 117.3a priority regression

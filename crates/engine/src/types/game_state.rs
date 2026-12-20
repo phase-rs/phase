@@ -38868,8 +38868,9 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_chosen_damage_source: Option<ChosenDamageSource>,
 
-    /// All creature subtypes seen across loaded cards. Used by Changeling CDA
-    /// to grant every creature type at runtime.
+    /// CR 205.3m: every creature type, from the committed vocabulary and loaded
+    /// cards. Used by Changeling CDA to grant every creature type at runtime and
+    /// by `ChoiceType::CreatureType` as the types to choose from.
     #[serde(default)]
     pub all_creature_types: Vec<String>,
 
