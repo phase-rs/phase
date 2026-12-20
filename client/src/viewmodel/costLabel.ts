@@ -818,6 +818,11 @@ export function additionalCostChoices(
 ): { title: string; options: AdditionalCostOption[] } {
   switch (cost.type) {
     case "Optional": {
+      const operand = cost.data?.cost;
+      if (!operand || typeof operand.type !== "string" || (operand.type === "Mana"
+        && (!isDisplayableManaCost(operand.cost) || operand.cost.shards.includes("X")))) {
+        return { title: i18n.t("game:cardChoice.discard.reason.additionalCost"), options: [] };
+      }
       if (origin === "Replicate" && cost.data.cost.type !== "Mana") {
         return {
           title: timesKicked > 0

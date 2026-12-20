@@ -11,11 +11,11 @@ use engine::types::mana::parse_mtgjson_mana_cost as price;
 const KAVU: &str = "Pouncing Kavu";
 const ANGEL: &str = "Archangel of Wrath";
 const CHALICE: &str = "Everflowing Chalice";
-const BEARS: &str = "Grizzly Bears";
-const LION: &str = "Silvercoat Lion";
+pub(super) const BEARS: &str = "Grizzly Bears";
+pub(super) const LION: &str = "Silvercoat Lion";
 const BLOOD: &str = "Blood Beckoning";
 
-fn board(name: &str, budget: &str) -> (GameScenario, ObjectId) {
+pub(super) fn board(name: &str, budget: &str) -> (GameScenario, ObjectId) {
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
     for p in [P0, P1] {
@@ -25,7 +25,7 @@ fn board(name: &str, budget: &str) -> (GameScenario, ObjectId) {
     pool(&mut s, P0, budget);
     (s, id)
 }
-fn pool(s: &mut GameScenario, p: PlayerId, budget: &str) {
+pub(super) fn pool(s: &mut GameScenario, p: PlayerId, budget: &str) {
     use ManaType::*;
     s.with_mana_pool(
         p,
@@ -50,7 +50,7 @@ fn pool(s: &mut GameScenario, p: PlayerId, budget: &str) {
             .collect(),
     );
 }
-fn cast(r: &mut GameRunner, id: ObjectId) {
+pub(super) fn cast(r: &mut GameRunner, id: ObjectId) {
     r.act(GameAction::CastSpell {
         object_id: id,
         card_id: r.state().objects[&id].card_id,
@@ -59,13 +59,13 @@ fn cast(r: &mut GameRunner, id: ObjectId) {
     })
     .unwrap();
 }
-fn start(s: GameScenario, id: ObjectId) -> GameRunner {
+pub(super) fn start(s: GameScenario, id: ObjectId) -> GameRunner {
     let mut r = build(s);
     bind_interaction_authority(r.state_mut(), InteractionSessionId("kicker".into())).unwrap();
     cast(&mut r, id);
     r
 }
-fn offer(r: &GameRunner, id: ObjectId) -> (&AdditionalCost, &PendingCast) {
+pub(super) fn offer(r: &GameRunner, id: ObjectId) -> (&AdditionalCost, &PendingCast) {
     let WaitingFor::OptionalCostChoice {
         player,
         cost,
@@ -85,22 +85,22 @@ fn offer(r: &GameRunner, id: ObjectId) -> (&AdditionalCost, &PendingCast) {
     );
     (cost, p)
 }
-fn answer(r: &mut GameRunner, index: usize) {
+pub(super) fn answer(r: &mut GameRunner, index: usize) {
     r.act(GameAction::DecideOptionalCost { index }).unwrap();
 }
-fn select(r: &mut GameRunner, targets: Vec<TargetRef>) {
+pub(super) fn select(r: &mut GameRunner, targets: Vec<TargetRef>) {
     assert!(matches!(
         r.state().waiting_for,
         WaitingFor::TargetSelection { .. }
     ));
     r.act(GameAction::SelectTargets { targets }).unwrap();
 }
-fn legacy(r: &GameRunner) {
+pub(super) fn legacy(r: &GameRunner) {
     assert!(wire(r.state(), Some(P0))["derived"]
         .get("choice_presentation")
         .is_none());
 }
-fn finished<'a>(
+pub(super) fn finished<'a>(
     r: &'a GameRunner,
     id: ObjectId,
     paid: &[KickerVariant],
@@ -136,7 +136,7 @@ fn finished<'a>(
     }
     ability.as_deref()
 }
-fn single() -> Value {
+pub(super) fn single() -> Value {
     json!({"type":"Single"})
 }
 fn independent(position: KickerVariant, retained: Option<&str>) -> Value {
@@ -145,7 +145,7 @@ fn independent(position: KickerVariant, retained: Option<&str>) -> Value {
 fn multi(n: u32) -> Value {
     json!({"type":"Repeatable","declared":n,"next_total":n+1})
 }
-fn typed(r: &GameRunner, id: ObjectId, c: &str, family: Value) -> Value {
+pub(super) fn typed(r: &GameRunner, id: ObjectId, c: &str, family: Value) -> Value {
     expected_offer(r, id, c, family, None)
 }
 fn expected_offer(
@@ -325,7 +325,7 @@ fn second_unavailable() {
     independent_branches("CCWWB", Some(0), None, &[First]);
 }
 
-fn resolved(r: &GameRunner) {
+pub(super) fn resolved(r: &GameRunner) {
     assert!(r.state().stack.is_empty());
     assert_eq!(r.state().waiting_for, WaitingFor::Priority { player: P0 });
 }
@@ -716,7 +716,12 @@ fn localized_kickers() {
 }
 
 use engine::types::ability::{AdditionalCostInstanceKey, AdditionalCostOrigin as Origin};
-fn queued(r: &GameRunner, id: ObjectId, want: Origin, n: u32) -> AdditionalCostInstanceKey {
+pub(super) fn queued(
+    r: &GameRunner,
+    id: ObjectId,
+    want: Origin,
+    n: u32,
+) -> AdditionalCostInstanceKey {
     let (cost, p) = offer(r, id);
     legacy(r);
     let key = p.additional_cost_prompt.expect("active queue key");
@@ -729,7 +734,7 @@ fn queued(r: &GameRunner, id: ObjectId, want: Origin, n: u32) -> AdditionalCostI
     assert!(p.ability.context.kickers_paid.is_empty());
     key
 }
-fn pay_cards(r: &mut GameRunner, ids: &[ObjectId]) {
+pub(super) fn pay_cards(r: &mut GameRunner, ids: &[ObjectId]) {
     let WaitingFor::PayCost { choices, .. } = &r.state().waiting_for else {
         panic!("{}", r.waiting_for_kind())
     };
@@ -739,19 +744,25 @@ fn pay_cards(r: &mut GameRunner, ids: &[ObjectId]) {
     })
     .unwrap();
 }
-fn payment(r: &mut GameRunner, ids: &[ObjectId]) {
+pub(super) fn payment(r: &mut GameRunner, ids: &[ObjectId]) {
     if matches!(r.state().waiting_for, WaitingFor::PayCost { .. }) {
         pay_cards(r, ids);
     }
 }
-fn zone(r: &GameRunner, id: ObjectId) -> Zone {
+pub(super) fn zone(r: &GameRunner, id: ObjectId) -> Zone {
     r.state().objects[&id].zone
 }
-fn response(name: &str, budget: &str) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+pub(super) fn response(name: &str, budget: &str) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     let (mut s, id) = board(name, budget);
     let shock = card(&mut s, P1, "Shock", Zone::Hand);
     let bears = card(&mut s, P0, BEARS, Zone::Battlefield);
-    card(&mut s, P0, "Opt", Zone::Hand);
+    if name == "Forbid" {
+        for _ in 0..2 {
+            card(&mut s, P0, "Forest", Zone::Hand);
+        }
+    } else {
+        card(&mut s, P0, "Opt", Zone::Hand);
+    }
     pool(&mut s, P1, "RCCC");
     let mut r = build(s);
     r.act(GameAction::PassPriority).unwrap();
@@ -766,7 +777,7 @@ fn response(name: &str, budget: &str) -> (GameRunner, ObjectId, ObjectId, Object
     cast(&mut r, id);
     (r, id, shock, bears)
 }
-fn target_if_needed(r: &mut GameRunner, id: ObjectId) {
+pub(super) fn target_if_needed(r: &mut GameRunner, id: ObjectId) {
     if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
         select(r, vec![TargetRef::Object(id)]);
     }
@@ -869,7 +880,7 @@ fn unless_payment() {
         );
     }
 }
-fn queued_and_printed(name: &str, budget: &str, origin: Origin, base: i32, extra: i32) {
+pub(super) fn queued_and_printed(name: &str, budget: &str, origin: Origin, base: i32, extra: i32) {
     for i in [0, 1] {
         let (mut s, id) = board(name, budget);
         let fodder = card(
@@ -1034,7 +1045,7 @@ fn casualty_kicker() {
         assert_eq!(r.state().players[1].life, if kick == 0 { 16 } else { 18 });
     }
 }
-fn keep_targets(r: &mut GameRunner) {
+pub(super) fn keep_targets(r: &mut GameRunner) {
     if matches!(r.state().waiting_for, WaitingFor::CopyRetarget { .. }) {
         legacy(r);
         r.act(GameAction::KeepAllCopyTargets).unwrap();
@@ -1378,25 +1389,30 @@ fn parked_optional() {
     parked_costs("Gorex, the Tombshell", "CCCCCCBB", Zone::Graveyard, [5, 7]);
 }
 
+pub(super) fn required_price_offer() -> (GameRunner, ObjectId, ObjectId) {
+    let (mut s, id) = board("Asmoranomardicadaistinaculdacar", "RRCCU");
+    let grant = card(&mut s, P0, "As Foretold", Zone::Hand);
+    let loot = card(&mut s, P0, "Faithless Looting", Zone::Hand);
+    let discard = ["Island", "Mountain"].map(|n| card(&mut s, P0, n, Zone::Hand));
+    for _ in 0..2 {
+        card(&mut s, P0, "Forest", Zone::Library);
+    }
+    let mut r = start(s, loot);
+    r.resolve_top();
+    r.act(GameAction::SelectCards {
+        cards: discard.to_vec(),
+    })
+    .unwrap();
+    cast(&mut r, grant);
+    r.resolve_top();
+    cast(&mut r, id);
+    (r, id, grant)
+}
+
 #[test]
 fn required_prices() {
     for i in [0, 1] {
-        let (mut s, id) = board("Asmoranomardicadaistinaculdacar", "RRCCU");
-        let grant = card(&mut s, P0, "As Foretold", Zone::Hand);
-        let loot = card(&mut s, P0, "Faithless Looting", Zone::Hand);
-        let discard = ["Island", "Mountain"].map(|n| card(&mut s, P0, n, Zone::Hand));
-        for _ in 0..2 {
-            card(&mut s, P0, "Forest", Zone::Library);
-        }
-        let mut r = start(s, loot);
-        r.resolve_top();
-        r.act(GameAction::SelectCards {
-            cards: discard.to_vec(),
-        })
-        .unwrap();
-        cast(&mut r, grant);
-        r.resolve_top();
-        cast(&mut r, id);
+        let (mut r, id, grant) = required_price_offer();
         assert_eq!(
             offer(&r, id).0,
             &AdditionalCost::Choice(vec![
@@ -1437,7 +1453,7 @@ fn citadel_and_buyback(name: &str, top: bool) {
         if name == KAVU {
             typed(&r, id, "{2}{R}", single());
         } else {
-            legacy(&r);
+            buyback::presented(&r, id, "{3}");
             assert!(matches!(offer(&r, id).0, AdditionalCost::Optional { .. }));
         }
         answer(&mut r, i);
@@ -1553,13 +1569,21 @@ fn resolution_branches() {
 }
 
 fn cascade_offer() -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
+    let result = cascade_hit(KAVU, "CCCCRRG");
+    typed(&result.0, result.3, "{2}{R}", single());
+    result
+}
+pub(super) fn cascade_hit(
+    name: &str,
+    budget: &str,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
     use engine::types::{actions::CastChoice, game_state::CastOfferKind};
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
-    pool(&mut s, P0, "CCCCRRG");
+    pool(&mut s, P0, budget);
     let elf = card(&mut s, P0, "Bloodbraid Elf", Zone::Hand);
     let miss = card(&mut s, P0, "Mountain", Zone::Library);
-    let hit = card(&mut s, P0, KAVU, Zone::Library);
+    let hit = card(&mut s, P0, name, Zone::Library);
     let bottom = card(&mut s, P0, "Forest", Zone::Library);
     let mut r = start(s, elf);
     assert_eq!(r.state().library_of(P0).front(), Some(&miss));
@@ -1572,7 +1596,7 @@ fn cascade_offer() -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
         choice: CastChoice::Cast,
     })
     .unwrap();
-    typed(&r, hit, "{2}{R}", single());
+
     let grant = offer(&r, hit).1.casting_permission_index.unwrap();
     assert!(r.state().objects[&hit]
         .casting_permissions
@@ -1628,8 +1652,15 @@ fn permission_identity() {
         assert_eq!(r.state().objects[&id].casting_permissions, grants);
     }
 }
-fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
-    let (mut s, gonti) = board("Gonti, Lord of Luxury", "CCBBCCCRR");
+pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
+    let (mut s, gonti) = board(
+        "Gonti, Lord of Luxury",
+        if name == buyback::DRAW {
+            "CCBBCCCCCU"
+        } else {
+            "CCBBCCCRR"
+        },
+    );
     let id = card(&mut s, P1, name, Zone::Library);
     for _ in 0..2 {
         card(&mut s, P1, "Forest", Zone::Library);
@@ -1653,7 +1684,7 @@ fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     assert!(r.state().objects[&id].face_down);
     let grants = r.state().objects[&id].casting_permissions.clone();
     cast(&mut r, id);
-    if name != KAVU {
+    if name != KAVU && name != buyback::DRAW {
         select(&mut r, vec![TargetRef::Player(P1)]);
     }
     let p = offer(&r, id).1;
@@ -1721,8 +1752,10 @@ fn redactions(r: &GameRunner, id: ObjectId) {
     }
 }
 /// Reach a real three-seat decision with or without turn control.
-fn kicker_with_controller(spell: &str, delegated: bool) -> (GameRunner, ObjectId, PlayerId) {
-    let db = shared_card_db().unwrap();
+pub(super) fn kicker_with_controller(
+    spell: &str,
+    delegated: bool,
+) -> (GameRunner, ObjectId, PlayerId) {
     let mut s = GameScenario::new_n_player(3, 42);
     s.at_phase(Phase::PreCombatMain);
     let id = card(&mut s, P0, spell, Zone::Hand);
@@ -1732,12 +1765,16 @@ fn kicker_with_controller(spell: &str, delegated: bool) -> (GameRunner, ObjectId
         }
     }
     let slaver = card(&mut s, P1, "Mindslaver", Zone::Battlefield);
-    for _ in 0..5 {
-        card(&mut s, P0, "Mountain", Zone::Battlefield);
+    let (lands, land) = if spell == buyback::DRAW {
+        (6, "Island")
+    } else {
+        (5, "Mountain")
+    };
+    for _ in 0..lands {
+        card(&mut s, P0, land, Zone::Battlefield);
     }
     pool(&mut s, P1, "CCCC");
-    let mut r = s.build();
-    engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+    let mut r = build(s);
     bind_interaction_authority(r.state_mut(), InteractionSessionId("wire".into())).unwrap();
     if delegated {
         r.act(GameAction::PassPriority).unwrap();
@@ -2149,25 +2186,25 @@ fn offering_target_guard() {
 
 /// Export the visible declaration and the waiting fields consumed by the
 /// modal, without serializing the rest of the casting transaction into JS tests.
-fn live_kicker_frames() -> Value {
-    fn capture(r: &GameRunner, seat: PlayerId) -> Value {
-        let frame = wire(r.state(), Some(seat));
-        let mut wait = frame["state"]["waiting_for"].clone();
-        assert_eq!(wait["type"], "OptionalCostChoice");
-        let pending = &mut wait["data"]["pending_cast"];
-        assert!(pending["object_id"].is_number());
-        *pending = json!({"object_id": pending["object_id"]});
-        let viewers = [P0, P1].map(|viewer| {
-            let frame = wire(r.state(), Some(viewer));
-            let mut derived = json!({});
-            if let Some(view) = frame["derived"].get("choice_presentation") {
-                derived["choice_presentation"] = view.clone();
-            }
-            derived
-        });
-        json!({"viewers": viewers, "chooser": seat.0, "wait": wait})
-    }
+pub(super) fn capture(r: &GameRunner, seat: PlayerId) -> Value {
+    let frame = wire(r.state(), Some(seat));
+    let mut wait = frame["state"]["waiting_for"].clone();
+    assert_eq!(wait["type"], "OptionalCostChoice");
+    let pending = &mut wait["data"]["pending_cast"];
+    assert!(pending["object_id"].is_number());
+    *pending = json!({"object_id": pending["object_id"]});
+    let viewers = [P0, P1].map(|viewer| {
+        let frame = wire(r.state(), Some(viewer));
+        let mut derived = json!({});
+        if let Some(view) = frame["derived"].get("choice_presentation") {
+            derived["choice_presentation"] = view.clone();
+        }
+        derived
+    });
+    json!({"viewers": viewers, "chooser": seat.0, "wait": wait})
+}
 
+fn live_kicker_frames() -> Value {
     let (s, id) = board(KAVU, "CCCRR");
     let kavu = start(s, id);
     let (s, id) = board(ANGEL, "CCWWBR");

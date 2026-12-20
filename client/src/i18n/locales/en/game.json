@@ -2298,6 +2298,11 @@
     "attachments": "With {{names}}"
   },
   "optionalCost": {
+    "buyback": {
+      "question": "Pay buyback {{cost}}?",
+      "pay": "Pay buyback",
+      "without": "Continue without buyback"
+    },
     "kicker": {
       "question": "Pay kicker {{cost}}?",
       "multi": "Pay multikicker {{cost}}?",

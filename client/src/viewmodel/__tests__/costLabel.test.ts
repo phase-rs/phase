@@ -865,3 +865,24 @@ describe("unlessPaymentCanBeDeclined follows the engine's payment stage", () => 
     );
   });
 });
+
+describe("fixed optional mana operands", () => {
+  const choices = (data: unknown) => additionalCostChoices({ type: "Optional", data } as AdditionalCost, 0, "Other");
+  it.each([
+    [0, [], "{0}"], [3, [], "{3}"], [2, ["Blue"], "{2}{U}"],
+  ] as const)("preserves an explicit price %s %j", (generic, shards, label) => {
+    expect(choices({ cost: { type: "Mana", cost: { type: "Cost", generic, shards } } }).options)
+      .toEqual([{ id: "0", label: `Pay ${label}` }, { id: "1", label: "Skip" }]);
+  });
+  it.each([
+    undefined, {}, { cost: { type: "Mana" } },
+    ...[{ generic: 3 }, { shards: [] },
+      ...[-1, 0.5, 2 ** 32, "3"].map((generic) => ({ generic, shards: [] })),
+      ...[["X"], ["Bogus"], [null], {}, 7].map((shards) => ({ generic: 3, shards })),
+    ].map((fields) => ({ cost: { type: "Mana", cost: { type: "Cost", ...fields } } })),
+  ])("withholds actions and prices for %j", (data) => {
+    const prompt = choices(data);
+    expect(prompt.options).toEqual([]);
+    expect(prompt.title).not.toMatch(/[{}]/);
+  });
+});

@@ -40,7 +40,8 @@ import { submitDeckList, type SubmissionDeck } from "../../services/deckSubmissi
 import type { PrintingEntry } from "../../services/scryfall";
 import type * as Scryfall from "../../services/scryfall";
 import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
-import { kickerActions, kickerCases, kickerProjection } from "./kickerFixture";
+import { kickerActions } from "./kickerFixture";
+import { declarationCases, declarationProjection } from "./buybackFixture";
 import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
 
@@ -6545,12 +6546,12 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   it.each([
     { normalTotal: 0, chooser: 1 },
     { normalTotal: 2, chooser: 0 },
-    ...kickerCases.map((payment) => ({ normalTotal: 2, chooser: kickerProjection(payment).chooser, payment })),
+    ...declarationCases.map((payment) => ({ normalTotal: 2, chooser: declarationProjection(payment).chooser, payment })),
     { normalTotal: 0, chooser: 1, payment: true },
     { normalTotal: 2, chooser: 0, payment: true },
   ])("wire protocol round-trips legal projections on every send site (normal total=$normalTotal, chooser=$chooser, payment=$payment)", async ({ normalTotal, chooser, payment }) => {
     const { deriveChoice, expectChoice } = typeof payment === "string"
-      ? kickerProjection(payment)
+      ? declarationProjection(payment)
       : { deriveChoice: payment ? paymentDerived : ponderDerived, expectChoice: payment ? expectPaymentView : expectPonderView };
     // Seed the mocked engine's legal-actions response with non-empty
     // per-object grouping and spell costs. The host adapter is expected to

@@ -848,6 +848,16 @@ pub(crate) fn single_prompt_id_for_viewer(
         .map(|slot| slot.interaction_id.clone())
 }
 
+/// A local game may be unbound. A bound prompt needs exactly the current
+/// slots and a usable occurrence, even when first-match lookup succeeds.
+pub(super) fn valid_single_prompt_binding(state: &GameState, id: Option<&InteractionId>) -> bool {
+    if state.interaction_session_id.is_none() {
+        return state.active_interaction_slots.is_empty();
+    }
+    slots_describe_current_decision(state, &state.active_interaction_slots)
+        && id.is_some_and(|id| !id.0.trim().is_empty() && id.0.len() <= MAX_INTERACTION_STRING_LEN)
+}
+
 pub(crate) fn increment_decimal(value: &str) -> Option<String> {
     if !interaction_serial_is_valid(value) {
         return None;
@@ -13335,6 +13345,54 @@ mod tests {
     };
     use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
     use crate::types::game_state::{DistributionScope, DistributionUnit};
+
+    #[test]
+    fn buyback_unusable_occurrence_still_matches_slot_lookup() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::game_state::CastPaymentMode;
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+        let db = crate::test_support::shared_card_db();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let id = s.add_real_card(P0, "Whispers of the Muse", Zone::Hand, db);
+        s.with_mana_pool(
+            P0,
+            (0..6)
+                .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut r = s.build();
+        crate::game::rehydrate_game_from_card_db(r.state_mut(), db);
+        bind_interaction_authority(r.state_mut(), InteractionSessionId("buyback".into())).unwrap();
+        r.act(GameAction::CastSpell {
+            object_id: id,
+            card_id: r.state().objects[&id].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalCostChoice { .. }
+        ));
+        for invalid in [
+            String::new(),
+            "  ".into(),
+            "x".repeat(MAX_INTERACTION_STRING_LEN + 1),
+        ] {
+            let mut state = r.state().clone();
+            state.active_interaction_slots[0].interaction_id = InteractionId(invalid);
+            assert!(slots_describe_current_decision(
+                &state,
+                &state.active_interaction_slots
+            ));
+            let found = single_prompt_id_for_viewer(&state, P0, P0).unwrap();
+            assert_eq!(found, state.active_interaction_slots[0].interaction_id);
+            assert!(!valid_single_prompt_binding(&state, Some(&found)));
+        }
+    }
 
     #[test]
     fn typed_mana_restriction_preserves_non_spell_payment_scope() {

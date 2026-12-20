@@ -2257,6 +2257,11 @@
     "attachments": "Avec {{names}}"
   },
   "optionalCost": {
+    "buyback": {
+      "question": "Payer le coût de rappel de {{cost}} ?",
+      "pay": "Payer le rappel",
+      "without": "Continuer sans rappel"
+    },
     "kicker": {
       "question": "Payer le kick {{cost}} ?",
       "multi": "Payer le multikick {{cost}} ?",
