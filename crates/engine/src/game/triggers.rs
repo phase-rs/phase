@@ -6076,9 +6076,11 @@ impl DepartureAdmission {
     }
 }
 
-/// CR 603.10a: whether `event` reports the destruction or sacrifice of an
+/// CR 603.10a + CR 701.8a: whether `event` reports the destruction of an
 /// object that left the battlefield simultaneously with the observer whose
-/// departure `record` is (its `co_departed` group).
+/// departure `record` is (its `co_departed` group). A sacrifice report is
+/// seen through the co-departed collection pass instead, because a sacrifice
+/// payment stamps the group on the ledger rows.
 fn reports_co_departure(
     record: &crate::types::game_state::ZoneChangeRecord,
     event: &GameEvent,
@@ -6116,8 +6118,8 @@ impl DepartureWindowObserver {
             return WindowSight::Unseen;
         }
         if !departure.window_contains(idx) {
-            // CR 603.10a + CR 701.8a + CR 701.21a: a destruction or a sacrifice
-            // is reported by its own event after its move. When that move was
+            // CR 603.10a + CR 701.8a: a destruction is reported by its own
+            // event after its move. When that move was
             // part of the same simultaneous departure as the observer's (a board
             // wipe that destroys Jaws, Relentless Predator and a noncreature
             // artifact), a look-back trigger of the observer still sees it, even
