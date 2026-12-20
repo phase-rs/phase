@@ -2185,7 +2185,7 @@ fn three_player_concession_mid_batch_does_not_untap_lakeside_shack() {
             );
             assert!(
                 runner.state().objects[&shack].tapped,
-                "{label}: CR 104.3a — Lakeside Shack must enter TAPPED when P2 concedes mid-batch (no player in the game has 13 or less life)"
+                "{label}: Lakeside Shack must enter tapped using life totals from before Breeding Pool's choice and excluding P2 after concession (CR 104.3a)"
             );
             assert_eq!(
                 runner.state().objects[&pool].tapped,
@@ -2474,9 +2474,9 @@ fn land_equilibrium_sacrifices_arriving_land_while_pre_entry_snapshot_is_active(
             }
         }
 
-        // CR 701.21a: Both arriving lands were the only land P1 controlled when
-        // each entered against Land Equilibrium, so BOTH must be sacrificed
-        // even though the active pre-entry snapshot excluded them.
+        // Land Equilibrium requires two land sacrifices after the simultaneous
+        // entry. Both lands must reach the graveyard. The legacy delivery path
+        // offers each arriving land as it resolves that sacrifice (CR 701.21a).
         assert_eq!(
             runner.state().objects[&pool].zone,
             Zone::Graveyard,
