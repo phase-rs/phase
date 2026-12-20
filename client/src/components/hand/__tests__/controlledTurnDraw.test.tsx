@@ -129,7 +129,7 @@ describe("a controlled turn's draw", () => {
     expect(container.querySelector('[data-opponent-hand="0"]')).not.toBeNull();
     expect(container.querySelector('[data-opponent-hand="1"]')).toBeNull();
 
-    // The controller sees the draw in full (CR 723.1): the move and the draw, with the card face up to them.
+    // The controller sees the draw in full (CR 723.4): the move and the draw, with the card face up to them.
     const pre = controlledTurn(false);
     const post = controlledTurn(true);
     const events: GameEvent[] = [
