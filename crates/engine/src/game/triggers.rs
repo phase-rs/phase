@@ -2348,7 +2348,7 @@ fn counter_occurrence_scope(trig_def: &TriggerDefinition) -> CounterOccurrenceSc
 }
 
 /// CR 603.2c: Whether printed quantifiers group simultaneous event records.
-fn groups_simultaneous_occurrences(trig_def: &TriggerDefinition) -> bool {
+pub(super) fn groups_simultaneous_occurrences(trig_def: &TriggerDefinition) -> bool {
     if trig_def.mode == TriggerMode::DamageReceived {
         return match trig_def.damage_received_grouping {
             DamageReceivedGrouping::PerEvent | DamageReceivedGrouping::PerRecipient => false,
@@ -5108,6 +5108,15 @@ fn collect_matching_triggers_inner(
                 ..
             } in firing_groups
             {
+                if super::trigger_matchers::prior_graveyard_arrival(
+                    state,
+                    trig_def,
+                    &match_context,
+                    &trigger_events,
+                    event_batch,
+                ) {
+                    continue;
+                }
                 if batched_zone_change_replay_guard_applies(trig_def, &trigger_events)
                     && batched_zone_change_already_collected(
                         state,
@@ -5131,9 +5140,9 @@ fn collect_matching_triggers_inner(
                 // non-batched triggers and for other batched triggers without
                 // a concrete `valid_card` filter.
                 let subject_match_count = if groups_simultaneous_occurrences(trig_def) {
-                    super::trigger_matchers::count_trigger_subjects_in_batch(
+                    super::trigger_matchers::count_admitted_subjects(
                         state,
-                        trig_def.valid_card.as_ref(),
+                        trig_def,
                         &match_context,
                         &trigger_events,
                     )
@@ -9106,6 +9115,15 @@ fn collect_latched_batched_zone_triggers(
         };
         let trigger_events: Vec<GameEvent> =
             admitted.iter().map(|(_, event)| event.clone()).collect();
+        if super::trigger_matchers::prior_graveyard_arrival(
+            state,
+            &latched.definition,
+            source_context,
+            &trigger_events,
+            all_events,
+        ) {
+            continue;
+        }
         if batched_zone_change_replay_guard_applies(&latched.definition, &trigger_events)
             && batched_zone_change_already_collected(
                 state,
@@ -9139,9 +9157,9 @@ fn collect_latched_batched_zone_triggers(
             .as_ref()
             .map(|execute| (execute.modal.clone(), execute.mode_abilities.clone()))
             .unwrap_or_default();
-        let subject_match_count = super::trigger_matchers::count_trigger_subjects_in_batch(
+        let subject_match_count = super::trigger_matchers::count_admitted_subjects(
             state,
-            latched.definition.valid_card.as_ref(),
+            &latched.definition,
             source_context,
             &trigger_events,
         );
@@ -12527,10 +12545,8 @@ pub(crate) fn normalize_ability_identity(ability: &mut ResolvedAbility) {
 /// same producers in ALL detector modes: `zones::mark_simultaneous_departures`
 /// over `zones::departed_subset` at the four batch-departure sites in `sba`, and
 /// the SBA-batch stamp `zones::stamp_simultaneous_from_slice`.
-/// Reachable in ALL modes; single caller (`trigger_events_match_for_ordering`'s
-/// batch branch), retained because the OFF-path departure-batch auto-resolve is
-/// live.
-fn zone_changes_are_same_departure_batch(a: &GameEvent, b: &GameEvent) -> bool {
+/// Trigger ordering and first-event graveyard history both use these stamps.
+pub(super) fn zone_changes_are_same_departure_batch(a: &GameEvent, b: &GameEvent) -> bool {
     let (
         GameEvent::ZoneChanged {
             object_id: a_id,
@@ -14499,6 +14515,123 @@ fn is_paused_batch_discard(
         GameEvent::Discarded { player_id, source_id, .. }
             if *player_id == batch.player && *source_id == Some(batch.source_id)
     )
+}
+
+/// CR 603.10 + CR 608.2c: observe a completed effect discard before the next
+/// instruction can remove a continuous effect. CR 701.9a: only a delivered
+/// hand-to-graveyard move in the instruction's receipt is an arrival here.
+/// The synchronous scope supplies its event start. On resume only the
+/// current answer's original events are available for collection.
+pub(super) fn collect_completed_discard_arrivals(
+    state: &mut GameState,
+    events: &[GameEvent],
+    scoped_start: Option<usize>,
+    first_row: usize,
+) {
+    use crate::types::game_state::DiscardLedgerBinding;
+
+    let Some(receipt) = state.settled_discards_this_way.as_deref() else {
+        return;
+    };
+    if receipt.ledger_binding != DiscardLedgerBinding::Current
+        || receipt.pending_player_scope_source.is_some()
+        || !receipt.pending_player_scope_discarders.is_empty()
+        || state.pending_discard_batch.is_some()
+        || state.pending_replacement.is_some()
+        || triggered_mana_sidecar_owns_local_collection(state)
+    {
+        return;
+    }
+    // CR 400.7: require the very same move and successor in the receipt,
+    // the turn ledger and the original event, even after a replacement.
+    let mut arrivals = HashMap::new();
+    for discard in &receipt.discards {
+        let Some(row) = discard.public_departure.as_deref() else {
+            continue;
+        };
+        if row.from_zone != Some(Zone::Hand)
+            || row.to_zone != Zone::Graveyard
+            || !row.departure.is_moved()
+        {
+            continue;
+        }
+        let index = row.turn_zone_change_index;
+        if row.recorded_turn_number != state.turn_number
+            || row.recorded_zone_change_successor().is_none()
+            || state.zone_changes_this_turn.get(index) != Some(row)
+            || arrivals.insert(index, row).is_some()
+        {
+            return;
+        }
+    }
+    if arrivals.is_empty() {
+        return;
+    }
+    let mut positions = Vec::new();
+    let mut seen = HashSet::new();
+    for (position, event) in events.iter().enumerate().skip(scoped_start.unwrap_or(0)) {
+        let GameEvent::ZoneChanged {
+            object_id,
+            from: Some(Zone::Hand),
+            to: Zone::Graveyard,
+            record,
+        } = event
+        else {
+            continue;
+        };
+        let index = record.turn_zone_change_index;
+        if index < first_row {
+            continue;
+        }
+        if let Some(&row) = arrivals.get(&index) {
+            if *object_id != row.object_id || record.as_ref() != row || !seen.insert(index) {
+                return;
+            }
+            positions.push(position);
+        }
+    }
+    let Some(&first) = positions.first() else {
+        return;
+    };
+    let start = scoped_start.unwrap_or(first);
+    // CR 608.2f + CR 603.2c: collect this answer's arrivals together.
+    // The synchronous span owns the whole receipt. A replacement pause
+    // holds Discarded reports, but its collector already handles ZoneChanged
+    // events, even for an earlier card of the same player. Those moves
+    // remain in the receipt and must neither be required nor replayed here.
+    if (scoped_start.is_some() && positions.len() != arrivals.len())
+        || !super::announcement_triggers::ordinary_resolution_owns_inline_trigger_span(
+            state,
+            start,
+            events.len(),
+        )
+    {
+        return;
+    }
+    let ordinary = uncollected_trigger_events_from(
+        state,
+        events,
+        start,
+        &state.consumed_before_priority_trigger_events,
+    );
+    let retained = paused_exit_retained_events(state);
+    if positions
+        .iter()
+        .any(|position| ordinary.positions().binary_search(position).is_err())
+        || retained.iter().any(|event| {
+            matches!(event, GameEvent::ZoneChanged { record, .. }
+                if arrivals.get(&record.turn_zone_change_index).copied() == Some(record.as_ref()))
+        })
+    {
+        return;
+    }
+    // CR 603.3b: queue only. Placement still belongs to the priority boundary.
+    collect_answer_ordinary_observers_matching(
+        state,
+        events,
+        start..events.len(),
+        |position, _| positions.binary_search(&position).is_ok(),
+    );
 }
 
 /// The shared body of the discard-occurrence collectors: queue `held`
@@ -20117,6 +20250,24 @@ fn doubler_applies(
     if trigger_context.firing().is_delayed() {
         return false;
     }
+    // CR 101.2 + CR 603.2d: the admitted firing already fills the
+    // printed ceiling. Only the selected ability can impose that ceiling.
+    if trigger
+        .ability
+        .triggered_definition()
+        .is_some_and(|def| match def.constraint.as_ref() {
+            Some(TriggerConstraint::MaxTimesPerTurn { max: 1 }) => {
+                super::trigger_matchers::grouped_graveyard_trigger(def).is_some()
+            }
+            Some(TriggerConstraint::OncePerTurn {
+                spent_by: TriggerLimitSpend::Triggering,
+            }) => super::trigger_matchers::grouped_graveyard_trigger(def)
+                .is_some_and(|group| group.origin.is_any()),
+            _ => false,
+        })
+    {
+        return false;
+    }
     // Controller match: trigger source must be controlled by the doubler's controller
     if trigger.controller != doubler.controller() {
         return false;
@@ -24832,7 +24983,7 @@ fn check_trigger_constraint_with_ref(
         }
     }
 
-    let constraint = match &trig_def.constraint {
+    let constraint = match trig_def.constraint.as_ref() {
         Some(c) => c,
         None => return true, // No constraint — always fires
     };

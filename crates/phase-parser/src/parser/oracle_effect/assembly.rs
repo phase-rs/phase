@@ -4228,7 +4228,25 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // (or no boundary at all — the chain root) starts a new one. The two cases
         // mirror `sub_link_after_boundary`, so duration scoping and link semantics
         // agree on what "the same sentence" means.
-        if boundary_continues_sentence(prev_boundary) {
+        //
+        // Whether the window heads the clause is the clause parser's own reading
+        // (`ClauseIr::head_window`), taken on the text it lowered after the
+        // chunk loop lifted every leading guard. A sentinel (`None` = nothing
+        // stated, `Some(Permanent)` = the sub-parser's "no window" marker) states
+        // nothing to distribute.
+        let clause_window = (clause_ir.head_window.is_some()
+            && !duration_is_unset_sentinel(&def.duration))
+        .then(|| def.duration.clone())
+        .flatten();
+        if boundary_continues_sentence(prev_boundary) && clause_window.is_some() {
+            // CR 611.2a + CR 608.2c: a mid-sentence conjunct headed by its own
+            // window ("all permanents you control phase out, and until your next
+            // turn, your life total can't change and you gain protection from
+            // everything" — Perch Protection) keeps that window and takes over as
+            // the window of the predicates it heads; the earlier window of the
+            // sentence, if any, stops at the conjunct boundary.
+            sentence_duration = clause_window;
+        } else if boundary_continues_sentence(prev_boundary) {
             if let Some(duration) = sentence_duration.clone() {
                 // Both carriers travel through the one authority; a clause whose
                 // recognizer stated its own window keeps it. The clause's own sub
@@ -4253,19 +4271,13 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             // A new sentence: only a window that HEADS it scopes its coordinated
             // predicates ("Until your next turn, X and Y"). A trailing window
             // ("X until end of turn, then Y") belongs to its own clause, so it is not
-            // distributed — mirrors `compute_sentence_leading_duration`. Whether the
-            // window heads the clause is the clause parser's own reading
-            // (`ClauseIr::head_window`), taken on the text it lowered after the
-            // chunk loop lifted every leading guard — a general conditional
-            // ("If {W}{U} was spent to cast this spell, until your next turn, …" —
-            // Mythos of Vadrok) or a reflexive head ("If you do, until your next
-            // turn, …") — so it is not re-derived from the printed fragment here.
-            // A sentinel (`None` = nothing stated, `Some(Permanent)` = the
-            // sub-parser's "no window" marker) states nothing to distribute.
-            let heads_sentence = clause_ir.head_window.is_some();
-            sentence_duration = (heads_sentence && !duration_is_unset_sentinel(&def.duration))
-                .then(|| def.duration.clone())
-                .flatten();
+            // distributed — mirrors `compute_sentence_leading_duration`. The head
+            // window is read after every leading guard was lifted — a general
+            // conditional ("If {W}{U} was spent to cast this spell, until your next
+            // turn, …" — Mythos of Vadrok) or a reflexive head ("If you do, until
+            // your next turn, …") — so it is not re-derived from the printed
+            // fragment here.
+            sentence_duration = clause_window;
         }
         // CR 608.2c: Apply condition — chain-level takes priority over clause-level.
         let effective_condition = clause_ir

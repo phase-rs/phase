@@ -8,6 +8,7 @@ use crate::types::ability::{
     rewrite_filter_props, AbilityTag, BlockerCountThreshold, CoinFlipResult, ControllerRef,
     DamageKindFilter, DestinationConstraint, EffectKind, FilterProp, ManaAbilityProducedFilter,
     OriginConstraint, PlayOriginQualifier, TargetFilter, TargetRef, TriggerDefinition, TypedFilter,
+    ZoneChangeOccurrence,
 };
 use crate::types::events::{
     BoundActivationCost, ExertOrigin, GameEvent, PlayerActionKind, TriggeredAbilityOrigin,
@@ -1735,6 +1736,87 @@ pub(super) fn zone_change_observed_after(
 // Core Trigger Matchers (~20 with real logic)
 // ---------------------------------------------------------------------------
 
+/// CR 603.10 + CR 400.7: read the card types of the exact graveyard
+/// incarnation. Keep the event's identity, ownership and departure facts.
+fn graveyard_card_observation<'a>(
+    state: &GameState,
+    record: &'a crate::types::game_state::ZoneChangeRecord,
+) -> Option<Cow<'a, crate::types::game_state::ZoneChangeRecord>> {
+    use crate::game::game_object::ObjectIncarnationRefExt;
+    use crate::types::identifiers::LEGACY_INCARNATION;
+
+    if record.to_zone != Zone::Graveyard || !record.departure.is_moved() {
+        return None;
+    }
+    let birth = record.from_zone.is_none() && record.entered_incarnation.is_some();
+    let pin = if birth {
+        let identity = record.trigger_source_context()?.identity;
+        let entered = ObjectIncarnationRef::of(record.object_id, record.entered_incarnation?);
+        if identity.expected_zone != Zone::Graveyard || identity.reference != entered {
+            return None;
+        }
+        entered
+    } else {
+        record.recorded_zone_change_successor()?
+    };
+    let object = state.objects.get(&pin.object_id)?;
+    let current = ObjectIncarnationRef::from_object(object);
+    if current.object_id != pin.object_id || current.incarnation == LEGACY_INCARNATION {
+        return None;
+    }
+    let (core, sub, supers, keywords) = if current == pin {
+        if object.zone != Zone::Graveyard || !object.is_represented_by_a_card() {
+            return None;
+        }
+        if birth {
+            return (!record.is_token).then_some(Cow::Borrowed(record));
+        }
+        let types = &object.card_types;
+        (
+            &types.core_types,
+            &types.subtypes,
+            &types.supertypes,
+            &object.keywords,
+        )
+    } else {
+        // CR 108.2 + CR 730.2d: the departure lacks copy status. Only
+        // physical representation can be read from the later incarnation.
+        if current.incarnation <= pin.incarnation || !object.component_is_represented_by_a_card() {
+            return None;
+        }
+        let departed = state.incarnation_departure_record(pin)?;
+        if departed.from_zone != Some(Zone::Graveyard)
+            || departed.trigger_source_context()?.identity.expected_zone != Zone::Graveyard
+            || departed.recorded_turn_number != record.recorded_turn_number
+            || departed.turn_zone_change_index <= record.turn_zone_change_index
+            || departed.is_token
+        {
+            return None;
+        }
+        (
+            &departed.core_types,
+            &departed.subtypes,
+            &departed.supertypes,
+            &departed.keywords,
+        )
+    };
+    let mut observation = Cow::Borrowed(record);
+    if record.is_token
+        || &record.core_types != core
+        || &record.subtypes != sub
+        || &record.supertypes != supers
+        || &record.keywords != keywords
+    {
+        let projected = observation.to_mut();
+        projected.core_types.clone_from(core);
+        projected.subtypes.clone_from(sub);
+        projected.supertypes.clone_from(supers);
+        projected.keywords.clone_from(keywords);
+        projected.is_token = false;
+    }
+    Some(observation)
+}
+
 /// CR 603.6 + CR 603.6c: Tests whether one zone-change event satisfies a single
 /// origin/destination/valid_card clause. Shared by both the scalar
 /// `match_changes_zone` path and the disjunctive `zone_change_clauses` path.
@@ -1798,7 +1880,7 @@ fn zone_change_clause_matches(
             *to,
         );
         // CR 603.6a + CR 603.10: an enters half reads the entrant immediately after the event.
-        // The remaining cases here read the zone-change record. For a trigger that looks back
+        // For a trigger that looks back
         // under CR 603.10a, that record supplies the subject's pre-move appearance. An "is/has"
         // effect applied with battlefield entry (CR 611.2e) is not part of that appearance.
         // Syr Konrad, the Grim's "a creature card
@@ -1812,8 +1894,32 @@ fn zone_change_clause_matches(
                 state, record, departed, filter, &ctx,
             )
         } else {
+            // CR 603.6c + CR 603.10: a card put into a graveyard from
+            // anywhere is observed there, even when it came from the battlefield.
+            // CR 712.8a + CR 715.4: library and graveyard use the same
+            // front face and normal Adventure characteristics. Keep the
+            // library snapshot usable even for a projected mill.
+            let subject = if *to == Zone::Graveyard
+                && *from != Some(Zone::Library)
+                && destination_constraint_names(destination, destination_constraint, *to)
+                && !zone_change_half_looks_back(
+                    origin,
+                    destination,
+                    destination_constraint,
+                    *from,
+                    *to,
+                )
+                && super::filter::filter_requires_card(filter)
+            {
+                let Some(observation) = graveyard_card_observation(state, record) else {
+                    return false;
+                };
+                observation
+            } else {
+                Cow::Borrowed(record)
+            };
             super::filter::matches_target_filter_on_zone_change_record_licensed(
-                state, record, departed, filter, &ctx,
+                state, &subject, departed, filter, &ctx,
             )
         };
         if !matches {
@@ -1821,6 +1927,156 @@ fn zone_change_clause_matches(
         }
     }
     true
+}
+
+pub(crate) struct GroupedGraveyardTrigger<'a> {
+    pub(crate) origin: OriginConstraint,
+    destination: Option<&'a Zone>,
+    constraint: &'a DestinationConstraint,
+    pub(crate) filter: Option<&'a TargetFilter>,
+}
+
+/// CR 603.2c + CR 603.6c: one grouped event with a definite graveyard
+/// destination. A clause replaces all scalar matchers, including the origin.
+pub(crate) fn grouped_graveyard_trigger(
+    def: &TriggerDefinition,
+) -> Option<GroupedGraveyardTrigger<'_>> {
+    if def.mode != TriggerMode::ChangesZoneAll
+        || !super::triggers::groups_simultaneous_occurrences(def)
+    {
+        return None;
+    }
+    let (origin, destination, constraint, filter) = match def.zone_change_clauses.as_slice() {
+        [] => (
+            zone_change_origin(def, None),
+            def.destination.as_ref(),
+            &def.destination_constraint,
+            def.valid_card.as_ref(),
+        ),
+        [clause] => (
+            clause.origin.clone(),
+            clause.destination.as_ref(),
+            &clause.destination_constraint,
+            clause.valid_card.as_ref(),
+        ),
+        _ => return None,
+    };
+    let graveyard = match destination {
+        Some(zone) => *zone == Zone::Graveyard,
+        None => match constraint {
+            DestinationConstraint::Equals(zone) => *zone == Zone::Graveyard,
+            DestinationConstraint::OneOf(zones) => zones.as_slice() == [Zone::Graveyard],
+            DestinationConstraint::Any | DestinationConstraint::NotEquals(_) => false,
+        },
+    };
+    (graveyard && destination_matches_constraint(Zone::Graveyard, constraint)).then_some(
+        GroupedGraveyardTrigger {
+            origin,
+            destination,
+            constraint,
+            filter,
+        },
+    )
+}
+
+/// CR 603.2c: each admitted zone change supplies one card. A later change
+/// of type or zone cannot alter this firing's "that many".
+pub(super) fn count_admitted_subjects(
+    state: &GameState,
+    def: &TriggerDefinition,
+    source_context: &TriggerSourceContext,
+    events: &[GameEvent],
+) -> Option<u32> {
+    // CR 603.6c + CR 603.10a: count only card arrivals observed in the
+    // destination. A named departure can have a different subject.
+    if grouped_graveyard_trigger(def).is_some_and(|group| {
+        matches!(
+            group.origin,
+            OriginConstraint::Any | OriginConstraint::NotEquals(_)
+        ) && group
+            .filter
+            .is_some_and(super::filter::filter_requires_card)
+    }) {
+        return Some(usize_to_u32_saturating(events.len()));
+    }
+    count_trigger_subjects_in_batch(state, def.valid_card.as_ref(), source_context, events)
+}
+
+/// CR 109.5 + CR 603.2c: look before the earliest member of this group,
+/// including moves before the source entered or came under this player's control.
+pub(super) fn prior_graveyard_arrival(
+    state: &GameState,
+    def: &TriggerDefinition,
+    source: &TriggerSourceContext,
+    admitted: &[GameEvent],
+    event_batch: &[GameEvent],
+) -> bool {
+    match def.zone_change_occurrence.unwrap_or_default() {
+        ZoneChangeOccurrence::Any => return false,
+        ZoneChangeOccurrence::FirstEachTurn => {}
+    }
+    // Never admit a first event without a supported matcher and turn anchor.
+    let Some(GroupedGraveyardTrigger {
+        origin: OriginConstraint::Any,
+        destination,
+        constraint,
+        filter: Some(filter),
+    }) = grouped_graveyard_trigger(def)
+    else {
+        return true;
+    };
+    #[expect(clippy::disallowed_methods, reason = "chronological turn ledger index")]
+    let Some((first_event, first)) = admitted
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged { record, .. }
+                if record.recorded_turn_number == state.turn_number =>
+            {
+                Some((event, record.as_ref()))
+            }
+            _ => None,
+        })
+        .min_by_key(|(_, record)| record.turn_zone_change_index)
+    else {
+        return true;
+    };
+
+    // CR 700.1 + CR 603.2c: a suppressed co-departure is part of this event,
+    // even though it contributes no subject. One delivery can span several events.
+    let same_event = |row: &crate::types::game_state::ZoneChangeRecord| {
+        !first.co_departed.is_empty()
+            && event_batch.iter().any(|candidate| {
+                matches!(candidate, GameEvent::ZoneChanged { record, .. }
+                    if record.recorded_turn_number == row.recorded_turn_number
+                        && record.turn_zone_change_index == row.turn_zone_change_index
+                        && record.object_id == row.object_id)
+                    && super::triggers::zone_changes_are_same_departure_batch(first_event, candidate)
+            })
+            // CR 400.7: the same pair of cards can leave together again after returning.
+            && !state.zone_changes_this_turn.iter()
+                .take(first.turn_zone_change_index)
+                .skip(row.turn_zone_change_index + 1)
+                .any(|between| between.object_id == first.object_id || between.object_id == row.object_id)
+    };
+    state
+        .zone_changes_this_turn
+        .iter()
+        .take(first.turn_zone_change_index)
+        .any(|row| {
+            row.to_zone == Zone::Graveyard
+                && zone_change_clause_matches(
+                    &OriginConstraint::Any,
+                    destination,
+                    constraint,
+                    Some(filter),
+                    &row.from_zone,
+                    &row.to_zone,
+                    row,
+                    source,
+                    state,
+                )
+                && !same_event(row)
+        })
 }
 
 // CR 603.6: ZoneChange triggers when an object enters or leaves a zone.
