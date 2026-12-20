@@ -68,6 +68,8 @@ export function stepDrawApproach(
   const { progress, rate } = state;
   if (!(durationMs > 0)) return { progress: 1, rate: 0 };
   if (progress >= 1) return { progress: 1, rate, finishedMs: state.finishedMs };
+  // No elapsed time (or a non-finite delta) advances nothing: it must not snap a committed approach or poison the state.
+  if (!(dtMs > 0) || !Number.isFinite(dtMs)) return state;
   const dt = Math.max(0, dtMs);
   const finishing = committed && progress >= APPROACH_SLOW_FROM;
   const finishedMs = (state.finishedMs ?? 0) + (finishing ? dt : 0);
@@ -84,7 +86,7 @@ export function stepDrawApproach(
     const remainingMs = Math.max(FINISH_MIN_REMAINING_MS, FINISH_MS - (state.finishedMs ?? 0));
     target = (2 * (1 - progress)) / (remainingMs / durationMs);
   }
-  let nextRate = rate + (target - rate) * Math.min(1, dt / RATE_LAG_MS);
+  const nextRate = rate + (target - rate) * Math.min(1, dt / RATE_LAG_MS);
   // The rate lag would carry the decelerating draw past the cap. Advancing the
   // decelerating leg at its lower target rate keeps the approach a geometric
   // convergence below APPROACH_CAP, so its speed only decreases and it never
