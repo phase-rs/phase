@@ -272,7 +272,9 @@ for (const [width, height, display = "full_card"] of [
           });
           // Touch tablets take the phase stops on the slim bar: each live stop (or the button that opens them) takes a finger.
           if (width >= 1024 && width <= 1366) {
-            await expectReach44(page.locator("[data-player-bar-layout]").getByRole("button", { name: /^Phase stop:|Open phase stop settings\.$/ }).filter({ visible: true }));
+            // The steps may sit in group tiles, or all behind one tile: each of those is a target of its own.
+            const bar = page.locator("[data-player-bar-layout]");
+            await expectReach44(bar.locator("button[data-phase], button[data-phase-group]").or(bar.getByRole("button", { name: /Open phase stop settings\.$/ })).filter({ visible: true }));
           }
           const layout = await geometry(page);
           if (log === "closed") closed = layout;

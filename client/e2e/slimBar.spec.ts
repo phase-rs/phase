@@ -436,7 +436,10 @@ test.describe("the bar's controls on a touch tablet", () => {
         const current = bar.locator('[data-phase-now="true"]:visible');
         await expect(current).toHaveCount(1);
         await expect(current).toBeVisible();
-        await expect(current).toHaveAttribute("aria-label", /ombat/);
+        // Where all eleven steps sit behind one tile, that tile is the marked one and is labelled "Show more bar details"; the step's
+        // name is then the label slot beside it.
+        if (await current.getAttribute("data-phase-group")) await expect(bar.getByTestId("bar-step-name-slot")).toContainText(/ombat/);
+        else await expect(current).toHaveAttribute("aria-label", /ombat/);
         await expectReach44(current);
         if (width === 1024 && log === "open") {
           await expect(page.locator("[data-player-hud-side-controls]")).toHaveAttribute("data-placement", "rail");
