@@ -4,7 +4,8 @@
 // card VFX offer goes through here, so the same body runs above the Classic
 // DOM presentation and above the card VFX layer.
 
-import type { ObjectId, PlayerId, TargetRef, Zone } from "../../adapter/types.ts";
+import type { GameEvent, GameState, ObjectId, PlayerId, TargetRef, Zone } from "../../adapter/types.ts";
+import type { BoardFlightLayer, BoardFlightMode, BoardFlightTiming } from "../boardMotion.ts";
 import type { MeldForgePiece } from "../../components/animation/MeldForgeAnimation.tsx";
 import type { MillCard } from "../../components/animation/MillRevealAnimation.tsx";
 import type { BatchTiming } from "../batchTiming.ts";
@@ -15,6 +16,7 @@ import type { BackPresentation } from "../../services/sleeves.ts";
 import type { CardDrawFlight } from "../cardDrawFlights.ts";
 import type { QuietRemovalLook } from "../quietRemoval.ts";
 import type { PresentingBounds } from "../../utils/visibleRect.ts";
+import type { CardFlightSpec } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
 import type { QuietRemovalVeilOptions } from "./quietRemovalVeil.ts";
 import type {
   CardVfxSpec,
@@ -100,16 +102,47 @@ export interface ActiveShatter {
   timeScale: number;
 }
 
-export type CastArcMode = "cast" | "resolve-permanent" | "resolve-spell";
+export type CastArcMode = BoardFlightMode;
 
-export interface ActiveCastArc {
+export interface BoardArcRequest {
+  objectId: ObjectId;
+  snapshotSeq: number;
+  signal?: AbortSignal;
+  from: CardPose;
+  /** Authorize the destination from the accepted snapshot and, for an event flight, its event. */
+  accepts: (state: GameState | null, presentedEvents: ReadonlySet<GameEvent> | null) => boolean;
+  /** Whether a later snapshot still has the card where this flight takes it. The next
+   *  commit can arrive mid-flight (an automatic pass waits 200 ms), and must not cut it. */
+  stillThere: (state: GameState | null) => boolean;
+  timing?: BoardFlightTiming;
+  /** The closing mobile drawer covers the board layer; drawer flights paint above it. */
+  layer?: BoardFlightLayer;
+  /** Read after commit; live slots may move during a layout or tap transition. */
+  aim: () => CardPose | null;
+  /** The face each endpoint is allowed to show. `null` is a card back. */
+  endFace: AnimationImageSnapshot | null;
+  startBack?: BackPresentation;
+  endBack?: BackPresentation;
+  /** Rules-event travel can use WebGL; a cancelled payment's return is DOM. */
+  flight?: CardFlightSpec;
+  /** Called once, when this request's flight settles or is never started. */
+  onSettled?: () => void;
+}
+
+export interface CastArc {
   id: number;
-  from: Point;
-  to: Point;
   snapshot: AnimationImageSnapshot | null;
   mode: CastArcMode;
   /** Fixed when the arc spawns, so a later pace change cannot retime it mid-flight. */
   timeScale: number;
+  board: BoardArcRequest;
+}
+
+export interface ActiveCastArc extends CastArc {
+  complete: () => void;
+  renderer: "webgl" | "classic";
+  /** The WebGL flight has drawn its first frame; its DOM stand-in is gone. */
+  painted?: boolean;
 }
 
 export interface DrawPresentation {
@@ -213,7 +246,6 @@ export type ScreenShakeIntensity = "light" | "medium" | "heavy";
 /** The particle canvas, narrowed to what the choreographies call. */
 export interface ParticleEffectsPresenter {
   explosion(x: number, y: number, color?: RGB): void;
-  spellImpact(x: number, y: number, color?: RGB): void;
   playerDamage(x: number, y: number, amount: number): void;
   healEffect(x: number, y: number, amount: number): void;
   summonBurst(x: number, y: number, color?: RGB): void;
@@ -245,11 +277,10 @@ export interface ClassicPresenter {
   presentingBounds(): PresentingBounds;
   measureDrawHand(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose>;
   spawnCastArc(
-    from: Point,
-    to: Point,
     snapshot: AnimationImageSnapshot | null,
     mode: CastArcMode,
     timeScale: number,
+    board: BoardArcRequest,
   ): void;
   spawnMillReveal(
     cards: MillCard[],
@@ -277,9 +308,6 @@ export interface ClassicPresenter {
   objectPosition(objectId: number): Point | null;
   /** Query the actual DOM position of a player's HUD element. */
   playerHudPosition(playerId: PlayerId): Point;
-  /** The rendered stack's position: `objectId`'s own stack entry when it is on
-   *  the stack, else the stack panel, else the pre-rendered fallback point. */
-  stackPosition(objectId?: ObjectId): Point;
   /** Where a damage event's target is on screen. */
   damageTargetPosition(target: TargetRef, combat: boolean): Point | null;
   center(rect: DOMRect): Point;
@@ -316,6 +344,8 @@ export interface ChoreographyContext {
   /** Per-effect quiet departure hook: returns the once-only callback its
    *  presenter calls when the cue ends. */
   readonly trackQuiet?: (effect: StepEffect) => () => void;
+  readonly boardTiming?: BoardFlightTiming;
+  readonly boardFlight?: CardFlightSpec;
   readonly pace: number;
   readonly vfxQuality: VfxQuality;
   /** `null` while the reduced-motion query has no answer yet. */

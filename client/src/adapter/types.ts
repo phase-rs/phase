@@ -2156,6 +2156,8 @@ export interface GameObject {
   /** CR 400.7: engine counter bumped on every zone change, so a card that left
    *  and came back under the same id is told apart. Omitted while it is 0. */
   incarnation?: number;
+  /** Engine-stamped origin of a played land, retained until it leaves the battlefield. */
+  played_from_zone?: Zone;
   entered_battlefield_turn: number | null;
   /** CR 111.10: engine-provided printed rules text for predefined tokens
    *  (Lander, etc.). Used as alt-text / aria-label when the Scryfall token
@@ -4359,7 +4361,21 @@ export type GameEvent =
   | { type: "AbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; kind?: ActivatedAbilityKind; loyalty_counters_removed?: number } }
   | { type: "ExhaustAbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; is_mana_ability: boolean } }
   // `from` is null for an object that enters from no zone (a created token).
-  | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone; record?: { library_pile_seat?: PlayerId; owner?: PlayerId; arrival?: { owner: PlayerId } } } }
+  | {
+      type: "ZoneChanged";
+      data: {
+        object_id: ObjectId;
+        from: Zone | null;
+        to: Zone;
+        record?: {
+          library_pile_seat?: PlayerId;
+          owner?: PlayerId;
+          arrival?: { owner: PlayerId };
+          entered_incarnation?: number | null;
+          played_from_zone?: Zone | null;
+        };
+      };
+    }
   // `new_total` is the settled displayed total and its projection: shared-side
   // life for a pooled seat, otherwise individual life. `player_id`/`amount`
   // remain individual. Supplied by the engine; absent on old events, which

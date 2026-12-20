@@ -5,7 +5,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 
 import type { CardPrinting, GameState, StackEntryDisplay } from "../../../adapter/types.ts";
 import { StackDisplay } from "../StackDisplay.tsx";
+import { stackSlideWaitMs } from "../../../animation/boardMotion.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
+import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -224,6 +226,38 @@ describe("StackDisplay real grouped surfaces", () => {
       else Reflect.deleteProperty(window, "innerWidth");
       if (height) Object.defineProperty(window, "innerHeight", height);
       else Reflect.deleteProperty(window, "innerHeight");
+    }
+  });
+
+  it("reports the stack-slide wait only while its slide is shown", () => {
+    const state = seed({ printings: [printingA], grouped: false, holdCatalog: true });
+    const next = buildGameState({
+      ...state,
+      stack: [...state.stack, buildStackEntry({ id: 99, source_id: 1099, controller: 0 })],
+    });
+    const cast = { type: "SpellCast", data: { card_id: 99, controller: 0, object_id: 99 } } as const;
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.getAttribute("data-testid") === "stack-panel"
+        ? new DOMRect(200, 100, 240, 400)
+        : originalRect.call(this);
+    };
+    const { unmount } = render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    try {
+      act(() => {
+        useGameStore.setState({ lastCommittedSeq: 0 });
+        const animation = useAnimationStore.getState();
+        animation.clearQueue();
+        animation.setAnimationNewState(next);
+        animation.enqueueSteps([{ effects: [{ event: cast, duration: 0, boardFlightPacing: 1 }], duration: 0 }], 1);
+      });
+      const step = useAnimationStore.getState().activeStep!;
+      expect(stackSlideWaitMs(step)).toBe(340);
+      unmount();
+      expect(stackSlideWaitMs(step)).toBeUndefined();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      act(() => useAnimationStore.getState().clearQueue());
     }
   });
 

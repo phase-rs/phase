@@ -218,15 +218,17 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
       return eligibleIds.length > 0 ? { mode: "equip", eligibleIds } : null;
     }
 
-    const objectChoiceIds = new Set(getWaitingForObjectChoiceIds(waitingFor));
-    const targetEligibleIds = group.ids.filter((id) =>
-      objectChoiceIds.has(id) && validTargetObjectIds.has(id),
-    );
-    if (targetEligibleIds.length > 0) {
-      return { mode: "target", eligibleIds: targetEligibleIds };
+    if (canActForWaitingState) {
+      const objectChoiceIds = new Set(getWaitingForObjectChoiceIds(waitingFor));
+      const targetEligibleIds = group.ids.filter((id) =>
+        objectChoiceIds.has(id) && validTargetObjectIds.has(id),
+      );
+      if (targetEligibleIds.length > 0) {
+        return { mode: "target", eligibleIds: targetEligibleIds };
+      }
     }
 
-    if (waitingFor?.type === "PayCost" && waitingFor.data.kind.type === "TapCreatures") {
+    if (canActForWaitingState && waitingFor?.type === "PayCost" && waitingFor.data.kind.type === "TapCreatures") {
       const tappableIds = new Set(waitingFor.data.choices);
       const eligibleIds = group.ids.filter((id) => tappableIds.has(id));
       return eligibleIds.length > 0 ? { mode: "tap", eligibleIds } : null;

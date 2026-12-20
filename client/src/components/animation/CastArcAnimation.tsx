@@ -1,4 +1,13 @@
-import { motion } from "framer-motion";
+import { useLayoutEffect, useRef } from "react";
+import { createPortal } from "react-dom";
+import {
+  boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS,
+  type BoardFlightMode,
+} from "../../animation/boardMotion.ts";
+import type { BoardArcRequest } from "../../animation/presenters/types.ts";
+import type { BackPresentation } from "../../services/sleeves.ts";
+import { GAME_Z } from "../../constants/ui.ts";
+import { CardBackFallback } from "../card/CardBackFallback.tsx";
 
 import {
   ResolvedAnimationImage,
@@ -6,18 +15,13 @@ import {
 } from "./ResolvedAnimationImage.tsx";
 
 interface CastArcAnimationProps {
-  from: { x: number; y: number };
-  to: { x: number; y: number };
   snapshot: AnimationImageSnapshot | null;
-  mode: "cast" | "resolve-permanent" | "resolve-spell";
+  mode: BoardFlightMode;
+  board: BoardArcRequest;
   /** Compresses the flight with its step when presentation runs faster than 1. */
   timeScale?: number;
   onComplete: () => void;
 }
-
-const CARD_WIDTH = 80;
-const CARD_HEIGHT = 112;
-const ARC_HEIGHT = 100;
 
 function CardTileFallback({ cardName }: { cardName: string | null }) {
   return (
@@ -40,113 +44,106 @@ function CardTileFallback({ cardName }: { cardName: string | null }) {
   );
 }
 
-function CastCardImage({ snapshot }: { snapshot: AnimationImageSnapshot | null }) {
-  if (!snapshot) return <CardTileFallback cardName={null} />;
+const fill = { width: "100%", height: "100%", objectFit: "cover" } as const;
+
+export function CastCardImage({ snapshot, sleeve }: { snapshot: AnimationImageSnapshot | null; sleeve?: BackPresentation }) {
+  if (!snapshot) return <CardBackFallback sleeve={sleeve} style={fill} />;
   return (
     <ResolvedAnimationImage
       snapshot={snapshot}
       size="normal"
       alt={snapshot.cardName}
       fallback={<CardTileFallback cardName={snapshot.cardName} />}
-      style={{ width: "100%", height: "100%", objectFit: "cover" }}
+      style={fill}
     />
   );
 }
 
 export function CastArcAnimation({
-  from,
-  to,
   snapshot,
   mode,
   timeScale = 1,
+  board,
   onComplete,
 }: CastArcAnimationProps) {
-  // `normal`, not `small`: this renders a bare image element with no ladder at
-  // CARD_WIDTH 80 (160 device px at DPR 2), so the real 146px asset would
-  // upscale. Requesting `normal` keeps this overlay byte-identical to before
-  // `small` became a distinct asset.
-  if (mode === "resolve-spell") {
-    // Instant/sorcery: fade out with scale reduction at current position
-    return (
-      <motion.div
-        initial={{ opacity: 1, scale: 1 }}
-        animate={{ opacity: 0, scale: 0.3 }}
-        transition={{ duration: 0.3 * timeScale, ease: "easeIn" }}
-        onAnimationComplete={onComplete}
-        style={{
-          position: "fixed",
-          left: from.x - CARD_WIDTH / 2,
-          top: from.y - CARD_HEIGHT / 2,
-          width: CARD_WIDTH,
-          height: CARD_HEIGHT,
-          pointerEvents: "none",
-          zIndex: 45,
-          borderRadius: 6,
-          overflow: "hidden",
-          boxShadow: "0 0 12px rgba(59, 130, 246, 0.5)",
-        }}
-      >
-        <CastCardImage snapshot={snapshot} />
-      </motion.div>
-    );
-  }
+  const nodeRef = useRef<HTMLDivElement>(null);
+  const arrivalRef = useRef<HTMLDivElement>(null);
+  const departureRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = nodeRef.current;
+    if (!node) return;
+    const origin = board.from;
+    const duration = boardFlightMs(mode) * timeScale;
+    const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * timeScale : 0;
+    const startedAtMs = board.timing?.startedAtMs;
+    let began: number | undefined;
+    let frame: number;
+    const tick = (now: number) => {
+      if (board.signal?.aborted || !(duration > 0)) {
+        onComplete();
+        return;
+      }
+      const destination = board.aim();
+      if (!destination) {
+        onComplete();
+        return;
+      }
+      began ??= startedAtMs ?? Math.max(now, board.timing?.leaveAtMs ?? now);
+      const elapsed = Math.max(0, now - began);
+      const { t, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs);
+      node.style.width = `${w}px`;
+      node.style.height = `${h}px`;
+      node.style.transform = `translate(${x - w / 2}px, ${y - h / 2}px) rotate(${angleDeg}deg) scale(${scaleX}, ${scaleY})`;
+      node.style.visibility = "visible";
+      node.style.opacity = String(alpha);
+      const wash = board.timing?.wash;
+      if (wash) {
+        const amount = boardFlightWashAmount(now, wash);
+        const hue = wash.look === "water" ? amount * 160 : 0;
+        node.style.filter = `grayscale(${amount * 0.8}) brightness(${1 + amount * 0.25}) sepia(${amount * 0.2}) hue-rotate(${hue}deg)`;
+      }
+      if (arrivalRef.current) arrivalRef.current.style.visibility = t >= 0.5 ? "inherit" : "hidden";
+      if (departureRef.current) departureRef.current.style.visibility = t < 0.5 ? "inherit" : "hidden";
+      if (elapsed >= duration + pressMs) onComplete();
+      else frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [board, mode, onComplete, timeScale]);
 
-  // Cast (hand->stack) or resolve-permanent (stack->battlefield): parabolic arc
-  const midX = (from.x + to.x) / 2;
-  const midY = Math.min(from.y, to.y) - ARC_HEIGHT;
-  const duration = (mode === "cast" ? 0.4 : 0.3) * timeScale;
+  return createPortal(
+    <div ref={nodeRef} data-board-card-flight={mode} aria-hidden="true" style={{
+      position: "fixed", left: 0, top: 0, pointerEvents: "none",
+      zIndex: board.layer === "drawer" ? GAME_Z.mobileHandDrawer + 1 : 46,
+      visibility: "hidden", borderRadius: 8, overflow: "hidden",
+    }}>
+      <div ref={arrivalRef} style={{ position: "absolute", inset: 0, visibility: "hidden" }}>
+        <CastCardImage snapshot={board.endFace} sleeve={board.endBack} />
+      </div>
+      <div ref={departureRef} style={{ position: "absolute", inset: 0 }}>
+        <CastCardImage snapshot={snapshot} sleeve={board.startBack} />
+      </div>
+    </div>, document.body,
+  );
+}
 
-  return (
-    <motion.div
-      initial={{
-        x: from.x - CARD_WIDTH / 2,
-        y: from.y - CARD_HEIGHT / 2,
-        scale: 1,
-        opacity: 1,
-      }}
-      animate={{
-        x: [from.x - CARD_WIDTH / 2, midX - CARD_WIDTH / 2, to.x - CARD_WIDTH / 2],
-        y: [from.y - CARD_HEIGHT / 2, midY - CARD_HEIGHT / 2, to.y - CARD_HEIGHT / 2],
-        scale: [1, 1.1, 1],
-        opacity: 1,
-      }}
-      transition={{
-        duration,
-        ease: "easeInOut",
-        times: [0, 0.5, 1],
-      }}
-      onAnimationComplete={onComplete}
-      style={{
-        position: "fixed",
-        left: 0,
-        top: 0,
-        width: CARD_WIDTH,
-        height: CARD_HEIGHT,
-        pointerEvents: "none",
-        zIndex: 45,
-        borderRadius: 6,
-        overflow: "hidden",
-      }}
-    >
-      <CastCardImage snapshot={snapshot} />
-      {/* Glow intensifies at destination */}
-      <motion.div
-        initial={{ boxShadow: "0 0 4px rgba(59, 130, 246, 0.2)" }}
-        animate={{
-          boxShadow: [
-            "0 0 4px rgba(59, 130, 246, 0.2)",
-            "0 0 16px rgba(59, 130, 246, 0.6)",
-            "0 0 24px rgba(59, 130, 246, 0.8)",
-          ],
-        }}
-        transition={{ duration, times: [0, 0.5, 1] }}
-        style={{
-          position: "absolute",
-          inset: 0,
-          borderRadius: 6,
-          pointerEvents: "none",
-        }}
-      />
-    </motion.div>
+/** The DOM stand-in shown at the start pose while WebGL loads or waits to paint. */
+export function BoardFlightStill({
+  board, snapshot, mode,
+}: {
+  board: BoardArcRequest;
+  snapshot: AnimationImageSnapshot | null;
+  mode: BoardFlightMode;
+}) {
+  const pose = board.from;
+  return createPortal(
+    <div data-board-card-flight={mode} data-board-card-still={mode} aria-hidden="true" style={{
+      position: "fixed", left: 0, top: 0, width: pose.w, height: pose.h,
+      pointerEvents: "none", zIndex: board.layer === "drawer" ? GAME_Z.mobileHandDrawer + 1 : 46,
+      borderRadius: 8, overflow: "hidden",
+      transform: `translate(${pose.x - pose.w / 2}px, ${pose.y - pose.h / 2}px) rotate(${pose.angleDeg}deg)`,
+    }}>
+      <CastCardImage snapshot={snapshot} sleeve={board.startBack} />
+    </div>, document.body,
   );
 }

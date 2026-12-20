@@ -1,4 +1,8 @@
 import type { GameState, ManaColor, ObjectId, PlayerId, Zone } from "../../../adapter/types.ts";
+import type { CardPose } from "./cardAnchors.ts";
+import type { BoardFlightMode, BoardFlightTiming } from "../../../animation/boardMotion.ts";
+import { isBoardFlightEvent } from "../../../animation/boardMotion.ts";
+import { pendingCastObjectId } from "../../../viewmodel/pendingCast.ts";
 import { libraryBack, objectBack, type BackPresentation } from "../../../services/sleeves.ts";
 import { batchDelayMs } from "../../../animation/batchTiming.ts";
 import { resolvingEntry } from "../../../animation/damageCause.ts";
@@ -19,7 +23,7 @@ import {
 
 /** The zones a card flight can land in. Every per-destination table is keyed
  *  by this, so a new destination is a compile error until each has its entry. */
-export type FlightDestination = Extract<Zone, "Stack" | "Battlefield" | "Graveyard" | "Hand" | "Library" | "Exile">;
+export type FlightDestination = Extract<Zone, "Stack" | "Battlefield" | "Graveyard" | "Hand" | "Library" | "Exile" | "Command">;
 
 /** Where a card flight goes: from the card's surface in one zone to its own
  *  surface in another. `ownerId` locates per-player surfaces (hand, exile; library and
@@ -31,6 +35,14 @@ export interface CardFlightRoute {
   libraryPileSeat?: PlayerId;
 }
 
+export function boardFlightMode(route: CardFlightRoute): BoardFlightMode | null {
+  if (route.to === "Stack") return "cast";
+  if (route.to === "Battlefield") return "resolve-permanent";
+  if (route.from !== "Stack") return null;
+  if (route.to === "Graveyard" || route.to === "Exile") return "resolve-spell";
+  return "stack-transfer";
+}
+
 /** The zone changes a card flight presents, by origin. A move between zones
  *  that already have surfaces needs only its entry here. Casting is not a zone
  * change event: `castOf` routes it. Battlefield-to-graveyard only flies when
@@ -38,7 +50,7 @@ export interface CardFlightRoute {
 const FLIGHT_ZONE_CHANGES: { readonly [From in Zone]?: readonly FlightDestination[] } = {
   // CR 608.2n / CR 608.3: a resolving spell goes to the battlefield or its
   // owner's graveyard; a countered or bounced one to its hand, library or exile.
-  Stack: ["Battlefield", "Graveyard", "Hand", "Library", "Exile"],
+  Stack: ["Battlefield", "Graveyard", "Hand", "Library", "Exile", "Command"],
   // CR 121.1: a drawn card moves from the library to the hand; CR 701.17a: a
   // milled one to the graveyard. Effects also exile or put cards onto the battlefield.
   Library: ["Hand", "Graveyard", "Exile", "Battlefield"],
@@ -68,19 +80,6 @@ export const COUNTER_RIPPLE_MS = 380;
 /** The countered spell washes out over this long once the ripple reaches it,
  *  before pace; then it leaves the stack. */
 export const COUNTER_WASH_MS = 300;
-
-/** How long after its ripple sets out a counter and the spell it counters
- *  may leave the stack: once the countered spell has washed out. */
-export const counterLeaveMs = (pace: number) => (COUNTER_RIPPLE_MS + COUNTER_WASH_MS) * pace;
-
-/** A countered spell washing out where it lies before it leaves. */
-export interface WashSpec {
-  /** When the wash starts, after the flight is presented, already paced. */
-  atMs: number;
-  /** How long it takes to wash out, already paced. */
-  durationMs: number;
-  look: RippleLook;
-}
 
 /** How a front sweeping the board looks: a wave for a blue spell returning
  *  permanents to hand, light or smoke for a white or black one destroying them. */
@@ -145,6 +144,19 @@ export interface RemovalFlightLifetime extends QuietRemovalVeilOptions {
   onLanded?: () => void;
 }
 
+/** Board travel offered to WebGL only after the snapshot and, on the
+ * battlefield, the stamped landing surface commit. Poses are viewport-local. */
+export interface CommittedBoardFlight {
+  mode: BoardFlightMode;
+  from: CardPose;
+  timing?: BoardFlightTiming;
+  aim: () => CardPose | null;
+  signal: AbortSignal;
+  complete: () => void;
+  /** Called once when the renderer draws the flight's first frame. */
+  onFirstFrame?: () => void;
+}
+
 export interface CardFlightSpec {
   kind: "flight";
   objectId: ObjectId;
@@ -172,13 +184,14 @@ export interface CardFlightSpec {
   delayMs: number;
   /** Measured before commit; the layer re-aims at the actual slot afterwards. */
   draw?: DrawPresentation;
+  board?: CommittedBoardFlight;
   removal?: RemovalFlightLifetime;
   drain?: QuietFlightDrain;
-  /** A countered spell's wash before it leaves; `null` for any other flight. */
-  wash: WashSpec | null;
   /** The front that sets the card off when it reaches it, after `delayMs`;
    *  `null` when none does. */
   sweep: SweepSpec | null;
+  /** An arrival past the batch cap: its landing cue plays without travel. */
+  arrivalOnly?: boolean;
 }
 
 export interface CardFlightSpecContext {
@@ -214,9 +227,11 @@ interface RoutedObject {
  *  announcing the cast (or, for a cast that completes in one step, the cast
  *  itself) starts the flight from the zone the card is cast from. */
 function castOf(objectId: ObjectId, pre: GameState | null, post: GameState | null): RoutedObject | null {
-  const from = pre?.objects[objectId]?.zone;
+  const before = pre?.objects[objectId];
+  const from = before?.zone;
   const owner = post?.objects[objectId]?.owner;
-  return from !== undefined && owner !== undefined
+  return from !== undefined && owner !== undefined && !before?.is_token
+    && (from !== "Stack" || pendingCastObjectId(pre) === objectId)
     ? { objectId, sourceId: objectId, route: { from, to: "Stack", ownerId: owner } }
     : null;
 }
@@ -224,7 +239,9 @@ function castOf(objectId: ObjectId, pre: GameState | null, post: GameState | nul
 function zoneChangeOf(event: AnimationEvent, post: GameState | null): RoutedObject | null {
   if (event.type !== "ZoneChanged" || event.data.from === null) return null;
   const { object_id: objectId, from } = event.data;
-  const to = FLIGHT_ZONE_CHANGES[from]?.find((destination) => destination === event.data.to);
+  const to = from === "Command" && isBoardFlightEvent(event, post)
+    ? "Battlefield"
+    : FLIGHT_ZONE_CHANGES[from]?.find((destination) => destination === event.data.to);
   const owner = post?.objects[objectId]?.owner;
   return to && owner !== undefined ? { objectId, sourceId: objectId, route: { from, to, ownerId: owner } } : null;
 }
@@ -242,8 +259,8 @@ function tokenOf(objectId: ObjectId, sourceId: ObjectId, pre: GameState | null, 
 
 /** CR 601.2a: whether a spell was announced in an earlier batch whose cast
  *  paused for a choice; it went to the stack at its announcement. */
-export function castAnnounced(objectId: ObjectId, pre: GameState | null): boolean {
-  return pre?.stack.some((entry) => entry.id === objectId) ?? false;
+function castAnnounced(objectId: ObjectId, pre: GameState | null): boolean {
+  return pre?.stack.some((entry) => entry.id === objectId && entry.kind.type === "Spell") ?? false;
 }
 
 function routedObjectFor(event: AnimationEvent, pre: GameState | null, post: GameState | null): RoutedObject | null {
@@ -284,26 +301,6 @@ function delayFor({ index, size }: { index: number; size: number }, pace: number
   return batchDelayMs(FLIGHT_STAGGER_MS, { index, size, stepMs: owningStepMs }, pace);
 }
 
-/** CR 701.6a: a countered spell is removed from the stack and put into its
- *  owner's graveyard. Its counter's ripple reaches it and washes it out before
- *  it leaves. (The countering spell leaves once it has, CR 608.2n; the engine
- *  can report that move a step later, so the ripple carries its time.) `null`
- *  for a move from the stack that no counter in the step made. */
-function counteredLeave(
-  objectId: ObjectId,
-  route: CardFlightRoute,
-  { pre, pace, stepEvents }: CardFlightSpecContext,
-): Pick<CardFlightSpec, "delayMs" | "wash"> | null {
-  if (route.from !== "Stack") return null;
-  for (const event of stepEvents) {
-    if (event.type !== "SpellCountered" || event.data.object_id !== objectId) continue;
-    const look = rippleLookFor(pre?.objects[event.data.countered_by]?.color ?? []);
-    const wash = { atMs: COUNTER_RIPPLE_MS * pace, durationMs: COUNTER_WASH_MS * pace, look };
-    return { delayMs: counterLeaveMs(pace), wash };
-  }
-  return null;
-}
-
 /** The card flight that presents `event`, or `null` when the event has no
  *  flight (it then presents Classic). A zero or negative pace has no flight,
  *  matching the step timers' instant mode. */
@@ -327,7 +324,7 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
       startBack: objectBack(pre, objectId), endBack: objectBack(post, objectId),
       pace, owningStepMs, snapshotSeq,
       delayMs: delayMs + QUIET_REMOVAL_LEAD_MS * pace,
-      wash: null, sweep: null,
+      sweep: null,
       removal: {
         ...quietRemovalSurfaces("Battlefield", before, after),
         ...(removalBounds && { bounds: removalBounds }),
@@ -345,18 +342,28 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   const drawEvent = context.draw !== undefined && isCardDrawMove(event);
   const drawTiming = drawEvent ? context.draw?.timing : undefined;
   const batch = drawTiming ? null : batchIndex(event, stepEvents);
-  if ((drawTiming?.slotIndex ?? batch?.index ?? 0) >= FLIGHT_BATCH_MAX || drawTiming?.pace === 0) return null;
   const { objectId } = routed;
+  const boardMode = isBoardFlightEvent(event, post) ? boardFlightMode(routed.route) : null;
+  const overCap = (drawTiming?.slotIndex ?? batch?.index ?? 0) >= FLIGHT_BATCH_MAX;
+  const arrivalOnly = overCap && boardMode === "resolve-permanent" && event.type === "ZoneChanged";
+  if ((overCap && !arrivalOnly) || drawTiming?.pace === 0) return null;
   const endObject = post?.objects[objectId];
-  const endFace = quiet && endObject?.zone !== routed.route.to ? null : visibleAnimationImageSnapshot(endObject);
+  // A face-down board-flight card (morph/disguise) shows its back even when the engine
+  // reveals its identity to the viewer (CR 708.5); only the viewer's visible face is drawn.
+  const endFace = (boardMode && routed.route.to === "Library")
+    || (boardMode && endObject?.face_down === true)
+    || ((quiet || (boardMode && routed.route.to !== "Stack")) && endObject?.zone !== routed.route.to)
+      ? null : visibleAnimationImageSnapshot(endObject);
   // A token has no face before it exists; it comes out of its source already showing it.
   const before = pre?.objects[objectId];
-  const startFace = (drawEvent && !endFace) || (quiet && before?.zone !== routed.route.from)
+  const startFace = (drawEvent && !endFace)
+    || ((quiet || boardMode) && before?.zone !== routed.route.from)
+    || (boardMode && (before?.face_down === true || endObject?.face_down === true))
     ? null
     : routed.sourceId === objectId ? visibleAnimationImageSnapshot(before) : endFace;
   const { from, to } = routed.route;
   const libraryPile = event.type === "ZoneChanged"
-    ? event.data.record?.library_pile_seat ?? (drawEvent ? resolvePileSeat(pre, "library", routed.route.ownerId) : undefined)
+    ? event.data.record?.library_pile_seat ?? (drawEvent || to === "Library" ? resolvePileSeat(pre, "library", routed.route.ownerId) : undefined)
     : post?.derived?.stack_library_pile_seats?.[objectId];
   const prePileBack = libraryBack(pre, libraryPile);
   const postPileBack = libraryBack(post, libraryPile);
@@ -387,11 +394,9 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
       onLanded: context.onQuietRemovalLanded,
     } }),
     // A swept card leaves when the front reaches it, not in its batch's turn.
-    ...(counteredLeave(objectId, routed.route, context) ?? {
-      delayMs: quiet ? quiet.staggerMs * pace
-        : drawTiming ? drawTiming.delayMs * pace : sweep || !batch ? 0 : delayFor(batch, pace, owningStepMs),
-      wash: null,
-    }),
+    delayMs: quiet ? quiet.staggerMs * pace
+      : drawTiming ? drawTiming.delayMs * pace : sweep || !batch ? 0 : delayFor(batch, pace, owningStepMs),
     sweep,
+    ...(arrivalOnly && { arrivalOnly: true }),
   };
 }

@@ -1,11 +1,14 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { objectAnchorSelector } from "../../utils/objectAnchorSelector.ts";
 import { visibleRect } from "../../utils/visibleRect.ts";
 import { getArcPath } from "../targeting/arcPath.ts";
-import type { ObjectId, StackEntry, StackEntryDisplay } from "../../adapter/types.ts";
+import { StackPanelLeavingContext } from "./stackPanelLeaving.ts";
+import type { GameObject, ObjectId, StackEntry, StackEntryDisplay } from "../../adapter/types.ts";
 
 interface StackTargetArcsProps {
   stack: StackEntry[];
@@ -17,16 +20,42 @@ interface StackTargetArcsProps {
 
 // ── Types ────────────────────────────────────────────────────────────────
 
+interface ArcTargetMark {
+  key: string;
+  objectId: ObjectId;
+}
+
 interface ArcDatum {
   key: string;
   stackEntryId: ObjectId;
   sourceSelector: string;
   targetSelector: string;
+  targetMark?: ArcTargetMark;
+}
+
+interface TargetMark {
+  zone: GameObject["zone"];
+  incarnation: number;
 }
 
 interface ArcPosition {
   from: { x: number; y: number };
   to: { x: number; y: number };
+}
+
+function targetLeft(
+  target: ArcTargetMark,
+  mark: TargetMark | undefined,
+  liveObjects: Readonly<Record<number, GameObject>> | undefined,
+  veiledIds: ReadonlySet<number>,
+  postObjects: Readonly<Record<number, GameObject>> | undefined,
+): boolean {
+  if (!mark) return false;
+  const live = liveObjects?.[target.objectId];
+  if (live && (live.zone !== mark.zone || (live.incarnation ?? 0) !== mark.incarnation)) return true;
+  if (!veiledIds.has(target.objectId) || postObjects === undefined) return false;
+  const post = postObjects[target.objectId];
+  return post === undefined || post.zone !== mark.zone || (post.incarnation ?? 0) !== mark.incarnation;
 }
 
 // ── Colors ───────────────────────────────────────────────────────────────
@@ -44,6 +73,11 @@ export function StackTargetArcs({
   stackEntryRepresentatives,
 }: StackTargetArcsProps) {
   const vfxQuality = usePreferencesStore((s) => s.vfxQuality);
+  const liveObjects = useGameStore((s) => s.gameState?.objects);
+  const veiledIds = useAnimationStore((s) => s.flightVeiledObjectIds);
+  const flightVeilScopes = useAnimationStore((s) => s.flightVeilScopes);
+  const postObjects = useAnimationStore((s) => s.animationNewState?.objects);
+  const targetMarks = useRef(new Map<string, TargetMark>());
   const isMinimal = vfxQuality === "minimal";
 
   const uid = useId();
@@ -59,11 +93,15 @@ export function StackTargetArcs({
       for (let i = 0; i < targets.length; i++) {
         const target = targets[i].target;
         let targetSelector: string;
+        let targetMark: ArcTargetMark | undefined;
         if ("Object" in target) {
           const representative = stackEntryRepresentatives.get(target.Object);
           targetSelector = representative != null
             ? `[data-stack-entry="${representative}"]`
             : objectAnchorSelector(target.Object);
+          if (representative == null) {
+            targetMark = { key: `${entry.id}:${target.Object}`, objectId: target.Object };
+          }
         } else {
           targetSelector = `[data-player-hud="${target.Player}"]`;
         }
@@ -72,15 +110,53 @@ export function StackTargetArcs({
           stackEntryId: entry.id,
           sourceSelector: `[data-stack-entry="${entry.id}"]`,
           targetSelector,
+          ...(targetMark && { targetMark }),
         });
       }
     }
     return result;
   }, [detailsByEntry, stack, stackEntryRepresentatives]);
 
-  const positions = useStackArcPositions(arcData);
+  useEffect(() => {
+    const active = new Set<string>();
+    for (const arc of arcData) {
+      if (arc.targetMark) active.add(arc.targetMark.key);
+    }
+    for (const key of targetMarks.current.keys()) {
+      if (!active.has(key)) targetMarks.current.delete(key);
+    }
+    for (const arc of arcData) {
+      const target = arc.targetMark;
+      if (!target || targetMarks.current.has(target.key)) continue;
+      const object = liveObjects?.[target.objectId];
+      if (object) {
+        targetMarks.current.set(target.key, {
+          zone: object.zone,
+          incarnation: object.incarnation ?? 0,
+        });
+      }
+    }
+  }, [arcData, liveObjects]);
 
-  if (isCollapsed || arcData.length === 0) return null;
+  // Every commit and veil asks again, but the arcs keep their identity until the
+  // answer changes: a new list restarts the position polling.
+  const departedKeys = arcData.filter((arc) => arc.targetMark && targetLeft(
+    arc.targetMark,
+    targetMarks.current.get(arc.targetMark.key),
+    liveObjects,
+    veiledIds,
+    postObjects,
+  )).map((arc) => arc.key).join(" ");
+  const drawnArcs = useMemo(() => {
+    if (departedKeys === "") return arcData;
+    const departed = new Set(departedKeys.split(" "));
+    return arcData.filter((arc) => !departed.has(arc.key));
+  }, [arcData, departedKeys]);
+
+  // A departed card's pile also answers for its id: a leaving panel keeps the ends it had.
+  const positions = useStackArcPositions(drawnArcs, useContext(StackPanelLeavingContext));
+
+  if (isCollapsed || drawnArcs.length === 0) return null;
 
   return createPortal(
     <svg
@@ -120,7 +196,8 @@ export function StackTargetArcs({
           <path d="M0,0 L8,3 L0,6 Z" fill={MUTED} opacity={0.5} />
         </marker>
       </defs>
-      {arcData.map((arc) => {
+      {drawnArcs.map((arc) => {
+        if (flightVeilCovers({ flightVeiledObjectIds: veiledIds, flightVeilScopes }, arc.stackEntryId, "Stack")) return null;
         const pos = positions.get(arc.key);
         if (!pos) return null;
         const isActive = arc.stackEntryId === activeEntryId;
@@ -145,7 +222,14 @@ export function StackTargetArcs({
 
 // ── RAF position polling (specialized for heterogeneous selectors) ───────
 
-function useStackArcPositions(arcs: ArcDatum[]): Map<string, ArcPosition> {
+/** Whether an end's centre sits more than `px` from where it was. */
+function centreMoved(prev: DOMRect | undefined, rect: DOMRect, px: number): boolean {
+  return !prev ||
+    Math.abs((prev.left + prev.width / 2) - (rect.left + rect.width / 2)) > px ||
+    Math.abs((prev.top + prev.height / 2) - (rect.top + rect.height / 2)) > px;
+}
+
+function useStackArcPositions(arcs: ArcDatum[], frozen: boolean): Map<string, ArcPosition> {
   const [positions, setPositions] = useState<Map<string, ArcPosition>>(new Map());
   const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
   const stableCountRef = useRef(0);
@@ -155,14 +239,17 @@ function useStackArcPositions(arcs: ArcDatum[]): Map<string, ArcPosition> {
       setPositions(new Map());
       return;
     }
+    if (frozen) return;
 
     stableCountRef.current = 0;
     prevRectsRef.current = new Map();
+    let lastFrameRects = new Map<string, DOMRect>();
     let rafId = 0;
 
     function poll() {
       const currentRects = new Map<string, DOMRect>();
       let changed = false;
+      let moving = false;
 
       // Collect all unique selectors and their rects
       for (const arc of arcs) {
@@ -178,22 +265,20 @@ function useStackArcPositions(arcs: ArcDatum[]): Map<string, ArcPosition> {
             Math.abs(prev.left - rect.left) > 0.5 ||
             Math.abs(prev.top - rect.top) > 0.5 ||
             Math.abs(prev.width - rect.width) > 0.5 ||
-            Math.abs(prev.height - rect.height) > 0.5
+            Math.abs(prev.height - rect.height) > 0.5 ||
+            centreMoved(prev, rect, 0.5)
           ) {
             changed = true;
           }
+          if (centreMoved(lastFrameRects.get(selector), rect, 0.01)) moving = true;
         }
       }
 
-      if (changed) {
+      lastFrameRects = currentRects;
+
+      if (changed || currentRects.size !== prevRectsRef.current.size) {
         stableCountRef.current = 0;
-      } else {
-        stableCountRef.current++;
-      }
-
-      prevRectsRef.current = currentRects;
-
-      if (changed) {
+        prevRectsRef.current = currentRects;
         const next = new Map<string, ArcPosition>();
         for (const arc of arcs) {
           const sourceRect = currentRects.get(arc.sourceSelector);
@@ -211,6 +296,8 @@ function useStackArcPositions(arcs: ArcDatum[]): Map<string, ArcPosition> {
           });
         }
         setPositions(next);
+      } else {
+        stableCountRef.current = moving ? 0 : stableCountRef.current + 1;
       }
 
       // Stop polling after 10 stable frames
@@ -237,7 +324,7 @@ function useStackArcPositions(arcs: ArcDatum[]): Map<string, ArcPosition> {
       if (rafId !== 0) cancelAnimationFrame(rafId);
       window.removeEventListener("scroll", restartPolling, true);
     };
-  }, [arcs]);
+  }, [arcs, frozen]);
 
   return positions;
 }

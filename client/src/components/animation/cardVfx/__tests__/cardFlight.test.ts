@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
 import type { Aim, CardPose } from "../cardAnchors.ts";
+import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS, type BoardFlightWash } from "../../../../animation/boardMotion.ts";
 import {
   QUIET_REMOVAL_DRAIN_MS, QUIET_REMOVAL_FLIGHT_MS, QUIET_REMOVAL_GROW,
   QUIET_REMOVAL_LEAD_MS, QUIET_REMOVAL_LIFT_MS, QUIET_REMOVAL_LIFT_PX,
@@ -18,7 +19,6 @@ import {
   flightPose,
   type FlightCurve,
   type FlightBackImage,
-  type FlightWash,
   type FlightRelease,
   HOLD_RISE_FRACTION,
   LAND_REVEAL_WAIT_MAX_MS,
@@ -82,18 +82,22 @@ function fly(
     front = null,
     draw,
     drain,
+    board,
+    onRelease,
   }: {
     aim: () => Aim;
     committed?: () => boolean;
     pace?: number;
     delayMs?: number;
-    wash?: FlightWash | null;
+    wash?: CardFlightParams["wash"];
     rest?: BoardSurface | null;
     startBack?: FlightBackImage;
     endBack?: FlightBackImage;
     front?: Texture | null;
     draw?: CardFlightParams["draw"];
     drain?: CardFlightParams["drain"];
+    board?: CardFlightParams["board"];
+    onRelease?: (reason: FlightRelease) => void;
   },
 ): Harness {
   const releases: FlightRelease[] = [];
@@ -116,7 +120,11 @@ function fly(
     committed,
     draw,
     drain,
-    onRelease: (reason) => releases.push(reason),
+    board,
+    onRelease: (reason) => {
+      releases.push(reason);
+      onRelease?.(reason);
+    },
   });
   return {
     releases,
@@ -160,6 +168,33 @@ it("drains and lifts on the stagger, then lands on the graveyard stand-in before
   frame(delayMs + QUIET_REMOVAL_FLIGHT_MS);
   expect(releases).toEqual(["land"]);
   expect(mesh.position.x).toBeCloseTo(TO.x);
+});
+
+it("releases a committed board flight at landing, before dispose and any later art reveal", () => {
+  // Llanowar Elves — “{T}: Add {G}.”
+  const complete = vi.fn();
+  const controller = new AbortController();
+  const harness = fly(
+    { from: "Stack", to: "Battlefield", ownerId: 0 },
+    {
+      aim: () => own(TO),
+      board: { mode: "resolve-permanent", complete, signal: controller.signal },
+      onRelease: (reason) => {
+        // Mirrors CardVfxLayer's board release path.
+        if (reason === "land") complete();
+      },
+    },
+  );
+  harness.frame(1000);
+  harness.frame(1000 + BOARD_LAND_MS + BOARD_LAND_PRESS_MS - 1);
+  expect(harness.releases).toEqual([]);
+  expect(complete).not.toHaveBeenCalled();
+
+  expect(harness.frame(1000 + BOARD_LAND_MS + BOARD_LAND_PRESS_MS)).toBe(false);
+  expect(harness.releases).toEqual(["land"]);
+  expect(complete).toHaveBeenCalledTimes(1);
+  harness.flight.dispose(true);
+  expect(complete).toHaveBeenCalledTimes(1);
 });
 
 it("switches sleeves at the midpoint and shares the current texture to a successor", () => {
@@ -229,7 +264,7 @@ describe("a waiting flight", () => {
   });
 
   it("V14-2: a wash runs pale over its span from its start on the frame clock, and stays", () => {
-    const wash: FlightWash = { startMs: 1300, durationMs: 200, look: "water" };
+    const wash: BoardFlightWash = { startMs: 1300, durationMs: 200, look: "water" };
     const { frame, host: effectHost } = fly(GRAVEYARD, { aim: () => own(TO), delayMs: 600, wash });
     const uniforms = card(effectHost).material.uniforms;
     frame(1000);

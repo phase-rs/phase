@@ -21,10 +21,11 @@ import {
 
 import type { ObjectId } from "../../../adapter/types.ts";
 import type { VfxQuality } from "../../../animation/types.ts";
+import { boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS, type BoardFlightWash } from "../../../animation/boardMotion.ts";
 import { DRAW_FLIGHT_MS, DRAW_LANDING_MS } from "../../../animation/cardFlightTiming.ts";
 import { CARD_ASPECT } from "../../../constants/ui.ts";
 import type { Aim, CardPose } from "./cardAnchors.ts";
-import type { CardFlightRoute, FlightDestination, QuietFlightDrain, RippleLook } from "./cardFlightSpecs.ts";
+import type { CardFlightRoute, CommittedBoardFlight, FlightDestination, QuietFlightDrain, RippleLook } from "./cardFlightSpecs.ts";
 import type { EffectHost, SceneEffect, SceneEffectKind } from "./cardVfxScene.ts";
 import { ROUNDED_BOX_GLSL } from "./glslChunks.ts";
 
@@ -94,6 +95,7 @@ export const FLIGHT_PROFILES: Record<FlightDestination, FlightProfile> = {
   Hand: { curve: "panel", durationMs: DRAW_FLIGHT_MS },
   Library: { curve: "panel", durationMs: RESOLVE_FLIGHT_MS },
   Exile: { curve: "panel", durationMs: RESOLVE_FLIGHT_MS },
+  Command: { curve: "panel", durationMs: RESOLVE_FLIGHT_MS },
 };
 
 /** A card pose in flight: height above the table, how far the tilt and lean
@@ -143,8 +145,8 @@ export function fitCardAspect(pose: CardPose): CardPose {
 }
 
 /** A card lying on `pose`, turned as `flip` starts. */
-export function restingState(pose: CardPose, flip: FlightFlip): FlightState {
-  return { ...fitCardAspect(pose), z: 0, bump: 0, flip: flipAngle(flip, false) };
+export function restingState(pose: CardPose, flip: FlightFlip, fit = true): FlightState {
+  return { ...(fit ? fitCardAspect(pose) : pose), z: 0, bump: 0, flip: flipAngle(flip, false) };
 }
 
 /** The pose `t` of the way along a leg from `from` to `to`. Pure, so every
@@ -369,14 +371,6 @@ export interface BoardSurface {
   radius: number;
 }
 
-/** A wash running through the card where it rests, before it leaves. */
-export interface FlightWash {
-  /** When it starts, on the frame clock (`performance.now()`). */
-  startMs: number;
-  durationMs: number;
-  look: RippleLook;
-}
-
 export interface FlightBackImage {
   seat: number;
   local?: true;
@@ -397,8 +391,11 @@ export interface CardFlightParams {
   /** How long the card waits, resting on its source, before it leaves. */
   delayMs: number;
   /** A countered spell's wash; `null` for any other flight. */
-  wash: FlightWash | null;
+  wash: BoardFlightWash | null;
   drain?: QuietFlightDrain;
+  board?: Pick<CommittedBoardFlight, "mode" | "timing" | "signal" | "complete" | "onFirstFrame">;
+  /** A board flight stopped by a lost context: Classic takes it over. */
+  onContextLost?: () => void;
   cancelled?: () => boolean;
   /** The board surface of the permanent it leaves, owned by the flight: the
    *  card rests as that copy until it leaves. `null` rests as the card. */
@@ -421,6 +418,8 @@ export interface CardFlight extends SceneEffect {
   /** True from the release frame on (revealing or fading), false while the
    *  card is still flying or settling. */
   isReleased(): boolean;
+  /** The context was lost while this flight was active. */
+  contextLost(): void;
 }
 
 type AimKey = HTMLElement | "remembered" | "hold";
@@ -455,6 +454,7 @@ class CardFlightEffect implements CardFlight {
   private state: FlightState;
   private phase: FlightPhase = { kind: "flying" };
   private flightStartMs: number | null = null;
+  private boardStartMs: number | undefined;
   private drainStartMs: number | null = null;
   private leg: Leg | null = null;
   private reachedMidpoint = false;
@@ -463,6 +463,9 @@ class CardFlightEffect implements CardFlight {
   private absentAfterCommit = 0;
   private arrivedMs: number | null = null;
   private previousAim: { key: AimKey; pose: CardPose; opacity: number | null } | null = null;
+  private handedOff = false;
+  private boardReleased = false;
+  private firstFrameDrawn = false;
 
   constructor(
     private readonly host: EffectHost,
@@ -546,6 +549,7 @@ class CardFlightEffect implements CardFlight {
   }
 
   isReleased(): boolean {
+    if (this.params.board?.signal.aborted) return true;
     switch (this.phase.kind) {
       case "flying":
       case "settling":
@@ -556,13 +560,20 @@ class CardFlightEffect implements CardFlight {
     }
   }
 
+  contextLost() {
+    const board = this.params.board;
+    if (!board || this.handedOff || board.signal.aborted || this.phase.kind !== "flying") return;
+    this.handedOff = true;
+    this.params.onContextLost?.();
+  }
+
   update(nowMs: number): boolean {
-    if (this.params.draw?.cancelled() || this.params.cancelled?.()) return false;
+    if (this.params.board?.signal.aborted || this.params.draw?.cancelled() || this.params.cancelled?.()) return false;
     if (this.params.front && this.params.draw?.faceWithdrawn?.()) {
       this.params.front.dispose();
       this.params.front = null;
     }
-    this.flightStartMs ??= nowMs + this.params.delayMs;
+    this.flightStartMs ??= this.params.board?.timing?.leaveAtMs ?? (nowMs + this.params.delayMs);
     const { drain } = this.params;
     if (drain) {
       this.drainStartMs ??= nowMs + drain.delayMs;
@@ -595,7 +606,7 @@ class CardFlightEffect implements CardFlight {
           (!loadingSleeves || nowMs >= this.flightStartMs + SLEEVE_READY_MAX_MS)
         ) {
           this.leaveRest();
-          return this.fly(nowMs, this.flightStartMs);
+          return this.params.board ? this.flyBoard(nowMs, this.params.board.mode) : this.fly(nowMs, this.flightStartMs);
         }
         // Staggered flights and flights waiting for sleeve art rest on their source.
         if (this.rest && this.restPose && drain) {
@@ -614,11 +625,43 @@ class CardFlightEffect implements CardFlight {
     }
   }
 
+  /** Board flights already have an authorized, committed destination. Use
+   * the same low arc and set-down as Classic, not the uncommitted hold path. */
+  private flyBoard(nowMs: number, mode: CommittedBoardFlight["mode"]): boolean {
+    const { from, pace } = this.params;
+    const aim = this.params.aim(this.host.canvasOrigin());
+    if (aim.kind === "hold") return false;
+    this.boardStartMs ??= nowMs;
+    if (this.params.board?.timing) this.params.board.timing.startedAtMs ??= this.boardStartMs;
+    const elapsed = nowMs - this.boardStartMs;
+    const duration = boardFlightMs(mode) * pace;
+    const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * pace : 0;
+    const { t, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = boardFlightFrame(mode, from, aim.pose, elapsed, duration, pressMs);
+    if (!this.reachedMidpoint && t >= 0.5) {
+      this.reachedMidpoint = true;
+      this.updateBack();
+    }
+    const planar = new Quaternion().setFromAxisAngle(Z_AXIS, -MathUtils.degToRad(angleDeg));
+    const flip = lerp(from.flip, this.targetFlip, smooth(FLIP_FROM, FLIP_TO, t));
+    const frame = {
+      x, y, w, h, z: 0, bump: 0, flip, angleDeg, planar,
+      quaternion: planar.clone().multiply(new Quaternion().setFromAxisAngle(Y_AXIS, flip)),
+    };
+    this.state = frame;
+    if (elapsed >= duration + pressMs) {
+      // Release the commit owner's veil at landing, before dispose or any later reveal.
+      this.release("land", { kind: "fading", startMs: nowMs, durationMs: 0, frame });
+      return false;
+    }
+    this.draw(frame, scaleX, alpha, scaleY);
+    return true;
+  }
+
   private applyWash(nowMs: number) {
     const { wash } = this.params;
     if (!wash) return;
     const uniforms = this.card.material.uniforms;
-    uniforms.uWash.value = smooth(0, 1, (nowMs - wash.startMs) / wash.durationMs);
+    uniforms.uWash.value = boardFlightWashAmount(nowMs, wash);
     uniforms.uWashTime.value = nowMs / 1000;
   }
 
@@ -764,14 +807,15 @@ class CardFlightEffect implements CardFlight {
 
   private release(reason: FlightRelease, next: FlightPhase) {
     this.phase = next;
+    if (reason === "land" && this.params.board) this.boardReleased = true;
     this.params.onRelease(reason);
   }
 
-  private draw(pose: FlightFrame, squash: number, alpha: number) {
+  private draw(pose: FlightFrame, squash: number, alpha: number, squashY = squash) {
     const { card, shadow } = this;
     card.position.set(pose.x, -pose.y, pose.z);
     card.quaternion.copy(pose.quaternion);
-    card.scale.set(pose.w * squash, pose.h * squash, 1);
+    card.scale.set(pose.w * squash, pose.h * squashY, 1);
     const uniforms = card.material.uniforms;
     uniforms.uSize.value.set(pose.w, pose.h);
     uniforms.uRadius.value = pose.w * RADIUS_FRACTION;
@@ -787,6 +831,10 @@ class CardFlightEffect implements CardFlight {
     shadowUniforms.uBlur.value = blur;
     // A resting card casts none of its own; the DOM card already has one.
     shadowUniforms.uAlpha.value = alpha * 0.5 * smooth(1, 18, pose.z) * (1 - smooth(160, 520, pose.z));
+    if (!this.firstFrameDrawn && this.params.board) {
+      this.firstFrameDrawn = true;
+      this.params.board.onFirstFrame?.();
+    }
   }
 
   dispose(cancelled = false) {
@@ -799,6 +847,7 @@ class CardFlightEffect implements CardFlight {
       this.shadow.material.dispose();
     }
     this.params.draw?.dispose(cancelled);
+    if (this.params.board && !this.handedOff && !this.boardReleased) this.params.board.complete();
   }
 }
 

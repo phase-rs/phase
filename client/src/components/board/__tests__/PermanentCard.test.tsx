@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
 import type { GameEvent } from "../../../adapter/types.ts";
+import { clearCardLandings } from "../../../animation/cardLanding.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { AnimationOverlay } from "../../animation/AnimationOverlay.tsx";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
@@ -20,9 +21,11 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import {
   buildGameState,
+  buildLegalActionsResult,
   buildPendingCast,
   buildPlayers,
   buildPriorityWaitingFor,
+  buildStackEntry,
   buildTargetSelectionProgress,
   buildTargetSelectionWaitingFor,
   buildTriggerTargetSelectionWaitingFor,
@@ -45,6 +48,13 @@ vi.mock("../../../components/animation/cardVfx/cardAnchors.ts", async () => {
   };
 });
 
+const imageMock = vi.hoisted(() => ({ src: "/test.png" as string | null, isLoading: false }));
+vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardImage: () => ({
+    src: imageMock.src, isLoading: imageMock.isLoading, isRotated: false, isFlip: false, advanceFailedSource: vi.fn(),
+  }),
+  useCardBackImage: () => ({ src: "/card-back.png", isLoading: false, advanceFailedSource: vi.fn() }),
+}));
 vi.mock("../../card/CardImage.tsx", () => ({
   CardImage: ({
     cardName,
@@ -3454,6 +3464,18 @@ describe("PermanentCard", () => {
       expect(permanentNode()!.style.transform).toBe("");
     });
 
+    it("keeps a veil applied after mount when the inline style is reset", () => {
+      renderPermanent();
+
+      act(() => useAnimationStore.getState().veilFlight(1));
+      // What framer's layout projection does to a shared-layout element.
+      permanentNode()!.style.visibility = "";
+      expect(permanentNode()!.classList.contains("invisible")).toBe(true);
+
+      act(() => useAnimationStore.getState().unveilFlight(1));
+      expect(permanentNode()!.classList.contains("invisible")).toBe(false);
+    });
+
     it("shows once the flight releases it", () => {
       useAnimationStore.getState().veilFlight(1);
       renderPermanent();
@@ -3661,6 +3683,136 @@ describe("PermanentCard", () => {
         act(() => useUiStore.getState().setPendingAbilityChoice(null));
         expect(container.querySelector('[data-permanent-card="4"]')).toBeNull();
       });
+    });
+  });
+
+  describe("landing flight veil", () => {
+    it("veils Llanowar Elves during its landing flight and releases the veil at landing while art is still loading", () => {
+      // Llanowar Elves — “{T}: Add {G}.”
+      const stackElves = gameObjectFactory.withId(1).named("Llanowar Elves").creature(1, 1).params({
+        zone: "Stack", incarnation: 3, display_visible_to_viewer: true,
+        mana_cost: { type: "Cost", shards: ["Green"], generic: 0 },
+        abilities: [{
+          kind: "Activated", is_mana_ability: true, cost: { type: "Tap" }, description: "{T}: Add {G}.",
+          effect: { type: "Mana", produced: { type: "Fixed", colors: ["Green"] } },
+        }],
+      }).build();
+      const battlefieldElves = { ...stackElves, zone: "Battlefield" as const, incarnation: 4 };
+      const pre = buildGameState({
+        players: buildPlayers([0, 1]),
+        objects: {},
+        stack: [buildStackEntry({ id: 1, source_id: 1, controller: 0 })],
+        waiting_for: buildPriorityWaitingFor(),
+      });
+      const post = buildGameState({
+        players: buildPlayers([0, 1]),
+        objects: buildObjectMap(battlefieldElves),
+        battlefield: [1],
+        waiting_for: buildPriorityWaitingFor(),
+      });
+      const event: GameEvent = { type: "ZoneChanged", data: {
+        object_id: 1, from: "Stack", to: "Battlefield", record: { entered_incarnation: 4 },
+      } };
+      const steps = normalizeEvents([event], { preEventState: pre, postEventState: post });
+      const anchor = document.createElement("div");
+      anchor.setAttribute("data-stack-entry", "1");
+      anchor.getBoundingClientRect = () => new DOMRect(300, 200, 63, 88);
+      Object.defineProperty(anchor, "offsetWidth", { value: 63 });
+      Object.defineProperty(anchor, "offsetHeight", { value: 88 });
+      document.body.appendChild(anchor);
+      const manaAction: GameAction = { type: "ActivateAbility", data: { source_id: 1, ability_index: 0 } };
+      const legalResult = buildLegalActionsResult({
+        actions: [manaAction], legalActionsByObject: { "1": [manaAction] },
+      });
+      usePreferencesStore.setState({
+        battlefieldCardDisplay: "full_card", cardAnimationStyle: "classic", vfxQuality: "full",
+        animationSpeedMultiplier: 1, confirmActivations: false,
+      });
+      imageMock.src = null;
+      imageMock.isLoading = true;
+      act(() => {
+        useGameStore.setState({ gameState: pre, waitingFor: pre.waiting_for, lastCommittedSeq: 0 });
+        useAnimationStore.getState().clearQueue();
+        clearCardLandings();
+      });
+      const originalRect = HTMLElement.prototype.getBoundingClientRect;
+      HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+        return this.getAttribute("data-permanent-card") === "1"
+          ? new DOMRect(300, 120, 63, 88)
+          : originalRect.call(this);
+      };
+      const originalWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+      const originalHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+      Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+        configurable: true,
+        get: function (this: HTMLElement) { return this.getAttribute("data-permanent-card") === "1" ? 63 : 0; },
+      });
+      Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+        configurable: true,
+        get: function (this: HTMLElement) { return this.getAttribute("data-permanent-card") === "1" ? 88 : 0; },
+      });
+      let unmount: (() => void) | undefined;
+      try {
+        vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+        unmount = render(<>
+          <BoardInteractionContext.Provider value={{
+            activatableObjectIds: new Set([1]),
+            blockableAttackerIds: new Set(),
+            boardChoiceObjectIds: new Set(),
+            committedAttackerIds: new Set(),
+            committedBlockerIds: new Set(),
+            incomingAttackerCounts: new Map(),
+            manaTappableObjectIds: new Set([1]),
+            selectableSacrificeObjectIds: new Set(),
+            selectableManaCostCreatureIds: new Set(),
+            showActivationRings: true,
+            undoableTapObjectIds: new Set(),
+            validAttackerIds: new Set(),
+            validTargetObjectIds: new Set(),
+          }}>
+            <PermanentCard objectId={1} />
+          </BoardInteractionContext.Provider>
+          <AnimationOverlay containerRef={{ current: null }} />
+        </>).unmount;
+        act(() => {
+          useAnimationStore.getState().setAnimationNewState(post);
+          useAnimationStore.getState().enqueueSteps(steps, 1);
+        });
+        act(() => {
+          useGameStore.getState().commitEngineSnapshot(
+            { state: post, seq: 1, legalResult },
+            { events: [event], presentedEvents: [event] },
+          );
+        });
+
+        expect(document.querySelector("[data-board-card-flight='resolve-permanent']")).not.toBeNull();
+        const flyingCard = document.querySelector<HTMLElement>('[data-permanent-card="1"]')!;
+        expect(flyingCard.style.visibility).toBe("hidden");
+        expect(flyingCard.classList.contains("invisible")).toBe(true);
+        expect(imageMock.isLoading).toBe(true);
+        for (let frame = 0; frame < 30; frame += 1) {
+          act(() => { vi.advanceTimersByTime(16); });
+        }
+        expect(imageMock.isLoading).toBe(true);
+        expect(document.querySelector("[data-board-card-flight='resolve-permanent']")).toBeNull();
+        const landedCard = document.querySelector<HTMLElement>('[data-permanent-card="1"]')!;
+        expect(landedCard.style.visibility).toBe("");
+        expect(landedCard.classList.contains("invisible")).toBe(false);
+        fireEvent.click(landedCard);
+        expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(manaAction);
+      } finally {
+        unmount?.();
+        vi.useRealTimers();
+        imageMock.src = "/test.png";
+        imageMock.isLoading = false;
+        HTMLElement.prototype.getBoundingClientRect = originalRect;
+        if (originalWidth) Object.defineProperty(HTMLElement.prototype, "offsetWidth", originalWidth);
+        else Reflect.deleteProperty(HTMLElement.prototype, "offsetWidth");
+        if (originalHeight) Object.defineProperty(HTMLElement.prototype, "offsetHeight", originalHeight);
+        else Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+        anchor.remove();
+        act(() => useAnimationStore.getState().clearQueue());
+      }
     });
   });
 });

@@ -64,12 +64,13 @@ interface AnimationStoreState {
    */
   flightVeiledObjectIds: ReadonlySet<number>;
   /**
-   * Which surfaces each flight veil hides. Normal card flights hold `"all"`,
-   * hiding every surface (including the destination) until they land. A quiet
-   * removal holds only the surface it leaves, so an actionable card in another
-   * zone is usable as soon as it commits. Two quiet removals keep `"all"`: a flight
-   * into Exile and an exile dissolve of a card held by another permanent, because
-   * the card's ghost under its holder mounts at commit while they still carry it.
+   * Which surfaces each flight veil hides. A flight holds only the surface a
+   * card leaves, so an actionable card where it arrives is usable as soon as
+   * it commits. A quiet removal and a pending cast (`"except-Stack"`, hiding
+   * every surface except its stack entry) use the same scoped rule. Two quiet
+   * removals keep `"all"`: a flight into Exile and an exile dissolve of a card
+   * held by another permanent, because the card's ghost under its holder
+   * mounts at commit while they still carry it.
    */
   flightVeilScopes: ReadonlyMap<number, ReadonlySet<FlightVeilScope>>;
   /** Whether the card VFX layer is mounted and initialised, so it presents
@@ -97,11 +98,13 @@ interface AnimationStoreState {
   abandonedSnapshotSeq: number;
 }
 
-export type FlightVeilScope = "all" | Zone;
+export type FlightVeilScope = "all" | Zone | "except-Stack";
 
 /** Whether the flight veil on `objectId` hides its surface in `zone`. A veil
  *  set directly through `flightVeiledObjectIds` (no scope record) hides every
- *  surface, matching the original object-wide hold. */
+ *  surface, matching the original object-wide hold. `"except-Stack"` hides
+ *  every surface except the stack, and a full `"all"` hold still hides the
+ *  stack while it lives. */
 export function flightVeilCovers(
   state: {
     flightVeiledObjectIds: ReadonlySet<number>;
@@ -112,7 +115,9 @@ export function flightVeilCovers(
 ): boolean {
   const scopes = state.flightVeilScopes.get(objectId);
   if (!scopes) return state.flightVeiledObjectIds.has(objectId);
-  return scopes.size > 0 && (zone === undefined || scopes.has("all") || scopes.has(zone));
+  return scopes.size > 0
+    && (zone === undefined || scopes.has("all") || scopes.has(zone)
+      || (scopes.has("except-Stack") && zone !== "Stack"));
 }
 
 interface AnimationStoreActions {
@@ -137,7 +142,7 @@ interface AnimationStoreActions {
   /** Hide these objects' board cards for the rest of the active step. */
   veilObjects: (objectIds: readonly number[]) => void;
   /** Hide this object's card surfaces until its flight releases it. A `scope`
-   *  limits the veil to the surface the flight is leaving. */
+   *  limits the veil to the surfaces the flight is leaving. */
   veilFlight: (objectId: number, scope?: FlightVeilScope) => void;
   /** Release a flight veil (one scope, or all scopes when none is given). */
   unveilFlight: (objectId: number, scope?: FlightVeilScope) => void;

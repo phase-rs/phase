@@ -1,5 +1,6 @@
 import type { GameState, ObjectId, PlayerId, Zone } from "../../../adapter/types.ts";
 import { carryFace } from "../../../animation/cardCarry.ts";
+import { skipsDrawMotion } from "../../../animation/cardFlightTiming.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
@@ -20,6 +21,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { hasUnclippedAnchor, hasVisibleCardAnchor, type PresentingBounds, visibleRect } from "../../../utils/visibleRect.ts";
 import { playerStruckSelectors } from "../../../utils/objectAnchorSelector.ts";
 import { resolvePileSeat } from "../../../viewmodel/gameStateView.ts";
+import { pendingCastForSeat, stillPendingCastId } from "../../../viewmodel/pendingCast.ts";
 import type { CardFlightRoute, FlightDestination } from "./cardFlightSpecs.ts";
 
 /** A card's on-screen pose in canvas-local CSS px: centre, laid-out size with
@@ -125,11 +127,12 @@ export function measureQuietRemovalCardPose(
 }
 
 type MeasuredSurface = { pose: CardPose; opacity: number };
-
 type CardAnchorRule =
   | { kind: "any" }
   | { kind: "unclipped"; bounds: PresentingBounds }
-  | { kind: "visible"; clip: PresentingBounds };
+  | { kind: "visible"; clip: PresentingBounds }
+  /** Any part of the card on screen. */
+  | { kind: "onScreen" };
 
 function measureCardSurface(el: HTMLElement, origin: DOMRectReadOnly, anchor: { kind: "any" }): MeasuredSurface;
 function measureCardSurface(
@@ -142,7 +145,8 @@ function measureCardSurface(
 ): MeasuredSurface | null {
   // Register and veil the slot, but measure the child that actually carries the
   // face of a hand or wing card. Its transform already includes the fan angle.
-  const carried = el.matches("[data-hand-card], [data-zone-fan-card]") ? carryFace(el) : null;
+  const carried = el.matches("[data-hand-card], [data-zone-fan-card], [data-held-hand-card], [data-command-card]")
+    ? carryFace(el) : null;
   // A hand card also slides aside inside its carry while another is reordered.
   const face = carried?.querySelector<HTMLElement>("[data-hand-card-face]")?.parentElement ?? carried;
   let rect = face?.getBoundingClientRect();
@@ -150,6 +154,7 @@ function measureCardSurface(
   else rect = el.getBoundingClientRect();
   if (anchor.kind === "unclipped" && !hasUnclippedAnchor(el, anchor.bounds, rect)) return null;
   if (anchor.kind === "visible" && !hasVisibleCardAnchor(rect, anchor.clip)) return null;
+  if (anchor.kind === "onScreen" && !rectOnScreen(rect)) return null;
   // Accumulated 2D linear map [[a c], [b d]]; an ancestor applies after its descendant.
   let a = 1;
   let b = 0;
@@ -262,6 +267,10 @@ export const CARD_SURFACE_IDENTITY_ATTRIBUTES = [
   "data-graveyard-pile",
   "data-exile-pile",
   "data-stack-entry",
+  "data-pending-cast-hold",
+  "data-held-hand-card",
+  "data-drawer-card",
+  "data-command-card",
   "data-player-hud",
   "data-card-hover",
   "data-card-preview",
@@ -290,7 +299,7 @@ export function faceImages(el: HTMLElement): HTMLImageElement[] {
  *  Laid out is not the same as on screen: a collapsed stack translates its
  *  entries off its docked edge while their width stays positive, so a caller
  *  aiming at something visible must intersect the rect with its presenting
- *  frame (see `classic.stackPosition`). */
+ *  frame (see `stackCardPose`). */
 export function firstRendered(selector: string): HTMLElement | null {
   for (const el of document.querySelectorAll<HTMLElement>(selector)) {
     if (el.offsetWidth > 0) return el;
@@ -324,11 +333,10 @@ const permanentSelectors = (id: ObjectId) => [
 
 // Zone-scoped anchors (the phase 1 anchor contract). The generic
 // `[data-object-id]` matches one object in several zones at once.
-/** The selectors, in priority order, for object `id`'s surface in each zone.
- *  A zone with none (the command zone) has no surface to fly from or to. A
- *  hidden library card shows as its pile (the holder's, in a shared-zone format). */
+/** Per-zone selectors in priority order. A hidden library card shows as its
+ * pile, using the engine's shared-pile seat when supplied. */
 const ZONE_SURFACES: Record<Zone, (id: ObjectId, ownerId: PlayerId) => readonly string[]> = {
-  Hand: (id) => [`[data-hand-card][data-object-id="${id}"]`, `[data-opponent-hand-card="${id}"]`],
+  Hand: (id) => [`[data-pending-cast-hold="${id}"]`, `[data-held-hand-card="${id}"]`, `[data-drawer-card="${id}"]`, `[data-hand-card][data-object-id="${id}"]`, `[data-opponent-hand-card="${id}"]`],
   Library: (id, ownerId) => [
     `[data-library-pile] [data-grouped-ids~="${id}"]`,
     `[data-library-pile="${pileSeat("library", ownerId)}"]`,
@@ -345,7 +353,7 @@ const ZONE_SURFACES: Record<Zone, (id: ObjectId, ownerId: PlayerId) => readonly 
   ],
   Stack: (id) => [`[data-stack-entry="${id}"]`, `[data-stack-entry][data-grouped-ids~="${id}"]`],
   Battlefield: permanentSelectors,
-  Command: () => [],
+  Command: (id) => [`[data-command-card="${id}"]`],
 };
 
 /** Permanent `id`'s own laid-out surface, never a collapsed group's
@@ -403,6 +411,7 @@ const PROVISIONAL_SURFACES: Record<FlightDestination, (ownerId: PlayerId) => HTM
   // Their own surfaces fall back to the owner's pile, which stands in for itself.
   Library: () => null,
   Exile: () => null,
+  Command: () => null,
 };
 
 /** Object `id`'s laid-out surface in `zone`: its veil-aware card, or the
@@ -415,10 +424,7 @@ export function zoneSurface(zone: Zone, id: ObjectId, ownerId: PlayerId): HTMLEl
   return firstRenderedOf(ZONE_SURFACES[zone](id, ownerId));
 }
 
-/** The surface a flight on `route` starts from: its source object's (the card
- *  itself, or a token's source) in the route's origin zone. `null` (a pending
- *  cast already on the stack, a command-zone cast, the held mobile card)
- *  presents Classic. */
+/** The card or token source in the flight's origin zone, if laid out. */
 export function sourceElement(route: CardFlightRoute, sourceId: ObjectId): HTMLElement | null {
   return zoneSurface(route.from, sourceId, route.from === "Library" ? route.libraryPileSeat ?? route.ownerId : route.ownerId);
 }
@@ -436,9 +442,29 @@ export function provisionalNode(route: CardFlightRoute): HTMLElement | null {
 
 const viewportOrigin = { left: 0, top: 0 } as DOMRectReadOnly;
 
-function onScreen(el: HTMLElement): boolean {
-  const { left, top, right, bottom, width, height } = el.getBoundingClientRect();
+function rectOnScreen({ left, top, right, bottom, width, height }: DOMRectReadOnly): boolean {
   return width > 0 && height > 0 && right > 0 && bottom > 0 && left < window.innerWidth && top < window.innerHeight;
+}
+
+export function onScreen(el: HTMLElement): boolean {
+  return rectOnScreen(el.getBoundingClientRect());
+}
+
+export function viewportCardPose(el: HTMLElement | null): CardPose | null {
+  const pose = el && measureCardSurface(el, viewportOrigin, { kind: "onScreen" })?.pose;
+  return pose && pose.w > 0 && pose.h > 0 ? pose : null;
+}
+
+/** A seat-local pile, hand, or HUD—not the viewer's endpoint for a hidden seat. */
+export function boardFlightEndpoint(route: CardFlightRoute, id: ObjectId): CardPose | null {
+  const own = route.to === "Hand" ? drawHandSurface(id, route.ownerId) ?? ownNode(route, id) : ownNode(route, id);
+  const target = viewportCardPose(own) ?? viewportCardPose(provisionalNode(route));
+  if (target) return target;
+  const hand = route.to === "Hand" ? firstRendered(`[data-draw-hand="${route.ownerId}"]`) : null;
+  const seat = viewportCardPose(hand) ?? viewportCardPose(playerHudSurface(route.ownerId));
+  if (!seat) return null;
+  const w = Math.min(80, seat.w);
+  return { x: seat.x, y: seat.y, w, h: w * 1.4, angleDeg: 0 };
 }
 
 const reviewHandSelector = (ownerId: PlayerId) =>
@@ -583,10 +609,11 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
   const container = drawer ?? firstRendered(`[data-draw-hand="${ownerId}"]`);
   if (!container || !onScreen(container) || (!drawer && !container.hasAttribute("data-player-hand"))) return poses;
   const waiting = post.waiting_for;
-  const casting = waiting?.type === "TargetSelection" ? waiting.data.pending_cast.object_id : null;
-  const sort = usePreferencesStore.getState().handSort;
+  const { handSort: sort, animationSpeedMultiplier } = usePreferencesStore.getState();
+  // With motion on the targeted card keeps its place in the hand until the cast is confirmed.
+  const stillPendingId = skipsDrawMotion() || animationSpeedMultiplier <= 0 ? stillPendingCastId(waiting) : null;
   const filter = useUiStore.getState().handFilter;
-  const ids = organizeCards(player.hand.filter((id) => post.objects[id] && id !== casting), post.objects, {
+  const ids = organizeCards(player.hand.filter((id) => post.objects[id] && id !== stillPendingId), post.objects, {
     sort,
     filter,
     group: "none",
@@ -596,7 +623,9 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
   }).ordered;
   if (drawer) {
     let reorderStrip: HTMLElement | null = null;
-    if (!post.has_pending_cast && casting === null && drawerOrderIsEditable(sort, filter, ids.length)) {
+    // The drawer's own lock: only this seat's cast hides its reorder strip.
+    const locked = pendingCastForSeat(post, ownerId) !== null;
+    if (!locked && ids.length === player.hand.length && drawerOrderIsEditable(sort, filter, ids.length)) {
       reorderStrip = document.createElement("div");
       reorderStrip.className = DRAWER_REORDER_STRIP_CLASS;
       for (let control = 0; control < 3; control++) {

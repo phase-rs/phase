@@ -5,7 +5,7 @@ import {
 } from "react";
 import { StackPanelLeavingContext } from "./stackPanelLeaving.ts";
 
-import { AnimatePresence, motion, useIsPresent } from "framer-motion";
+import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 
@@ -34,12 +34,14 @@ import { StackCallout } from "./StackCallout.tsx";
 import { tabbableElements, tabStopAfter } from "../ui/focusTarget.ts";
 import {
   stackCalloutFontPx, stackCalloutWidthPx, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
-  stackNameTagMaxWidthPx, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
-  stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx, stackCornerBadgeTopPx, stackCornerBadgeLineHeightPx,
+  stackNameTagMaxWidthStyle, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
+  stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx, stackCornerBadgeStyle,
   stackCalloutToggleBox, stackCalloutToggleHitBox, stackNameTagLeftPx, stackSpellTargetsLeftPx, stackSpellTargetsRightInsetPx, stackToggleClearRightPx, STACK_NAME_TAG_LEFT_PX,
 } from "./stackLayout.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
+import { CastingBadge } from "./CastingBadge.tsx";
+import { ControllerNamePill } from "./ControllerNamePill.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { YieldMuteIcon } from "./YieldMuteIcon.tsx";
@@ -385,6 +387,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       : sourceObj?.mana_cost;
   const isTriggered = entry.kind.type === "TriggeredAbility";
   const animationSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
+  const reduced = useReducedMotion();
+  const instantArrival = isSpell && (animationSpeed <= 0 || reduced);
   // CR 400.7 + CR 704.5d: the card identity an `AllCopies` yield matches on.
   // Prefer the engine-stamped `source_card_id` (set on triggered abilities so it
   // survives the source ceasing — a token that left the battlefield is gone from
@@ -744,11 +748,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     paddingBlock: 0,
     paddingInline: stackNameTagPadXPx(cardSize.height),
   };
-  const cornerBadgeStyle = {
-    top: stackCornerBadgeTopPx(cardSize.width, cardSize.height),
-    fontSize: stackChipFontPx(cardSize.height),
-    lineHeight: `${stackCornerBadgeLineHeightPx(cardSize.width, cardSize.height)}px`,
-  };
+  const cornerBadgeStyle = stackCornerBadgeStyle(cardSize.width, cardSize.height);
   // The Next badge's bottom edge (its line plus 2px padding above and below).
   // The bolt tab peeking from an ability card's board-side edge (the mock-up's 18x26 tab).
   const toggleBox = stackCalloutToggleBox(cardSize, isTop, calloutSide);
@@ -856,52 +856,24 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           left: nameTagLeft,
           top: stackNameTagHitTopPx(cardSize.height),
           maxWidth: nameRowClearRight === STACK_NAME_TAG_LEFT_PX
-            ? `min(${stackNameTagMaxWidthPx(cardSize.height)}px, 65%)`
-            : `min(${stackNameTagMaxWidthPx(cardSize.height)}px, 65%, ${nameRowMaxWidth})`,
+            ? stackNameTagMaxWidthStyle(cardSize.height)
+            : stackNameTagMaxWidthStyle(cardSize.height, nameRowMaxWidth),
         }),
         height: stackNameTagHitHeightPx(cardSize.height),
         minWidth: stackNameTagHitHeightPx(cardSize.height),
         paddingTop: stackNameTagPillOffsetPx(cardSize.height),
       }}
     >
-        <span
-          data-testid="stack-controller-name-pill"
-          className="block max-w-full truncate rounded-full text-center font-bold text-black shadow group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-offset-1 group-focus-visible:outline-white"
-          style={{
-            height: stackNameTagPillHeightPx(cardSize.height),
-            minWidth: stackNameTagPillHeightPx(cardSize.height),
-            paddingInline: stackNameTagPadXPx(cardSize.height),
-            fontSize: stackNameTagFontPx(cardSize.height),
-            lineHeight: `${stackNameTagPillHeightPx(cardSize.height)}px`,
-            backgroundColor: seatColor,
-          }}
-        >
-          {/* A small person glyph marks the pill as the player who controls the entry, not a target. */}
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="mr-0.5 inline-block"
-            style={{ width: stackNameTagFontPx(cardSize.height), height: stackNameTagFontPx(cardSize.height), verticalAlign: "-0.12em" }}
-          >
-            <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
-            <circle cx="12" cy="7" r="4" />
-          </svg>
-          {controllerName}
-        </span>
+      <ControllerNamePill cardSize={cardSize} seatColor={seatColor} name={controllerName} />
     </button>
   );
 
   return (
     <motion.div
       layout
-      initial={flightHidden ? false : { opacity: 0, x: 30, scale: 0.9 }}
+      initial={flightHidden || instantArrival ? false : { opacity: 0, x: 30, scale: 0.9 }}
       animate={{ opacity: 1, x: 0, scale: 1 }}
-      exit={{ opacity: 0, x: 30, scale: 0.9 }}
+      exit={flightHidden || instantArrival ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, x: 30, scale: 0.9 }}
       transition={
         // A triggered ability arrives a beat after the tag on its card.
         isTriggered
@@ -922,6 +894,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       inert={!isLive}
       aria-hidden={isLive ? undefined : true}
       data-stack-entry={entry.id}
+      data-stack-departing={isLive ? undefined : ""}
       data-object-id={entry.id}
       data-grouped-ids={groupedObjectIds && groupedObjectIds.length > 1 ? groupedObjectIds.join(" ") : undefined}
       // A card leaving the stack is no longer one the preview may stay open for.
@@ -1040,9 +1013,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       {/* Badge: "Casting..." for pending spells, "Next" for top of stack. It sits 8px above the
           card; on a small card its line height tightens so it never reaches the printed cost. */}
       {isPending ? (
-        <span className={`absolute -right-1 animate-pulse rounded-full bg-cyan-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md${badgePassThrough}`} style={cornerBadgeStyle}>
-          {t("stack.casting")}
-        </span>
+        <CastingBadge cardSize={cardSize} passThrough={badgePassThrough} />
       ) : isTop && (
         <span data-testid="stack-next-badge" className={`absolute -right-1 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md${badgePassThrough}`} style={cornerBadgeStyle}>
           {t("stack.next")}
