@@ -481,17 +481,30 @@ impl TournamentHostingManager {
 
     /// Record what the hosted sweep saw of the exact table `key`'s seats. A
     /// table stays attended once seen so: only one nobody has sat at counts
-    /// against [`Self::reopen_allowance`].
-    pub fn note_attendance(&mut self, key: &FullSessionKey, attendance: TableAttendance) {
-        if let Some(hosted) = self
+    /// against [`Self::reopen_allowance`]. True when this is the first time
+    /// an entrant is seen at the table.
+    pub fn note_attendance(&mut self, key: &FullSessionKey, attendance: TableAttendance) -> bool {
+        let Some(hosted) = self
             .active_matches
             .values_mut()
             .find(|hosted| hosted.key == *key)
-        {
-            if attendance == TableAttendance::Attended {
-                hosted.attendance = TableAttendance::Attended;
-            }
+        else {
+            return false;
+        };
+        let first_seen = attendance == TableAttendance::Attended
+            && hosted.attendance == TableAttendance::AwaitingEntrants;
+        if first_seen {
+            hosted.attendance = TableAttendance::Attended;
         }
+        first_seen
+    }
+
+    /// Whether the exact table `key` is bound and no entrant has been seen at
+    /// it yet.
+    pub fn awaits_entrants(&self, key: &FullSessionKey) -> bool {
+        self.active_matches.values().any(|hosted| {
+            hosted.key == *key && hosted.attendance == TableAttendance::AwaitingEntrants
+        })
     }
 
     /// How many tables `opening` may open for event `code` now, out of `free`
@@ -1261,10 +1274,18 @@ mod tests {
         for opening in [TableOpening::Claim, TableOpening::Rehost] {
             assert_eq!(hosting.reopen_allowance("T", opening, 4), 0);
         }
-        hosting.note_attendance(&key("GAME02"), TableAttendance::AwaitingEntrants);
+        assert!(!hosting.note_attendance(&key("GAME02"), TableAttendance::AwaitingEntrants));
+        assert!(hosting.awaits_entrants(&key("GAME02")));
         assert_eq!(hosting.reopen_allowance("T", TableOpening::Claim, 4), 0);
-        hosting.note_attendance(&key("GAME02"), TableAttendance::Attended);
-        hosting.note_attendance(&key("GAME02"), TableAttendance::AwaitingEntrants);
+        assert!(
+            hosting.note_attendance(&key("GAME02"), TableAttendance::Attended),
+            "the first entrant seen"
+        );
+        assert!(!hosting.awaits_entrants(&key("GAME02")));
+        assert!(!hosting.note_attendance(&key("GAME02"), TableAttendance::Attended));
+        assert!(!hosting.note_attendance(&key("GAME02"), TableAttendance::AwaitingEntrants));
+        assert!(!hosting.note_attendance(&key("GAME09"), TableAttendance::Attended));
+        assert!(!hosting.awaits_entrants(&key("GAME09")));
         for opening in [TableOpening::Claim, TableOpening::Rehost] {
             assert_eq!(
                 hosting.reopen_allowance("T", opening, 4),

@@ -381,6 +381,7 @@ async fn run_background_reaper(
             &bg_tournament_hosting,
             &bg_game_db,
             Instant::now(),
+            &SysEnv,
         )
         .await;
 
@@ -3961,6 +3962,7 @@ async fn retire_restored_hosted_tables(
         tournament_hosting,
         game_db,
         Instant::now(),
+        &SysEnv,
     )
     .await;
 }
@@ -9988,6 +9990,7 @@ async fn sweep_hosted_tables(
     tournament_hosting: &SharedTournamentHosting,
     game_db: &SharedGameDb,
     now: Instant,
+    clock: &(impl BrokerEnv + Sync),
 ) {
     let tables: Vec<_> = {
         let broker = lobby.lock().await;
@@ -10014,6 +10017,7 @@ async fn sweep_hosted_tables(
             &table,
             seen,
             now,
+            clock,
         )
         .await;
     }
@@ -10067,6 +10071,7 @@ async fn close_hosted_table(
     table: &server_core::HostedTable,
     seen: PairingStanding,
     now: Instant,
+    clock: &(impl BrokerEnv + Sync),
 ) {
     use engine::types::match_config::MatchForfeitCause;
     use server_core::TableDisposition;
@@ -10114,12 +10119,25 @@ async fn close_hosted_table(
         )
     };
     let (disposition, attendance) = disposition;
-    // Session → hosting, with the registry released: a seat the sweep saw
-    // attached frees its event's reopen allowance.
-    tournament_hosting
-        .lock()
-        .await
-        .note_attendance(&table.key, attendance);
+    // The first time the sweep sees an entrant at the table, which frees its
+    // event's reopen allowance, is play in the event: it restarts the event's
+    // inactivity clock, as opening a later table does not. Session → lobby →
+    // hosting, with the registry released; the lobby is taken only for a
+    // table still waiting for its first entrant.
+    if attendance == server_core::TableAttendance::Attended
+        && tournament_hosting.lock().await.awaits_entrants(&table.key)
+    {
+        let mut broker = lobby.lock().await;
+        if tournament_hosting
+            .lock()
+            .await
+            .note_attendance(&table.key, attendance)
+        {
+            broker
+                .tournaments_mut()
+                .note_hosted_play(&table.code, table.pairing_id, clock);
+        }
+    }
     if matches!(
         (&seen, disposition),
         (PairingStanding::Playing, TableDisposition::Keep)
@@ -47744,6 +47762,15 @@ mod game_submission_tests {
     }
 
     async fn sweep_tables_at(app: &AppState, now: Instant) {
+        sweep_tables_with_clock(app, now, &SysEnv).await;
+    }
+
+    /// [`sweep_tables_at`], with the events' wall clock read from `clock`.
+    async fn sweep_tables_with_clock(
+        app: &AppState,
+        now: Instant,
+        clock: &(impl BrokerEnv + Sync),
+    ) {
         sweep_hosted_tables(
             &app.sessions,
             &app.connections,
@@ -47753,6 +47780,7 @@ mod game_submission_tests {
             &app.tournament_hosting,
             &app.game_db,
             now,
+            clock,
         )
         .await;
     }
@@ -48251,6 +48279,157 @@ mod game_submission_tests {
             &EventAbandoned,
         )
         .await;
+    }
+
+    /// A clock a minute short of an in-progress event's abandonment window.
+    struct EventNearlyAbandoned;
+
+    impl BrokerEnv for EventNearlyAbandoned {
+        fn now_ms(&self) -> u64 {
+            SysEnv.now_ms() + (lobby_broker::tournament::IN_PROGRESS_ABANDON_SECS - 60) * 1_000
+        }
+        fn new_token(&self) -> String {
+            SysEnv.new_token()
+        }
+        fn new_game_code(&self) -> String {
+            SysEnv.new_game_code()
+        }
+    }
+
+    /// Two events whose first tables nobody came to, near their abandonment
+    /// window. In one, an entrant claims and sits down at the reopened table:
+    /// that is play, so the event stays live and keeps the table through the
+    /// expiry sweep. In the other, claims for both pairings open tables
+    /// nobody sits at: the event is abandoned on time.
+    #[tokio::test]
+    async fn play_at_a_reopened_table_keeps_its_event_live() {
+        use lobby_broker::tournament::TournamentStatus;
+
+        let (db, deck) = hosted_tournament_deck_fixture();
+        let (url, server, _temp_dir, app) = spawn_full_mode_server_with_db(db).await;
+        let (playing, idle) = ("PLAYING", "IDLE");
+        let result = tokio::time::timeout(Duration::from_secs(40), async {
+            let playing_event = seed_event_awaiting_last_deck(&app, playing, &deck, 2).await;
+            let idle_event = seed_event_awaiting_last_deck(&app, idle, &deck, 4).await;
+            let mut actor = connect_and_hello(url.clone()).await;
+            for (id, (code, event)) in [(playing, &playing_event), (idle, &idle_event)]
+                .into_iter()
+                .enumerate()
+            {
+                let request_id = TournamentRequestId(id as u64 + 1);
+                acked_view(
+                    &mut actor,
+                    ClientMessage::SubmitTournamentDeck {
+                        code: code.to_string(),
+                        player_token: event.tokens[&event.last].clone(),
+                        deck: deck.clone(),
+                        request_id: Some(request_id),
+                    },
+                    request_id,
+                )
+                .await;
+            }
+            let tables = || {
+                let app = app.clone();
+                async move { app.tournament_hosting.lock().await.tables() }
+            };
+            let long = Instant::now() + server_core::UNCLAIMED_TABLE_TTL + Duration::from_secs(1);
+            while !tables().await.is_empty() {
+                sweep_tables_with_clock(&app, long, &EventNearlyAbandoned).await;
+                tokio::task::yield_now().await;
+            }
+            let status = |code: &'static str| {
+                let app = app.clone();
+                async move {
+                    app.lobby
+                        .lock()
+                        .await
+                        .tournaments()
+                        .get(code)
+                        .expect("kept")
+                        .status
+                }
+            };
+
+            // An entrant of the playing event claims and sits down, near the
+            // event's limit.
+            let pairing_id = playing_event.round_one[0];
+            let entrant = &pairing_players(&app, playing, pairing_id).await[0];
+            let mut seat = connect_and_hello(url.clone()).await;
+            send_test_message(
+                &mut seat,
+                &claim_frame(playing, &playing_event.tokens[entrant], 2),
+                false,
+            )
+            .await;
+            let reply = recv_server_message(&mut seat).await;
+            let game = hosted_game_code(&app, playing, pairing_id)
+                .await
+                .expect("the claim reopens the pairing");
+            let (full_key, player_token, _) = expect_grant(reply, 2, playing, pairing_id, &game);
+            send_test_message(
+                &mut seat,
+                &ClientMessage::Reconnect {
+                    game_code: game.clone(),
+                    player_token,
+                    full_key,
+                },
+                false,
+            )
+            .await;
+            assert!(matches!(
+                recv_server_message(&mut seat).await,
+                ServerMessage::GameStarted { .. }
+            ));
+            let key = tables()
+                .await
+                .into_iter()
+                .find(|table| table.code == playing)
+                .expect("bound")
+                .key;
+            while app.tournament_hosting.lock().await.awaits_entrants(&key) {
+                sweep_tables_with_clock(&app, Instant::now(), &EventNearlyAbandoned).await;
+                tokio::task::yield_now().await;
+            }
+
+            // Claims open the idle event's tables one after the other, and
+            // nobody sits at either.
+            let mut claimant = connect_and_hello(url.clone()).await;
+            let short = Instant::now() + server_core::REOPENED_TABLE_TTL + Duration::from_secs(1);
+            for (id, pairing_id) in idle_event.round_one.iter().enumerate() {
+                let entrant = &pairing_players(&app, idle, *pairing_id).await[0];
+                send_test_message(
+                    &mut claimant,
+                    &claim_frame(idle, &idle_event.tokens[entrant], 10 + id as u64),
+                    false,
+                )
+                .await;
+                assert!(matches!(
+                    recv_server_message(&mut claimant).await,
+                    ServerMessage::HostedSeatGranted { .. }
+                ));
+                while tables().await.iter().any(|table| table.code == idle) {
+                    sweep_tables_with_clock(&app, short, &EventNearlyAbandoned).await;
+                    tokio::task::yield_now().await;
+                }
+            }
+
+            expire_events(&app).await;
+            assert_eq!(status(idle).await, TournamentStatus::Abandoned);
+            assert_eq!(
+                status(playing).await,
+                TournamentStatus::InProgress,
+                "play at the reopened table keeps the event live"
+            );
+            assert!(app.sessions.lock().await.contains_game(&game));
+            assert_eq!(
+                hosted_game_code(&app, playing, pairing_id).await.as_deref(),
+                Some(game.as_str())
+            );
+        })
+        .await;
+        server.abort();
+        result.expect("play at a reopened table must keep its event live");
     }
 
     /// An event that expires while its hosted match is finishing, and reaches
@@ -50897,6 +51076,7 @@ mod game_submission_tests {
             &app.tournament_hosting,
             &app.game_db,
             Instant::now() + Duration::from_secs(60),
+            &SysEnv,
         )
         .await;
     }

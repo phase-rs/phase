@@ -3030,14 +3030,37 @@ impl TournamentManager {
             .get(&pairing_id)
             .map_or(1, |h| h.generation.saturating_add(1));
         meta.hosted.insert(pairing_id, HostedMatch { generation });
-        // Only a pairing's first table is activity. A re-host follows a table
-        // that ended with no result, so entrants who keep getting tables they
-        // never finish cannot keep an otherwise idle event from being
-        // abandoned.
+        // Only a pairing's first table is activity when it opens. A later
+        // table counts once an entrant sits down at it
+        // ([`Self::note_hosted_play`]), so tables nobody sits at cannot keep
+        // an otherwise idle event from being abandoned.
         if generation == 1 {
             meta.last_activity_at = now;
         }
         Ok(generation)
+    }
+
+    /// An entrant has sat down at hosted pairing `pairing_id`'s table: that is
+    /// play in the event, so its inactivity clock restarts. Opening a later
+    /// table does not count ([`Self::begin_hosting`]), so only a table someone
+    /// sits at keeps an event from being abandoned. A pairing that was never
+    /// hosted, or an event that is not running, is left alone. True when the
+    /// clock was restarted.
+    pub fn note_hosted_play(
+        &mut self,
+        code: &str,
+        pairing_id: PairingId,
+        env: &impl BrokerEnv,
+    ) -> bool {
+        let now = env.now_ms() / 1000;
+        let Some(meta) = self.tournaments.get_mut(code) else {
+            return false;
+        };
+        if meta.status != TournamentStatus::InProgress || !meta.hosted.contains_key(&pairing_id) {
+            return false;
+        }
+        meta.last_activity_at = meta.last_activity_at.max(now);
+        true
     }
 
     /// The current host generation for `pairing_id`, or `None` if it is not
@@ -4339,6 +4362,37 @@ mod tests {
         env.advance_secs(60);
         mgr.begin_hosting("T", id, &env).expect("rehost");
         assert_eq!(mgr.get("T").expect("t").last_activity_at, hosted);
+    }
+
+    /// An entrant at a hosted pairing's table restarts a running event's
+    /// inactivity clock; an unhosted pairing or a finished event does not.
+    #[test]
+    fn play_at_a_hosted_table_is_event_activity() {
+        let env = FakeEnv::new();
+        let mut mgr = swiss(2, 2, &env);
+        mgr.generate_pairings("T", &env).expect("round 1");
+        let id = mgr.get("T").expect("t").pairings[0].id;
+        let before = mgr.get("T").expect("t").last_activity_at;
+
+        env.advance_secs(60);
+        assert!(!mgr.note_hosted_play("T", id, &env), "not hosted");
+        assert!(!mgr.note_hosted_play("U", id, &env), "no such event");
+        assert_eq!(mgr.get("T").expect("t").last_activity_at, before);
+
+        mgr.begin_hosting("T", id, &env).expect("host");
+        env.advance_secs(60);
+        assert!(mgr.note_hosted_play("T", id, &env));
+        assert_eq!(
+            mgr.get("T").expect("t").last_activity_at,
+            env.now_ms() / 1000
+        );
+
+        env.advance_secs(IN_PROGRESS_ABANDON_SECS + 1);
+        mgr.check_expired(&env);
+        let abandoned = mgr.get("T").expect("t").last_activity_at;
+        env.advance_secs(60);
+        assert!(!mgr.note_hosted_play("T", id, &env), "a finished event");
+        assert_eq!(mgr.get("T").expect("t").last_activity_at, abandoned);
     }
 
     /// Server provenance is permanent: once a hosted pairing has a server-written
