@@ -1,5 +1,7 @@
 import type { HTMLAttributes, ReactNode } from "react";
 
+import { GAME_Z } from "../../constants/ui.ts";
+
 type SurfaceHandlers = Pick<
   HTMLAttributes<HTMLDivElement>,
   "onPointerEnter" | "onPointerMove" | "onPointerDown" | "onPointerLeave" | "onMouseEnter" | "onMouseLeave"
@@ -27,6 +29,8 @@ export function HandFanCardLayer({ slimBar, active, zIndex, surfaceHandlers, chi
     <div
       className="relative pointer-events-none"
       data-hand-peek={active ? "active" : "resting"}
+      // A carried card: the band's clip lets go while it is up (index.css), so its layer can rise above the bar.
+      data-hand-carried={zIndex >= GAME_Z.handDrag ? "" : undefined}
       style={{ zIndex }}
       {...surfaceHandlers}
     >

@@ -3189,10 +3189,19 @@ html:root :is([data-density="3"], [data-density="4"]) .two-mains-step-slot { mar
 /* The hand's fan and the bar sit on the page's centre, not on the centre of the room between the piles and the
    rail (useBandCentring publishes the move, limited to the room there is). The move glides when a resize changes it. */
 @media (min-width: 64rem) {
-  html:root [data-slim-hand-band] [data-flex-zone="playerHandRow"],
+  /* A clip is a stacking context, which would hold a carried card's layer below the bar. While one is carried the
+     band is not clipped: nothing shows that the clip hid (it ends at the screen's edge, or under the bar's opaque surface). */
+  html:root [data-slim-hand-band]:has([data-hand-carried]) { clip-path: none; }
   html:root [data-player-bar-slot] {
     translate: var(--band-centre-shift, 0px) 0;
     transition: translate 220ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  /* The hand row moves by `left`, not `translate`: a transform would make the row a stacking context and hold the
+     lifted, held and returning cards' layers below the bar (a relative offset with no z-index makes none). */
+  html:root [data-slim-hand-band] [data-flex-zone="playerHandRow"] {
+    position: relative;
+    left: var(--band-centre-shift, 0px);
+    transition: left 220ms cubic-bezier(0.2, 0, 0, 1);
   }
 }
 @media (prefers-reduced-motion: reduce) {
