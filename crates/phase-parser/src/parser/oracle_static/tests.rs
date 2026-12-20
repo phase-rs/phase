@@ -24,6 +24,7 @@ use crate::types::keywords::{Keyword, ProtectionColorSet, ProtectionTarget, Ward
 use crate::types::mana::{ManaColor, ManaCost};
 use crate::types::statics::{
     AdditionalCostTaxAction, CostModifyMode, CrewAction, CrewContributionKind,
+    RuleModExemptionAction,
 };
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::Zone;
@@ -15648,7 +15649,12 @@ fn static_must_be_blocked_standalone_quality_classification() {
 fn static_legend_rule_global_exemption() {
     // CR 704.5j: Mirror Gallery — "The legend rule doesn't apply." (global).
     let def = parse_static_line("The \"legend rule\" doesn't apply.").unwrap();
-    assert_eq!(def.mode, StaticMode::LegendRuleDoesntApply);
+    assert_eq!(
+        def.mode,
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        }
+    );
     assert_eq!(def.affected, None);
 }
 
@@ -15661,7 +15667,12 @@ fn static_zero_loyalty_graveyard_exemption_sanctum_lurker() {
         "Planeswalkers you control aren\u{2019}t put into their owners\u{2019} graveyards for having 0 loyalty.",
     ] {
         let def = parse_static_line(text).unwrap();
-        assert_eq!(def.mode, StaticMode::ZeroLoyaltyGraveyardExemption);
+        assert_eq!(
+            def.mode,
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::ZeroLoyalty,
+            }
+        );
         assert_eq!(
             def.affected,
             Some(TargetFilter::Typed(
@@ -15674,18 +15685,40 @@ fn static_zero_loyalty_graveyard_exemption_sanctum_lurker() {
 
 #[test]
 fn static_zero_loyalty_graveyard_exemption_rejects_other_subjects_and_predicates() {
-    // The predicate is specific to planeswalkers and the zero-loyalty SBA: a
-    // different subject or predicate must not be lowered to the same mode.
+    // CR 704.5i: Sanctum Lurker's real printed line must lower to the
+    // unified zero-loyalty action with the controller-scoped planeswalker
+    // filter and description. This positive reach guard fails if the
+    // parser is removed or stops lowering the real line.
+    const SANCTUM_LURKER_LINE: &str =
+        "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.";
+    let zero_loyalty = StaticMode::RuleModExemption {
+        action: RuleModExemptionAction::ZeroLoyalty,
+    };
+    let real = parse_static_line(SANCTUM_LURKER_LINE)
+        .expect("Sanctum Lurker's printed line must lower to a static definition");
+    assert_eq!(real.mode, zero_loyalty);
+    assert_eq!(
+        real.affected,
+        Some(TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Planeswalker).controller(ControllerRef::You)
+        ))
+    );
+    assert_eq!(real.description.as_deref(), Some(SANCTUM_LURKER_LINE));
+
+    // The lines below are invented variations of Sanctum Lurker's line,
+    // not printed Oracle text: a different subject, a missing predicate,
+    // a different controller, an added condition, and a different loyalty
+    // predicate. None may lower to the zero-loyalty action.
     for text in [
         "Creatures you control aren't put into their owners' graveyards for having 0 loyalty.",
         "Planeswalkers you control aren't put into their owners' graveyards.",
         "Planeswalkers your opponents control aren't put into their owners' graveyards for having 0 loyalty.",
         "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty unless you control a Jace planeswalker.",
+        "Planeswalkers you control aren't put into their owners' graveyards for having 1 or less loyalty.",
     ] {
         assert!(
-            parse_static_line(text)
-                .is_none_or(|def| def.mode != StaticMode::ZeroLoyaltyGraveyardExemption),
-            "{text:?} must not lower to ZeroLoyaltyGraveyardExemption"
+            parse_static_line(text).is_none_or(|def| def.mode != zero_loyalty),
+            "invented variation {text:?} must not lower to the zero-loyalty exemption"
         );
     }
 }
@@ -15695,7 +15728,12 @@ fn static_legend_rule_permanents_you_control() {
     // CR 704.5j: Sakashima of a Thousand Faces / Mirror Box — controller scope.
     let def =
         parse_static_line("The \"legend rule\" doesn't apply to permanents you control.").unwrap();
-    assert_eq!(def.mode, StaticMode::LegendRuleDoesntApply);
+    assert_eq!(
+        def.mode,
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        }
+    );
     assert!(matches!(
         def.affected,
         Some(TargetFilter::Typed(TypedFilter {
@@ -15710,7 +15748,12 @@ fn static_legend_rule_subtype_scope() {
     // CR 704.5j: Sliver Gravemother — "doesn't apply to Slivers you control."
     let def =
         parse_static_line("The \"legend rule\" doesn't apply to Slivers you control.").unwrap();
-    assert_eq!(def.mode, StaticMode::LegendRuleDoesntApply);
+    assert_eq!(
+        def.mode,
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        }
+    );
     match def.affected {
         Some(TargetFilter::Typed(ref typed)) => {
             assert_eq!(typed.controller, Some(ControllerRef::You));
@@ -15740,7 +15783,12 @@ fn static_legend_rule_creature_tokens_scope() {
     let def =
         parse_static_line("The \"legend rule\" doesn't apply to creature tokens you control.")
             .unwrap();
-    assert_eq!(def.mode, StaticMode::LegendRuleDoesntApply);
+    assert_eq!(
+        def.mode,
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        }
+    );
     assert!(matches!(
         def.affected,
         Some(TargetFilter::Typed(TypedFilter {
@@ -15756,7 +15804,12 @@ fn static_legend_rule_creatures_you_control() {
     // CR 704.5j: Council of Reeds — bare permanent type "creatures you control".
     let def =
         parse_static_line("The \"legend rule\" doesn't apply to creatures you control.").unwrap();
-    assert_eq!(def.mode, StaticMode::LegendRuleDoesntApply);
+    assert_eq!(
+        def.mode,
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        }
+    );
     match def.affected {
         Some(TargetFilter::Typed(ref typed)) => {
             assert_eq!(typed.controller, Some(ControllerRef::You));
@@ -15774,7 +15827,12 @@ fn static_legend_rule_tokens_you_control() {
     // CR 111.1 + CR 704.5j: Cadric, Soul Kindler — "tokens you control".
     let def =
         parse_static_line("The \"legend rule\" doesn't apply to tokens you control.").unwrap();
-    assert_eq!(def.mode, StaticMode::LegendRuleDoesntApply);
+    assert_eq!(
+        def.mode,
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        }
+    );
     assert!(matches!(
         def.affected,
         Some(TargetFilter::Typed(TypedFilter {
@@ -15790,7 +15848,12 @@ fn static_legend_rule_commanders_you_control() {
     // CR 903.3 + CR 704.5j: "commanders you control".
     let def =
         parse_static_line("The \"legend rule\" doesn't apply to commanders you control.").unwrap();
-    assert_eq!(def.mode, StaticMode::LegendRuleDoesntApply);
+    assert_eq!(
+        def.mode,
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        }
+    );
     assert!(matches!(
         def.affected,
         Some(TargetFilter::Typed(TypedFilter {
@@ -15865,8 +15928,21 @@ fn static_cant_cause_forced_action_discard_or_sacrifice() {
 #[test]
 fn static_legend_rule_defers_unparseable_scopes() {
     // CR 704.5j: scopes this parser cannot resolve precisely, and conditional
-    // forms, must NOT be emitted as a LegendRuleDoesntApply static — they are
-    // deferred (left Unimplemented), never misparsed into a no-op exemption.
+    // forms, must NOT be emitted as a `RuleModExemption { action: LegendRule }`
+    // static — they are deferred (left Unimplemented), never misparsed into a
+    // no-op exemption.
+    //
+    // Positive reach guard: the real global line still lowers to the unified
+    // legend-rule action, so the negative loop below cannot pass vacuously if
+    // the parser is removed.
+    let real = parse_static_line("The \"legend rule\" doesn't apply.")
+        .expect("Mirror Gallery's printed line must lower to a legend-rule exemption");
+    assert_eq!(
+        real.mode,
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        }
+    );
     for text in [
             // Bare pronoun scope with no concrete filter — must defer, not be
             // emitted as a no-op exemption.
@@ -15878,7 +15954,9 @@ fn static_legend_rule_defers_unparseable_scopes() {
                 !matches!(
                     parse_static_line(text),
                     Some(StaticDefinition {
-                        mode: StaticMode::LegendRuleDoesntApply,
+                        mode: StaticMode::RuleModExemption {
+                            action: RuleModExemptionAction::LegendRule,
+                        },
                         ..
                     })
                 ),

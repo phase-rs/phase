@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "StaticMode serializes the zero-loyalty graveyard exemption used by Sanctum Lurker."
+  "reason": "StaticMode unifies the legend-rule and zero-loyalty graveyard exemptions into RuleModExemption { action: RuleModExemptionAction } for Sanctum Lurker, preserving the legacy saved names LegendRuleDoesntApply and ZeroLoyaltyGraveyardExemption."
 }

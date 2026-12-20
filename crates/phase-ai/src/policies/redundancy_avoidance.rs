@@ -1523,8 +1523,7 @@ fn quoted_static_mode_supports_redundancy(mode: &StaticMode) -> bool {
         | StaticMode::CantHaveKeyword { .. }
         | StaticMode::CantWinTheGame
         | StaticMode::CantLoseTheGame
-        | StaticMode::LegendRuleDoesntApply
-        | StaticMode::ZeroLoyaltyGraveyardExemption
+        | StaticMode::RuleModExemption { .. }
         | StaticMode::SpeedCanIncreaseBeyondFour
         | StaticMode::DefilerCostReduction { .. }
         | StaticMode::SkipStep { .. }

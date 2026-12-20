@@ -24701,7 +24701,10 @@ pub enum PerpetualGrantModification {
     /// as a synthetic self-affecting `StaticDefinition` onto `static_definitions`
     /// + `base_static_definitions`.
     AddStaticMode {
-        #[serde(deserialize_with = "crate::types::statics::deserialize_static_mode_fwd")]
+        #[serde(
+            serialize_with = "crate::types::statics::serialize_static_mode_compat",
+            deserialize_with = "crate::types::statics::deserialize_static_mode_fwd"
+        )]
         mode: StaticMode,
     },
     /// A full spell/activated ability body (Topsoil Turner's "{T}: Add {G}{G}."
@@ -47389,7 +47392,10 @@ impl TriggerDefinition {
 /// Static ability definition with typed fields. Zero params HashMap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaticDefinition {
-    #[serde(deserialize_with = "crate::types::statics::deserialize_static_mode_fwd")]
+    #[serde(
+        serialize_with = "crate::types::statics::serialize_static_mode_compat",
+        deserialize_with = "crate::types::statics::deserialize_static_mode_fwd"
+    )]
     pub mode: StaticMode,
     #[serde(default)]
     pub affected: Option<TargetFilter>,
@@ -49776,7 +49782,10 @@ pub enum ContinuousModification {
     /// Grants a rule-modification static mode (e.g. MustBeBlocked, CantBeBlocked)
     /// to the affected object. Applied at layer 6 (ability-modifying).
     AddStaticMode {
-        #[serde(deserialize_with = "crate::types::statics::deserialize_static_mode_fwd")]
+        #[serde(
+            serialize_with = "crate::types::statics::serialize_static_mode_compat",
+            deserialize_with = "crate::types::statics::deserialize_static_mode_fwd"
+        )]
         mode: StaticMode,
     },
     /// CR 113.3d + CR 604.1 + CR 613.1f: Grant a full static ability to the

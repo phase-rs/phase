@@ -20,8 +20,8 @@ use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::statics::{
     CombatAloneAction, CombatAloneRequirement, CostPaymentProhibition, CrewAction,
-    CrewContributionKind, DefendingPlayerAnchorPolarity, ProhibitionScope, StaticMode,
-    StaticModeKind,
+    CrewContributionKind, DefendingPlayerAnchorPolarity, ProhibitionScope, RuleModExemptionAction,
+    StaticMode, StaticModeKind,
 };
 use crate::types::zones::Zone;
 
@@ -273,13 +273,24 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
     // via player_has_cant_win(). Per CR 104.2a, the last-player-standing case
     // is not blocked by this static and is enforced by elimination::check_game_over.
     registry.insert(StaticMode::CantWinTheGame, handle_rule_mod);
-    // CR 704.5j: LegendRuleDoesntApply — affected permanents are excluded from
-    // the legend-rule SBA. Runtime enforcement is in sba.rs::legend_rule_exempt().
-    registry.insert(StaticMode::LegendRuleDoesntApply, handle_rule_mod);
-    // CR 704.5i: ZeroLoyaltyGraveyardExemption — affected planeswalkers are
-    // excluded from the zero-loyalty SBA. Runtime enforcement is in
-    // sba.rs::check_zero_loyalty().
-    registry.insert(StaticMode::ZeroLoyaltyGraveyardExemption, handle_rule_mod);
+    // CR 704.5j: RuleModExemption { action: LegendRule } — affected permanents
+    // are excluded from the legend-rule SBA. Runtime enforcement is in
+    // sba.rs::legend_rule_exempt() / check_legend_rule().
+    registry.insert(
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        },
+        handle_rule_mod,
+    );
+    // CR 704.5i: RuleModExemption { action: ZeroLoyalty } — affected
+    // planeswalkers are excluded from the zero-loyalty SBA. Runtime enforcement
+    // is in sba.rs::check_zero_loyalty().
+    registry.insert(
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLoyalty,
+        },
+        handle_rule_mod,
+    );
     // CR 702.179e: Card-specific rule modification allowing speed to exceed 4.
     registry.insert(StaticMode::SpeedCanIncreaseBeyondFour, handle_rule_mod);
     // CR 609.4b: "You may spend mana as though it were mana of any color."
@@ -3386,6 +3397,95 @@ mod tests {
 
     fn setup() -> GameState {
         GameState::new_two_player(42)
+    }
+
+    /// CR 704.5j / CR 704.5i: the static registry must register both concrete
+    /// `RuleModExemption` actions under the shared rule-modification handler,
+    /// each reporting its preserved legacy display name.
+    #[test]
+    fn rule_mod_exemption_registry_registers_both_actions() {
+        let registry = build_static_registry();
+        let state = setup();
+        for (action, legacy_name) in [
+            (RuleModExemptionAction::LegendRule, "LegendRuleDoesntApply"),
+            (
+                RuleModExemptionAction::ZeroLoyalty,
+                "ZeroLoyaltyGraveyardExemption",
+            ),
+        ] {
+            let mode = StaticMode::RuleModExemption { action };
+            let handler = registry
+                .get(&mode)
+                .unwrap_or_else(|| panic!("missing registry entry for {legacy_name}"));
+            assert_eq!(
+                handler(&state, &mode, ObjectId(1)),
+                vec![StaticEffect::RuleModification {
+                    mode: legacy_name.to_string(),
+                }]
+            );
+        }
+    }
+
+    /// CR 704.5j / CR 704.5i: committed fixtures stored the legacy bare-string
+    /// mode names; both the top-level `StaticDefinition.mode` (Mirror Gallery)
+    /// and the nested `GenericEffect` definition and `AddStaticMode`
+    /// modification (Hall of Echoes) must load as the unified action.
+    #[test]
+    fn committed_fixture_loads_legacy_rule_mod_exemption_names() {
+        use crate::types::ability::{ContinuousModification, Effect};
+
+        let db = crate::test_support::shared_card_db();
+        let legend_mode = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        };
+
+        let gallery = db
+            .get_face_by_name("Mirror Gallery")
+            .expect("Mirror Gallery is in the committed integration fixture");
+        let gallery_def = gallery
+            .static_abilities
+            .iter()
+            .find(|def| def.mode == legend_mode)
+            .expect("Mirror Gallery's legacy mode must load as unified LegendRule");
+        assert!(gallery_def.affected.is_none());
+
+        let hall = db
+            .get_face_by_name("Hall of Echoes")
+            .expect("Hall of Echoes is in the committed integration fixture");
+        let mut saw_nested_definition = false;
+        let mut saw_add_static_mode = false;
+        for ability in &hall.abilities {
+            let Some(sub) = ability.sub_ability.as_deref() else {
+                continue;
+            };
+            let Effect::GenericEffect {
+                static_abilities, ..
+            } = sub.effect.as_ref()
+            else {
+                continue;
+            };
+            for def in static_abilities {
+                if def.mode == legend_mode {
+                    saw_nested_definition = true;
+                }
+                for modification in &def.modifications {
+                    if matches!(
+                        modification,
+                        ContinuousModification::AddStaticMode { mode } if *mode == legend_mode
+                    ) {
+                        saw_add_static_mode = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            saw_nested_definition,
+            "Hall of Echoes nested static definition must load as unified LegendRule"
+        );
+        assert!(
+            saw_add_static_mode,
+            "Hall of Echoes AddStaticMode modification must load as unified LegendRule"
+        );
     }
 
     // ===== ROW B — the polarity-typed deferral rule, BEHAVIOURAL half =====

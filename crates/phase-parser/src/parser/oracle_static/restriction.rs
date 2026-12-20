@@ -7,6 +7,7 @@ use nom::sequence::{delimited, pair, preceded, terminated};
 
 use crate::parser::oracle_condition::parse_restriction_condition;
 use crate::types::ability::TurnWindow;
+use crate::types::statics::RuleModExemptionAction;
 
 #[allow(unused_imports)]
 use super::prelude::*;
@@ -69,7 +70,9 @@ pub(crate) fn parse_cast_and_activate_only_during(
 }
 
 /// CR 704.5j: Parse a "the \"legend rule\" doesn't apply [to <scope> you control]"
-/// static-ability line into a `LegendRuleDoesntApply` definition.
+/// static-ability line into a
+/// `StaticMode::RuleModExemption { action: RuleModExemptionAction::LegendRule }`
+/// definition.
 ///
 /// - Global form ("the legend rule doesn't apply.") → `affected: None`
 ///   (Mirror Gallery).
@@ -91,7 +94,10 @@ pub(crate) fn parse_legend_rule_exemption(
     // Global form: nothing (or just the sentence terminator) follows.
     if rest.lower.trim().trim_end_matches('.').trim().is_empty() {
         return Some(
-            StaticDefinition::new(StaticMode::LegendRuleDoesntApply).description(text.to_string()),
+            StaticDefinition::new(StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::LegendRule,
+            })
+            .description(text.to_string()),
         );
     }
 
@@ -99,16 +105,19 @@ pub(crate) fn parse_legend_rule_exemption(
     let scope = nom_tag_tp(&rest, " to ")?;
     let affected = parse_legend_rule_scope(&scope)?;
     Some(
-        StaticDefinition::new(StaticMode::LegendRuleDoesntApply)
-            .affected(affected)
-            .description(text.to_string()),
+        StaticDefinition::new(StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        })
+        .affected(affected)
+        .description(text.to_string()),
     )
 }
 
 /// CR 704.5i: Parse "Planeswalkers you control aren't put into their owners'
 /// graveyards for having 0 loyalty." (Sanctum Lurker) into a
-/// `ZeroLoyaltyGraveyardExemption` static whose controller-scoped affected
-/// filter names the planeswalkers the source's controller controls.
+/// `StaticMode::RuleModExemption { action: RuleModExemptionAction::ZeroLoyalty }`
+/// static whose controller-scoped affected filter names the planeswalkers the
+/// source's controller controls.
 ///
 /// Anchored on the full subject + predicate: conditional or compound variants
 /// fall through rather than being broadened past what the card says.
@@ -135,11 +144,13 @@ pub(crate) fn parse_zero_loyalty_exemption(
     }
     parse_predicate(rest.lower.trim_end()).ok()?;
     Some(
-        StaticDefinition::new(StaticMode::ZeroLoyaltyGraveyardExemption)
-            .affected(TargetFilter::Typed(
-                TypedFilter::new(TypeFilter::Planeswalker).controller(ControllerRef::You),
-            ))
-            .description(text.to_string()),
+        StaticDefinition::new(StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLoyalty,
+        })
+        .affected(TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Planeswalker).controller(ControllerRef::You),
+        ))
+        .description(text.to_string()),
     )
 }
 
