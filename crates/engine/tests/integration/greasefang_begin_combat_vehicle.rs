@@ -735,15 +735,18 @@ fn step_entry_targeted_trigger_surfaces_prompt_and_syncs_priority_player() {
 /// Matrix Row 6 + Hostile 6a:
 /// Loading decks with `The Wizardly Barge` (`Kindred Artifact — Wizard Vehicle`)
 /// via `load_deck_into_state` (no `CardDatabase`) excludes `"Vehicle"` from
-/// `state.all_creature_types` while retaining `"Wizard"`. Consequently,
+/// `state.all_creature_types` while retaining its creature types. Consequently,
 /// `Universal Automaton` (Changeling) in P0's graveyard is NOT targetable as a
 /// Vehicle by `Greasefang, Okiba Boss` (while `Parhelion II` IS).
 #[test]
 fn changeling_in_graveyard_is_not_targetable_as_vehicle_with_kindred_vehicle_in_deck() {
+    // A made-up creature type beside Wizard, so only reading this face can supply it.
+    let mut barge = the_wizardly_barge_face();
+    barge.card_type.subtypes.push("Testwizard".to_string());
     let make_deck_state = |include_parhelion_in_deck: bool| {
         let mut main_deck = vec![
             DeckEntry {
-                card: the_wizardly_barge_face(),
+                card: barge.clone(),
                 count: 1,
             },
             DeckEntry {
@@ -785,8 +788,8 @@ fn changeling_in_graveyard_is_not_targetable_as_vehicle_with_kindred_vehicle_in_
     // --- Positive + negative vocabulary & targeting with Parhelion II + Universal Automaton ---
     let mut state = make_deck_state(true);
     assert!(
-        state.all_creature_types.iter().any(|t| t == "Wizard"),
-        "reach-guard: Wizard from The Wizardly Barge must be in all_creature_types"
+        state.all_creature_types.iter().any(|t| t == "Testwizard"),
+        "reach-guard: The Wizardly Barge's creature types must be in all_creature_types"
     );
     assert!(
         !state
