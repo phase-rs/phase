@@ -22,6 +22,7 @@ import { useStillPendingCast } from "../../../hooks/useStillPendingCast.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildLegalActionsResult, buildManaPaymentWaitingFor, buildPendingCast, buildStackEntry, targetSelectionWaitingForFactory } from "../../../test/factories/gameStateFactory.ts";
@@ -712,6 +713,32 @@ describe("commit-owned cast and arrival", () => {
     expect(document.querySelector("[data-board-card-still]")).toBeNull();
     expect(castArcs()).toHaveLength(1);
     act(() => castArcs()[0]?.onComplete());
+  });
+
+  it("offers a spell returned from the stack to the open mobile drawer on the drawer layer", () => {
+    layer.supported = true;
+    const drawer = document.createElement("div");
+    drawer.setAttribute("data-draw-drawer-hand", "0");
+    Object.defineProperty(drawer, "offsetWidth", { value: 400 });
+    Object.defineProperty(drawer, "offsetHeight", { value: 300 });
+    drawer.getBoundingClientRect = () => new DOMRect(0, 400, 400, 300);
+    document.body.append(drawer);
+    useUiStore.setState({ mobileHandOpen: true });
+    try {
+      const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").instant();
+      const exit = { type: "ZoneChanged", data: { object_id: X, from: "Stack", to: "Hand" } } as const;
+      const { container } = render(<div />);
+      mountAnchor(container, "data-stack-entry", X, 40, 270);
+      seed(exit, bolt.params({ zone: "Stack" }).build(), bolt.params({ zone: "Hand" }).build());
+      renderOverlay();
+      commitPresentedState([exit]);
+      expect(layer.present).not.toHaveBeenCalled();
+      expect(castArcs()[0]?.board?.layer).toBe("drawer");
+      act(() => castArcs()[0]?.onComplete());
+    } finally {
+      drawer.remove();
+      useUiStore.setState({ mobileHandOpen: false });
+    }
   });
 
   it("offers a cast from the open mobile drawer to the drawer layer instead of WebGL", () => {

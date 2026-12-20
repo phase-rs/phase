@@ -3,9 +3,10 @@ import type * as Motion from "framer-motion";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-import type { CardPrinting, GameState, StackEntryDisplay } from "../../../adapter/types.ts";
+import type { CardPrinting, GameEvent, GameState, StackEntryDisplay } from "../../../adapter/types.ts";
 import { StackDisplay } from "../StackDisplay.tsx";
 import { stackSlideWaitMs } from "../../../animation/boardMotion.ts";
+import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -226,6 +227,74 @@ describe("StackDisplay real grouped surfaces", () => {
       else Reflect.deleteProperty(window, "innerWidth");
       if (height) Object.defineProperty(window, "innerHeight", height);
       else Reflect.deleteProperty(window, "innerHeight");
+    }
+  });
+
+  it("reports the stack-slide wait once for a countered spell leaving in two beats", () => {
+    const remand = 30;
+    const victim = 21;
+    const counter = 22;
+    const card = (id: number, name: string, zone: "Stack" | "Graveyard") => buildGameObject({
+      id, owner: 0, controller: 0, name, zone, display_visible_to_viewer: true,
+    });
+    const pre = buildGameState({
+      objects: buildObjectMap(
+        card(remand, "Remand", "Stack"),
+        card(victim, "Lightning Bolt", "Stack"),
+        card(counter, "Counterspell", "Stack"),
+      ),
+      stack: [remand, victim, counter].map((id) => buildStackEntry({ id, source_id: id, controller: 0 })),
+    });
+    const post = buildGameState({
+      objects: buildObjectMap(
+        card(remand, "Remand", "Stack"),
+        card(victim, "Lightning Bolt", "Graveyard"),
+        card(counter, "Counterspell", "Graveyard"),
+      ),
+      stack: [buildStackEntry({ id: remand, source_id: remand, controller: 0 })],
+    });
+    // The engine's order for a Counterspell: the victim leaves before the
+    // counter's resolution, and the counter itself leaves after it.
+    const events: GameEvent[] = [
+      { type: "SpellCountered", data: { object_id: victim, countered_by: counter } },
+      { type: "ZoneChanged", data: { object_id: victim, from: "Stack", to: "Graveyard" } },
+      { type: "EffectResolved", data: { kind: "Counter", source_id: counter } },
+      { type: "ZoneChanged", data: { object_id: counter, from: "Stack", to: "Graveyard" } },
+    ];
+    const steps = normalizeEvents(events);
+    expect(steps.map((step) => step.effects.map(({ event }) => event.type))).toEqual([
+      ["SpellCountered", "ZoneChanged"],
+      ["EffectResolved", "ZoneChanged"],
+    ]);
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.getAttribute("data-testid") === "stack-panel"
+        ? new DOMRect(200, 100, 240, 400)
+        : originalRect.call(this);
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { unmount } = render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    try {
+      act(() => {
+        useGameStore.setState({ gameState: pre, lastCommittedSeq: 0 });
+        const animation = useAnimationStore.getState();
+        animation.clearQueue();
+        animation.setAnimationNewState(post);
+        animation.enqueueSteps(steps, 1);
+      });
+      const step0 = useAnimationStore.getState().activeStep!;
+      const step1 = useAnimationStore.getState().queue[0]!;
+      expect(stackSlideWaitMs(step0)).toBe(400);
+      // Let the reservation land, then let the first beat end.
+      act(() => { vi.advanceTimersByTime(220); });
+      act(() => { vi.advanceTimersByTime(180); });
+      expect(useAnimationStore.getState().activeStep).toBe(step1);
+      expect(stackSlideWaitMs(step1)).toBe(0);
+    } finally {
+      unmount();
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      act(() => useAnimationStore.getState().clearQueue());
+      vi.useRealTimers();
     }
   });
 

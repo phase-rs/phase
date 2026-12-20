@@ -166,16 +166,16 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   );
   const inspectObject = useUiStore((s) => s.inspectObject);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
-  // A spell's stack entry id is its object id, so a card flight veils the
-  // entry by that id.
-  const flightHidden = useFlightVeil(entry.id, "Stack");
-
   // Live while the entry is on the stack. It is not once it has left (its own exit plays under
   // the pointer, beside entries still there) or once the stack has emptied (it leaves with the
   // panel, whose exit its own presence never sees). A card that is not live is inert: nothing
   // reaches it, focus leaves it, and it closes the preview it opened.
-  const isPresent = useIsPresent();
   const panelLeaving = useContext(StackPanelLeavingContext);
+  // A spell's stack entry id is its object id, so a card flight veils the
+  // entry by that id. The row leaves with its panel too, and its veil stays
+  // latched through that exit.
+  const flightHidden = useFlightVeil(entry.id, "Stack", panelLeaving);
+  const isPresent = useIsPresent();
   const isLive = isPresent && !panelLeaving;
   const isLiveRef = useRef(isLive);
   const askCalloutRef = useRef(onAskCallout);

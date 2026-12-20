@@ -490,7 +490,7 @@ function awaitsMulliganReview(post: GameState | null | undefined, ownerId: Playe
   return mulliganPhase(post, ownerId) !== undefined;
 }
 
-function drawerHand(ownerId: PlayerId): HTMLElement | null {
+export function drawerHand(ownerId: PlayerId): HTMLElement | null {
   if (!useUiStore.getState().mobileHandOpen) return null;
   const grid = firstRendered(drawerHandSelector(ownerId));
   return grid && onScreen(grid) ? grid : null;

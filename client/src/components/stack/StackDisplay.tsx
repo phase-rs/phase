@@ -545,6 +545,13 @@ export function StackDisplay({
   const displayStack = groupedStack.map((g) => g.entry);
   const depth = displayStack.length;
   const lastSettledSeq = Math.max(commitSeq, abandonedSeq);
+  const reservation = reserved && !isCollapsed && !shouldReduceMotion && !instant &&
+    reserved.generation === generation && reserved.cancellation === cancellation && reserved.seq > lastSettledSeq &&
+    (!activeStep || activeStep.snapshotSeq === reserved.seq) ? reserved : undefined;
+  // The reservation outlives a beat; read it without re-running the effect
+  // when its timer sets or refreshes it.
+  const reservationRef = useRef(reservation);
+  reservationRef.current = reservation;
   useLayoutEffect(() => {
     if (!activeStep) return;
     const noSlide = () => recordStackSlideWait(activeStep, 0);
@@ -570,6 +577,12 @@ export function StackDisplay({
       noSlide();
       return;
     }
+    // A later beat of the same snapshot whose reserved depth already equals
+    // this target has no slide of its own to wait for.
+    if (reservationRef.current?.depth === nextDepth) {
+      noSlide();
+      return;
+    }
     const timeScale = pace * cue.pacing;
     // The slide this render schedules is the only board-flight wait the step shows.
     recordStackSlideWait(activeStep, (cue.delay + BOARD_STACK_SLIDE_MS) * cue.pacing);
@@ -581,9 +594,6 @@ export function StackDisplay({
       clearTimeout(timer);
     };
   }, [activeStep, cancellation, depth, generation, instant, isCollapsed, lastSettledSeq, pace, shouldReduceMotion, showOwnerPrintings]);
-  const reservation = reserved && !isCollapsed && !shouldReduceMotion && !instant &&
-    reserved.generation === generation && reserved.cancellation === cancellation && reserved.seq > lastSettledSeq &&
-    (!activeStep || activeStep.snapshotSeq === reserved.seq) ? reserved : undefined;
   const layoutDepth = reservation?.depth ?? depth;
   const stackSlide = reservation ? `${BOARD_STACK_SLIDE_MS * reservation.pace}ms cubic-bezier(.3,.7,.25,1)` : undefined;
   const displayIdsKey = displayStack.map((entry) => entry.id).join(" ");

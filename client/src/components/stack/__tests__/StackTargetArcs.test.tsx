@@ -74,6 +74,32 @@ describe("StackTargetArcs", () => {
     }
   });
 
+  it("anchors the arrow on a drawn pending-cast hold while its veil replaces the entry", () => {
+    anchor("data-stack-entry", "7", 500);
+    anchor("data-object-id", "42", 100);
+    render(arcs(false));
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(path()).toBeTruthy();
+
+    const hold = anchor("data-pending-cast-hold", "7", 320);
+    let release: (() => void) | undefined;
+    let flight: (() => void) | undefined;
+    try {
+      act(() => { release = holdFlightVeil(7); });
+      act(() => { vi.advanceTimersByTime(400); });
+      // Source endpoint is the held copy's centre (325, 105), not the veiled entry's.
+      expect(path()).toMatch(/^M 325 105 /);
+
+      // A real flight hides the held copy; its veil still hides the arrow.
+      hold.style.visibility = "hidden";
+      act(() => { flight = holdFlightVeil(7, "except-Stack"); });
+      expect(path()).toBeUndefined();
+    } finally {
+      hold.remove();
+      act(() => { flight?.(); release?.(); });
+    }
+  });
+
   it.each([[0.4, 10], [0.04, 100]])("follows a target that moves %s px a frame", (step, frames) => {
     anchor("data-stack-entry", "7", 500);
     const target = anchor("data-object-id", "42", 100);

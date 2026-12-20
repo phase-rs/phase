@@ -31,6 +31,16 @@ interface ArcDatum {
   sourceSelector: string;
   targetSelector: string;
   targetMark?: ArcTargetMark;
+  /** The source is the drawn pending-cast hold standing in for the entry. */
+  heldPendingCast?: boolean;
+}
+
+/** A pending cast's held copy, while it is actually drawn (not hidden behind
+ *  a cast flight's own mask). Its hold veil replaces the stack entry. */
+function drawnPendingCastHold(id: ObjectId): HTMLElement | null {
+  const el = document.querySelector<HTMLElement>(`[data-pending-cast-hold="${id}"]`);
+  if (!el) return null;
+  return el.style.visibility === "hidden" || getComputedStyle(el).visibility === "hidden" ? null : el;
 }
 
 interface TargetMark {
@@ -85,11 +95,20 @@ export function StackTargetArcs({
   const arrowActiveId = `stack-arrow-active-${uid}`;
   const arrowInactiveId = `stack-arrow-inactive-${uid}`;
 
+  // A held copy for a pending cast is the card drawn in place of its veiled
+  // stack entry; the arc's source follows the copy that is shown.
+  const heldEntryIds = stack
+    .filter((entry) => drawnPendingCastHold(entry.id) !== null)
+    .map((entry) => entry.id)
+    .join(" ");
+
   // Build arc data for all stack entries that have targets
   const arcData = useMemo(() => {
     const result: ArcDatum[] = [];
+    const heldEntries = new Set(heldEntryIds === "" ? [] : heldEntryIds.split(" ").map(Number));
     for (const entry of stack) {
       const targets = detailsByEntry[String(entry.id)]?.targets ?? [];
+      const held = heldEntries.has(entry.id);
       for (let i = 0; i < targets.length; i++) {
         const target = targets[i].target;
         let targetSelector: string;
@@ -108,14 +127,15 @@ export function StackTargetArcs({
         result.push({
           key: `${entry.id}-${i}`,
           stackEntryId: entry.id,
-          sourceSelector: `[data-stack-entry="${entry.id}"]`,
+          sourceSelector: held ? `[data-pending-cast-hold="${entry.id}"]` : `[data-stack-entry="${entry.id}"]`,
           targetSelector,
           ...(targetMark && { targetMark }),
+          ...(held && { heldPendingCast: true }),
         });
       }
     }
     return result;
-  }, [detailsByEntry, stack, stackEntryRepresentatives]);
+  }, [detailsByEntry, heldEntryIds, stack, stackEntryRepresentatives]);
 
   useEffect(() => {
     const active = new Set<string>();
@@ -197,7 +217,10 @@ export function StackTargetArcs({
         </marker>
       </defs>
       {drawnArcs.map((arc) => {
-        if (flightVeilCovers({ flightVeiledObjectIds: veiledIds, flightVeilScopes }, arc.stackEntryId, "Stack")) return null;
+        // A hold veil covers the entry only because the drawn copy replaced it;
+        // a real flight (whose hold copy is hidden) still hides the arc.
+        const held = arc.heldPendingCast === true && drawnPendingCastHold(arc.stackEntryId) !== null;
+        if (!held && flightVeilCovers({ flightVeiledObjectIds: veiledIds, flightVeilScopes }, arc.stackEntryId, "Stack")) return null;
         const pos = positions.get(arc.key);
         if (!pos) return null;
         const isActive = arc.stackEntryId === activeEntryId;

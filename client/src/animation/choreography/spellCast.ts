@@ -1,5 +1,5 @@
 import {
-  boardFlightEndpoint, onScreen, sourceElement, viewportCardPose, type CardPose,
+  boardFlightEndpoint, drawerHand, onScreen, sourceElement, viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { flashCardArrival, playCardLanding, rememberCardLanding } from "../cardLanding.ts";
@@ -47,7 +47,11 @@ export const presentBoardFlight = (
     ? viewportCardPose(document.querySelector<HTMLElement>(`[data-pending-cast-hold="${objectId}"]`)) : null;
   const source = sourceElement(route, objectId);
   const measured = viewportCardPose(source);
-  const drawer = release?.layer === "drawer" || source?.closest("[data-drawer-card], [data-draw-drawer-hand]") != null;
+  // A card arriving in the open mobile drawer lands on a drawer card, which
+  // paints above the board layer; the flight must share that layer.
+  const drawer = release?.layer === "drawer"
+    || source?.closest("[data-drawer-card], [data-draw-drawer-hand]") != null
+    || (route.to === "Hand" && drawerHand(route.ownerId) !== null);
   const point = !measured && !held && !release && route.from !== "Stack" ? context.classic.snapshotRect(objectId) : undefined;
   const from = held ?? release?.pose ?? (route.from === "Stack" ? stackCardPose(objectId) : measured)
     ?? (point ? { x: point.left + point.width / 2, y: point.top + point.height / 2, w: point.width, h: point.height, angleDeg: 0 } : null);
