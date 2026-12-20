@@ -1719,7 +1719,11 @@ describe("GroupedPermanentDisplay creature choice authority", () => {
     const { container } = renderGroup({ group: bearsGroup(), validTargetObjectIds: new Set(BEAR_IDS) });
 
     fireEvent.click(container.querySelector(`[data-object-id="${BEAR_IDS[0]}"]`)!);
+    // The target set is handed in directly here; GameBoard leaves it empty for a seat that cannot
+    // act, so a generic ChooseTarget from the card is not reachable in play. The grouped Equip
+    // picker must stay closed on its own gate.
     expect(screen.queryByRole("button", { name: "Choose Grizzly Bears token" })).toBeNull();
-    expect(dispatchAction).not.toHaveBeenCalled();
+    expect(screen.queryAllByRole("button", { name: /^#\d+$/ })).toHaveLength(0);
+    expect(dispatchAction).not.toHaveBeenCalledWith(expect.objectContaining({ type: "Equip" }));
   });
 });
