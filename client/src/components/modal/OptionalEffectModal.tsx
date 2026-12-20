@@ -1,12 +1,52 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { ChoiceOutcomeLabel, ChoicePresentation, GameAction, GameState, PlayerRef, WaitingFor } from "../../adapter/types.ts";
+import type { AutoMayChoice, ChoiceOutcomeLabel, ChoicePresentation, GameAction, GameState, PlayerRef, WaitingFor } from "../../adapter/types.ts";
 import { SHORT_LANDSCAPE_QUERY } from "../../constants/ui.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
 import { renderDescription } from "../../utils/description.ts";
+import { useLocalizedCardContent } from "../../hooks/useLocalizedCardContent.ts";
+import { CardTextReference } from "../card/CardTextReference.tsx";
+import { RichLabel } from "../mana/RichLabel.tsx";
 import { ChoiceModal } from "./ChoiceModal.tsx";
+
+function RulesPreview({ name, text }: {
+  name: string;
+  text: NonNullable<ChoicePresentation["rules_text"]>;
+}) {
+  const { t } = useTranslation("game");
+  const localized = useLocalizedCardContent(name);
+  const panel = useRef<HTMLDivElement>(null);
+  const clause = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    // Scroll only the rules panel. Keep the dialog and its focused action in place.
+    const box = panel.current;
+    const mark = clause.current;
+    if (box && mark) {
+      box.scrollTop = mark.offsetTop - Math.max(0, (box.clientHeight - mark.offsetHeight) / 2);
+    }
+  }, [text.before, text.highlighted, text.after]);
+  return (
+    <div ref={panel} className="relative max-h-[38dvh] overflow-y-auto rounded-lg border border-white/10 bg-black/30 p-3 text-left">
+      <p lang="en" className="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-200">
+        <RichLabel text={text.before} />
+        {text.highlighted && (
+          <mark ref={clause} className="rounded bg-amber-300 px-0.5 font-semibold text-slate-950">
+            <RichLabel text={text.highlighted} />
+          </mark>
+        )}
+        <RichLabel text={text.after} />
+      </p>
+      {localized?.oracle_text && (
+        <details className="mt-2">
+          <summary className="cursor-pointer text-sm text-cyan-200">{t("cardTextReference.disclosure")}</summary>
+          <CardTextReference text={localized.oracle_text} />
+        </details>
+      )}
+    </div>
+  );
+}
 
 type OptionalEffectWaitingFor = Extract<
   WaitingFor,
@@ -60,7 +100,7 @@ function OptionalEffectPrompt({
     waitingFor.data.decision_subject_id == null
       ? undefined
       : objects?.[waitingFor.data.decision_subject_id];
-  const previewObj = decisionSubjectObj ?? sourceObj;
+  const previewObj = presentation?.rules_text ? sourceObj : decisionSubjectObj ?? sourceObj;
   const question = presentation?.question;
   const rawDescription = question
     ? question.type === "Generic" ? question.description : undefined
@@ -76,6 +116,9 @@ function OptionalEffectPrompt({
         return question.player.type === "You"
           ? t("choicePrompt.drawQuestion", { count: question.count })
           : t("choicePrompt.drawPlayerQuestion", { player: seat(question.player.id), count: question.count });
+      case "PayKicker":
+      case "PayLifeForEntry":
+      case "DiscardLandForEntry":
       case "Generic":
       case undefined:
         return t("optionalEffect.title", { name: sourceName });
@@ -85,7 +128,7 @@ function OptionalEffectPrompt({
     player.type === "You"
       ? t("choicePrompt.draw", { count })
       : t("choicePrompt.drawPlayer", { player: seat(player.id), count });
-  const labelText = (label: ChoiceOutcomeLabel) => {
+  const labelText = (label: ChoiceOutcomeLabel, answer: AutoMayChoice) => {
     switch (label.type) {
       case "KeepLibraryOrder": return t("choicePrompt.keepOrder");
       case "ShuffleLibrary":
@@ -105,6 +148,10 @@ function OptionalEffectPrompt({
           : t("choicePrompt.alwaysDrawPlayer", { player: seat(label.player.id), count: label.count });
       case "DontDraw": return t("choicePrompt.dontDraw");
       case "NeverDraw": return t("choicePrompt.neverDraw");
+      case "Kick":
+      case "DeclineKicker":
+      case "PayLifeForEntry":
+      case "DiscardLandForEntry": return answer.type === "Accept" ? t("optionalEffect.yes") : t("optionalEffect.no");
       case "Accept": return t("optionalEffect.yes");
       case "Decline": return t("optionalEffect.no");
       case "AlwaysAccept": return t("choicePrompt.alwaysAccept");
@@ -151,12 +198,13 @@ function OptionalEffectPrompt({
       defaultOptionId={presentation?.default_answer?.type}
       trapFocus={presentation?.default_answer != null}
       subtitle={description}
+      previewContent={presentation?.rules_text && <RulesPreview name={sourceName} text={presentation.rules_text} />}
       previewCardName={previewObj?.name}
       previewObjectId={previewObj?.id}
       layout={isShortLandscape ? "columns" : "stacked"}
       options={presentation?.outcomes.map(({ answer, label, remembered_label, tone }) => ({
         id: answer.type,
-        label: labelText(remember && remembered_label ? remembered_label : label),
+        label: labelText(remember && remembered_label ? remembered_label : label, answer),
         tone,
       })) ?? [
         { id: "Accept", label: t("optionalEffect.yes") },

@@ -2,7 +2,6 @@ import { act, cleanup, render } from "@testing-library/react";
 import type { RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AnimationStep } from "../../../animation/types.ts";
 import type { GameEvent } from "../../../adapter/types.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { director } from "../../../animation/director.ts";
@@ -22,7 +21,6 @@ import type { ParticleCanvasHandle } from "../ParticleCanvas.tsx";
 const particles = vi.hoisted(() => ({
   explosion: vi.fn(),
   projectile: vi.fn(),
-  spellImpact: vi.fn(),
   damageFlash: vi.fn(),
   playerDamage: vi.fn(),
   healEffect: vi.fn(),
@@ -65,6 +63,7 @@ const elves = gameObjectFactory.withId(X).named("Llanowar Elves").creature(1, 1)
 
 function seedCast() {
   currentSnapshot.set(X, new DOMRect(40, 600, 63, 88));
+  const event = { type: "SpellCast", data: { card_id: X, controller: 0, object_id: X } } as const;
   act(() => {
     useGameStore.setState({
       gameState: buildGameState({ objects: buildObjectMap(elves.inHand().build()) }),
@@ -74,14 +73,11 @@ function seedCast() {
         objects: buildObjectMap(elves.params({ zone: "Stack" }).build()),
       }),
     );
-    const event: AnimationStep["effects"][number]["event"] = {
-      type: "SpellCast",
-      data: { card_id: X, controller: 0, object_id: X },
-    };
     useAnimationStore
       .getState()
       .enqueueSteps([{ effects: [{ event, duration: 500 }], duration: 500 }], 1);
   });
+  return event;
 }
 
 beforeEach(() => {
@@ -102,17 +98,66 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it.each(["normal", "reduced motion", "speed zero"] as const)(
+  "a Classic hand-to-exile removal only covers a hidden card at normal pace (%s)", (mode) => {
+    // Llanowar Elves — “{T}: Add {G}.”
+    motionPreferences.reduced = mode === "reduced motion";
+    if (mode === "speed zero") usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const hud = document.createElement("div");
+    hud.dataset.playerHud = "4";
+    hud.getBoundingClientRect = () => new DOMRect(300, 120, 120, 32);
+    document.body.append(hud);
+    try {
+      const hiddenElves = elves.ownedBy(4).params({ display_visible_to_viewer: false });
+      const event: GameEvent = { type: "ZoneChanged", data: { object_id: X, from: "Hand", to: "Exile" } };
+      useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(hiddenElves.inHand().build()) }) });
+      useAnimationStore.getState().setAnimationNewState(buildGameState({ objects: buildObjectMap(hiddenElves.inExile().build()) }));
+      const seq = useGameStore.getState().lastCommittedSeq + 1;
+      useAnimationStore.getState().enqueueSteps(normalizeEvents([event]), seq);
+      const { container } = render(<AnimationOverlay containerRef={containerRef} />);
+      const box = container.querySelector("[data-quiet-removal='exile']");
+      if (mode === "normal") expect(box).toHaveTextContent("Hidden card");
+      else expect(box).toBeNull();
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(mode === "normal");
+      act(() => director.skip("all"));
+      expect(container.querySelector("[data-quiet-removal]")).toBeNull();
+      expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+    } finally {
+      hud.remove();
+    }
+  },
+);
+
 describe("AnimationOverlay re-render", () => {
   it("does not present an active step again when the overlay re-renders", () => {
-    seedCast();
+    const event = seedCast();
 
     const { rerender } = render(<AnimationOverlay containerRef={containerRef} />);
     expect(useAnimationStore.getState().activeStep).not.toBeNull();
-    expect(particles.spellImpact).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("[data-board-card-flight]")).toBeNull();
+    act(() => useGameStore.getState().commitEngineSnapshot({
+      state: useAnimationStore.getState().animationNewState!, seq: 1, legalResult: buildLegalActionsResult(),
+    }, { events: [event], presentedEvents: [event] }));
+    const flight = document.querySelector("[data-board-card-flight]");
+    expect(flight).not.toBeNull();
 
     rerender(<AnimationOverlay containerRef={containerRef} />);
 
-    expect(particles.spellImpact).toHaveBeenCalledTimes(1);
+    expect([...document.querySelectorAll("[data-board-card-flight]")]).toEqual([flight]);
+  });
+
+  it("lets live swings finish when the last step simply ends", () => {
+    seedCast();
+    render(<AnimationOverlay containerRef={containerRef} />);
+    slammed.cancel.mockClear();
+
+    act(() => useAnimationStore.getState().advanceStep());
+    expect(useAnimationStore.getState().activeStep).toBeNull();
+    expect(slammed.cancel).not.toHaveBeenCalled();
+
+    // Clearing a queue that has already drained still ends them.
+    act(() => useAnimationStore.getState().clearQueue());
+    expect(slammed.cancel).toHaveBeenCalled();
   });
 
   it("ends every lifted swing with its run, its session and its unmount", () => {
@@ -255,7 +300,7 @@ describe("settled P/T mounted one-shot ownership", () => {
     act(() => vi.advanceTimersByTime(150));
     expect(useAnimationStore.getState().activeStep).toBe(second);
     expect(handles).toHaveLength(4);
-    expect(presented).toHaveBeenNthCalledWith(2, second);
+    expect(presented.mock.calls[1][0]).toBe(second);
     expect(handles.slice(0, 2).every(h => vi.mocked(h.animation.cancel).mock.calls.length === 0)).toBe(true);
     act(() => vi.advanceTimersByTime(150));
     expect(useAnimationStore.getState().activeStep).toBeNull();

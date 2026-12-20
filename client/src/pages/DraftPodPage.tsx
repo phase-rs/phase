@@ -52,10 +52,13 @@ import {
   repairDraftWorkspacePileScale,
   saveDraftWorkspacePreferences,
   setArrivingCardBoardPreferences,
+  withBuilderLayoutChoices,
   type DraftWorkspacePreferences,
   type ResponsiveDraftLayout,
 } from "../components/draft/workspace/workspacePreferences";
+import { useDraftWorkspacePreferences } from "../components/draft/workspace/useDraftWorkspacePreferences";
 import { DraftWorkspace } from "../components/draft/workspace/DraftWorkspace";
+import type { WorkspaceOrderingSnapshot } from "../components/draft/workspace/usePoolOrdering";
 import { DEFAULT_PHYSICAL_DRAFT_ZONE, NO_DECK_ONLY_IDS, resolveWorkspacePickPlacement } from "../components/draft/workspace/workspacePlacement";
 import {
   useDraftWorkspaceDrag,
@@ -107,6 +110,19 @@ import { useEffectiveOffline } from "../stores/connectivityStore";
 // ── Setup Mode ────────────────────────────────────────────────────────
 
 type SetupMode = "choose" | "host" | "join";
+
+/** The pod store's workspace when a pending re-sort is ready to commit. */
+function readLatestWorkspace(): WorkspaceOrderingSnapshot | undefined {
+  const { view, workspaceState, pickInteractionLocked, paused } = useMultiplayerDraftStore.getState();
+  if (!view || !workspaceState) return undefined;
+  return {
+    workspace: workspaceState,
+    pool: view.pool,
+    groups: view.pool_groups,
+    locked: paused || pickInteractionLocked || draftViewPresentation(view).isReadOnly,
+    baseline: { view, workspace: workspaceState },
+  };
+}
 
 function readPickInteraction(): DraftPickInteractionSnapshot {
   const state = useMultiplayerDraftStore.getState();
@@ -1017,11 +1033,11 @@ function BetweenGamesView({
   const view = useMultiplayerDraftStore((s) => s.view);
   const intergameWorkspace = useMultiplayerDraftStore((s) => s.intergameWorkspaceState);
   const tabletLayout = responsiveLayout === "tablet-portrait" || responsiveLayout === "tablet-landscape";
-  const [workspacePreferences, setWorkspacePreferences] = useState<DraftWorkspacePreferences>(loadDraftWorkspacePreferences);
+  const [workspacePreferences, setWorkspacePreferences] = useDraftWorkspacePreferences();
   const handlePreferencesChange = useCallback((next: DraftWorkspacePreferences) => {
     setWorkspacePreferences(next);
     saveDraftWorkspacePreferences(next);
-  }, []);
+  }, [setWorkspacePreferences]);
 
   // Play/draw choice prompt (shown to the loser of the previous game)
   if (playDrawPrompt) {
@@ -1083,6 +1099,20 @@ function BetweenGamesView({
 
   // Sideboard editing (reuse deck from submitted or current mainDeck)
   if (sideboardPrompt && view && intergameWorkspace) {
+    const promptKey = intergamePromptKey({ sideboardPrompt, playDrawPrompt });
+    // A re-sort resolves against this prompt's workspace only: once the prompt
+    // ends or the sideboard is submitted, its result is discarded.
+    const readIntergameWorkspace = (): WorkspaceOrderingSnapshot | undefined => {
+      const state = useMultiplayerDraftStore.getState();
+      if (draftPodScreen(state) !== "betweenGames" || intergamePromptKey(state) !== promptKey
+        || state.sideboardSubmitted || !state.view || !state.intergameWorkspaceState) return undefined;
+      return {
+        pool: state.view.pool,
+        groups: state.view.pool_groups,
+        workspace: state.intergameWorkspaceState,
+        locked: false,
+      };
+    };
     const timerSec = timerRemainingMs != null ? Math.ceil(timerRemainingMs / 1000) : null;
 
     return (
@@ -1106,12 +1136,14 @@ function BetweenGamesView({
         </p>
         <div className={tabletLayout ? "min-h-0 flex-1 overflow-hidden" : undefined}>
           <LimitedDeckBuilder
+            key={promptKey}
             local={{
               view,
               workspace: intergameWorkspace,
               preferences: workspacePreferences,
               interactionLocked: false,
               capabilities: { kind: "fixed-pool" },
+              readLatestWorkspace: readIntergameWorkspace,
               onWorkspaceChange: setIntergameWorkspaceState,
               onPreferencesChange: handlePreferencesChange,
               onSubmitDeck: (_commanders) => {
@@ -1164,7 +1196,7 @@ function DraftingPhaseContent({
   const draftDoubleClickConfirmPick = usePreferencesStore((s) => s.draftDoubleClickConfirmPick);
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
   const [introDismissed, setIntroDismissed] = useState(false);
-  const [workspacePreferences, setWorkspacePreferences] = useState<DraftWorkspacePreferences>(loadDraftWorkspacePreferences);
+  const [workspacePreferences, setWorkspacePreferences] = useDraftWorkspacePreferences();
   const view = useMultiplayerDraftStore((s) => s.view);
   const selectedCard = useMultiplayerDraftStore((s) => s.selectedCard);
   const workspaceState = useMultiplayerDraftStore((s) => s.workspaceState);
@@ -1181,7 +1213,12 @@ function DraftingPhaseContent({
   const presentation = view ? draftViewPresentation(view) : null;
   const phoneToolbarPinned = phoneLayout && !mobileWorkspaceOpen;
   const handlePreferencesChange = useCallback((next: DraftWorkspacePreferences) => {
-    if (useMultiplayerDraftStore.getState().pickInteractionLocked) return;
+    if (useMultiplayerDraftStore.getState().pickInteractionLocked) {
+      // Builder layout choices made in Settings move no card and are saved
+      // already: a pick in flight defers every other change, never these.
+      setWorkspacePreferences((current) => withBuilderLayoutChoices(current, next));
+      return;
+    }
     setWorkspacePreferences(next);
     saveDraftWorkspacePreferences(next);
     // SYNCHRONOUSLY, not from an effect. Cards reach the pool on paths that
@@ -1193,7 +1230,7 @@ function DraftingPhaseContent({
     // columns. This is the only path that changes `deck`: the scale setters
     // below spread `current` and touch one numeric field.
     setArrivingCardBoardPreferences(next.sideboard);
-  }, []);
+  }, [setWorkspacePreferences]);
   // Mount only. The change path publishes for itself, above.
   useEffect(() => {
     setArrivingCardBoardPreferences(loadDraftWorkspacePreferences().sideboard);
@@ -1204,7 +1241,7 @@ function DraftingPhaseContent({
       saveDraftWorkspacePreferences(updated);
       return updated;
     });
-  }, []);
+  }, [setWorkspacePreferences]);
   // The pile surface's own scale, stored beside the pack surface's and never
   // shared with it: see `DRAFT_WORKSPACE_PILE_SCALE_DEFAULT`.
   const setPileScale = useCallback((next: number) => {
@@ -1213,7 +1250,7 @@ function DraftingPhaseContent({
       saveDraftWorkspacePreferences(updated);
       return updated;
     });
-  }, []);
+  }, [setWorkspacePreferences]);
   const handleDrop = useCallback((request: DraftDropRequest) => {
     const state = useMultiplayerDraftStore.getState();
     const outcome = request.source.kind === "pick"
@@ -1449,6 +1486,7 @@ function DraftingPhaseContent({
             <DraftWorkspace
               pool={view.pool}
               poolGroups={view.pool_groups}
+              distribution={view.distribution}
               workspace={workspaceState}
               preferences={workspacePreferences}
               interactionLocked={interactionLocked}
@@ -1456,7 +1494,8 @@ function DraftingPhaseContent({
               // Grants are never offered while drafting: the drafting phase's workspace
               // holds no Deck-only addition, so the capability is explicitly empty.
               deckOnlyIds={NO_DECK_ONLY_IDS}
-              onWorkspaceChange={(next) => useMultiplayerDraftStore.getState().setWorkspaceState(next)}
+              readLatestWorkspace={readLatestWorkspace}
+              onWorkspaceChange={(next, baseline) => useMultiplayerDraftStore.getState().setWorkspaceState(next, baseline)}
               onPreferencesChange={handlePreferencesChange}
               onCardHover={setHoveredCard}
               responsiveLayout={responsiveLayout}
@@ -1515,7 +1554,7 @@ function PodDeckBuilder({
   const submissionError = usePodErrorMessage(useMultiplayerDraftStore((s) => s.error));
   // The native server has no land-suggestion command, so its builder offers none.
   const nativeSession = useMultiplayerDraftStore((s) => s.transport === "native");
-  const [preferences, setPreferences] = useState<DraftWorkspacePreferences>(loadDraftWorkspacePreferences);
+  const [preferences, setPreferences] = useDraftWorkspacePreferences();
   const [confirmOpen, setConfirmOpen] = useState(false);
   // Single-use: `ConfirmDialog` exits through `AnimatePresence`, which keeps
   // the exiting buttons clickable with their previous handlers. Each handler
@@ -1525,7 +1564,7 @@ function PodDeckBuilder({
   const handlePreferencesChange = useCallback((next: DraftWorkspacePreferences) => {
     setPreferences(next);
     saveDraftWorkspacePreferences(next);
-  }, []);
+  }, [setPreferences]);
 
   if (!view || !workspace) return null;
 
@@ -1578,12 +1617,13 @@ function PodDeckBuilder({
           interactionLocked,
           capabilities: { kind: "editable-pool", suggestions: mode.kind === "deckbuilding" && !nativeSession },
           registrationRoute: podDeckRegistrationRoute(nativeSession, view),
+          readLatestWorkspace,
           onWorkspaceChange: (next, baseline) => useMultiplayerDraftStore.getState().setWorkspaceState(next, baseline),
           onWorkspaceTransaction: (next, baseline) => (useMultiplayerDraftStore.getState().setWorkspaceState(next, baseline)
             ? useMultiplayerDraftStore.getState().workspaceState
             : null),
           onPreferencesChange: handlePreferencesChange,
-          onAddBasicLand: (name) => useMultiplayerDraftStore.getState().addBasicLand(name),
+          onAddBasicLand: (name, stack) => useMultiplayerDraftStore.getState().addBasicLand(name, stack),
           onRemoveBasicLand: (name) => useMultiplayerDraftStore.getState().removeBasicLand(name),
           onAutoSuggestLands: autoSuggestLands,
           onSubmitDeck: confirmSubmitDeck,

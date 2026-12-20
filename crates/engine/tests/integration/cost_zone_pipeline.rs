@@ -37,7 +37,7 @@ use engine::types::phase::Phase;
 use engine::types::proposed_event::{ProposedEvent, ReplacementId};
 use engine::types::replacements::ReplacementEvent;
 use engine::types::resolution::ResolutionStateWire;
-use engine::types::triggers::TriggerMode;
+use engine::types::triggers::{ExploredCard, TriggerMode};
 use engine::types::zones::{EtbTapState, Zone};
 use serde_json::Value;
 use std::sync::Arc;
@@ -2641,6 +2641,125 @@ fn paused_mana_source_funds_a_combat_tax_through_the_resumable_root() {
         1,
         "the resumed cost produces mana exactly once"
     );
+}
+
+/// CR 508.1i + CR 508.2 + CR 117.3a + CR 616.1: Blood Pet sacrifices itself to
+/// add {B} for Archangel of Tithes's attack tax. Rest in Peace and the defender's
+/// Dauthi Voidwalker compete for the sacrificed card, so the tax payment pauses
+/// for Blood Pet's controller to choose. Answering finishes the attack; Blood
+/// Pet's departure triggers Extractor Demon, whose controller chooses its target,
+/// and the active player then has priority.
+#[test]
+fn attack_finished_by_a_paused_tax_payment_leaves_priority_with_the_active_player() {
+    use engine::game::combat::AttackTarget;
+    use engine::types::ability::TargetRef;
+
+    const BLOOD_PET: &str = "Sacrifice this creature: Add {B}.";
+    const REST_IN_PEACE: &str = "When this enchantment enters, exile all graveyards.\nIf a card or token would be put into a graveyard from anywhere, exile it instead.";
+    const DAUTHI_VOIDWALKER: &str = "Shadow (This creature can block or be blocked by only creatures with shadow.)\nIf a card would be put into an opponent's graveyard from anywhere, instead exile it with a void counter on it.\n{T}, Sacrifice this creature: Choose an exiled card an opponent owns with a void counter on it. You may play it this turn without paying its mana cost.";
+    const ARCHANGEL_OF_TITHES: &str = "Flying\nAs long as this creature is untapped, creatures can't attack you or planeswalkers you control unless their controller pays {1} for each of those creatures.\nAs long as this creature is attacking, creatures can't block unless their controller pays {1} for each of those creatures.";
+    const EXTRACTOR_DEMON_ORACLE: &str = "Flying\n\
+         Whenever another creature leaves the battlefield, you may have target player mill two \
+         cards.\n\
+         Unearth {2}{B} ({2}{B}: Return this card from your graveyard to the battlefield. It gains \
+         haste. Exile it at the beginning of the next end step or if it would leave the battlefield. \
+         Unearth only as a sorcery.)";
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pet = scenario
+        .add_creature_from_oracle(P0, "Blood Pet", 1, 1, BLOOD_PET)
+        .id();
+    let attacker = scenario.add_creature(P0, "Bear", 2, 2).id();
+    scenario.add_enchantment_from_oracle(P0, "Rest in Peace", REST_IN_PEACE);
+    scenario.add_creature_from_oracle(P1, "Dauthi Voidwalker", 3, 2, DAUTHI_VOIDWALKER);
+    scenario.add_creature_from_oracle(P1, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES);
+    let demon = scenario
+        .add_creature_from_oracle(P1, "Extractor Demon", 5, 5, EXTRACTOR_DEMON_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    runner.pass_both_players();
+
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![(attacker, AttackTarget::Player(P1))],
+            bands: vec![],
+        })
+        .expect("the taxed attack opens the combat-tax prompt");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::CombatTaxPayment { player: P0, .. }
+        ),
+        "expected P0's attack tax, got {:?}",
+        runner.state().waiting_for
+    );
+
+    runner
+        .act(GameAction::PayCombatTax { accept: true })
+        .expect("paying the tax pauses on Blood Pet's sacrifice replacement choice");
+    let waiting = runner.state().waiting_for.clone();
+    match waiting {
+        WaitingFor::ReplacementChoice {
+            player,
+            candidate_count,
+            candidates,
+            ..
+        } => {
+            assert_eq!(player, P0, "Blood Pet's controller chooses");
+            assert_eq!(
+                candidate_count, 2,
+                "Rest in Peace and Dauthi Voidwalker compete"
+            );
+            let mut names: Vec<&str> = candidates.iter().map(|c| c.source_name.as_str()).collect();
+            names.sort_unstable();
+            assert_eq!(names, vec!["Dauthi Voidwalker", "Rest in Peace"]);
+        }
+        other => panic!("expected Blood Pet's replacement choice, got {other:?}"),
+    }
+
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("answering the replacement finishes the payment and the attack");
+    assert_eq!(
+        runner.state().objects[&pet].zone,
+        Zone::Exile,
+        "the chosen replacement exiles Blood Pet"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player: P1, .. }
+        ),
+        "expected Extractor Demon's controller to choose a target, got {:?}",
+        runner.state().waiting_for
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("P1's Extractor Demon targets P0");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(
+        runner
+            .state()
+            .combat
+            .as_ref()
+            .map(|combat| combat.attackers.len()),
+        Some(1),
+        "the attack commits once the tax is paid"
+    );
+    let sources: Vec<ObjectId> = runner
+        .state()
+        .stack
+        .iter()
+        .map(|entry| entry.source_id)
+        .collect();
+    assert_eq!(sources, vec![demon]);
 }
 
 /// Well of Lost Dreams ("Whenever you gain life, you may pay {X}, where X is less
@@ -15276,6 +15395,19 @@ fn cloak_tracked_exile_delivery_stays_synchronous_and_cloaks_every_member() {
 
 /// W-169 (red first): a revealed explore land's replaceable Library→Hand move
 /// must settle before the Explore trigger event or a chained continuation runs.
+///
+/// The redirect board is synthetic because no printed, non-Un card redirects a
+/// card being put into a hand. The MTGJSON `5.3.0+20261203` AtomicCards query
+/// for "would be put into … hand … instead" / "instead of putting … into …
+/// hand" hits only Back for Seconds, Caravan Vigil, Celestial Reunion and The
+/// Five Doctors (alternatives inside the spell's own instruction, not standing
+/// replacements) and The Grand Calcutron. The Grand Calcutron is disqualified:
+/// it is an Un-card (UST/ULST, `isFunny`, no format legality) and its
+/// "program" destination is not a zone in the Comprehensive Rules. Draw
+/// replacements do not apply, since explore's land delivery is a put-into-hand,
+/// not a draw. The real-card counterpart for the same paused-completion seam
+/// is `nicanzil_nonland_graveyard_redirect_publishes_after_replacement_choice`
+/// (Rest in Peace + Leyline of the Void on the nonland graveyard move).
 #[test]
 fn explore_land_redirect_pauses_before_explore_tail() {
     let mut scenario = GameScenario::new();
@@ -15334,6 +15466,12 @@ fn explore_land_redirect_pauses_before_explore_tail() {
         )),
         "the explore tail must not precede the replacement choice"
     );
+    assert!(
+        !initial_events
+            .iter()
+            .any(|event| matches!(event, GameEvent::Explored { .. })),
+        "CR 701.44b: the permanent has not explored before the land delivery settles"
+    );
 
     let completed = runner
         .act(GameAction::ChooseReplacement { index: 0 })
@@ -15359,6 +15497,29 @@ fn explore_land_redirect_pauses_before_explore_tail() {
             .count(),
         1,
         "a redirected land still completes exactly one explore"
+    );
+    // CR 701.44a: the branch is bound at reveal, so a land redirected away
+    // from the hand still made this an explore of a land card.
+    let explored: Vec<_> = initial_events
+        .iter()
+        .chain(completed.events.iter())
+        .filter_map(|event| match event {
+            GameEvent::Explored {
+                explorer: snapshot,
+                revealed,
+            } => Some((
+                snapshot
+                    .as_deref()
+                    .map(|snapshot| snapshot.identity.object_id),
+                *revealed,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        explored,
+        vec![(Some(explorer), Some(ExploredCard::Land))],
+        "a redirected land is still explored as a land card, exactly once"
     );
     assert_eq!(
         initial_events

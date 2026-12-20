@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefCallback } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type RefCallback } from "react";
 import { useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
+import { useLiveAnnouncement } from "./useLiveAnnouncement";
 
 import type { DraftCardInstance } from "../../../adapter/draft-adapter";
 import type { PackCompatibilityActivation, PackDragController, PackDropSource } from "../PackDisplay";
@@ -296,7 +297,7 @@ function intersectRects(left: DOMRect, right: DOMRect): DOMRect | null {
 }
 
 export interface DraftWorkspaceDragController extends PackDragController {
-  readonly announcement: string;
+  readonly announcement: string | ReactElement;
   readonly activeTarget: TargetResolution | null;
   /** The lifted card; it changes only when a drag starts, drops or ends. */
   readonly liftedDrag: DraftWorkspaceLiftedDrag | null;
@@ -359,7 +360,7 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
   const { t } = useTranslation("draft");
   const optionsRef = useRef(options);
   optionsRef.current = options;
-  const [announcement, setAnnouncement] = useState("");
+  const [announcement, setAnnouncement] = useLiveAnnouncement();
   const [activeTarget, setActiveTarget] = useState<TargetResolution | null>(null);
   const [liftedDrag, setLiftedDrag] = useState<DraftWorkspaceLiftedDrag | null>(null);
   const [geometryRevision, setGeometryRevision] = useState(0);
@@ -399,7 +400,7 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
         column: target.column + 1,
       }));
     }
-  }, [t]);
+  }, [setAnnouncement, t]);
 
   const clearRetainedTarget = useCallback(() => {
     retainedTargetRef.current = null;
@@ -543,7 +544,7 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
     publishTarget(null);
     if (announceCancellation) setAnnouncement(t("workspace.drag.cancelled"));
     if (settlementRef.current === null) sessionRef.current = null;
-  }, [cancelPendingGeometryRefresh, clearRetainedTarget, publishTarget, releaseCapture, releaseLiftedDrag, t]);
+  }, [cancelPendingGeometryRefresh, clearRetainedTarget, publishTarget, releaseCapture, releaseLiftedDrag, setAnnouncement, t]);
 
   const finishSettlement = useCallback(() => {
     const settlement = settlementRef.current;
@@ -559,7 +560,7 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
     }
     settlementRef.current = null;
     sessionRef.current = null;
-  }, [clearRetainedTarget, t]);
+  }, [clearRetainedTarget, setAnnouncement, t]);
 
   const conflictSettlement = useCallback(() => {
     const settlement = settlementRef.current;
@@ -924,7 +925,7 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
     }
     cancelPendingGeometryRefresh();
     publishTarget(resolveEffectiveTarget(event.clientX, event.clientY, session.source));
-  }, [cancelPendingGeometryRefresh, liftDrag, publishTarget, resolveEffectiveTarget, scheduleFollow, t]);
+  }, [cancelPendingGeometryRefresh, liftDrag, publishTarget, resolveEffectiveTarget, scheduleFollow, setAnnouncement, t]);
 
   const handlePointerUp = useCallback<PackDragController["handlePointerUp"]>((event) => {
     const session = sessionRef.current;
@@ -1065,7 +1066,7 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
       sessionRef.current = null;
       publishTarget(null);
     });
-  }, [cancelPendingGeometryRefresh, classifyAdmission, clearRetainedTarget, conflictSettlement, finishSettlement, publishTarget, releaseCapture, releaseLiftedDrag, resolveEffectiveTarget, retirePointer, t]);
+  }, [cancelPendingGeometryRefresh, classifyAdmission, clearRetainedTarget, conflictSettlement, finishSettlement, publishTarget, releaseCapture, releaseLiftedDrag, resolveEffectiveTarget, retirePointer, setAnnouncement, t]);
 
   const handlePointerCancel = useCallback<PackDragController["handlePointerCancel"]>((event) => {
     const session = sessionRef.current;

@@ -6,9 +6,8 @@ use std::sync::LazyLock;
 use crate::game::game_object::LinkedAbilitySource;
 use crate::types::ability::{
     rewrite_filter_props, AbilityTag, BlockerCountThreshold, CoinFlipResult, ControllerRef,
-    DamageKindFilter, DestinationConstraint, DieResultFilter, EffectKind, FilterProp,
-    ManaAbilityProducedFilter, OriginConstraint, PlayOriginQualifier, TargetFilter, TargetRef,
-    TriggerDefinition, TypedFilter,
+    DamageKindFilter, DestinationConstraint, EffectKind, FilterProp, ManaAbilityProducedFilter,
+    OriginConstraint, PlayOriginQualifier, TargetFilter, TargetRef, TriggerDefinition, TypedFilter,
 };
 use crate::types::events::{
     BoundActivationCost, ExertOrigin, GameEvent, PlayerActionKind, TriggeredAbilityOrigin,
@@ -18,7 +17,8 @@ use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::statics::TriggerCause;
 use crate::types::triggers::{
-    AbilityLifecyclePoint, CausedAbilitySource, ControlChangeSide, PlaneswalkRole, TriggerMode,
+    AbilityLifecyclePoint, CausedAbilitySource, ControlChangeSide, ExploredCard, PlaneswalkRole,
+    TriggerMode,
 };
 use crate::types::zones::Zone;
 
@@ -198,7 +198,7 @@ fn trigger_route(mode: &TriggerMode) -> Option<TriggerRoute> {
         TriggerMode::Fight | TriggerMode::FightOnce => silent(match_fight),
         // Matches every event, a departure's included.
         TriggerMode::Immediate | TriggerMode::Always => fires(match_always),
-        TriggerMode::Explored => silent(match_explored),
+        TriggerMode::Explored { .. } => silent(match_explored),
         TriggerMode::TurnFaceUp => silent(match_turn_face_up),
         TriggerMode::ManifestDread => silent(match_manifest_dread),
         TriggerMode::DayTimeChanges => silent(match_day_time_changes),
@@ -460,7 +460,12 @@ pub fn build_trigger_registry() -> HashMap<TriggerMode, TriggerMatcher> {
     r.insert(TriggerMode::FightOnce, match_fight);
     r.insert(TriggerMode::Immediate, match_always);
     r.insert(TriggerMode::Always, match_always);
-    r.insert(TriggerMode::Explored, match_explored);
+    // CR 701.44a + CR 701.44b: one matcher for every revealed-card qualifier;
+    // it reads the qualifier off the trigger's mode. Each qualifier is a
+    // distinct registry key (it participates in `TriggerMode`'s Hash/Eq).
+    for revealed in [None, Some(ExploredCard::Land), Some(ExploredCard::Nonland)] {
+        r.insert(TriggerMode::Explored { revealed }, match_explored);
+    }
 
     // Promoted trigger matchers -- face-down mechanics
     r.insert(TriggerMode::TurnFaceUp, match_turn_face_up);
@@ -1353,6 +1358,22 @@ fn count_matching_trigger_event_subjects(
         GameEvent::CreatureExerted { object_id, .. } => count_one(*object_id),
         GameEvent::CreatureEnlisted { attacker, .. } => count_one(*attacker),
         GameEvent::ArmyAmassed { object_id, .. } => count_one(*object_id),
+        // CR 701.44c: the exploring permanent is judged on the event's
+        // snapshot (its LKI when it has left), the same predicate
+        // `match_explored` uses; a redacted viewer copy counts nothing.
+        // CR 702.26b + CR 702.26d: a phased-out explorer counts for nothing
+        // (`explorer_observable`, also as `match_explored` uses it).
+        GameEvent::Explored { explorer, .. } => explorer.as_deref().map_or(0, |explorer| {
+            u32::from(
+                explorer_observable(state, explorer)
+                    && observed_subject_matches_filter(
+                        state,
+                        Some(filter),
+                        explorer,
+                        source_context,
+                    ),
+            )
+        }),
         GameEvent::ObjectTouched { object_id, .. } => count_one(*object_id),
         // Un-card events carry no object subject.
         GameEvent::UnTellPerformed { .. }
@@ -1470,6 +1491,8 @@ fn count_matching_trigger_event_subjects(
         | GameEvent::ShortcutRepetition { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
+        // CR 733.1: no abilities trigger from an undone cast, so it names no subject.
+        | GameEvent::SpellCastCancelled { .. }
         | GameEvent::ObjectIntensified { .. }
         | GameEvent::ExtraTurnCreated { .. }
         | GameEvent::ObjectConjured { .. }
@@ -1570,6 +1593,7 @@ fn count_matching_trigger_event_subjects(
         // CR 714.2: names a Saga, but chapter-ability meta-triggers are never
         // batched ("one or more" has no reading over chapter resolutions).
         | GameEvent::SagaChapterAbilityResolved { .. }
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. } => 0,
     }
 }
@@ -2383,7 +2407,7 @@ enum SpellOnStackClass {
     Copy,
 }
 
-// CR 603.6a + CR 707.10: spell-on-stack trigger. `SpellCast` fires only on a
+// CR 601.2i + CR 707.10: spell-on-stack trigger. `SpellCast` fires only on a
 // cast, `SpellCopy` only on a copy, and `SpellCastOrCopy` (Magecraft) on both.
 pub(super) fn match_spell_cast(
     event: &GameEvent,
@@ -2484,15 +2508,6 @@ pub(super) fn match_spell_cast(
             .map(super::ability_utils::declared_targets_in_chain)
             .unwrap_or_default();
         if !count.admits(&targets) {
-            return false;
-        }
-    }
-    // CR 115.9b: Check "that targets [X]" constraint (.any() semantics).
-    if let Some(targets_filter) = valid_card
-        .as_deref()
-        .and_then(super::filter::extract_targets)
-    {
-        if !stack_entry_targets_any(state, *object_id, &targets_filter, source_context) {
             return false;
         }
     }
@@ -3558,9 +3573,21 @@ pub(super) fn match_taps(
     if let GameEvent::PermanentTapped {
         object_id,
         caused_by,
-        ..
+        incarnation,
     } = event
     {
+        // CR 400.7: a tap of an earlier incarnation of the trigger's own source
+        // (tapped, then exiled and returned in the same resolution) happened to a
+        // different object; the returned permanent has no relation to it. Checked
+        // ahead of both branches, so self taps and self-referential `valid_card`
+        // filters alike refuse it. A legacy event without an incarnation keeps
+        // the storage-id reading.
+        if *object_id == source_id
+            && incarnation
+                .is_some_and(|tapped| tapped != source_context.identity.reference.incarnation)
+        {
+            return false;
+        }
         // If valid_card is set, check the tapped object matches (e.g. "opponent's creature")
         if trigger.valid_card.is_some() {
             if !valid_card_matches(trigger, state, *object_id, source_context) {
@@ -4754,7 +4781,22 @@ fn observed_subject_matches(
     if subject.zone != Zone::Battlefield {
         return false;
     }
-    match &trigger.valid_card {
+    observed_subject_matches_filter(state, trigger.valid_card.as_ref(), subject, source_context)
+}
+
+/// CR 400.7 + CR 603.10a / CR 701.44c: a `valid_card` filter judged on an
+/// event's observed subject snapshot (look-back triggers read it per CR
+/// 603.10a; an explore's departed explorer is judged by its last known
+/// information per CR 701.44c): `SelfRef` by exact incarnation, `SpecificObject` by id,
+/// and any other filter only when the snapshot can answer it exactly. Shared
+/// by trigger matching and batch subject counting so both read one predicate.
+fn observed_subject_matches_filter(
+    state: &GameState,
+    valid_card: Option<&TargetFilter>,
+    subject: &crate::types::events::EventObjectSnapshot,
+    source_context: &TriggerSourceContext,
+) -> bool {
+    match valid_card {
         None => true,
         Some(TargetFilter::SelfRef) => subject.identity == source_context.identity.reference,
         Some(TargetFilter::SpecificObject { id }) => subject.identity.object_id == *id,
@@ -4817,29 +4859,62 @@ pub(super) fn match_always(
     true
 }
 
-/// CR 701.44b: Explored — fires when a creature explores.
-/// When `valid_card` is set (e.g. "whenever a creature you control explores"),
-/// the filter is checked against the event's source_id (the exploring creature).
+/// CR 701.44b: Explored — fires when a permanent explores (`GameEvent::Explored`).
+/// CR 701.44a: a qualified trigger ("explores a land card" / "explores a nonland
+/// card") fires only when the explore's revealed card took that branch; an
+/// explore that revealed nothing (an empty library) satisfies no qualifier.
+/// `valid_card` (e.g. "whenever a creature you control explores") is checked
+/// against the event's snapshot of the exploring permanent — CR 701.44c: its
+/// last known information when it left the battlefield (or ceased to exist)
+/// before the explore completed, never the live object at the same id.
+/// CR 603.10 + CR 702.26b + CR 702.26d: an explorer still on the battlefield
+/// but phased out immediately after its explore is treated as though it does
+/// not exist and not under its controller's control, so no "a creature (you
+/// control) explores" condition matches it (`explorer_observable`).
 pub(super) fn match_explored(
     event: &GameEvent,
     trigger: &TriggerDefinition,
     source_context: &TriggerSourceContext,
     state: &GameState,
 ) -> bool {
-    if let GameEvent::EffectResolved {
-        kind: EffectKind::Explore,
-        source_id: explorer_id,
-        ..
-    } = event
-    {
-        if trigger.valid_card.is_some() {
-            valid_card_matches(trigger, state, *explorer_id, source_context)
-        } else {
-            true
+    let GameEvent::Explored { explorer, revealed } = event else {
+        return false;
+    };
+    let TriggerMode::Explored { revealed: required } = &trigger.mode else {
+        return false;
+    };
+    if let Some(required) = required {
+        if *revealed != Some(*required) {
+            return false;
         }
-    } else {
-        false
     }
+    // CR 400.2: a snapshot dropped from a viewer's copy names no explorer, so
+    // it matches nothing (fail closed).
+    explorer.as_deref().is_some_and(|explorer| {
+        explorer_observable(state, explorer)
+            && observed_subject_matches(state, trigger, explorer, source_context)
+    })
+}
+
+/// CR 701.44b + CR 603.10 + CR 702.26b + CR 702.26d + CR 701.44c: an explore's
+/// explorer, as explore triggers see it. Trigger conditions read objects as
+/// they exist immediately after the explore: an explorer still on the
+/// battlefield but phased out is treated as though it does not exist, so no
+/// "a creature (you control) explores" condition matches it, whatever the
+/// filter. A departed explorer is judged on its snapshot (its last known
+/// information, CR 701.44c), exactly as before; a phased-in one on its live
+/// snapshot.
+///
+/// The phasing is read live on the snapshot's exact incarnation. `match_explored`
+/// reads it in the action that published the explore, when nothing can have
+/// changed it. The "that many" count (`count_matching_trigger_event_subjects`)
+/// may read it later, at the trigger's resolution. No printed explore trigger
+/// uses that count.
+fn explorer_observable(
+    state: &GameState,
+    explorer: &crate::types::events::EventObjectSnapshot,
+) -> bool {
+    !super::effects::explore::explorer_phased_out(state, explorer.identity)
 }
 
 /// CR 701.57a: Discover — fires when a discover effect resolves.
@@ -6128,11 +6203,7 @@ pub(super) fn match_rolled_die(
             let Some(rolled) = *result else {
                 return false;
             };
-            let ok = match filter {
-                DieResultFilter::Exact(faces) => faces.contains(&rolled),
-                DieResultFilter::AtLeast(min) => rolled >= *min,
-            };
-            if !ok {
+            if !filter.matches(rolled) {
                 return false;
             }
         }
@@ -6855,7 +6926,7 @@ pub(super) fn match_vehicle_crewed(
     _state: &GameState,
 ) -> bool {
     let source_id = source_event_subject_id(source_context);
-    matches!(event, GameEvent::VehicleCrewed { vehicle_id, .. } if *vehicle_id == source_id)
+    matches!(event, GameEvent::VehicleCrewed { vehicle_id, .. } if *vehicle_id == Some(source_id))
 }
 
 /// CR 702.184a: Matches when a Spacecraft's station ability resolves.
@@ -6882,7 +6953,7 @@ pub(super) fn match_saddled(
     _state: &GameState,
 ) -> bool {
     let source_id = source_event_subject_id(source_context);
-    matches!(event, GameEvent::Saddled { mount_id, .. } if *mount_id == source_id)
+    matches!(event, GameEvent::Saddled { mount_id, .. } if *mount_id == Some(source_id))
 }
 
 /// CR 702.122: Actor-side crew trigger — fires when any creature in the crew
@@ -7066,41 +7137,6 @@ fn valid_player_is_controller(
     source_context.source_read(state).controller() == player_id
 }
 
-/// CR 115.9b: Check that a stack entry has at least one target matching the filter.
-/// A spell with no targets does not satisfy "that targets X" (it doesn't target at all).
-fn stack_entry_targets_any(
-    state: &GameState,
-    stack_object_id: ObjectId,
-    constraint: &TargetFilter,
-    source_context: &TriggerSourceContext,
-) -> bool {
-    let entry = state.stack.iter().find(|e| e.id == stack_object_id);
-    let Some(entry) = entry else {
-        return false;
-    };
-    let Some(ability) = entry.ability() else {
-        return false;
-    };
-    let targets = super::ability_utils::declared_targets_in_chain(ability);
-    if targets.is_empty() {
-        return false;
-    }
-    let source_controller = Some(source_context.source_read(state).controller());
-    let ctx = super::filter::FilterContext::from_trigger_source(source_context);
-    targets.iter().any(|t| match t {
-        TargetRef::Object(id) => {
-            super::filter::matches_stack_entry_object_target(state, *id, constraint, &ctx)
-        }
-        TargetRef::Player(pid) => super::filter::player_matches_target_filter_in_state(
-            state,
-            constraint,
-            *pid,
-            source_controller,
-            Some(ctx.source_id),
-        ),
-    })
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -7138,9 +7174,9 @@ mod tests {
     use crate::game::zones::create_object;
     use crate::parser::oracle_trigger::parse_trigger_line;
     use crate::types::ability::{
-        Comparator, ControllerRef, DamageAmountScope, DamageAmountThreshold, FilterProp,
-        QuantityExpr, ResolvedAbility, TargetFilter, TriggerCondition, TriggerDefinition,
-        TypeFilter, TypedFilter,
+        Comparator, ControllerRef, DamageAmountScope, DamageAmountThreshold, DieResultFilter,
+        FilterProp, QuantityExpr, ResolvedAbility, TargetFilter, TriggerCondition,
+        TriggerDefinition, TypeFilter, TypedFilter,
     };
     use crate::types::card_type::CoreType;
     use crate::types::events::{ClashResult, GameEvent, ManaTapState, PlayerActionKind};
@@ -9379,6 +9415,7 @@ mod tests {
         let unrelated = GameEvent::CardsDrawn {
             player_id: PlayerId(0),
             count: 1,
+            hand_slot: None,
         };
         assert!(!match_play_card_without_reader(
             &unrelated,
@@ -10796,6 +10833,7 @@ mod tests {
             from: Some(from),
             to,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Test Object".to_string(),
                 core_types,
                 subtypes: subtypes.into_iter().map(str::to_string).collect(),
@@ -10925,6 +10963,7 @@ mod tests {
             from: None,
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 ..ZoneChangeRecord::test_minimal(ObjectId(9), None, Zone::Graveyard)
             }),
@@ -11069,6 +11108,7 @@ mod tests {
             from: Some(Zone::Hand),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Artifact],
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -11097,6 +11137,7 @@ mod tests {
             from: None,
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Munitions".to_string(),
                 core_types: vec![CoreType::Artifact],
                 controller: PlayerId(0),
@@ -11445,6 +11486,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 attachments: vec![AttachmentSnapshot {
                     object_id: skullclamp,
                     identity: Some(skullclamp_identity),
@@ -11534,6 +11576,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 attachments: vec![AttachmentSnapshot {
                     object_id: aura,
                     identity: Some(aura_identity),
@@ -11661,6 +11704,7 @@ mod tests {
             from: Some(Zone::Graveyard),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
                 arrival: crate::types::game_state::ArrivalIdentity {
@@ -11683,6 +11727,7 @@ mod tests {
             from: Some(Zone::Graveyard),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 controller: PlayerId(1),
                 owner: PlayerId(1),
                 arrival: crate::types::game_state::ArrivalIdentity {
@@ -11712,6 +11757,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -11813,6 +11859,7 @@ mod tests {
                 from,
                 to,
                 record: Box::new(ZoneChangeRecord {
+                    departed_face_down: None,
                     power: (Some(5)).into(),
                     toughness: (Some(5)).into(),
                     ..*record
@@ -11833,6 +11880,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 power: (Some(2)).into(),
                 toughness: (Some(2)).into(),
@@ -19148,7 +19196,8 @@ mod tests {
         let state = setup();
         let trigger = make_trigger(TriggerMode::Stationed);
         let event = GameEvent::VehicleCrewed {
-            vehicle_id: ObjectId(42),
+            vehicle_id: Some(ObjectId(42)),
+            source: Some(ObjectIncarnationRef::of(ObjectId(42), 1)),
             creatures: vec![ObjectId(7)],
         };
         // Crew events don't trigger station listeners.
@@ -19201,7 +19250,8 @@ mod tests {
         trigger.valid_card = Some(TargetFilter::SelfRef);
 
         let event = GameEvent::VehicleCrewed {
-            vehicle_id: ObjectId(999),
+            vehicle_id: Some(ObjectId(999)),
+            source: Some(ObjectIncarnationRef::of(ObjectId(999), 1)),
             creatures: vec![ace],
         };
         assert!(match_crews(
@@ -19241,7 +19291,8 @@ mod tests {
         });
 
         let event = GameEvent::VehicleCrewed {
-            vehicle_id: ObjectId(999),
+            vehicle_id: Some(ObjectId(999)),
+            source: Some(ObjectIncarnationRef::of(ObjectId(999), 1)),
             creatures: vec![other_legendary],
         };
         // source_id = tiana (trigger owner); actor = other_legendary (not source).
@@ -19280,7 +19331,8 @@ mod tests {
         });
 
         let event = GameEvent::VehicleCrewed {
-            vehicle_id: ObjectId(999),
+            vehicle_id: Some(ObjectId(999)),
+            source: Some(ObjectIncarnationRef::of(ObjectId(999), 1)),
             creatures: vec![bear],
         };
         assert!(!match_crews(
@@ -19300,26 +19352,34 @@ mod tests {
         let mut trigger = make_trigger(TriggerMode::SaddlesOrCrews);
         trigger.valid_card = Some(TargetFilter::SelfRef);
 
-        let crew_event = GameEvent::VehicleCrewed {
-            vehicle_id: ObjectId(999),
-            creatures: vec![vaulter],
-        };
-        let saddle_event = GameEvent::Saddled {
-            mount_id: ObjectId(998),
-            creatures: vec![vaulter],
-        };
-        assert!(match_saddles_or_crews(
-            &crew_event,
-            &trigger,
-            &test_trigger_source_context(&state, vaulter),
-            &state
-        ));
-        assert!(match_saddles_or_crews(
-            &saddle_event,
-            &trigger,
-            &test_trigger_source_context(&state, vaulter),
-            &state
-        ));
+        let actor = test_trigger_source_context(&state, vaulter);
+        let source = ObjectId(999);
+        let recipient = test_trigger_source_context(&state, source);
+        let crewed = make_trigger(TriggerMode::Crewed);
+        let saddled = make_trigger(TriggerMode::Saddled);
+        // CR 702.122e + CR 702.171b: only a present recipient gets its own trigger.
+        for id in [Some(source), None] {
+            let crew = GameEvent::VehicleCrewed {
+                vehicle_id: id,
+                source: Some(ObjectIncarnationRef::of(source, 1)),
+                creatures: vec![vaulter],
+            };
+            let saddle = GameEvent::Saddled {
+                mount_id: id,
+                source: Some(ObjectIncarnationRef::of(source, 1)),
+                creatures: vec![vaulter],
+            };
+            assert!(match_saddles_or_crews(&crew, &trigger, &actor, &state));
+            assert!(match_saddles_or_crews(&saddle, &trigger, &actor, &state));
+            assert_eq!(
+                match_vehicle_crewed(&crew, &crewed, &recipient, &state),
+                id.is_some()
+            );
+            assert_eq!(
+                match_saddled(&saddle, &saddled, &recipient, &state),
+                id.is_some()
+            );
+        }
     }
 
     /// Stamp the given object with `CoreType::Creature` so that
@@ -19664,10 +19724,11 @@ mod tests {
             "Wildgrowth Walker",
         );
 
-        let controlled_event = GameEvent::EffectResolved {
-            kind: EffectKind::Explore,
-            source_id: controlled_explorer,
-            subject: None,
+        let controlled_event = GameEvent::Explored {
+            explorer: state
+                .capture_event_object_snapshot(controlled_explorer)
+                .map(Box::new),
+            revealed: Some(ExploredCard::Nonland),
         };
         assert!(match_explored(
             &controlled_event,
@@ -19676,10 +19737,11 @@ mod tests {
             &state
         ));
 
-        let opponent_event = GameEvent::EffectResolved {
-            kind: EffectKind::Explore,
-            source_id: opponent_explorer,
-            subject: None,
+        let opponent_event = GameEvent::Explored {
+            explorer: state
+                .capture_event_object_snapshot(opponent_explorer)
+                .map(Box::new),
+            revealed: Some(ExploredCard::Nonland),
         };
         assert!(!match_explored(
             &opponent_event,
@@ -19687,6 +19749,294 @@ mod tests {
             &test_trigger_source_context(&state, source_id),
             &state
         ));
+
+        // CR 701.44b: explore triggers match only `GameEvent::Explored`; the
+        // instruction's `EffectResolved` bookkeeping for the same explorer
+        // (which a replaced explore also emits, CR 603.2g) never fires them.
+        let generic_completion = GameEvent::EffectResolved {
+            kind: EffectKind::Explore,
+            source_id: controlled_explorer,
+            subject: None,
+        };
+        assert!(!match_explored(
+            &generic_completion,
+            &trigger,
+            &test_trigger_source_context(&state, source_id),
+            &state
+        ));
+    }
+
+    /// CR 603.10 + CR 702.26b + CR 702.26d: an explorer still on the
+    /// battlefield but phased out when its explore is checked is treated as
+    /// though it does not exist, so neither the explore matcher nor the
+    /// "that many" subject count sees it; phased back in, both do.
+    #[test]
+    fn explore_triggers_skip_a_phased_out_explorer() {
+        use crate::game::game_object::{PhaseOutCause, PhaseStatus};
+
+        let mut state = setup();
+        let source_id = create_object(
+            &mut state,
+            CardId(343),
+            PlayerId(0),
+            "Wildgrowth Walker".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, source_id);
+        let explorer = create_object(
+            &mut state,
+            CardId(344),
+            PlayerId(0),
+            "Merfolk Branchwalker".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, explorer);
+        let trigger = parse_trigger_line(
+            "Whenever a creature you control explores, put a +1/+1 counter on this creature and you gain 3 life.",
+            "Wildgrowth Walker",
+        );
+        let filter = trigger
+            .valid_card
+            .clone()
+            .expect("the trigger names \"a creature you control\"");
+        let event = GameEvent::Explored {
+            explorer: state.capture_event_object_snapshot(explorer).map(Box::new),
+            revealed: Some(ExploredCard::Land),
+        };
+
+        state.objects.get_mut(&explorer).unwrap().phase_status = PhaseStatus::PhasedOut {
+            cause: PhaseOutCause::Directly,
+        };
+        let context = test_trigger_source_context(&state, source_id);
+        assert!(!match_explored(&event, &trigger, &context, &state));
+        assert_eq!(
+            count_matching_trigger_event_subjects(&state, &context, &filter, &event),
+            0
+        );
+
+        state.objects.get_mut(&explorer).unwrap().phase_status = PhaseStatus::PhasedIn;
+        let context = test_trigger_source_context(&state, source_id);
+        assert!(match_explored(&event, &trigger, &context, &state));
+        assert_eq!(
+            count_matching_trigger_event_subjects(&state, &context, &filter, &event),
+            1
+        );
+    }
+
+    /// CR 701.44a + CR 701.44b: each qualified trigger fires only on its own
+    /// revealed-card branch; the unqualified trigger fires on every explore,
+    /// including one that revealed nothing (an empty library).
+    #[test]
+    fn explored_trigger_reads_revealed_card_qualifier() {
+        let mut state = setup();
+        let nicanzil = create_object(
+            &mut state,
+            CardId(345),
+            PlayerId(0),
+            "Nicanzil, Current Conductor".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, nicanzil);
+        let walker = create_object(
+            &mut state,
+            CardId(346),
+            PlayerId(0),
+            "Wildgrowth Walker".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, walker);
+        let explorer = create_object(
+            &mut state,
+            CardId(347),
+            PlayerId(0),
+            "Merfolk Branchwalker".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, explorer);
+
+        let land_trigger = parse_trigger_line(
+            "Whenever a creature you control explores a land card, you may put a land card from your hand onto the battlefield tapped.",
+            "Nicanzil, Current Conductor",
+        );
+        let nonland_trigger = parse_trigger_line(
+            "Whenever a creature you control explores a nonland card, put a +1/+1 counter on Nicanzil.",
+            "Nicanzil, Current Conductor",
+        );
+        let any_trigger = parse_trigger_line(
+            "Whenever a creature you control explores, put a +1/+1 counter on this creature and you gain 3 life.",
+            "Wildgrowth Walker",
+        );
+
+        let snapshot = state.capture_event_object_snapshot(explorer).map(Box::new);
+        let event = |revealed| GameEvent::Explored {
+            explorer: snapshot.clone(),
+            revealed,
+        };
+        let fires = |trigger: &TriggerDefinition, source, revealed| {
+            match_explored(
+                &event(revealed),
+                trigger,
+                &test_trigger_source_context(&state, source),
+                &state,
+            )
+        };
+        let land = Some(ExploredCard::Land);
+        let nonland = Some(ExploredCard::Nonland);
+
+        assert_eq!(
+            [
+                fires(&land_trigger, nicanzil, land),
+                fires(&land_trigger, nicanzil, nonland),
+                fires(&land_trigger, nicanzil, None),
+            ],
+            [true, false, false],
+            "\"explores a land card\" fires only on a revealed land"
+        );
+        assert_eq!(
+            [
+                fires(&nonland_trigger, nicanzil, land),
+                fires(&nonland_trigger, nicanzil, nonland),
+                fires(&nonland_trigger, nicanzil, None),
+            ],
+            [false, true, false],
+            "\"explores a nonland card\" fires only on a revealed nonland card"
+        );
+        assert_eq!(
+            [
+                fires(&any_trigger, walker, land),
+                fires(&any_trigger, walker, nonland),
+                fires(&any_trigger, walker, None),
+            ],
+            [true, true, true],
+            "an unqualified explore trigger fires on every explore"
+        );
+    }
+
+    /// CR 701.44c + CR 400.7: an explore trigger judges the event's snapshot of
+    /// the exploring permanent, never the live object at its id. A departed
+    /// explorer matches by its last known controller and the revealed-card
+    /// qualifier; a snapshot dropped from a viewer's copy matches nothing; the
+    /// batch subject count reads the same predicate.
+    #[test]
+    fn explored_trigger_matches_departed_snapshot_by_lki_controller() {
+        let mut state = setup();
+        let walker = create_object(
+            &mut state,
+            CardId(350),
+            PlayerId(0),
+            "Wildgrowth Walker".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, walker);
+        let opponent_walker = create_object(
+            &mut state,
+            CardId(351),
+            PlayerId(1),
+            "Wildgrowth Walker".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, opponent_walker);
+        let nicanzil = create_object(
+            &mut state,
+            CardId(352),
+            PlayerId(0),
+            "Nicanzil, Current Conductor".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, nicanzil);
+        let explorer = create_object(
+            &mut state,
+            CardId(353),
+            PlayerId(0),
+            "Merfolk Branchwalker".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, explorer);
+        let snapshot = state
+            .capture_event_object_snapshot(explorer)
+            .expect("the explorer is on the battlefield");
+
+        let any_trigger = parse_trigger_line(
+            "Whenever a creature you control explores, put a +1/+1 counter on this creature and you gain 3 life.",
+            "Wildgrowth Walker",
+        );
+        let nonland_trigger = parse_trigger_line(
+            "Whenever a creature you control explores a nonland card, put a +1/+1 counter on Nicanzil.",
+            "Nicanzil, Current Conductor",
+        );
+        let filter = any_trigger
+            .valid_card
+            .clone()
+            .expect("\"a creature you control\" is a valid_card filter");
+        let land_event = GameEvent::Explored {
+            explorer: Some(Box::new(snapshot.clone())),
+            revealed: Some(ExploredCard::Land),
+        };
+        let redacted_event = GameEvent::Explored {
+            explorer: None,
+            revealed: Some(ExploredCard::Land),
+        };
+
+        let observe = |state: &GameState, trigger: &TriggerDefinition, source, event| {
+            let context = test_trigger_source_context(state, source);
+            (
+                match_explored(event, trigger, &context, state),
+                count_matching_trigger_event_subjects(state, &context, &filter, event),
+            )
+        };
+
+        // The explorer ceased to exist: no live object answers its id.
+        let departed = state.objects.remove(&explorer).expect("explorer exists");
+        assert!(!state.objects.contains_key(&explorer));
+        assert_eq!(
+            observe(&state, &any_trigger, walker, &land_event),
+            (true, 1),
+            "the departed explorer's LKI controller is the observer's controller"
+        );
+        assert_eq!(
+            observe(&state, &any_trigger, opponent_walker, &land_event),
+            (false, 0),
+            "an opponent's observer does not see a creature it controls explore"
+        );
+        assert!(
+            !observe(&state, &nonland_trigger, nicanzil, &land_event).0,
+            "a land reveal does not satisfy the nonland qualifier"
+        );
+        assert_eq!(
+            observe(&state, &any_trigger, walker, &redacted_event),
+            (false, 0),
+            "a redacted snapshot names no explorer and fails closed"
+        );
+
+        // Hostile reuse: a live opponent creature now answers the same id. The
+        // snapshot, not the live object, decides.
+        let mut reused = departed;
+        reused.controller = PlayerId(1);
+        reused.owner = PlayerId(1);
+        state.objects.insert(explorer, reused);
+        assert_eq!(
+            observe(&state, &any_trigger, walker, &land_event),
+            (true, 1),
+            "the live object reusing the id must not change the match"
+        );
+        assert_eq!(
+            observe(&state, &any_trigger, opponent_walker, &land_event),
+            (false, 0),
+            "the live object's controller must not make the opponent's observer fire"
+        );
+    }
+
+    /// CR 701.44a + CR 701.44b: every revealed-card qualifier is a registry key,
+    /// so coverage reports each explore-trigger shape as supported.
+    #[test]
+    fn trigger_registry_keys_every_explored_qualifier() {
+        let registry = build_trigger_registry();
+        for revealed in [None, Some(ExploredCard::Land), Some(ExploredCard::Nonland)] {
+            assert!(
+                registry.contains_key(&TriggerMode::Explored { revealed }),
+                "registry must key Explored {{ revealed: {revealed:?} }}"
+            );
+        }
     }
 
     #[test]
@@ -20073,7 +20423,8 @@ mod tests {
         let source = ObjectId(42);
 
         let event = GameEvent::VehicleCrewed {
-            vehicle_id: ObjectId(999),
+            vehicle_id: Some(ObjectId(999)),
+            source: Some(ObjectIncarnationRef::of(ObjectId(999), 1)),
             creatures: vec![source],
         };
         assert!(match_crews(
@@ -20084,7 +20435,8 @@ mod tests {
         ));
 
         let wrong_event = GameEvent::VehicleCrewed {
-            vehicle_id: ObjectId(999),
+            vehicle_id: Some(ObjectId(999)),
+            source: Some(ObjectIncarnationRef::of(ObjectId(999), 1)),
             creatures: vec![ObjectId(7)],
         };
         assert!(!match_crews(
@@ -20126,6 +20478,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -20154,6 +20507,7 @@ mod tests {
             from: Some(Zone::Library),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -20183,6 +20537,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -20215,6 +20570,7 @@ mod tests {
             from: Some(Zone::Library),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -20500,6 +20856,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -20527,6 +20884,7 @@ mod tests {
             from: Some(Zone::Library),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -21720,6 +22078,7 @@ mod tests {
             from: Some(Zone::Graveyard),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 core_types: vec![CoreType::Creature],
                 owner: pile_owner,
                 arrival: crate::types::game_state::ArrivalIdentity {

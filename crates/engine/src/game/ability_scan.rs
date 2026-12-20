@@ -97,35 +97,42 @@ use crate::game::filter::{shared_quality_characteristic_reads, CharacteristicKin
 use crate::types::ability::LifeGainBasis;
 use crate::types::ability::TurnOrderAnchor;
 use crate::types::ability::{
-    AbilityCondition, AbilityCost, AbilityDefinition, AttachCardinality, AttachSelection,
-    AttachmentReferent, AttackSubject, AttackersDeclaredCountSubject, CardTypeSetSource,
-    CastManaSpentMetric, CastPermissionConstraint, CastingPermission, ChoiceType, CoinFlipRun,
-    ConjureSource, ContinuousModification, ControllerRef, CopyRecipient, CountScope,
-    CounterSourceRider, DamageSource, DelayedTriggerCondition, DieRollModifier, Duration,
-    EachDamageRecipient, Effect, EffectScope, FilterProp, ForEachCategoryAction, GuessSubject,
-    KeeperConstraint, LibraryInstructionActor, LibraryPosition, ManaProduction, ModalChoice,
-    ModalSelectionCondition, ModalSelectionConstraint, MultiTargetSpec, NameStickerSet,
-    ObjectScope, ParsedCondition, PendingEntersModifications, PlayerFilter, PlayerScope, PtValue,
+    AbilityCondition, AbilityCost, AbilityDefinition, AdditionalCost, AttachCardinality,
+    AttachSelection, AttachmentReferent, AttackSubject, AttackersDeclaredCountSubject,
+    CardTypeSetSource, CastManaSpentMetric, CastPermissionConstraint, CastingPermission,
+    CastingRestriction, ChoiceType, CoinFlipRun, ConjureSource, ContinuousModification,
+    ControllerRef, CopiableValues, CopyRecipient, CostReduction, CountScope, CounterSourceRider,
+    DamageSource, DelayedTriggerCondition, DieRollModifier, Duration, EachDamageRecipient, Effect,
+    EffectScope, ExiledSpellRider, FaceDownProfile, FilterProp, ForEachCategoryAction,
+    GuessSubject, KeeperConstraint, LibraryInstructionActor, LibraryPosition, ManaProduction,
+    ModalChoice, ModalSelectionCondition, ModalSelectionConstraint, MultiTargetSpec,
+    NameStickerSet, ObjectScope, ParsedCondition, PendingEntersModifications,
+    PerpetualGrantModification, PerpetualModification, PlayerFilter, PlayerScope, PtValue,
     QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementCondition,
-    ResolvedAbility, SearchSelectionConstraint, SpellStackToGraveyardReplacement, StaticCondition,
+    ResolutionCastCleanup, ResolutionCastSuccessAction, ResolvedAbility, SearchSelectionConstraint,
+    SolveCondition, SpellCastingOption, SpellStackToGraveyardReplacement, StaticCondition,
     TargetFilter, TokenAttackDestination, TrackedAnaphorSource, TriggerCondition,
-    TriggerConstraint, TriggerDefinition, TriggerLimitSpend, TypedFilter, UnlessPayModifier,
-    UnlessPayScaling, UntilCondition, VoteSubject, ZoneChangeClause, ZoneChoiceCandidateSource,
-    ZoneOwner,
+    TriggerConstraint, TriggerDefinition, TriggerLimitSpend, TurnWindow, TypedFilter,
+    UnlessPayModifier, UnlessPayScaling, UntilCondition, VoteSubject, ZoneChangeClause,
+    ZoneChoiceCandidateSource, ZoneOwner,
 };
 #[cfg(test)]
 use crate::types::ability::{AttackRelationReading, CoAttackerScope};
 use crate::types::ability::{
     GameRestriction, PlayWindow, ProhibitedActivity, RestrictionPlayerScope,
 };
+use crate::types::card::{CardFace, CleaveVariant};
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::keywords::{
-    BestowCost, BuybackCost, CyclingCost, DisguiseCost, EchoCost, EmbalmCost, EscapeCost,
-    EternalizeCost, EvokeCost, FlashbackCost, Keyword, ProtectionColorSet, ProtectionTarget,
-    WardCost,
+    BestowCost, BlitzCost, BuybackCost, CyclingCost, DisguiseCost, EchoCost, EmbalmCost,
+    EntwineCost, EscapeCost, EternalizeCost, EvokeCost, FlashbackCost, Keyword, MorphCost,
+    ProtectionColorSet, ProtectionTarget, ReplicateCost, WardCost,
 };
 use crate::types::mana::CouldProduceMeasure;
+use crate::types::mana::{ManaRestriction, ManaSpellGrant};
+use crate::types::object_data::BackFaceData;
 use crate::types::statics::{CastFrequency, StaticMode};
+use crate::types::token_spec::{TokenCharacteristics, TokenSpec};
 use crate::types::triggers::AttackTargetFilter;
 
 /// The three independent classification axes, accumulated over one AST walk.
@@ -228,6 +235,30 @@ impl<'a> Axes<'a> {
             source_counters: self.source_counters || other.source_counters,
             history: self.history.or(other.history),
             that_player: self.that_player || other.that_player,
+        }
+    }
+
+    /// ORs only the last-turn damage-history diagnostic bit into `.history`,
+    /// leaving every member bit and other axis unchanged. Use only for opaque AST
+    /// payloads no scanner descends; never for no-reader shapes.
+    #[cfg_attr(not(test), allow(dead_code))] // reachable closure has no opaque AST arm left
+    fn with_unscanned_last_turn_damage_history(self) -> Axes<'a> {
+        Axes {
+            history: self.history.or(HistoryReads::last_turn_damage_history()),
+            ..self
+        }
+    }
+
+    /// ORs only the last-turn damage-history diagnostic bit `other` reports into
+    /// `.history`, preserving member bits and every other axis.
+    fn or_last_turn_damage_diagnostic_from<'b>(self, other: Axes<'b>) -> Axes<'a> {
+        if other.history.reads_last_turn_damage_history() {
+            Axes {
+                history: self.history.or(HistoryReads::last_turn_damage_history()),
+                ..self
+            }
+        } else {
+            self
         }
     }
 
@@ -436,6 +467,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         context: _,              // SpellContext: cast-time fact snapshot, not a live read
         optional_targeting: _,   // bool
         optional: _,             // bool
+        printed_clause: _,
         accepted_counter_placement: _,
         optional_player,
         optional_for: _,         // OpponentMayScope: AnyOpponent/AnyPlayer, no read
@@ -610,15 +642,19 @@ fn scan_modal_choice(m: &ModalChoice, mode: ScanMode) -> Axes<'_> {
         allow_repeat_modes: _,
         // Cast-time modal-cap predicates: announcement-time, so only their history read counts.
         constraints,
+        // Spree per-mode mana costs: `ManaCost` carries only shards/generic, no AST payload.
         mode_costs: _,
         mode_pawprints: _,
         pawprint_block: _,
-        entwine_cost: _,
+        entwine_cost,
         selection: _,
     } = m;
     let mut acc = scan_player_filter(chooser, mode);
     if let Some(qty) = dynamic_max_choices {
         acc = acc.or(scan_quantity_expr(qty, mode));
+    }
+    if let Some(cost) = entwine_cost {
+        acc = acc.or(scan_ability_cost(cost, mode));
     }
     for constraint in constraints {
         acc.history = acc.history.or(modal_constraint_history(constraint, mode));
@@ -1022,8 +1058,8 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             enters_blocking,
             static_abilities,
             enter_with_counters,
-            // read-free: literal name/types/colors/supertypes and enter-state flags
-            // express no resolution-time dynamic read.
+            // read-free: literal name/types/colors/supertypes, host-choice timing
+            // and enter-state flags express no resolution-time dynamic read.
             name: _,
             types: _,
             colors: _,
@@ -1064,14 +1100,10 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                         mode,
                     ));
                 }
-                // A granted static's condition + its layered modifications.
+                // Each granted static's complete definition (mode, affected,
+                // condition, per-player gate, attack-defended rider, modifications).
                 for sd in static_abilities {
-                    if let Some(cond) = &sd.condition {
-                        acc = acc.or(scan_static_condition(cond, mode));
-                    }
-                    for m in &sd.modifications {
-                        acc = acc.or(scan_continuous_modification(m, mode));
-                    }
+                    acc = acc.or(scan_resolved_continuous_static(sd, mode));
                 }
                 for (_counter_type, qty) in enter_with_counters {
                     acc = acc.or(scan_quantity_expr(qty, mode));
@@ -1155,11 +1187,12 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             count,
             target,
             destination: _,
-            position: _,
+            position,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_quantity_expr(count, mode));
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
+            acc = acc.or(scan_library_position(position, mode));
             acc
         }
         Effect::Scry { count, target } => {
@@ -1219,14 +1252,19 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         }
         Effect::EachPlayerCopyChosen {
             choose_filter,
+            // Fixed min/max counts, the counter/property leaf `CopyScale` and the
+            // chooser-relative `CopyChooseScope` are non-AST selectors.
             min: _,
             max: _,
-            copy_modifications: _,
+            copy_modifications,
             scale: _,
             choose_scope: _,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(choose_filter, target_ctx, mode));
+            for m in copy_modifications {
+                acc = acc.or(scan_continuous_modification(m, mode));
+            }
             acc
         }
         Effect::DestroyAll {
@@ -1238,7 +1276,8 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc
         }
         // CR 732.2a: which object moves is the proposal's choice; the scan reads what the
-        // move's own fields read. The three entry riders stay unscanned: prover incomplete here.
+        // move's own fields read, including the entry riders' filters/quantities/ward;
+        // the conservative escalation below still keeps non-history axes fail-closed.
         Effect::ChangeZone {
             actor,
             target,
@@ -1267,6 +1306,24 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                 for (_counter_type, qty) in enter_with_counters {
                     acc = acc.or(scan_quantity_expr(qty, mode));
                 }
+                for (filter, _counter_type, qty) in conditional_enter_with_counters {
+                    acc = acc.or(scan_target_filter(
+                        filter,
+                        FilterReadContext::SnapshotOrEvent,
+                        mode,
+                    ));
+                    acc = acc.or(scan_quantity_expr(qty, mode));
+                }
+                if let Some(filter) = enters_modified_if {
+                    acc = acc.or(scan_target_filter(
+                        filter,
+                        FilterReadContext::SnapshotOrEvent,
+                        mode,
+                    ));
+                }
+                if let Some(profile) = face_down_profile {
+                    acc = acc.or(scan_face_down_profile(profile, mode));
+                }
                 if !conditional_enter_with_counters.is_empty()
                     || face_down_profile.is_some()
                     || enters_modified_if.is_some()
@@ -1284,11 +1341,12 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             enter_with_counters,
             conditional_enter_with_counters,
             face_down_profile,
+            // Leaf zones, tap/attack flags, shuffle/random-order modes.
             origin: _,
             destination: _,
             enter_tapped: _,
             enters_attacking: _,
-            library_position: _,
+            library_position,
             library_shuffle: _,
             random_order: _,
             host_restriction,
@@ -1308,9 +1366,15 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                 for (_counter_type, qty) in enter_with_counters {
                     acc = acc.or(scan_quantity_expr(qty, mode));
                 }
-                for (_filter, _counter_type, qty) in conditional_enter_with_counters {
-                    acc = acc.or(scan_target_filter(_filter, target_ctx, mode));
+                for (filter, _counter_type, qty) in conditional_enter_with_counters {
+                    acc = acc.or(scan_target_filter(filter, target_ctx, mode));
                     acc = acc.or(scan_quantity_expr(qty, mode));
+                }
+                if let Some(position) = library_position {
+                    acc = acc.or(scan_library_position(position, mode));
+                }
+                if let Some(profile) = face_down_profile {
+                    acc = acc.or(scan_face_down_profile(profile, mode));
                 }
                 if face_down_profile.is_some() {
                     acc = Axes::CONSERVATIVE.or(acc);
@@ -1336,6 +1400,8 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             rest_split_top_count,
             enter_with_counters,
             second_keep,
+            // `ChooseFromZoneConstraint` (distinct card types / total mana value /
+            // shared-quality relation) is a leaf selection constraint, no AST.
             constraint: _,
         } => {
             let mut acc = Axes::NONE;
@@ -1468,9 +1534,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         }
         Effect::Populate => Axes::NONE,
         Effect::Clash => Axes::NONE,
-        // CR 701.4a: behold projects no growing resource — it is a boolean
-        // reveal-or-choose keyword action.
-        Effect::Behold { .. } => Axes::NONE,
+        // CR 701.4a: the quality filter is the only payload (classified by
+        // `effect_target_ctx` as `SnapshotOrEvent`).
+        Effect::Behold { filter } => scan_target_filter(filter, target_ctx, mode),
         Effect::EndTheTurn => Axes::NONE,
         Effect::EndCombatPhase => Axes::NONE,
         Effect::Vote {
@@ -1502,6 +1568,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         }
         Effect::SeparateIntoPiles {
             partition_subject: _,
+            separator,
+            pile_chooser: _,
+            pile_faces: _,
             object_filter,
             chooser,
             chosen_pile_effect,
@@ -1512,6 +1581,16 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                 .or(scan_target_filter(object_filter, target_ctx, mode))
                 .or(scan_player_scope(chooser))
                 .or(ability_definition_axes(chosen_pile_effect, mode));
+            match separator {
+                Some(crate::types::ability::PileSeparator::TargetOpponent { target }) => {
+                    acc = acc.or(scan_target_filter(target, target_ctx, mode));
+                }
+                Some(
+                    crate::types::ability::PileSeparator::Controller
+                    | crate::types::ability::PileSeparator::ElectedOpponent,
+                )
+                | None => {}
+            }
             if let Some(e) = unchosen_pile_effect {
                 acc = acc.or(ability_definition_axes(e, mode));
             }
@@ -1537,8 +1616,8 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                 .iter()
                 .fold(acc, |acc, m| acc.or(scan_continuous_modification(m, mode)))
         }
-        Effect::ModifyAnnouncedX { .. } => Axes::CONSERVATIVE,
-        Effect::EpicCopy { .. } => Axes::CONSERVATIVE,
+        Effect::ModifyAnnouncedX { modification: _ } => Axes::CONSERVATIVE,
+        Effect::EpicCopy { epic: _ } => Axes::CONSERVATIVE,
         Effect::CastCopyOfCard {
             target,
             count,
@@ -1841,13 +1920,23 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::Mana {
             produced,
             target,
-            restrictions: _,
-            grants: _,
+            restrictions,
+            grants,
+            // `ManaExpiry` is a leaf lifecycle enum (EndOfTurn / EndOfCombat / EndOfPhaseGroup).
             expiry: _,
         } => match mode {
             ScanMode::Conservative => Axes::CONSERVATIVE,
             ScanMode::LoopFirewall => {
                 let mut acc = scan_mana_production(produced, mode);
+                // `ManaSpendRestriction` leaves carry only String / KeywordKind /
+                // Zone / Comparator / SpellProperty / SpellCostCriterion /
+                // AbilityTag / ZoneSpend and recursive `Any`; no AST fields.
+                for restriction in restrictions {
+                    scan_mana_spend_restriction(restriction);
+                }
+                for grant in grants {
+                    acc = acc.or(scan_mana_spell_grant(grant, mode));
+                }
                 // CR 601.2c: a mana target is role-tagged (recipient / count
                 // source). Scan EVERY declared role filter, mirroring the
                 // legacy scan (`ability_rw`) and the AI POISON scan
@@ -1889,7 +1978,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
         }
-        Effect::Transform { target, .. } => {
+        Effect::Transform { target, scope: _ } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
@@ -1902,6 +1991,8 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc
         }
         Effect::SearchLibrary {
+            // Source zones, reveal flag and the destination split (zones + fixed
+            // count/tap selector) are leaf values.
             source_zones: _,
             filter,
             count,
@@ -1962,11 +2053,12 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             choice_optional: _,
             reveal: _,
             cardinality: _,
+            choice_count,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc = acc.or(scan_target_filter(card_filter, target_ctx, mode));
-            if let Some(x) = count {
+            for x in [count, choice_count].into_iter().flatten() {
                 acc = acc.or(scan_quantity_expr(x, mode));
             }
             acc
@@ -1991,13 +2083,14 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::ExileTop {
             player,
             count,
-            position: _,
+            position,
             face_down: _,
             actor,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(player, target_ctx, mode));
             acc = acc.or(scan_quantity_expr(count, mode));
+            acc = acc.or(scan_library_position(position, mode));
             acc = acc.or(scan_library_instruction_actor(actor, target_ctx, mode));
             acc
         }
@@ -2196,12 +2289,21 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::GrantNextSpellAbility {
             player,
             spell_filter,
-            modifier: _,
+            modifier,
         } => {
+            use crate::types::game_state_kinds::NextSpellModifier;
             let mut acc = Axes::NONE;
             acc = acc.or(scan_player_scope(player));
             if let Some(x) = spell_filter {
                 acc = acc.or(scan_target_filter(x, target_ctx, mode));
+            }
+            match modifier {
+                NextSpellModifier::CantBeCountered
+                | NextSpellModifier::CastAsThoughFlash
+                | NextSpellModifier::WithoutPayingManaCost => {}
+                NextSpellModifier::HasKeyword { keyword } => {
+                    acc = acc.or(scan_keyword(keyword, mode));
+                }
             }
             acc
         }
@@ -2254,6 +2356,10 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         }
         Effect::CastFromZone {
             target,
+            // Cast flags, play mode and driver are leaf selectors; the optional
+            // additional cost is `Option<ManaCost>` (no AST payload), the payment
+            // permission is the leaf `AnyColor`/`AnyTypeOrColor` enum, and
+            // `CastCostModifier` holds only `CostModifyMode` + `ManaCost`.
             without_paying_mana_cost: _,
             mode: _,
             cast_transformed: _,
@@ -2279,19 +2385,25 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         }
         Effect::FreeCastFromZones {
             filter,
+            // Fixed count / mana-value budget and destination zones are leaf bounds.
             count: _,
             max_total_mv: _,
             zones: _,
-            graveyard_replacement: _,
+            graveyard_replacement,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(filter, target_ctx, mode));
+            if let Some(replacement) = graveyard_replacement {
+                acc = acc.or(scan_spell_graveyard_replacement(replacement, mode));
+            }
             acc
         }
         // The `on_exile` rider is fixed at parse time and only read by the
         // stack-resolution router when the replacement applies — no game-state
         // read happens at scan time, so NONE stays correct.
-        Effect::ExileResolvingSpellInsteadOfGraveyard { on_exile: _ } => Axes::NONE,
+        Effect::ExileResolvingSpellInsteadOfGraveyard { on_exile } => on_exile
+            .as_ref()
+            .map_or(Axes::NONE, |rider| scan_exiled_spell_rider(rider, mode)),
         Effect::PreventDamage {
             amount_dynamic,
             target,
@@ -2320,6 +2432,8 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         }
         Effect::CreateDamageReplacement {
             source_filter,
+            // Combat-damage scope, damage target/redirect enums, fixed prevention
+            // amount and redirection lifetime are leaf selections.
             combat_scope: _,
             target_filter: _,
             modification,
@@ -2500,10 +2614,16 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             candidate_source,
             reciprocal_role,
             constraint,
-            // `..` covers `gather_role`: it names only the tracked set the pick
-            // is published into; the pool is read via `candidate_source`, and
-            // neither role reads the set.
-            ..
+            // Fixed count, extra zones, chooser/random tags, the gather-role id
+            // (it names only the tracked set the pick is published into; the pool
+            // is read via `candidate_source`, and neither role reads the set),
+            // and the up-to flag are leaf values.
+            count: _,
+            additional_zones: _,
+            chooser: _,
+            gather_role: _,
+            up_to: _,
+            selection: _,
         } => {
             let mut acc = Axes::NONE;
             if let Some(x) = filter {
@@ -2554,17 +2674,28 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             // The per-category `PutCounter` target is a bounded single-object slot ⇒
             // relaxes via `target_ctx` (SnapshotOrEvent). A board-reading `Typed` filter
             // still self-vetoes inside `scan_target_filter`.
-            ForEachCategoryAction::PutCounter { target, .. } => {
-                scan_target_filter(target, target_ctx, mode)
-            }
+            ForEachCategoryAction::PutCounter {
+                target,
+                count,
+                // Counter kind is a leaf selector.
+                counter_type: _,
+            } => scan_target_filter(target, target_ctx, mode).or(scan_quantity_expr(count, mode)),
             // CR 608.2c: `ExileFromPool` reads a chain-tracked ZONE pool (library /
             // graveyard / exile / revealed cards), DISJOINT from the battlefield growth
             // class — no battlefield target filter to descend ⇒ NONE (behavior unchanged
-            // from the former `.. => NONE` residual, now explicit).
-            ForEachCategoryAction::ExileFromPool { .. } => Axes::NONE,
+            // from the former `.. => NONE` residual, now explicit). Zone and up-to
+            // cardinality are leaf selectors.
+            ForEachCategoryAction::ExileFromPool { zone: _, up_to: _ } => Axes::NONE,
         },
         Effect::ChooseObjectsIntoTrackedSet {
-            chooser, filter, ..
+            chooser,
+            filter,
+            // Fixed min/max counts, cardinality tag and the removable-counter
+            // eligibility leaf are non-AST selectors.
+            min: _,
+            max: _,
+            cardinality: _,
+            eligibility: _,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(chooser, target_ctx, mode));
@@ -2641,7 +2772,15 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             count,
             enters_under,
             kept_destination_if,
-            ..
+            // Zones, disposition/order/tap/attack selectors and the optional
+            // kept-zone choice are leaf values.
+            matched_disposition: _,
+            kept_destination: _,
+            rest_destination: _,
+            rest_order: _,
+            enter_tapped: _,
+            enters_attacking: _,
+            kept_optional_to: _,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(player, target_ctx, mode));
@@ -2714,14 +2853,12 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::PutOnTopOrBottom {
             target,
             chooser,
-            // Not scanned: the parser only emits `Top`/`NthFromTop`, but
-            // `LibraryPosition` can nest a `QuantityExpr`; naming it keeps this
-            // arm a compile-time tripwire if that changes.
-            top_position: _,
+            top_position,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc = acc.or(scan_target_filter(chooser, target_ctx, mode));
+            acc = acc.or(scan_library_position(top_position, mode));
             acc
         }
         Effect::GiftDelivery { kind: _ } => Axes::NONE,
@@ -2768,7 +2905,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             count,
             object_source,
             enters_under,
-            profile: _,
+            profile,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
@@ -2778,6 +2915,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             }
             if let Some(x) = enters_under {
                 acc = acc.or(scan_controller_ref(x));
+            }
+            if let Some(profile) = profile {
+                acc = acc.or(scan_face_down_profile(profile, mode));
             }
             acc
         }
@@ -2804,9 +2944,12 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
         }
-        Effect::TurnFaceDown { target, profile: _ } => {
+        Effect::TurnFaceDown { target, profile } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
+            if let Some(profile) = profile {
+                acc = acc.or(scan_face_down_profile(profile, mode));
+            }
             acc
         }
         Effect::ExtraTurn { target, count } => {
@@ -2841,10 +2984,11 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::AdditionalPhase {
             recipient,
             count,
+            // Phase/step/segment anchors and follow-up segments are leaf selectors.
             segment: _,
             after: _,
             followed_by: _,
-            attacker_restriction: _,
+            attacker_restriction,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(
@@ -2853,6 +2997,13 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                 mode,
             ));
             acc = acc.or(scan_quantity_expr(count, mode));
+            if let Some(filter) = attacker_restriction {
+                acc = acc.or(scan_target_filter(
+                    filter,
+                    FilterReadContext::SnapshotOrEvent,
+                    mode,
+                ));
+            }
             acc
         }
         Effect::Double {
@@ -2995,10 +3146,11 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         }
         Effect::ApplyPerpetual {
             target,
-            modification: _,
+            modification,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
+            acc = acc.or(scan_perpetual_modification(modification, mode));
             acc
         }
         Effect::Intensify { amount, scope: _ } => {
@@ -3054,7 +3206,11 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             cost: _,
             turn_foretold: _,
         } => Axes::history_of(HistoryMember::TurnNumber),
-        // History not descended: a constraint, a cost and entry modifications can each express a read.
+        // The `HistoryReads::ALL` member bits stay; scanned fields only add the
+        // last-turn damage diagnostic. `cost`/`cost_provenance`/`cast_transformed`/
+        // `granted_to`/`source_id`/`enters_with_counter`/`mana_spend_permission`/
+        // `cast_cost_modifier`/`single_use_group` are leaf mana costs, enum tags,
+        // player/object ids and `CastCostModifier` (`CostModifyMode` + `ManaCost`).
         CastingPermission::ExileWithAltCost {
             cost: _,
             cost_provenance: _,
@@ -3084,15 +3240,7 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
                 acc = acc.or(scan_cast_permission_constraint(constraint, mode));
             }
             if let Some(cleanup) = resolution_cleanup {
-                let policy = &cleanup.face_policy;
-                acc = acc.or(scan_target_filter(
-                    &policy.filter,
-                    FilterReadContext::LiveBoardCensus,
-                    mode,
-                ));
-                if let Some(constraint) = &policy.constraint {
-                    acc = acc.or(scan_cast_permission_constraint(constraint, mode));
-                }
+                acc = acc.or(scan_resolution_cast_cleanup(cleanup, mode));
             }
             if let Some(duration) = duration {
                 acc = acc.or(scan_duration(duration, mode));
@@ -3102,6 +3250,8 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             }
             acc
         }
+        // Leaf ids / `CastCostModifier` as above; the cost, constraint and duration
+        // are scanned while the `HistoryReads::ALL` member bits stay.
         CastingPermission::ExileWithAltAbilityCost {
             cost,
             constraint,
@@ -3179,6 +3329,61 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             acc
         }
     }
+}
+
+/// CR 608.2g: a cast-during-resolution permission's cleanup state, including the
+/// success-action re-offer payload, scans every AST-bearing field.
+fn scan_resolution_cast_cleanup(cleanup: &ResolutionCastCleanup, mode: ScanMode) -> Axes<'_> {
+    let ResolutionCastCleanup {
+        // Ids, the cast policy's own ids/mode, exiled miss ids, the reject-action
+        // tag, delayed-trigger receipt ids and the indicated-action ledger ref are
+        // leaf values.
+        source_id: _,
+        offer_id: _,
+        face_policy,
+        exiled_misses: _,
+        reject_action: _,
+        success_action,
+        delayed_trigger_receipts: _,
+        indicated_action: _,
+    } = cleanup;
+    let mut acc = scan_target_filter(
+        &face_policy.filter,
+        FilterReadContext::LiveBoardCensus,
+        mode,
+    );
+    if let Some(constraint) = &face_policy.constraint {
+        acc = acc.or(scan_cast_permission_constraint(constraint, mode));
+    }
+    acc = acc.or(match success_action {
+        ResolutionCastSuccessAction::BottomMisses => Axes::NONE,
+        // Hit ids are leaf object identities.
+        ResolutionCastSuccessAction::RippleOfferRemaining { remaining_hits: _ } => Axes::NONE,
+        ResolutionCastSuccessAction::FreeCastOfferRemaining {
+            // Controller, fixed budget counts, zones and member ids are leaf values.
+            controller: _,
+            remaining_casts: _,
+            remaining_mv_budget: _,
+            face_policy,
+            zones: _,
+            graveyard_replacement,
+            enters_with_modifications,
+            member_pool: _,
+        } => {
+            let policy = &**face_policy;
+            let mut acc =
+                scan_target_filter(&policy.filter, FilterReadContext::LiveBoardCensus, mode);
+            if let Some(constraint) = &policy.constraint {
+                acc = acc.or(scan_cast_permission_constraint(constraint, mode));
+            }
+            if let Some(replacement) = graveyard_replacement {
+                acc = acc.or(scan_spell_graveyard_replacement(replacement, mode));
+            }
+            acc = acc.or(scan_pending_enters(enters_with_modifications, mode));
+            acc
+        }
+    });
+    acc
 }
 
 fn scan_cast_permission_constraint(
@@ -4135,13 +4340,17 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             group_by: _,
             damage_kind: _,
             channel: _,
+            window,
         } => {
             let mut acc = Axes {
                 event: false,
                 sibling: SiblingReads::None,
                 projected: true,
                 source_counters: false,
-                history: HistoryReads::NONE,
+                history: match window {
+                    TurnWindow::ThisTurn => HistoryReads::NONE,
+                    TurnWindow::LastTurn => HistoryReads::last_turn_damage_history(),
+                },
                 that_player: false,
             };
             acc = acc.or(scan_target_filter(
@@ -4383,6 +4592,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             acc
         }
         QuantityRef::VoteCount { choice_index: _ } => Axes::NONE,
+        QuantityRef::DieResultCount { filter: _ } => Axes::NONE,
     }
 }
 
@@ -4597,7 +4807,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
             scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode)
         }
         AbilityCondition::IsRingBearer => Axes::NONE,
-        AbilityCondition::TargetHasKeywordInstead { keyword: _ } => Axes::NONE,
+        AbilityCondition::TargetHasKeywordInstead { keyword } => scan_keyword(keyword, mode),
         // `subject_slot: _` is a target-slot INDEX selector (CR 608.2c): `Some(n)`
         // tests `filter` against declared chain slot `n` (via
         // `resolve_live_parent_slot_from_root`), `None` against the local most-recent
@@ -4827,7 +5037,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
             history: HistoryReads::NONE,
             that_player: false,
         },
-        AbilityCondition::SourceLacksKeyword { keyword: _ } => Axes::NONE,
+        AbilityCondition::SourceLacksKeyword { keyword } => scan_keyword(keyword, mode),
         AbilityCondition::ScopedPlayerMatches { filter } => {
             let mut acc = Axes::THAT_PLAYER;
             acc = acc.or(scan_player_filter(filter, mode));
@@ -4900,9 +5110,9 @@ fn scan_parsed_condition(x: &ParsedCondition, mode: ScanMode) -> Axes<'_> {
         // Their twins' arms read none of the payload: `StaticCondition::SourceInZone`,
         // `AbilityCondition::{SourceLacksKeyword, CompletedDungeon, CurrentPhaseIs}`.
         ParsedCondition::SourceInZone { zone: _ }
-        | ParsedCondition::SourceLacksKeyword { keyword: _ }
         | ParsedCondition::CompletedDungeon { specific: _ }
         | ParsedCondition::CurrentPhaseIs { phases: _ } => Axes::NONE,
+        ParsedCondition::SourceLacksKeyword { keyword } => scan_keyword(keyword, mode),
         // CR 903.3d: as `AbilityCondition::ControlsCommander`, a battlefield census.
         ParsedCondition::ControlsCommander { ownership: _ } => CENSUS,
         // As `StaticCondition::OpponentPoisonAtLeast` (CR 122.1).
@@ -4948,8 +5158,10 @@ fn scan_parsed_condition(x: &ParsedCondition, mode: ScanMode) -> Axes<'_> {
         | ParsedCondition::YouControlNoCreatures => CENSUS,
         ParsedCondition::ControlsCreatureWithKeyword {
             controller,
-            keyword: _,
-        } => CENSUS.or(scan_controller_ref(controller)),
+            keyword,
+        } => CENSUS
+            .or(scan_controller_ref(controller))
+            .or(scan_keyword(keyword, mode)),
         ParsedCondition::YouControlSubtypeOrGraveyardCardSubtype { subtype: _ } => CENSUS
             .or(scan_count_scope(&CountScope::Controller))
             .or(Axes::zone_count(crate::types::zones::Zone::Graveyard)),
@@ -5046,7 +5258,7 @@ fn scan_parsed_condition(x: &ParsedCondition, mode: ScanMode) -> Axes<'_> {
 
 fn scan_guess_subject(x: &GuessSubject, mode: ScanMode) -> Axes<'_> {
     match x {
-        GuessSubject::CommittedChoice { choice_type: _ } => Axes::NONE,
+        GuessSubject::CommittedChoice { choice_type } => scan_choice_type(choice_type, mode),
         GuessSubject::Proposition {
             lhs,
             comparator: _,
@@ -6651,6 +6863,8 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
         StaticCondition::SourceIsFaceUp => Axes::NONE,
         StaticCondition::AdditionalCostPaid => Axes::NONE,
         StaticCondition::CastingAsVariant { variant: _ } => Axes::NONE,
+        // CR 500.1 + CR 611.3a: the current step is read directly from state.phase.
+        StaticCondition::CurrentPhaseIs { phases: _ } => Axes::NONE,
         StaticCondition::FirstCombatPhaseOfTurn => Axes {
             event: false,
             sibling: SiblingReads::None,
@@ -6714,9 +6928,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::CrewedThisTurn { .. }
         | FilterProp::ConvokedSource
         | FilterProp::HasHasteOrControlledSinceTurnBegan
-        | FilterProp::WithKeyword { .. }
         | FilterProp::HasKeywordKind { .. }
-        | FilterProp::WithoutKeyword { .. }
         | FilterProp::WithoutKeywordKind { .. }
         | FilterProp::ManaValueParity { .. }
         | FilterProp::ManaCostIn { .. }
@@ -6789,6 +7001,10 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
             ..Axes::NONE
         },
         FilterProp::EnteredThisTurn => Axes::history_of(HistoryMember::TurnNumber),
+        // A keyword payload can carry a filter or quantity (Enchant/Craft/Crew/...).
+        FilterProp::WithKeyword { value } | FilterProp::WithoutKeyword { value } => {
+            scan_keyword(value, mode)
+        }
         // CR 608.2k: each matches against the object or spell its trigger event named.
         FilterProp::OtherThanTriggerObject | FilterProp::CouldBeTargetedByTriggeringSpell => Axes {
             event: true,
@@ -7278,6 +7494,8 @@ fn scan_replacement_condition(x: &ReplacementCondition, mode: ScanMode) -> Axes<
         // placement) — event-scoped like `EffectCausedDiscard`'s flag, no board
         // census and no projected player resource.
         ReplacementCondition::EffectCausedPlacement => Axes::NONE,
+        // CR 614.1a: reads only the event's own placement origin — event-scoped like EffectCausedPlacement, no board census and no projected player resource.
+        ReplacementCondition::PlacementByTaggedAbility { tag: _ } => Axes::NONE,
         ReplacementCondition::OnlyExtraTurn => Axes::NONE,
         ReplacementCondition::TokenSubtypeMatches { subtypes: _ } => Axes::NONE,
         ReplacementCondition::TokenCoreTypeMatches { core_types: _ } => Axes::NONE,
@@ -7874,15 +8092,11 @@ pub(crate) fn duration_reads_projected_resource(duration: &Duration) -> bool {
 /// [`resolved_ability_axes`]). Exhaustive no-`..` destructure — a future field
 /// fails to compile until classified.
 ///
-/// `cost` is bound read-free because this walker classifies RESOLUTION-time reads
-/// and an activation cost is not one — CR 601.2f / CR 602.5a place a cost's read at
-/// the moment it is PAID. The object-growth cost surface is a separate scan,
-/// `analysis::resource::cost_surface_references_growing_class`, whose reach is
-/// narrower than this walker's: it descends an object's `abilities` cost tree
-/// (`cost` / `sub_ability` / `else_ability` / `mode_abilities`), so it does not see
-/// a def handed to this walker through [`scan_trigger_definition`] or the
-/// `Effect::CreateDelayedTrigger` arm. Those two carriers, not this binding, are
-/// where a trigger-body cost surface has to be argued.
+/// The cost, activation restrictions and activator filter are scanned like
+/// every other AST-bearing definition field: an activation cost, restriction or
+/// activator filter can each carry a history/filter/quantity read, and nested
+/// bodies (sub-abilities, else branches, mode abilities, trigger bodies) reach
+/// them through this walker.
 fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> {
     let AbilityDefinition {
         // ---- read-bearing ----
@@ -7901,16 +8115,17 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
         starting_with,
         target_chooser,
         repeat_until,
+        cost,
+        activation_restrictions,
+        activator_filter,
         // ---- conservative-when-present: inner cost/filter payloads, each able to
         //      express a board-scoped read ----
         unless_pay,
         distribute,
         cost_reduction,
-        // ---- read-free: cost is a payment-time read (see the doc above),
-        //      announce-time metadata, flags, and tags — none express a
-        //      resolution-time dynamic read ----
+        // ---- read-free: announce-time metadata, flags, and tags — none express
+        //      a resolution-time dynamic read ----
         kind: _,
-        cost: _,
         description: _,
         target_prompt: _,
         declares_chosen_group: _,       // definition-local target identity
@@ -7920,12 +8135,10 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
         pawprint_row: _,      // coverage provenance
         reads_instruction_card_type: _, // the filter expresses the read
         reads_return_result,  // instruction-local result is a dynamic read
-        activation_restrictions: _,
         // Payment-time only; it cannot create a resolution-time dependency.
         activation_mana_payment_restriction: _,
         activation_mana_spend_concession: _,
         activated_ability_grant: _,
-        activator_filter: _,
         activation_zone: _,
         ability_tag: _,
         optional_targeting: _,
@@ -7958,12 +8171,22 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
         granting_object: _,
         // CR 113.2c + CR 602.5c: re-donation lineage; a usage-key input, not a
         // dynamic board read — no resolution-time axis.
+        printed_clause: _,
         grant_chain: _,
     } = def;
 
     let mut acc = scan_effect(effect, mode);
     if let Some((_, spec)) = reads_return_result {
         acc = acc.or(return_result_read_axes(spec, mode));
+    }
+    if let Some(cost) = cost {
+        acc = acc.or(scan_ability_cost(cost, mode));
+    }
+    for restriction in activation_restrictions {
+        acc = acc.or(scan_activation_restriction(restriction, mode));
+    }
+    if let Some(filter) = activator_filter {
+        acc = acc.or(scan_player_filter(filter, mode));
     }
     if let Some(sub) = sub_ability {
         acc = acc.or(ability_definition_axes(sub, mode));
@@ -8043,17 +8266,24 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
     }
     // CR 601.2f + CR 602.2b: a cost reduction reads its count and its gate when the cost is
     // determined.
-    if let Some(crate::types::ability::CostReduction {
+    if let Some(reduction) = cost_reduction {
+        acc = acc.or(scan_cost_reduction(reduction, mode));
+    }
+    acc
+}
+
+/// CR 601.2f + CR 602.2b: a cost reduction reads its count and its gate.
+fn scan_cost_reduction(reduction: &CostReduction, mode: ScanMode) -> Axes<'_> {
+    let CostReduction {
         count,
         condition,
+        // Direction and per-unit amount are leaf enums/quantities.
         mode: _,
         amount_per: _,
-    }) = cost_reduction
-    {
-        acc = acc.or(scan_quantity_expr(count, mode));
-        if let Some(condition) = condition {
-            acc = acc.or(scan_parsed_condition(condition, mode));
-        }
+    } = reduction;
+    let mut acc = scan_quantity_expr(count, mode);
+    if let Some(condition) = condition {
+        acc = acc.or(scan_parsed_condition(condition, mode));
     }
     acc
 }
@@ -8165,8 +8395,12 @@ pub(crate) fn quantity_ref_references_projected_resource(qty: &QuantityRef) -> b
 }
 
 fn scan_ability_cost(cost: &AbilityCost, mode: ScanMode) -> Axes<'_> {
+    use crate::types::ability::{SacrificeCost, SacrificeRequirement, TapCreaturesRequirement};
     match cost {
-        AbilityCost::ManaDynamic { quantity, .. } => scan_quantity_expr(quantity, mode),
+        AbilityCost::ManaDynamic {
+            quantity,
+            printed: _,
+        } => scan_quantity_expr(quantity, mode),
         AbilityCost::PayLife { amount } => scan_quantity_expr(amount, mode),
         AbilityCost::PayEnergy { amount } => scan_quantity_expr(amount, mode),
         AbilityCost::PaySpeed { amount } => scan_quantity_expr(amount, mode),
@@ -8175,15 +8409,135 @@ fn scan_ability_cost(cost: &AbilityCost, mode: ScanMode) -> Axes<'_> {
         } => scan_quantity_expr(maximum, mode),
         AbilityCost::Discard {
             count,
-            filter: _,
+            filter,
+            // Random-vs-chosen tag and self-discard scope are leaf enums.
             selection: _,
             self_scope: _,
-        } => scan_quantity_expr(count, mode),
+        } => {
+            let mut acc = scan_quantity_expr(count, mode);
+            if let Some(filter) = filter {
+                acc = acc.or(scan_target_filter(
+                    filter,
+                    FilterReadContext::SnapshotOrEvent,
+                    mode,
+                ));
+            }
+            acc
+        }
         AbilityCost::Reveal {
             count,
-            filter: _,
+            filter,
+            // Shared card-quality enum is a leaf tag.
             shared_quality: _,
-        } => scan_quantity_expr(count, mode),
+        } => {
+            let mut acc = scan_quantity_expr(count, mode);
+            if let Some(filter) = filter {
+                acc = acc.or(scan_target_filter(
+                    filter,
+                    FilterReadContext::SnapshotOrEvent,
+                    mode,
+                ));
+            }
+            acc
+        }
+        AbilityCost::Sacrifice(sacrifice) => {
+            let SacrificeCost {
+                target,
+                requirement,
+            } = sacrifice;
+            // Requirement bounds/aggregate statistics/comparators are leaf
+            // enums and scalars.
+            match requirement {
+                SacrificeRequirement::ObjectCount { bounds: _ }
+                | SacrificeRequirement::Variable
+                | SacrificeRequirement::Aggregate {
+                    stat: _,
+                    comparator: _,
+                    value: _,
+                }
+                | SacrificeRequirement::All => {}
+            }
+            scan_target_filter(target, FilterReadContext::SnapshotOrEvent, mode)
+        }
+        AbilityCost::Exile {
+            // Fixed count, destination zone, and optional card filter.
+            count: _,
+            zone: _,
+            filter,
+        } => filter.as_ref().map_or(Axes::NONE, |filter| {
+            scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode)
+        }),
+        AbilityCost::ExileMaterials {
+            materials,
+            // `CostObjectCount` is a leaf count bound.
+            count: _,
+        } => scan_target_filter(materials, FilterReadContext::SnapshotOrEvent, mode),
+        AbilityCost::ExileWithAggregate {
+            filter,
+            // Aggregate function, object property, comparator, threshold and zone
+            // are leaf scalar/enum selections.
+            function: _,
+            property: _,
+            comparator: _,
+            value: _,
+            zone: _,
+        } => scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode),
+        AbilityCost::TapCreatures {
+            requirement,
+            filter,
+            // Tap-vs-untap direction is a leaf enum; filter reads are
+            // direction-agnostic, so the same scan applies to both.
+            direction: _,
+        } => {
+            // Tap-count/aggregate requirement fields are leaf enums and scalars.
+            match requirement {
+                TapCreaturesRequirement::Count { count: _ }
+                | TapCreaturesRequirement::AnnouncedX
+                | TapCreaturesRequirement::ResolutionX
+                | TapCreaturesRequirement::Aggregate {
+                    stat: _,
+                    comparator: _,
+                    value: _,
+                    collective: _,
+                } => {}
+            }
+            scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode)
+        }
+        AbilityCost::RemoveCounter {
+            // Fixed count, counter-match type and selection scope are leaf enums.
+            count: _,
+            counter_type: _,
+            target,
+            selection: _,
+        } => target.as_ref().map_or(Axes::NONE, |target| {
+            scan_target_filter(target, FilterReadContext::SnapshotOrEvent, mode)
+        }),
+        AbilityCost::ReturnToHand {
+            // Fixed count and optional source zone are leaf scalars/enums.
+            count: _,
+            filter,
+            from_zone: _,
+        } => filter.as_ref().map_or(Axes::NONE, |filter| {
+            scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode)
+        }),
+        AbilityCost::Behold {
+            // Fixed count and action tag are leaf scalars/enums.
+            count: _,
+            filter,
+            action: _,
+            type_choice,
+        } => {
+            let mut acc = scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode);
+            if let Some(choice) = type_choice {
+                acc = acc.or(scan_choice_type(choice, mode));
+            }
+            acc
+        }
+        AbilityCost::UnattachFrom {
+            filter,
+            // Fixed attachment count.
+            count: _,
+        } => scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode),
         AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => costs
             .iter()
             .fold(Axes::NONE, |acc, c| acc.or(scan_ability_cost(c, mode))),
@@ -8197,32 +8551,33 @@ fn scan_ability_cost(cost: &AbilityCost, mode: ScanMode) -> Axes<'_> {
         // Fixed / bounded / structural costs: no dynamic board read (a
         // board-reading tap/exile aggregate that varies the *reduction* is caught
         // by the cost-keyword classifier, not here).
-        AbilityCost::Mana { .. }
-        | AbilityCost::SayPhrase { .. }
+        AbilityCost::Mana { cost: _ }
+        | AbilityCost::SayPhrase {
+            phrase: _,
+            pace: _,
+            repetitions: _,
+        }
         | AbilityCost::Tap
         | AbilityCost::Untap
-        | AbilityCost::Loyalty { .. }
-        | AbilityCost::Sacrifice(_)
-        | AbilityCost::Exile { .. }
-        | AbilityCost::ExileMaterials { .. }
-        | AbilityCost::CollectEvidence { .. }
-        | AbilityCost::ExileWithAggregate { .. }
-        | AbilityCost::TapCreatures { .. }
-        | AbilityCost::RemoveCounter { .. }
-        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Loyalty { amount: _ }
+        | AbilityCost::CollectEvidence { amount: _ }
         | AbilityCost::Unattach
-        | AbilityCost::UnattachFrom { .. }
-        | AbilityCost::Mill { .. }
+        | AbilityCost::Mill { count: _ }
         | AbilityCost::Exert
         | AbilityCost::Blight {
             count: crate::types::ability::BlightCount::Fixed(_),
         }
-        | AbilityCost::Behold { .. }
-        | AbilityCost::Waterbend { .. }
-        | AbilityCost::NinjutsuFamily { .. }
-        | AbilityCost::KeywordCostOfCastSpell { .. }
-        | AbilityCost::GetPlayerCounters { .. }
-        | AbilityCost::Unimplemented { .. } => Axes::NONE,
+        | AbilityCost::Waterbend { cost: _ }
+        | AbilityCost::NinjutsuFamily {
+            variant: _,
+            mana_cost: _,
+        }
+        | AbilityCost::KeywordCostOfCastSpell { keyword: _ }
+        | AbilityCost::GetPlayerCounters {
+            counter_kind: _,
+            count: _,
+        }
+        | AbilityCost::Unimplemented { description: _ } => Axes::NONE,
     }
 }
 
@@ -8596,6 +8951,32 @@ fn scan_keyword(kw: &Keyword, mode: ScanMode) -> Axes<'_> {
         Keyword::Mobilize(q) | Keyword::Firebending(q) => scan_quantity_expr(q, mode),
         Keyword::Enchant(tf) => scan_target_filter(tf, FilterReadContext::SnapshotOrEvent, mode),
         Keyword::CumulativeUpkeep(c) | Keyword::Escalate(c) => scan_ability_cost(c, mode),
+        // CR 702.122 + CR 602.5b: Crew's optional "activate only once each turn"
+        // restriction can carry a parsed condition.
+        Keyword::Crew {
+            power: _,
+            once_per_turn,
+        } => once_per_turn.as_ref().map_or(Axes::NONE, |restriction| {
+            scan_activation_restriction(restriction, mode)
+        }),
+        // The non-mana keyword-cost wrappers carry a full `AbilityCost`.
+        // CR 702.37e: a morph cost is paid to turn the permanent face up.
+        // CR 702.152a: a blitz cost is an alternative cost.
+        // CR 702.42a: an entwine cost is an additional cost.
+        Keyword::Morph(MorphCost::Mana(_)) | Keyword::Blitz(BlitzCost::Mana(_)) => Axes::NONE,
+        Keyword::Morph(MorphCost::NonMana(cost)) => scan_ability_cost(cost, mode),
+        Keyword::Blitz(BlitzCost::NonMana(cost)) => scan_ability_cost(cost, mode),
+        Keyword::Entwine(EntwineCost::Mana(_)) => Axes::NONE,
+        Keyword::Entwine(EntwineCost::NonMana(cost)) => scan_ability_cost(cost, mode),
+        Keyword::Disguise(DisguiseCost::Mana(_)) => Axes::NONE,
+        Keyword::Disguise(DisguiseCost::Reduced { cost: _, reduction }) => {
+            scan_cost_reduction(reduction, mode)
+        }
+        // CR 702.56a: replicate's tap-one cost carries a target filter.
+        Keyword::Replicate(ReplicateCost::TapOne(filter)) => {
+            scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode)
+        }
+        Keyword::Replicate(ReplicateCost::Mana(_) | ReplicateCost::PayEnergy(_)) => Axes::NONE,
         // payload types with no scanner that can transitively express a board read
         // ⇒ fail-closed CONSERVATIVE (a filter / cost-wrapper we do not descend), reading
         // "that player" where a field it scans does.
@@ -8624,6 +9005,7 @@ fn scan_keyword(kw: &Keyword, mode: ScanMode) -> Axes<'_> {
         }
         Keyword::Affinity(filter) => Axes::CONSERVATIVE.or(typed_filter_axes(filter, mode)),
         Keyword::Craft {
+            // `ManaCost` and `CostObjectCount` are leaf cost bounds.
             cost: _,
             materials,
             count: _,
@@ -8713,12 +9095,10 @@ fn scan_keyword(kw: &Keyword, mode: ScanMode) -> Axes<'_> {
         | Keyword::Landwalk(_)
         | Keyword::Rampage(_)
         | Keyword::Absorb(_)
-        | Keyword::Crew { .. }
         | Keyword::Partner(_)
         | Keyword::Ninjutsu(_)
         | Keyword::CommanderNinjutsu(_)
         | Keyword::Prowl(_)
-        | Keyword::Morph(_)
         | Keyword::Megamorph(_)
         | Keyword::Madness(_)
         | Keyword::Dash(_)
@@ -8726,14 +9106,11 @@ fn scan_keyword(kw: &Keyword, mode: ScanMode) -> Axes<'_> {
         | Keyword::Foretell(_)
         | Keyword::Mutate(_)
         | Keyword::Disturb(_)
-        | Keyword::Disguise(_)
-        | Keyword::Blitz(_)
         | Keyword::Overload(_)
         | Keyword::Spectacle(_)
         | Keyword::Surge(_)
         | Keyword::Encore(_)
         | Keyword::Casualty(_)
-        | Keyword::Entwine(_)
         | Keyword::Outlast(_)
         | Keyword::Scavenge(_)
         | Keyword::Reinforce { .. }
@@ -8809,7 +9186,6 @@ fn scan_keyword(kw: &Keyword, mode: ScanMode) -> Axes<'_> {
         | Keyword::Undaunted
         | Keyword::Paradigm
         | Keyword::Station
-        | Keyword::Replicate(_)
         | Keyword::Awaken { .. }
         | Keyword::ForMirrodin
         | Keyword::MoreThanMeetsTheEye(_)
@@ -8839,7 +9215,9 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
         | ManaProduction::AnyOneColor { count, .. }
         | ManaProduction::AnyCombination { count, .. }
         | ManaProduction::ChosenColor { count, .. }
-        | ManaProduction::AnyInCommandersColorIdentity { count, .. }
+        | ManaProduction::AnyInCommandersColorIdentity { count, .. } => {
+            scan_quantity_expr(count, mode)
+        }
         // KNOWN GAP (#11973) — NOT rules-correct. A Colors-measure could-produce
         // clause (Exotic Orchard, Fellwar Stone, Sylvok Explorer, Quirion Explorer,
         // Gond Gate, Harvester Druid, Star Compass) reads the mana abilities of
@@ -8850,12 +9228,16 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
         // count-only `AnyOneColor`), and reporting the read makes the CR 732.2a
         // counter firewall (`analysis::resource::counter_growth_is_observed`)
         // decline counter collapses the clause cannot observe. This under-reports
-        // the clause's read to both consumers until #11973 is fixed.
-        | ManaProduction::AnyProduceableBy {
+        // the clause's read to both consumers until #11973 is fixed. The
+        // restore-time last-turn damage diagnostic still comes from the scanned
+        // filter (only that bit is ORed, preserving the count-driven axes).
+        ManaProduction::AnyProduceableBy {
             count,
             measure: CouldProduceMeasure::Colors,
-            land_filter: _,
-        } => scan_quantity_expr(count, mode),
+            land_filter,
+        } => scan_quantity_expr(count, mode).or_last_turn_damage_diagnostic_from(
+            scan_target_filter(land_filter, FilterReadContext::LiveBoardCensus, mode),
+        ),
         // `NotedManaSpent` is mutable per-object state written by a companion
         // `Effect::NoteManaSpent`, so sibling activations can affect its value.
         ManaProduction::NotedType { count } => Axes {
@@ -8962,7 +9344,12 @@ fn scan_continuous_modification(m: &ContinuousModification, mode: ScanMode) -> A
         | ContinuousModification::AddDynamicKeyword { value, .. } => {
             scan_quantity_expr(value, mode)
         }
-        ContinuousModification::AddCounterOnEnter { count, .. } => scan_quantity_expr(count, mode),
+        // Counter type and entry-gate core type are leaf selectors.
+        ContinuousModification::AddCounterOnEnter {
+            count,
+            counter_type: _,
+            if_type: _,
+        } => scan_quantity_expr(count, mode),
         // descend the granted keyword (routes through the same authority)
         ContinuousModification::AddKeyword { keyword }
         | ContinuousModification::RemoveKeyword { keyword } => scan_keyword(keyword, mode),
@@ -9005,16 +9392,28 @@ fn scan_continuous_modification(m: &ContinuousModification, mode: ScanMode) -> A
         ContinuousModification::AddStaticMode { mode: static_mode } => {
             Axes::CONSERVATIVE.or(static_mode_axes(static_mode, mode))
         }
-        // fail-closed CONSERVATIVE: inner payloads with no walker. `CopyValues` is parse-unreachable
-        // (`types::ability_visit`), so no definition walk meets its copiable values.
-        ContinuousModification::CopyValues { .. }
+        // Copiable values carry the copied face's full definition AST; display
+        // identity is inert image routing. Keeps the fail-closed blanket axes.
+        ContinuousModification::CopyValues {
+            values,
+            display: _,
+        } => Axes::CONSERVATIVE.or(scan_copiable_values(values, mode)),
         // CR 707.2c (Metamorphic Alteration): the copy-marker stands in for a
         // copy that grants the donor's whole ability set — fail-closed alongside
         // its `CopyValues` sibling (the real grant is the installed TCE).
-        | ContinuousModification::CopyChosen
-        | ContinuousModification::AddKeywordWithDerivedCost { .. }
-        | ContinuousModification::RetainPrintedTriggerFromSource { .. }
-        | ContinuousModification::RetainPrintedAbilityFromSource { .. }
+        ContinuousModification::CopyChosen
+        // `CostBearingKeywordKind` and `CostDerivation` (`ManaCostReducedBy`) are leaf types.
+        | ContinuousModification::AddKeywordWithDerivedCost {
+            kind: _,
+            derivation: _,
+        }
+        // Printed-slot indexes are leaf scalars.
+        | ContinuousModification::RetainPrintedTriggerFromSource {
+            source_trigger_index: _,
+        }
+        | ContinuousModification::RetainPrintedAbilityFromSource {
+            source_ability_index: _,
+        }
         // Sakashima's copy-layer "retain this object's own abilities"
         // — same class as the RetainPrinted* siblings (no inner walker) ⇒ fail-closed.
         | ContinuousModification::RetainAllOtherAbilitiesFromSource => Axes::CONSERVATIVE,
@@ -9043,7 +9442,7 @@ fn scan_continuous_modification(m: &ContinuousModification, mode: ScanMode) -> A
         | ContinuousModification::SetColor { .. }
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -9178,6 +9577,9 @@ fn scan_resolved_continuous_static(
     if let Some(condition) = condition {
         acc = acc.or(scan_static_condition(condition, mode));
     }
+    if let Some(condition) = per_player_condition {
+        acc = acc.or(scan_parsed_condition(condition, mode));
+    }
     for m in modifications {
         acc = acc.or(scan_continuous_modification(m, mode));
     }
@@ -9269,17 +9671,7 @@ pub(crate) fn resolved_ability_history(ability: &ResolvedAbility) -> HistoryRead
 /// The history an ability definition reads at resolution, and at activation through its cost
 /// and restrictions (CR 602.5b).
 pub(crate) fn ability_definition_history(def: &AbilityDefinition) -> HistoryReads {
-    let mut acc = ability_definition_axes(def, ScanMode::LoopFirewall);
-    if let Some(cost) = &def.cost {
-        acc = acc.or(scan_ability_cost(cost, ScanMode::LoopFirewall));
-    }
-    for restriction in &def.activation_restrictions {
-        acc = acc.or(scan_activation_restriction(
-            restriction,
-            ScanMode::LoopFirewall,
-        ));
-    }
-    acc.history
+    ability_definition_axes(def, ScanMode::LoopFirewall).history
 }
 
 /// CR 611.3a: the filters, players, costs, keywords and quantities a static mode names; a mode
@@ -9391,6 +9783,7 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::DamageAsThoughSourceHad { .. }
         | StaticMode::CantAttack
         | StaticMode::CantBlock
         | StaticMode::CantAttackOrBlock
@@ -9642,8 +10035,8 @@ fn replacement_definition_axes<'a>(
         granting_object: _,
         entry_payment_max,
         additional_token_spec,
-        // The objects these create are scanned once they are live.
-        ensure_token_specs: _,
+        // Token specs carry granted keywords/statics/durations; scan each spec.
+        ensure_token_specs,
     } = def;
     let mut acc = Axes::NONE;
     for filter in [valid_card, damage_source_filter].into_iter().flatten() {
@@ -9696,6 +10089,12 @@ fn replacement_definition_axes<'a>(
     }
     if let Some(append) = additional_token_spec {
         acc = acc.or(scan_quantity_expr(&append.count, mode));
+        acc = acc.or(scan_token_spec(&append.spec, mode));
+    }
+    if let Some(specs) = ensure_token_specs {
+        for spec in specs {
+            acc = acc.or(scan_token_spec(spec, mode));
+        }
     }
     if let Some(modification) = damage_modification {
         acc = acc.or(scan_damage_modification(modification, mode));
@@ -9805,6 +10204,668 @@ pub(crate) fn transient_effect_history(
         acc = acc.or(scan_continuous_modification(m, mode));
     }
     acc.history
+}
+
+// CR 732.2a + CR 120.1: history wrappers for the remaining definition and
+// carried-AST node kinds scanned by the restore boundary. Every wrapper scans in
+// `LoopFirewall` mode; the internal scanners stay private.
+
+/// The history a keyword payload reads.
+pub(crate) fn keyword_history(keyword: &Keyword) -> HistoryReads {
+    scan_keyword(keyword, ScanMode::LoopFirewall).history
+}
+
+/// The history a modal header reads.
+pub(crate) fn modal_choice_history(modal: &ModalChoice) -> HistoryReads {
+    scan_modal_choice(modal, ScanMode::LoopFirewall).history
+}
+
+/// The history additional casting costs read.
+pub(crate) fn additional_cost_history(cost: &AdditionalCost) -> HistoryReads {
+    scan_additional_cost(cost, ScanMode::LoopFirewall).history
+}
+
+fn scan_additional_cost(cost: &AdditionalCost, mode: ScanMode) -> Axes<'_> {
+    match cost {
+        AdditionalCost::Optional {
+            cost,
+            // Printed-slot ordinal and repeatability tag are leaf values.
+            printed_additional_cost_ordinal: _,
+            repeatability: _,
+        } => scan_ability_cost(cost, mode),
+        AdditionalCost::Kicker {
+            costs,
+            repeatability: _,
+        } => costs.iter().fold(Axes::NONE, |acc, cost| {
+            acc.or(scan_ability_cost(cost, mode))
+        }),
+        AdditionalCost::Choice(costs) => costs.iter().fold(Axes::NONE, |acc, cost| {
+            acc.or(scan_ability_cost(cost, mode))
+        }),
+        AdditionalCost::Required(cost) => scan_ability_cost(cost, mode),
+    }
+}
+
+/// The history a casting permission reads.
+pub(crate) fn casting_permission_history(permission: &CastingPermission) -> HistoryReads {
+    casting_permission_axes(permission, ScanMode::LoopFirewall).history
+}
+
+/// The history a spell-casting restriction reads.
+pub(crate) fn casting_restriction_history(restriction: &CastingRestriction) -> HistoryReads {
+    scan_casting_restriction(restriction, ScanMode::LoopFirewall).history
+}
+
+fn scan_casting_restriction(restriction: &CastingRestriction, mode: ScanMode) -> Axes<'_> {
+    match restriction {
+        CastingRestriction::RequiresCondition { condition } => {
+            condition.as_ref().map_or(Axes::NONE, |condition| {
+                scan_parsed_condition(condition, mode)
+            })
+        }
+        // Timing windows, mana-color allowances, zone pools and the announced-X
+        // floor are leaf selectors.
+        CastingRestriction::AsSorcery
+        | CastingRestriction::DuringCombat
+        | CastingRestriction::DuringOpponentsTurn
+        | CastingRestriction::DuringYourTurn
+        | CastingRestriction::DuringYourUpkeep
+        | CastingRestriction::DuringOpponentsUpkeep
+        | CastingRestriction::DuringAnyUpkeep
+        | CastingRestriction::DuringYourEndStep
+        | CastingRestriction::DuringOpponentsEndStep
+        | CastingRestriction::DeclareAttackersStep
+        | CastingRestriction::DeclareBlockersStep
+        | CastingRestriction::BeforeAttackersDeclared
+        | CastingRestriction::BeforeBlockersDeclared
+        | CastingRestriction::AfterBlockersDeclared
+        | CastingRestriction::BeforeCombatDamage
+        | CastingRestriction::AfterCombat
+        | CastingRestriction::CantSpendMana
+        | CastingRestriction::SpendOnlyOnX { colors: _ }
+        | CastingRestriction::OnlyFromZones { zones: _, pool: _ }
+        | CastingRestriction::MinimumX { value: _ } => Axes::NONE,
+    }
+}
+
+/// The history a spell-casting option reads.
+pub(crate) fn spell_casting_option_history(option: &SpellCastingOption) -> HistoryReads {
+    scan_spell_casting_option(option, ScanMode::LoopFirewall).history
+}
+
+fn scan_spell_casting_option(option: &SpellCastingOption, mode: ScanMode) -> Axes<'_> {
+    let SpellCastingOption {
+        // Option kind tag is a leaf enum.
+        kind: _,
+        cost,
+        condition,
+    } = option;
+    let mut acc = cost
+        .as_ref()
+        .map_or(Axes::NONE, |cost| scan_ability_cost(cost, mode));
+    if let Some(condition) = condition {
+        acc = acc.or(scan_parsed_condition(condition, mode));
+    }
+    acc
+}
+
+/// The history a Case solve condition reads.
+pub(crate) fn solve_condition_history(condition: &SolveCondition) -> HistoryReads {
+    scan_solve_condition(condition, ScanMode::LoopFirewall).history
+}
+
+fn scan_solve_condition(condition: &SolveCondition, mode: ScanMode) -> Axes<'_> {
+    match condition {
+        SolveCondition::ObjectCount {
+            filter,
+            // Comparator and threshold are leaf values.
+            comparator: _,
+            threshold: _,
+        } => scan_target_filter(filter, FilterReadContext::LiveBoardCensus, mode),
+        SolveCondition::Condition { condition } => scan_static_condition(condition, mode),
+        SolveCondition::Text { description: _ } => Axes::NONE,
+    }
+}
+
+/// The history a perpetual modification reads.
+pub(crate) fn perpetual_modification_history(modification: &PerpetualModification) -> HistoryReads {
+    scan_perpetual_modification(modification, ScanMode::LoopFirewall).history
+}
+
+fn scan_perpetual_modification(m: &PerpetualModification, mode: ScanMode) -> Axes<'_> {
+    match m {
+        // Fixed integer P/T values are leaf scalars.
+        PerpetualModification::SetBasePowerToughness {
+            power: _,
+            toughness: _,
+        } => Axes::NONE,
+        PerpetualModification::ModifyPowerToughness {
+            power,
+            toughness,
+            keywords,
+        } => {
+            let mut acc = scan_quantity_expr(power, mode).or(scan_quantity_expr(toughness, mode));
+            for keyword in keywords {
+                acc = acc.or(scan_keyword(keyword, mode));
+            }
+            acc
+        }
+        PerpetualModification::GrantKeywords { keywords } => {
+            keywords.iter().fold(Axes::NONE, |acc, keyword| {
+                acc.or(scan_keyword(keyword, mode))
+            })
+        }
+        PerpetualModification::Become {
+            // Subtype strings and fixed integer P/T are leaf values.
+            creature_subtypes: _,
+            power: _,
+            toughness: _,
+            keywords,
+        } => keywords.iter().fold(Axes::NONE, |acc, keyword| {
+            acc.or(scan_keyword(keyword, mode))
+        }),
+        PerpetualModification::ModifyCost {
+            // Cost-modify direction and the mana cost are leaf values.
+            mode: _,
+            amount: _,
+        } => Axes::NONE,
+        PerpetualModification::GrantAbility { modifications } => {
+            modifications.iter().fold(Axes::NONE, |acc, modification| {
+                acc.or(scan_perpetual_grant_modification(modification, mode))
+            })
+        }
+    }
+}
+
+fn scan_perpetual_grant_modification(
+    modification: &PerpetualGrantModification,
+    mode: ScanMode,
+) -> Axes<'_> {
+    match modification {
+        PerpetualGrantModification::AddKeyword { keyword } => scan_keyword(keyword, mode),
+        PerpetualGrantModification::AddStaticMode { mode: static_mode } => {
+            static_mode_axes(static_mode, mode)
+        }
+        PerpetualGrantModification::GrantAbility { definition } => {
+            ability_definition_axes(definition, mode)
+        }
+        PerpetualGrantModification::GrantTrigger { trigger } => {
+            scan_trigger_definition(trigger, mode, DefinitionPart::Whole)
+        }
+    }
+}
+
+/// The history a protection quality reads.
+pub(crate) fn protection_target_history(target: &ProtectionTarget) -> HistoryReads {
+    scan_protection_target(target, ScanMode::LoopFirewall).history
+}
+
+/// The history an exiled-spell rider reads.
+pub(crate) fn exiled_spell_rider_history(rider: &ExiledSpellRider) -> HistoryReads {
+    scan_exiled_spell_rider(rider, ScanMode::LoopFirewall).history
+}
+
+fn scan_exiled_spell_rider(rider: &ExiledSpellRider, mode: ScanMode) -> Axes<'_> {
+    match rider {
+        ExiledSpellRider::ReturnTo {
+            // Return destination zone is a leaf enum.
+            destination: _,
+            timing,
+        } => scan_delayed_trigger_condition(timing, mode),
+        ExiledSpellRider::BecomePlotted => Axes::NONE,
+    }
+}
+
+/// The history copiable values read.
+pub(crate) fn copiable_values_history(values: &CopiableValues) -> HistoryReads {
+    scan_copiable_values(values, ScanMode::LoopFirewall).history
+}
+
+fn scan_copiable_values(values: &CopiableValues, mode: ScanMode) -> Axes<'_> {
+    let CopiableValues {
+        // Display characteristics, scalar P/T/loyalty, printed origins and Room
+        // hand identities are leaf values.
+        name: _,
+        mana_cost: _,
+        color: _,
+        card_types: _,
+        power: _,
+        toughness: _,
+        loyalty: _,
+        printed_loyalty: _,
+        trigger_printed_origins: _,
+        room_halves: _,
+        name_origin: _,
+        keywords,
+        abilities,
+        trigger_definitions,
+        replacement_definitions,
+        static_definitions,
+        prepare_face,
+    } = values;
+    let mut acc = Axes::NONE;
+    for keyword in keywords {
+        acc = acc.or(scan_keyword(keyword, mode));
+    }
+    for ability in abilities.iter() {
+        acc = acc.or(ability_definition_axes(ability, mode));
+    }
+    for trigger in trigger_definitions.iter() {
+        acc = acc.or(scan_trigger_definition(
+            trigger,
+            mode,
+            DefinitionPart::Whole,
+        ));
+    }
+    for replacement in replacement_definitions.iter() {
+        acc = acc.or(replacement_definition_axes(
+            replacement,
+            None,
+            mode,
+            DefinitionPart::Whole,
+        ));
+    }
+    for static_def in static_definitions.iter() {
+        acc = acc.or(scan_resolved_continuous_static(static_def, mode));
+    }
+    if let Some(face) = prepare_face {
+        acc = acc.or(scan_back_face_data(face, mode));
+    }
+    acc
+}
+
+/// The history a stored back face reads.
+pub(crate) fn back_face_history(face: &BackFaceData) -> HistoryReads {
+    scan_back_face_data(face, ScanMode::LoopFirewall).history
+}
+
+fn scan_back_face_data(face: &BackFaceData, mode: ScanMode) -> Axes<'_> {
+    let BackFaceData {
+        // Display characteristics, scalar P/T/loyalty/defense, colors, cost,
+        // printed ref, origins, diagnostics and layout/swap tags are leaf values.
+        name: _,
+        power: _,
+        toughness: _,
+        loyalty: _,
+        printed_loyalty: _,
+        defense: _,
+        card_types: _,
+        mana_cost: _,
+        color: _,
+        printed_ref: _,
+        strive_cost: _,
+        trigger_printed_origins: _,
+        parse_warnings: _,
+        layout_kind: _,
+        is_swap_snapshot: _,
+        keywords,
+        abilities,
+        trigger_definitions,
+        replacement_definitions,
+        static_definitions,
+        modal,
+        additional_cost,
+        casting_restrictions,
+        casting_options,
+    } = face;
+    let mut acc = Axes::NONE;
+    for keyword in keywords {
+        acc = acc.or(scan_keyword(keyword, mode));
+    }
+    for ability in abilities {
+        acc = acc.or(ability_definition_axes(ability, mode));
+    }
+    for trigger in trigger_definitions.iter_all() {
+        acc = acc.or(scan_trigger_definition(
+            trigger,
+            mode,
+            DefinitionPart::Whole,
+        ));
+    }
+    for replacement in replacement_definitions.iter_all() {
+        acc = acc.or(replacement_definition_axes(
+            replacement,
+            None,
+            mode,
+            DefinitionPart::Whole,
+        ));
+    }
+    for static_def in static_definitions.iter_all() {
+        acc = acc.or(scan_resolved_continuous_static(static_def, mode));
+    }
+    if let Some(modal) = modal {
+        acc = acc.or(scan_modal_choice(modal, mode));
+    }
+    if let Some(cost) = additional_cost {
+        acc = acc.or(scan_additional_cost(cost, mode));
+    }
+    for restriction in casting_restrictions {
+        acc = acc.or(scan_casting_restriction(restriction, mode));
+    }
+    for option in casting_options {
+        acc = acc.or(scan_spell_casting_option(option, mode));
+    }
+    acc
+}
+
+/// The history a stored card face reads (including power/toughness PtValue exprs).
+pub(crate) fn card_face_history(face: &CardFace) -> HistoryReads {
+    scan_card_face(face, ScanMode::LoopFirewall).history
+}
+
+fn scan_card_face(face: &CardFace, mode: ScanMode) -> Axes<'_> {
+    let CardFace {
+        // Display characteristics, metadata, legality/deckbuilding flags and
+        // printed diagnostics are leaf values.
+        name: _,
+        mana_cost: _,
+        card_type: _,
+        loyalty: _,
+        defense: _,
+        oracle_text: _,
+        non_ability_text: _,
+        flavor_name: _,
+        color_override: _,
+        color_identity: _,
+        scryfall_oracle_id: _,
+        strive_cost: _,
+        brawl_commander: _,
+        is_commander: _,
+        is_oathbreaker: _,
+        deck_copy_limit: _,
+        deck_size_override: _,
+        pregame_color_choice: _,
+        attraction_lights: _,
+        parse_warnings: _,
+        metadata: _,
+        rarities: _,
+        power,
+        toughness,
+        keywords,
+        abilities,
+        triggers,
+        static_abilities,
+        replacements,
+        cleave_variant,
+        modal,
+        additional_cost,
+        casting_restrictions,
+        casting_options,
+        solve_condition,
+    } = face;
+    let mut acc = Axes::NONE;
+    if let Some(power) = power {
+        acc = acc.or(scan_pt_value(power, mode));
+    }
+    if let Some(toughness) = toughness {
+        acc = acc.or(scan_pt_value(toughness, mode));
+    }
+    for keyword in keywords {
+        acc = acc.or(scan_keyword(keyword, mode));
+    }
+    for ability in abilities {
+        acc = acc.or(ability_definition_axes(ability, mode));
+    }
+    for trigger in triggers {
+        acc = acc.or(scan_trigger_definition(
+            trigger,
+            mode,
+            DefinitionPart::Whole,
+        ));
+    }
+    for static_def in static_abilities {
+        acc = acc.or(scan_resolved_continuous_static(static_def, mode));
+    }
+    for replacement in replacements {
+        acc = acc.or(replacement_definition_axes(
+            replacement,
+            None,
+            mode,
+            DefinitionPart::Whole,
+        ));
+    }
+    if let Some(variant) = cleave_variant {
+        acc = acc.or(scan_cleave_variant(variant, mode));
+    }
+    if let Some(modal) = modal {
+        acc = acc.or(scan_modal_choice(modal, mode));
+    }
+    if let Some(cost) = additional_cost {
+        acc = acc.or(scan_additional_cost(cost, mode));
+    }
+    for restriction in casting_restrictions {
+        acc = acc.or(scan_casting_restriction(restriction, mode));
+    }
+    for option in casting_options {
+        acc = acc.or(scan_spell_casting_option(option, mode));
+    }
+    if let Some(condition) = solve_condition {
+        acc = acc.or(scan_solve_condition(condition, mode));
+    }
+    acc
+}
+
+/// The history a cleave alternate ability set reads.
+pub(crate) fn cleave_variant_history(variant: &CleaveVariant) -> HistoryReads {
+    scan_cleave_variant(variant, ScanMode::LoopFirewall).history
+}
+
+fn scan_cleave_variant(variant: &CleaveVariant, mode: ScanMode) -> Axes<'_> {
+    let CleaveVariant {
+        abilities,
+        triggers,
+        static_abilities,
+        replacements,
+    } = variant;
+    let mut acc = Axes::NONE;
+    for ability in abilities {
+        acc = acc.or(ability_definition_axes(ability, mode));
+    }
+    for trigger in triggers {
+        acc = acc.or(scan_trigger_definition(
+            trigger,
+            mode,
+            DefinitionPart::Whole,
+        ));
+    }
+    for static_def in static_abilities {
+        acc = acc.or(scan_resolved_continuous_static(static_def, mode));
+    }
+    for replacement in replacements {
+        acc = acc.or(replacement_definition_axes(
+            replacement,
+            None,
+            mode,
+            DefinitionPart::Whole,
+        ));
+    }
+    acc
+}
+
+/// The history a trigger entry's definition reads.
+pub(crate) fn trigger_entry_history(entry: &crate::types::ability::TriggerEntry) -> HistoryReads {
+    let crate::types::ability::TriggerEntry {
+        // Occurrence provenance is identity metadata, not AST.
+        occurrence: _,
+        definition,
+    } = entry;
+    trigger_definition_history(definition)
+}
+
+/// The history a `ManaSpellGrant` reads.
+fn scan_mana_spell_grant(grant: &ManaSpellGrant, mode: ScanMode) -> Axes<'_> {
+    match grant {
+        ManaSpellGrant::CantBeCountered { filter } => {
+            scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode)
+        }
+        ManaSpellGrant::EntersWithCounters {
+            filter,
+            // Counter kind is a leaf enum.
+            counter_type: _,
+            count,
+        } => scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode)
+            .or(scan_quantity_expr(count, mode)),
+        ManaSpellGrant::AddKeywordUntilEndOfTurn {
+            keyword,
+            restriction,
+            duration,
+        } => {
+            let mut acc = scan_keyword(keyword, mode).or(scan_duration(duration, mode));
+            if let Some(restriction) = restriction {
+                acc = acc.or(scan_mana_restriction(restriction));
+            }
+            acc
+        }
+        ManaSpellGrant::TriggerOnSpend { filter, ability } => {
+            scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode)
+                .or(ability_definition_axes(ability, mode))
+        }
+    }
+}
+
+/// Exhaustive leaf classification for `ManaSpendRestriction` (no AST payload).
+fn scan_mana_spend_restriction(restriction: &crate::types::ability::ManaSpendRestriction) {
+    use crate::types::ability::ManaSpendRestriction;
+    match restriction {
+        ManaSpendRestriction::SpellOnly
+        | ManaSpendRestriction::SpellType(_)
+        | ManaSpendRestriction::ChosenCreatureType
+        | ManaSpendRestriction::SpellTypeOrAbilityActivation {
+            spell_type: _,
+            ability: _,
+        }
+        | ManaSpendRestriction::ActivateOnly
+        | ManaSpendRestriction::ActivateTagged(_)
+        | ManaSpendRestriction::XCostOnly
+        | ManaSpendRestriction::SpellWithKeywordKind(_)
+        | ManaSpendRestriction::SpellWithKeywordKindFromZone { kind: _, zone: _ }
+        | ManaSpendRestriction::SpellWithManaValue {
+            comparator: _,
+            value: _,
+        }
+        | ManaSpendRestriction::SpellMatchingCostCriteria {
+            spell_type: _,
+            criteria: _,
+        }
+        | ManaSpendRestriction::SpellWithColorCount {
+            comparator: _,
+            count: _,
+        }
+        | ManaSpendRestriction::SpellProperty(_)
+        | ManaSpendRestriction::SpellOfSourceChosenColor
+        | ManaSpendRestriction::SpellFromZone(_)
+        | ManaSpendRestriction::CannotCastSpellFromZone(_)
+        | ManaSpendRestriction::UnlockDoor
+        | ManaSpendRestriction::FaceDownSpell
+        | ManaSpendRestriction::TurnPermanentFaceUp => {}
+        ManaSpendRestriction::Any(inner) => {
+            for restriction in inner {
+                scan_mana_spend_restriction(restriction);
+            }
+        }
+    }
+}
+
+/// Exhaustive leaf classification for `ManaRestriction` (no AST payload).
+fn scan_mana_restriction(restriction: &ManaRestriction) -> Axes<'static> {
+    match restriction {
+        ManaRestriction::OnlyForSpell
+        | ManaRestriction::OnlyForSpellType(_)
+        | ManaRestriction::OnlyForCreatureType(_)
+        | ManaRestriction::OnlyForTypeSpellsOrAbilities {
+            spell_type: _,
+            ability: _,
+        }
+        | ManaRestriction::OnlyForActivation
+        | ManaRestriction::OnlyForTaggedActivation(_)
+        | ManaRestriction::OnlyForXCosts
+        | ManaRestriction::OnlyForSpellWithKeywordKind(_)
+        | ManaRestriction::OnlyForSpellWithKeywordKindFromZone(_, _)
+        | ManaRestriction::OnlyForSpellWithManaValue {
+            comparator: _,
+            value: _,
+        }
+        | ManaRestriction::OnlyForSpellMatchingCostCriteria {
+            spell_type: _,
+            criteria: _,
+        }
+        | ManaRestriction::OnlyForSpellWithColorCount {
+            comparator: _,
+            count: _,
+        }
+        | ManaRestriction::OnlyForSpellColor(_)
+        | ManaRestriction::OnlyForSpellFromZone(_)
+        | ManaRestriction::CannotCastSpellFromZone(_)
+        | ManaRestriction::OnlyForFaceDownSpell
+        | ManaRestriction::OnlyForSpellProperty(_)
+        | ManaRestriction::OnlyForSpecialAction(_)
+        | ManaRestriction::Impossible
+        | ManaRestriction::ConvokePayment => Axes::NONE,
+        ManaRestriction::OnlyForAny(inner) => inner.iter().fold(Axes::NONE, |acc, restriction| {
+            acc.or(scan_mana_restriction(restriction))
+        }),
+    }
+}
+
+/// A face-down entry profile's only AST-bearing field is its optional ward cost.
+fn scan_face_down_profile(profile: &FaceDownProfile, mode: ScanMode) -> Axes<'_> {
+    let FaceDownProfile {
+        // P/T scalars, the body/core-type/subtype/cause enums are leaf values.
+        power: _,
+        toughness: _,
+        body: _,
+        extra_core_types: _,
+        subtypes: _,
+        cause: _,
+        ward,
+    } = profile;
+    ward.as_ref()
+        .map_or(Axes::NONE, |ward| scan_ward_cost(ward, mode))
+}
+
+/// A resolved token spec's keywords, granted statics and sacrifice duration.
+fn scan_token_spec(spec: &TokenSpec, mode: ScanMode) -> Axes<'_> {
+    let TokenSpec {
+        characteristics,
+        // Script name, fixed counter list, state flags, attack/host requests,
+        // source/controller ids and attacker pins are leaf values.
+        script_name: _,
+        static_abilities,
+        enter_with_counters: _,
+        tapped: _,
+        enters_attacking: _,
+        attack_request: _,
+        sacrifice_at,
+        source_id: _,
+        controller: _,
+        attach_to: _,
+        blocking_attacker: _,
+        blocking_attacker_incarnation: _,
+    } = spec;
+    let TokenCharacteristics {
+        // Display name, fixed P/T/loyalty, types/subtypes/supertypes and colors
+        // are leaf values.
+        display_name: _,
+        power: _,
+        toughness: _,
+        loyalty: _,
+        core_types: _,
+        subtypes: _,
+        supertypes: _,
+        colors: _,
+        keywords,
+    } = characteristics;
+    let mut acc = Axes::NONE;
+    for keyword in keywords {
+        acc = acc.or(scan_keyword(keyword, mode));
+    }
+    for static_def in static_abilities {
+        acc = acc.or(scan_resolved_continuous_static(static_def, mode));
+    }
+    if let Some(sacrifice_at) = sacrifice_at {
+        acc = acc.or(scan_duration(sacrifice_at, mode));
+    }
+    acc
 }
 
 /// LoopFirewall-mode growing class (`sibling` ∨ `projected`) on a def-level
@@ -10945,6 +12006,7 @@ pub(crate) fn static_condition_comparators(
         | StaticCondition::PlayerAttackedPlayer { .. }
         | StaticCondition::Unrecognized { .. }
         | StaticCondition::DuringYourTurn
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::DuringOpponentsTurn
         | StaticCondition::SourceEnteredThisTurn
@@ -11293,6 +12355,7 @@ fn replacement_condition_comparators(
         | ReplacementCondition::EventSourceControlledBy { .. }
         | ReplacementCondition::EffectCausedDiscard
         | ReplacementCondition::EffectCausedPlacement
+        | ReplacementCondition::PlacementByTaggedAbility { .. }
         | ReplacementCondition::OnlyExtraTurn
         | ReplacementCondition::TokenSubtypeMatches { .. }
         | ReplacementCondition::TokenCoreTypeMatches { .. }
@@ -11419,6 +12482,20 @@ mod tests {
     use crate::types::statics::StaticMode;
     use crate::types::triggers::TriggerMode;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn current_phase_does_not_read_projected_turn_history() {
+        use crate::types::phase::Phase;
+
+        assert!(!static_condition_reads_projected_resource(
+            &StaticCondition::CurrentPhaseIs {
+                phases: vec![Phase::End],
+            }
+        ));
+        assert!(static_condition_reads_projected_resource(
+            &StaticCondition::FirstCombatPhaseOfTurn
+        ));
+    }
 
     /// CR 120.3a: Syr Konrad, the Grim's trigger ("... Syr Konrad deals 1 damage to each
     /// opponent.") is a fixed loss per firing; an optional trigger (Narcomoeba: "you may put it
@@ -14509,11 +15586,11 @@ mod tests {
     /// A false positive costs one Relax entry; a missed mass read is a soundness gap,
     /// so the flood is CLASSIFIED, never re-narrowed with an allowlist.
     ///
-    /// KNOWN BLIND SPOT: signal (b) keys on the helper enumerators, so a resolver
-    /// iterating via raw `state.battlefield.iter()` / `.values()` is NOT flagged.
-    /// Raw-iter MASS reads (`GainActivatedAbilitiesOfTarget`, `BecomeCopy`) are still
-    /// census in the `effect_census_role` oracle, so soundness holds. Bounded raw-iter
-    /// / O(1) reads are deliberately kept OUT of `CLASSIFIED` so the set-equality stays
+    /// KNOWN BLIND SPOT: signal (b) misses raw `state.battlefield.iter()` scans.
+    /// `effect_census_role` classifies both `GainActivatedAbilitiesOfTarget` and
+    /// `BecomeCopy` as Census for these reads. Signal (a) catches `become_copy.rs`
+    /// through its separate linked-exile donor lookup.
+    /// Bounded raw-iter / O(1) reads stay out of `CLASSIFIED` to keep set equality
     /// over the idiom-matched files: `vote.rs` (`votes_per_session_for` is snapshotted
     /// at session start) and `switch_pt.rs` (O(1) `state.battlefield.contains()` over
     /// the effect's own `ids`). Their variants correctly RELAX in the oracle.
@@ -14539,6 +15616,12 @@ mod tests {
         // zone-disjoint pool / vetoed by a different mechanism (scan_effect CONSERVATIVE).
         const CLASSIFIED: &[(&str, bool, &str)] = &[
             // ---- CENSUS (mass battlefield resolver present) ----
+            (
+                "become_copy.rs",
+                true,
+                "BecomeCopy scans the battlefield for all matching untargeted recipients \
+                 outside the ParentTarget branch. The linked-exile choice selects one donor.",
+            ),
             (
                 "change_zone.rs",
                 true,
@@ -14695,6 +15778,7 @@ mod tests {
             })
             .collect();
         let census_reps: &[(&str, &str)] = &[
+            ("become_copy.rs", "BecomeCopy"),
             ("change_zone.rs", "ChangeZoneAll"),
             ("copy_token_blocking.rs", "CopyTokenBlockingAttacker"),
             ("counters.rs", "PutCounterAll"),
@@ -14821,7 +15905,7 @@ mod tests {
                 window: TurnWindow::ThisTurn,
             }
         )));
-        // Damage journal (damage dealt this turn).
+        // Damage journal (damage dealt this turn / last turn).
         assert!(ability_reads_projected_resource(&ability_with_amount(
             QuantityRef::DamageDealtThisTurn {
                 source: Box::new(TargetFilter::Any),
@@ -14830,6 +15914,18 @@ mod tests {
                 group_by: None,
                 damage_kind: crate::types::ability::DamageKindFilter::Any,
                 channel: crate::types::ability::DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
+            }
+        )));
+        assert!(ability_reads_projected_resource(&ability_with_amount(
+            QuantityRef::DamageDealtThisTurn {
+                source: Box::new(TargetFilter::Any),
+                target: Box::new(TargetFilter::Any),
+                aggregate: AggregateFunction::Sum,
+                group_by: None,
+                damage_kind: crate::types::ability::DamageKindFilter::NoncombatOnly,
+                channel: crate::types::ability::DamageChannel::Total,
+                window: TurnWindow::LastTurn,
             }
         )));
         // Trigger fire-time intervening-if readers.
@@ -17030,6 +18126,14 @@ mod poison_condition_scan_tests {
 #[cfg(test)]
 mod comparator_query_tests {
     use super::*;
+    use crate::types::ability::{AbilityKind, DamageKindFilter, DelayedTriggerLifetime};
+    use crate::types::counter::CounterType;
+    use crate::types::identifiers::ObjectId;
+    use crate::types::mana::{ManaColor, ManaCost};
+    use crate::types::player::PlayerId;
+    use crate::types::replacements::ReplacementEvent;
+    use crate::types::triggers::TriggerMode;
+    use crate::types::zones::Zone;
 
     /// Every comparison a printed card's triggers, replacements, statics and abilities read, from
     /// the card database's parse of its Oracle text.
@@ -17241,6 +18345,1959 @@ mod comparator_query_tests {
         let mut reads = Vec::new();
         trigger_definition_comparators(trigger, &mut reads);
         assert_eq!(reads, Vec::new());
+    }
+    // ------------------------------------------------------------------
+    // CR 120.1 + CR 120.2b + CR 500.1 + CR 603.4: last-turn damage history
+    // diagnostic scanner tests.
+    // ------------------------------------------------------------------
+
+    const LTD_COMMAND_THE_STAGE_ORACLE: &str = "Create a 2/2 colorless Wizard Soldier creature token named Cadet, then put a +1/+1 counter on each other Wizard token you control.\nAt the beginning of each upkeep, if an opponent was dealt noncombat damage last turn, return this card from your graveyard to your hand.";
+
+    fn ltd_ref(window: TurnWindow) -> QuantityRef {
+        QuantityRef::DamageDealtThisTurn {
+            source: Box::new(TargetFilter::Any),
+            target: Box::new(TargetFilter::Any),
+            aggregate: AggregateFunction::Sum,
+            group_by: None,
+            damage_kind: DamageKindFilter::NoncombatOnly,
+            channel: crate::types::ability::DamageChannel::Total,
+            window,
+        }
+    }
+
+    fn ltd_expr(window: TurnWindow) -> QuantityExpr {
+        QuantityExpr::Ref {
+            qty: ltd_ref(window),
+        }
+    }
+
+    fn ltd_filter(window: TurnWindow) -> TargetFilter {
+        TargetFilter::Typed(TypedFilter {
+            type_filters: vec![],
+            controller: None,
+            properties: vec![FilterProp::Cmc {
+                comparator: Comparator::GE,
+                value: ltd_expr(window),
+            }],
+        })
+    }
+
+    fn ltd_player_filter(window: TurnWindow) -> PlayerFilter {
+        PlayerFilter::PlayerAttribute {
+            relation: crate::types::ability::PlayerRelation::Opponent,
+            attr: Box::new(ltd_ref(window)),
+            comparator: Comparator::GE,
+            value: Box::new(QuantityExpr::Fixed { value: 1 }),
+        }
+    }
+
+    fn ltd_ability(window: TurnWindow) -> AbilityDefinition {
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::GainLife {
+                amount: ltd_expr(window),
+                player: TargetFilter::Controller,
+            },
+        )
+    }
+
+    fn ltd_trigger(window: TurnWindow) -> TriggerDefinition {
+        let mut trigger = TriggerDefinition::new(TriggerMode::Phase);
+        trigger.condition = Some(TriggerCondition::QuantityComparison {
+            lhs: ltd_expr(window),
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        });
+        trigger
+    }
+
+    fn ltd_static(window: TurnWindow) -> StaticDefinition {
+        let mut def = StaticDefinition::new(StaticMode::Continuous);
+        def.condition = Some(StaticCondition::QuantityComparison {
+            lhs: ltd_expr(window),
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        });
+        def
+    }
+
+    fn ltd_replacement(window: TurnWindow) -> ReplacementDefinition {
+        let mut def = ReplacementDefinition::new(ReplacementEvent::Draw);
+        def.condition = Some(ReplacementCondition::OnlyIfQuantity {
+            lhs: ltd_expr(window),
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+            active_player_req: None,
+        });
+        def
+    }
+
+    fn ltd_modal(window: TurnWindow) -> ModalChoice {
+        ModalChoice {
+            min_choices: 1,
+            max_choices: 1,
+            mode_count: 2,
+            mode_costs: vec![ManaCost::generic(2)],
+            entwine_cost: Some(Box::new(AbilityCost::PayLife {
+                amount: ltd_expr(window),
+            })),
+            ..ModalChoice::default()
+        }
+    }
+
+    fn ltd_copiable(window: TurnWindow) -> CopiableValues {
+        use crate::types::ability::CopiedNameOrigin;
+        use crate::types::card_type::CardType;
+        CopiableValues {
+            name: String::new(),
+            mana_cost: ManaCost::NoCost,
+            color: vec![],
+            card_types: CardType {
+                supertypes: vec![],
+                core_types: vec![],
+                subtypes: vec![],
+            },
+            power: None,
+            toughness: None,
+            loyalty: None,
+            printed_loyalty: None,
+            keywords: vec![],
+            abilities: std::sync::Arc::new(vec![ltd_ability(window)]),
+            trigger_definitions: std::sync::Arc::new(vec![]),
+            trigger_printed_origins: std::sync::Arc::new(vec![]),
+            replacement_definitions: std::sync::Arc::new(vec![]),
+            static_definitions: std::sync::Arc::new(vec![]),
+            room_halves: None,
+            prepare_face: None,
+            name_origin: CopiedNameOrigin::Source,
+        }
+    }
+
+    fn ltd_face_down_profile_with_ward(window: TurnWindow) -> FaceDownProfile {
+        use crate::types::ability::CardSelectionMode;
+        let mut profile = FaceDownProfile::vanilla_2_2();
+        profile.ward = Some(WardCost::Discard {
+            count: 1,
+            filter: Some(ltd_filter(window)),
+            selection: CardSelectionMode::Chosen,
+        });
+        profile
+    }
+
+    fn ltd_json<T: serde::Serialize>(value: &T) -> serde_json::Value {
+        serde_json::to_value(value).expect("test AST value serializes")
+    }
+
+    fn ltd_effect(kind: &str, fields: &[(&str, serde_json::Value)]) -> Effect {
+        let mut map = serde_json::Map::new();
+        map.insert(
+            "type".to_owned(),
+            serde_json::Value::String(kind.to_owned()),
+        );
+        for (name, value) in fields {
+            map.insert((*name).to_owned(), value.clone());
+        }
+        serde_json::from_value(serde_json::Value::Object(map))
+            .unwrap_or_else(|error| panic!("{kind} test effect JSON decodes: {error}"))
+    }
+
+    fn ltd_replace_last_turn_with_this_turn(value: &mut serde_json::Value) -> usize {
+        match value {
+            serde_json::Value::String(text) if text == "LastTurn" => {
+                *text = "ThisTurn".to_owned();
+                1
+            }
+            serde_json::Value::Array(items) => items
+                .iter_mut()
+                .map(ltd_replace_last_turn_with_this_turn)
+                .sum(),
+            serde_json::Value::Object(map) => map
+                .values_mut()
+                .map(ltd_replace_last_turn_with_this_turn)
+                .sum(),
+            _ => 0,
+        }
+    }
+
+    fn ltd_history(axes: Axes<'_>) -> bool {
+        axes.history.reads_last_turn_damage_history()
+    }
+
+    #[test]
+    fn history_scanner_flags_only_last_turn_damage_reads() {
+        use crate::types::ability::{
+            ActivationRestriction, CardSelectionMode, DiscardSelfScope, ParsedCondition,
+            SacrificeCost, SacrificeRequirement, UnlessPayModifier,
+        };
+        use crate::types::statics::HandSizeModification;
+
+        // Parser-built Command the Stage trigger carries a LastTurn read; rewriting
+        // only the window to ThisTurn clears it, and a reader-free trigger is false.
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            LTD_COMMAND_THE_STAGE_ORACLE,
+            "Command the Stage",
+            &[],
+            &["Sorcery".to_owned()],
+            &[],
+        );
+        assert!(
+            !parsed.triggers.is_empty(),
+            "REACH: Command the Stage parses a trigger"
+        );
+        let command_trigger = parsed.triggers[0].clone();
+        assert!(
+            trigger_definition_history(&command_trigger).reads_last_turn_damage_history(),
+            "parser-built Command the Stage trigger reads last-turn damage history"
+        );
+        let mut trigger_json = serde_json::to_value(&command_trigger).expect("trigger serializes");
+        assert!(
+            ltd_replace_last_turn_with_this_turn(&mut trigger_json) > 0,
+            "REACH: the parsed trigger carries a LastTurn window"
+        );
+        let this_turn_trigger: TriggerDefinition =
+            serde_json::from_value(trigger_json).expect("rewritten trigger decodes");
+        assert!(
+            !trigger_definition_history(&this_turn_trigger).reads_last_turn_damage_history(),
+            "the same trigger with ThisTurn must not flag"
+        );
+        assert!(
+            !trigger_definition_history(&TriggerDefinition::new(TriggerMode::Phase))
+                .reads_last_turn_damage_history(),
+            "a reader-free trigger must not flag"
+        );
+
+        // Trigger condition.
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            let condition = TriggerCondition::QuantityComparison {
+                lhs: ltd_expr(window),
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            };
+            assert_eq!(
+                trigger_condition_history(&condition).reads_last_turn_damage_history(),
+                window == TurnWindow::LastTurn
+            );
+        }
+        // Static condition.
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            assert_eq!(
+                static_definition_history(&ltd_static(window)).reads_last_turn_damage_history(),
+                window == TurnWindow::LastTurn
+            );
+        }
+        assert!(
+            !static_definition_history(&StaticDefinition::new(StaticMode::Continuous))
+                .reads_last_turn_damage_history()
+        );
+        // Replacement condition.
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            assert_eq!(
+                replacement_definition_history(&ltd_replacement(window), None)
+                    .reads_last_turn_damage_history(),
+                window == TurnWindow::LastTurn
+            );
+        }
+        // Ability condition, effect quantity and cost.
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            let mut conditional = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
+            conditional.condition = Some(AbilityCondition::QuantityCheck {
+                lhs: ltd_expr(window),
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            });
+            assert_eq!(
+                ability_definition_history(&conditional).reads_last_turn_damage_history(),
+                window == TurnWindow::LastTurn
+            );
+            assert_eq!(
+                ability_definition_history(&ltd_ability(window)).reads_last_turn_damage_history(),
+                window == TurnWindow::LastTurn
+            );
+            let mut with_cost = AbilityDefinition::new(AbilityKind::Activated, Effect::NoOp);
+            with_cost.cost = Some(AbilityCost::PayLife {
+                amount: ltd_expr(window),
+            });
+            assert_eq!(
+                ability_definition_history(&with_cost).reads_last_turn_damage_history(),
+                window == TurnWindow::LastTurn
+            );
+            // Filter prop quantity.
+            let prop = FilterProp::Cmc {
+                comparator: Comparator::GE,
+                value: ltd_expr(window),
+            };
+            assert_eq!(
+                ltd_history(scan_filter_prop(&prop, ScanMode::LoopFirewall)),
+                window == TurnWindow::LastTurn
+            );
+            // PlayerFilter::PlayerAttribute.
+            assert_eq!(
+                ltd_history(scan_player_filter(
+                    &ltd_player_filter(window),
+                    ScanMode::LoopFirewall
+                )),
+                window == TurnWindow::LastTurn
+            );
+            // Static-mode dynamic count (MaximumHandSize EqualTo quantity).
+            let maximum_hand_size = StaticDefinition::new(StaticMode::MaximumHandSize {
+                modification: HandSizeModification::EqualTo(ltd_expr(window)),
+            });
+            assert_eq!(
+                static_definition_history(&maximum_hand_size).reads_last_turn_damage_history(),
+                window == TurnWindow::LastTurn
+            );
+            // Cost filter.
+            let mut sacrifice_cost = AbilityDefinition::new(AbilityKind::Activated, Effect::NoOp);
+            sacrifice_cost.cost = Some(AbilityCost::Sacrifice(SacrificeCost::new(
+                ltd_filter(window),
+                SacrificeRequirement::All,
+            )));
+            assert_eq!(
+                ability_definition_history(&sacrifice_cost).reads_last_turn_damage_history(),
+                window == TurnWindow::LastTurn
+            );
+            // Activation restriction.
+            let mut restriction_host = AbilityDefinition::new(AbilityKind::Activated, Effect::NoOp);
+            restriction_host.activation_restrictions =
+                vec![ActivationRestriction::RequiresCondition {
+                    condition: Some(ParsedCondition::QuantityComparison {
+                        lhs: ltd_expr(window),
+                        comparator: Comparator::GE,
+                        rhs: QuantityExpr::Fixed { value: 1 },
+                    }),
+                }];
+            assert_eq!(
+                ability_definition_history(&restriction_host).reads_last_turn_damage_history(),
+                window == TurnWindow::LastTurn
+            );
+            // Activator filter.
+            let mut activator_host = AbilityDefinition::new(AbilityKind::Activated, Effect::NoOp);
+            activator_host.activator_filter = Some(ltd_player_filter(window));
+            assert_eq!(
+                ability_definition_history(&activator_host).reads_last_turn_damage_history(),
+                window == TurnWindow::LastTurn
+            );
+            // Unless-pay cost and payer.
+            let mut unless_pay_cost = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
+            unless_pay_cost.unless_pay = Some(UnlessPayModifier {
+                cost: AbilityCost::PayLife {
+                    amount: ltd_expr(window),
+                },
+                payer: TargetFilter::Controller,
+            });
+            assert_eq!(
+                ability_definition_history(&unless_pay_cost).reads_last_turn_damage_history(),
+                window == TurnWindow::LastTurn
+            );
+            let mut unless_pay_payer = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
+            unless_pay_payer.unless_pay = Some(UnlessPayModifier {
+                cost: AbilityCost::Tap,
+                payer: ltd_filter(window),
+            });
+            assert_eq!(
+                ability_definition_history(&unless_pay_payer).reads_last_turn_damage_history(),
+                window == TurnWindow::LastTurn
+            );
+            // Modal entwine cost.
+            assert_eq!(
+                modal_choice_history(&ltd_modal(window)).reads_last_turn_damage_history(),
+                window == TurnWindow::LastTurn
+            );
+            // CopyValues.
+            let copy = ContinuousModification::CopyValues {
+                values: Box::new(ltd_copiable(window)),
+                display: Default::default(),
+            };
+            let axes = scan_continuous_modification(&copy, ScanMode::LoopFirewall);
+            assert_eq!(ltd_history(axes), window == TurnWindow::LastTurn);
+            // Craft payload.
+            let craft = Keyword::Craft {
+                cost: ManaCost::generic(1),
+                materials: ltd_filter(window),
+                count: Default::default(),
+            };
+            assert_eq!(
+                keyword_history(&craft).reads_last_turn_damage_history(),
+                window == TurnWindow::LastTurn
+            );
+        }
+        // Inert mode_costs binding check.
+        let inert_modal = ModalChoice {
+            min_choices: 1,
+            max_choices: 1,
+            mode_count: 2,
+            mode_costs: vec![ManaCost::generic(2)],
+            ..ModalChoice::default()
+        };
+        assert!(
+            !inert_modal.mode_costs.is_empty(),
+            "REACH: mode_costs is populated with Spree mana costs"
+        );
+        assert!(!modal_choice_history(&inert_modal).reads_last_turn_damage_history());
+        // Cost filter negative siblings: a plain Discard/Reveal with no reader.
+        let discard = AbilityCost::Discard {
+            count: QuantityExpr::Fixed { value: 1 },
+            filter: None,
+            selection: CardSelectionMode::Chosen,
+            self_scope: DiscardSelfScope::FromHand,
+        };
+        assert!(!ltd_history(scan_ability_cost(
+            &discard,
+            ScanMode::LoopFirewall
+        )));
+        assert!(!ltd_history(scan_ability_cost(
+            &AbilityCost::Behold {
+                count: 1,
+                filter: TargetFilter::Typed(TypedFilter::creature()),
+                action: crate::types::ability::BeholdCostAction::ChooseOrReveal,
+                type_choice: None,
+            },
+            ScanMode::LoopFirewall,
+        )));
+    }
+
+    #[test]
+    fn apply_perpetual_scans_modification() {
+        use crate::types::ability::PerpetualGrantModification;
+        use crate::types::statics::HandSizeModification;
+
+        let apply = |target: TargetFilter, modification: PerpetualModification| {
+            ltd_effect(
+                "ApplyPerpetual",
+                &[
+                    ("target", ltd_json(&target)),
+                    ("modification", ltd_json(&modification)),
+                ],
+            )
+        };
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            let expected = window == TurnWindow::LastTurn;
+            for (label, modification) in [
+                (
+                    "ModifyPowerToughness.power",
+                    PerpetualModification::ModifyPowerToughness {
+                        power: ltd_expr(window),
+                        toughness: QuantityExpr::Fixed { value: 0 },
+                        keywords: vec![],
+                    },
+                ),
+                (
+                    "ModifyPowerToughness.toughness",
+                    PerpetualModification::ModifyPowerToughness {
+                        power: QuantityExpr::Fixed { value: 0 },
+                        toughness: ltd_expr(window),
+                        keywords: vec![],
+                    },
+                ),
+                (
+                    "ModifyPowerToughness.keywords",
+                    PerpetualModification::ModifyPowerToughness {
+                        power: QuantityExpr::Fixed { value: 0 },
+                        toughness: QuantityExpr::Fixed { value: 0 },
+                        keywords: vec![Keyword::Mobilize(ltd_expr(window))],
+                    },
+                ),
+                (
+                    "GrantKeywords",
+                    PerpetualModification::GrantKeywords {
+                        keywords: vec![Keyword::Mobilize(ltd_expr(window))],
+                    },
+                ),
+                (
+                    "Become.keywords",
+                    PerpetualModification::Become {
+                        creature_subtypes: vec![],
+                        power: 0,
+                        toughness: 0,
+                        keywords: vec![Keyword::Mobilize(ltd_expr(window))],
+                    },
+                ),
+                (
+                    "GrantAbility.AddKeyword",
+                    PerpetualModification::GrantAbility {
+                        modifications: vec![PerpetualGrantModification::AddKeyword {
+                            keyword: Keyword::Mobilize(ltd_expr(window)),
+                        }],
+                    },
+                ),
+                (
+                    "GrantAbility.AddStaticMode",
+                    PerpetualModification::GrantAbility {
+                        modifications: vec![PerpetualGrantModification::AddStaticMode {
+                            mode: StaticMode::MaximumHandSize {
+                                modification: HandSizeModification::EqualTo(ltd_expr(window)),
+                            },
+                        }],
+                    },
+                ),
+                (
+                    "GrantAbility.GrantAbility",
+                    PerpetualModification::GrantAbility {
+                        modifications: vec![PerpetualGrantModification::GrantAbility {
+                            definition: Box::new(ltd_ability(window)),
+                        }],
+                    },
+                ),
+                (
+                    "GrantAbility.GrantTrigger",
+                    PerpetualModification::GrantAbility {
+                        modifications: vec![PerpetualGrantModification::GrantTrigger {
+                            trigger: Box::new(ltd_trigger(window)),
+                        }],
+                    },
+                ),
+            ] {
+                let effect = apply(TargetFilter::Controller, modification);
+                assert_eq!(
+                    ltd_history(scan_effect(&effect, ScanMode::LoopFirewall)),
+                    expected,
+                    "{label} {window:?}"
+                );
+            }
+            // The target scan remains: reader only in target, inert modification.
+            let effect = apply(
+                ltd_filter(window),
+                PerpetualModification::SetBasePowerToughness {
+                    power: 0,
+                    toughness: 0,
+                },
+            );
+            assert_eq!(
+                ltd_history(scan_effect(&effect, ScanMode::LoopFirewall)),
+                expected,
+                "target scan {window:?}"
+            );
+        }
+        // No-reader shapes stay false.
+        for modification in [
+            PerpetualModification::SetBasePowerToughness {
+                power: 1,
+                toughness: 1,
+            },
+            PerpetualModification::ModifyCost {
+                mode: crate::types::statics::CostModifyMode::Reduce,
+                amount: ManaCost::generic(1),
+            },
+        ] {
+            let effect = apply(TargetFilter::Controller, modification);
+            assert!(!ltd_history(scan_effect(&effect, ScanMode::LoopFirewall)));
+        }
+    }
+
+    #[test]
+    fn behold_and_unattach_from_costs_scan_filters() {
+        use crate::types::ability::{
+            BeholdCostAction, CardSelectionMode, DiscardSelfScope, SacrificeCost,
+            SacrificeRequirement,
+        };
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            let expected = window == TurnWindow::LastTurn;
+            let cases: Vec<(&str, AbilityCost)> = vec![
+                (
+                    "Behold.filter",
+                    AbilityCost::Behold {
+                        count: 1,
+                        filter: ltd_filter(window),
+                        action: BeholdCostAction::ChooseOrReveal,
+                        type_choice: None,
+                    },
+                ),
+                (
+                    "Behold.type_choice",
+                    AbilityCost::Behold {
+                        count: 1,
+                        filter: TargetFilter::Typed(TypedFilter::creature()),
+                        action: BeholdCostAction::ChooseOrReveal,
+                        type_choice: Some(ChoiceType::Opponent {
+                            restriction: Some(Box::new(ltd_player_filter(window))),
+                            distinctness:
+                                crate::types::ability::PlayerChoiceDistinctness::Independent,
+                        }),
+                    },
+                ),
+                (
+                    "UnattachFrom.filter",
+                    AbilityCost::UnattachFrom {
+                        filter: ltd_filter(window),
+                        count: 1,
+                    },
+                ),
+                (
+                    "Discard.filter",
+                    AbilityCost::Discard {
+                        count: QuantityExpr::Fixed { value: 1 },
+                        filter: Some(ltd_filter(window)),
+                        selection: CardSelectionMode::Chosen,
+                        self_scope: DiscardSelfScope::FromHand,
+                    },
+                ),
+                (
+                    "Reveal.filter",
+                    AbilityCost::Reveal {
+                        count: QuantityExpr::Fixed { value: 1 },
+                        filter: Some(ltd_filter(window)),
+                        shared_quality: None,
+                    },
+                ),
+                (
+                    "Sacrifice.target",
+                    AbilityCost::Sacrifice(SacrificeCost::new(
+                        ltd_filter(window),
+                        SacrificeRequirement::All,
+                    )),
+                ),
+            ];
+            for (label, cost) in cases {
+                let axes = scan_ability_cost(&cost, ScanMode::LoopFirewall);
+                assert_eq!(ltd_history(axes.clone()), expected, "{label} {window:?}");
+                assert!(
+                    axes.history.reads_last_turn_damage_history() || !expected,
+                    "{label}: the scanned arm must not be silently Axes::NONE"
+                );
+            }
+        }
+        assert!(!ltd_history(scan_ability_cost(
+            &AbilityCost::UnattachFrom {
+                filter: TargetFilter::Typed(TypedFilter::creature()),
+                count: 1,
+            },
+            ScanMode::LoopFirewall,
+        )));
+    }
+
+    #[test]
+    fn behold_filter_keyword_prop_and_crew_scan_last_turn_readers() {
+        use crate::types::ability::{ActivationRestriction, ParsedCondition};
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            let expected = window == TurnWindow::LastTurn;
+            // Effect::Behold filter.
+            let behold = ltd_effect(
+                "Behold",
+                &[
+                    ("filter", ltd_json(&ltd_filter(window))),
+                    (
+                        "action",
+                        ltd_json(&crate::types::ability::BeholdCostAction::ChooseOrReveal),
+                    ),
+                ],
+            );
+            let axes = scan_effect(&behold, ScanMode::LoopFirewall);
+            assert_eq!(
+                ltd_history(axes.clone()),
+                expected,
+                "Effect::Behold {window:?}"
+            );
+            assert!(
+                axes.history.reads_last_turn_damage_history() || !expected,
+                "Effect::Behold must not be silently Axes::NONE"
+            );
+            // FilterProp::WithKeyword / WithoutKeyword carry a keyword payload.
+            let keyword = Keyword::Mobilize(ltd_expr(window));
+            for (label, prop) in [
+                (
+                    "FilterProp::WithKeyword",
+                    FilterProp::WithKeyword {
+                        value: keyword.clone(),
+                    },
+                ),
+                (
+                    "FilterProp::WithoutKeyword",
+                    FilterProp::WithoutKeyword { value: keyword },
+                ),
+            ] {
+                let axes = scan_filter_prop(&prop, ScanMode::LoopFirewall);
+                assert_eq!(ltd_history(axes.clone()), expected, "{label} {window:?}");
+                assert!(
+                    axes.history.reads_last_turn_damage_history() || !expected,
+                    "{label}: scanned keyword prop must not be Axes::NONE"
+                );
+            }
+            // Keyword::Crew once_per_turn restriction -> ParsedCondition LastTurn.
+            let crew = Keyword::Crew {
+                power: 2,
+                once_per_turn: Some(Box::new(ActivationRestriction::RequiresCondition {
+                    condition: Some(ParsedCondition::QuantityComparison {
+                        lhs: ltd_expr(window),
+                        comparator: Comparator::GE,
+                        rhs: QuantityExpr::Fixed { value: 1 },
+                    }),
+                })),
+            };
+            assert_eq!(
+                keyword_history(&crew).reads_last_turn_damage_history(),
+                expected,
+                "Crew once_per_turn {window:?}"
+            );
+        }
+        // No-reader controls.
+        let plain_crew = Keyword::Crew {
+            power: 2,
+            once_per_turn: None,
+        };
+        assert!(!keyword_history(&plain_crew).reads_last_turn_damage_history());
+        assert!(!ltd_history(scan_filter_prop(
+            &FilterProp::WithKeyword {
+                value: Keyword::Flying,
+            },
+            ScanMode::LoopFirewall,
+        )));
+    }
+
+    #[test]
+    fn opponent_guess_committed_choice_scans_choice_type() {
+        use crate::types::ability::{ChoiceType, PlayerChoiceDistinctness};
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            let expected = window == TurnWindow::LastTurn;
+            for (label, choice_type) in [
+                (
+                    "Opponent.restriction",
+                    ChoiceType::Opponent {
+                        restriction: Some(Box::new(ltd_player_filter(window))),
+                        distinctness: PlayerChoiceDistinctness::Independent,
+                    },
+                ),
+                (
+                    "Keyword.options",
+                    ChoiceType::Keyword {
+                        options: vec![Keyword::Mobilize(ltd_expr(window))],
+                        count: 1,
+                    },
+                ),
+            ] {
+                let effect = Effect::OpponentGuess {
+                    guesser: ControllerRef::You,
+                    subject: Box::new(GuessSubject::CommittedChoice { choice_type }),
+                };
+                assert_eq!(
+                    ltd_history(scan_effect(&effect, ScanMode::LoopFirewall)),
+                    expected,
+                    "{label} {window:?}"
+                );
+            }
+        }
+        // Positive carrier reach guard: a reader-free guess is false.
+        let no_reader = Effect::OpponentGuess {
+            guesser: ControllerRef::You,
+            subject: Box::new(GuessSubject::CommittedChoice {
+                choice_type: ChoiceType::Opponent {
+                    restriction: Some(Box::new(PlayerFilter::Controller)),
+                    distinctness: PlayerChoiceDistinctness::Independent,
+                },
+            }),
+        };
+        assert!(!ltd_history(scan_effect(
+            &no_reader,
+            ScanMode::LoopFirewall
+        )));
+    }
+
+    #[test]
+    fn cast_from_zone_binds_and_scans_additional_cost() {
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            let expected = window == TurnWindow::LastTurn;
+            for (label, effect) in [
+                (
+                    "target",
+                    ltd_effect(
+                        "CastFromZone",
+                        &[
+                            ("target", ltd_json(&ltd_filter(window))),
+                            ("additional_cost", ltd_json(&Some(ManaCost::generic(1)))),
+                        ],
+                    ),
+                ),
+                (
+                    "alt_ability_cost",
+                    ltd_effect(
+                        "CastFromZone",
+                        &[
+                            ("target", ltd_json(&TargetFilter::Any)),
+                            (
+                                "alt_ability_cost",
+                                ltd_json(&Some(AbilityCost::PayLife {
+                                    amount: ltd_expr(window),
+                                })),
+                            ),
+                            ("additional_cost", ltd_json(&Some(ManaCost::generic(1)))),
+                        ],
+                    ),
+                ),
+                (
+                    "constraint",
+                    ltd_effect(
+                        "CastFromZone",
+                        &[
+                            ("target", ltd_json(&TargetFilter::Any)),
+                            (
+                                "constraint",
+                                ltd_json(&Some(CastPermissionConstraint::ManaValue {
+                                    comparator: Comparator::GE,
+                                    value: ltd_expr(window),
+                                })),
+                            ),
+                            ("additional_cost", ltd_json(&Some(ManaCost::generic(1)))),
+                        ],
+                    ),
+                ),
+                (
+                    "duration",
+                    ltd_effect(
+                        "CastFromZone",
+                        &[
+                            ("target", ltd_json(&TargetFilter::Any)),
+                            (
+                                "duration",
+                                ltd_json(&Some(Duration::ForAsLongAs {
+                                    condition: StaticCondition::QuantityComparison {
+                                        lhs: ltd_expr(window),
+                                        comparator: Comparator::GE,
+                                        rhs: QuantityExpr::Fixed { value: 1 },
+                                    },
+                                })),
+                            ),
+                            ("additional_cost", ltd_json(&Some(ManaCost::generic(1)))),
+                        ],
+                    ),
+                ),
+            ] {
+                assert_eq!(
+                    ltd_history(scan_effect(&effect, ScanMode::LoopFirewall)),
+                    expected,
+                    "{label} {window:?}"
+                );
+            }
+        }
+        // additional_cost is `Option<ManaCost>` (inert): it cannot carry a LastTurn reader.
+        let only_additional_cost = ltd_effect(
+            "CastFromZone",
+            &[
+                ("target", ltd_json(&TargetFilter::Any)),
+                ("additional_cost", ltd_json(&Some(ManaCost::generic(0)))),
+            ],
+        );
+        assert!(!ltd_history(scan_effect(
+            &only_additional_cost,
+            ScanMode::LoopFirewall
+        )));
+    }
+
+    #[test]
+    fn ability_definition_history_reaches_trigger_body_costs_restrictions_and_activator_filter() {
+        use crate::types::ability::{ActivationRestriction, ParsedCondition};
+        for carrier in ["cost", "activation_restriction", "activator_filter"] {
+            for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+                let expected = window == TurnWindow::LastTurn;
+                let mut body = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
+                match carrier {
+                    "cost" => {
+                        body.cost = Some(AbilityCost::PayLife {
+                            amount: ltd_expr(window),
+                        });
+                    }
+                    "activation_restriction" => {
+                        body.activation_restrictions =
+                            vec![ActivationRestriction::RequiresCondition {
+                                condition: Some(ParsedCondition::QuantityComparison {
+                                    lhs: ltd_expr(window),
+                                    comparator: Comparator::GE,
+                                    rhs: QuantityExpr::Fixed { value: 1 },
+                                }),
+                            }];
+                    }
+                    "activator_filter" => {
+                        body.activator_filter = Some(ltd_player_filter(window));
+                    }
+                    _ => unreachable!(),
+                }
+                let mut trigger = TriggerDefinition::new(TriggerMode::Phase);
+                trigger.execute = Some(Box::new(body));
+                assert_eq!(
+                    trigger_definition_history(&trigger).reads_last_turn_damage_history(),
+                    expected,
+                    "{carrier} {window:?}"
+                );
+            }
+            let mut reader_free = TriggerDefinition::new(TriggerMode::Phase);
+            reader_free.execute = Some(Box::new(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::NoOp,
+            )));
+            assert!(
+                !trigger_definition_history(&reader_free).reads_last_turn_damage_history(),
+                "{carrier}: no-reader body must stay false"
+            );
+        }
+    }
+
+    #[test]
+    fn modal_and_copy_values_scan_last_turn_damage_readers() {
+        use crate::types::ability::{ModalSelectionCondition, ModalSelectionConstraint};
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            let expected = window == TurnWindow::LastTurn;
+            // entwine_cost.
+            assert_eq!(
+                modal_choice_history(&ltd_modal(window)).reads_last_turn_damage_history(),
+                expected
+            );
+            // constraints.
+            let constraints = ModalChoice {
+                min_choices: 1,
+                max_choices: 1,
+                mode_count: 2,
+                constraints: vec![ModalSelectionConstraint::ConditionalMaxChoices {
+                    condition: ModalSelectionCondition::Static {
+                        condition: StaticCondition::QuantityComparison {
+                            lhs: ltd_expr(window),
+                            comparator: Comparator::GE,
+                            rhs: QuantityExpr::Fixed { value: 1 },
+                        },
+                    },
+                    max_choices: 1,
+                    otherwise_max_choices: 2,
+                }],
+                ..ModalChoice::default()
+            };
+            assert_eq!(
+                modal_choice_history(&constraints).reads_last_turn_damage_history(),
+                expected
+            );
+            // dynamic_max_choices.
+            let dynamic = ModalChoice {
+                min_choices: 1,
+                max_choices: 1,
+                mode_count: 2,
+                dynamic_max_choices: Some(ltd_expr(window)),
+                ..ModalChoice::default()
+            };
+            assert_eq!(
+                modal_choice_history(&dynamic).reads_last_turn_damage_history(),
+                expected
+            );
+            // CopyValues.values.
+            let copy = ContinuousModification::CopyValues {
+                values: Box::new(ltd_copiable(window)),
+                display: Default::default(),
+            };
+            assert_eq!(
+                ltd_history(scan_continuous_modification(&copy, ScanMode::LoopFirewall)),
+                expected
+            );
+            // Craft payload.
+            let craft = Keyword::Craft {
+                cost: ManaCost::generic(1),
+                materials: ltd_filter(window),
+                count: Default::default(),
+            };
+            assert_eq!(
+                keyword_history(&craft).reads_last_turn_damage_history(),
+                expected
+            );
+        }
+        // Inert `mode_costs: Vec<ManaCost>` binding check.
+        let inert = ModalChoice {
+            min_choices: 1,
+            max_choices: 1,
+            mode_count: 2,
+            mode_costs: vec![ManaCost::generic(2)],
+            ..ModalChoice::default()
+        };
+        assert!(
+            !inert.mode_costs.is_empty(),
+            "REACH: inert mode_costs carries the Spree cost"
+        );
+        assert!(!modal_choice_history(&inert).reads_last_turn_damage_history());
+    }
+
+    #[test]
+    fn resolution_cleanup_success_action_scans_last_turn_readers() {
+        use crate::types::ability::{
+            CardPlayMode, CastPermissionConstraint, ExileGrantCostProvenance, LibraryPosition,
+            PendingEntersModifications, ResolutionCastCleanup, ResolutionCastFacePolicy,
+            ResolutionCastSuccessAction, ResolutionMvRejectAction,
+            SpellStackToGraveyardReplacement,
+        };
+
+        let face_policy = |filter: TargetFilter, constraint: Option<CastPermissionConstraint>| {
+            ResolutionCastFacePolicy {
+                filter,
+                source_id: ObjectId(1),
+                controller: PlayerId(0),
+                constraint,
+                play_mode: CardPlayMode::Cast,
+            }
+        };
+        let permission_with =
+            |cleanup: ResolutionCastCleanup| CastingPermission::ExileWithAltCost {
+                cost: ManaCost::generic(1),
+                cost_provenance: ExileGrantCostProvenance::Alternative,
+                cast_transformed: false,
+                constraint: None,
+                granted_to: None,
+                resolution_cleanup: Some(cleanup),
+                duration: None,
+                source_id: None,
+                graveyard_replacement: None,
+                enters_with_counter: None,
+                enters_with_modifications: PendingEntersModifications::default(),
+                mana_spend_permission: None,
+                cast_cost_modifier: None,
+                single_use_group: None,
+                alt_ability_cost: None,
+            };
+        let cleanup_with =
+            |outer_filter: TargetFilter,
+             outer_constraint: Option<CastPermissionConstraint>,
+             success_action: ResolutionCastSuccessAction| ResolutionCastCleanup {
+                source_id: ObjectId(1),
+                offer_id: None,
+                face_policy: face_policy(outer_filter, outer_constraint),
+                exiled_misses: vec![],
+                reject_action: ResolutionMvRejectAction::BottomWithMisses,
+                success_action,
+                delayed_trigger_receipts: vec![],
+                indicated_action: None,
+            };
+        let free_cast =
+            |face_policy: ResolutionCastFacePolicy,
+             graveyard_replacement: Option<SpellStackToGraveyardReplacement>,
+             enters_with_modifications: PendingEntersModifications| {
+                ResolutionCastSuccessAction::FreeCastOfferRemaining {
+                    controller: PlayerId(0),
+                    remaining_casts: Some(1),
+                    remaining_mv_budget: Some(4),
+                    face_policy: Box::new(face_policy),
+                    zones: vec![Zone::Graveyard],
+                    graveyard_replacement,
+                    enters_with_modifications,
+                    member_pool: vec![],
+                }
+            };
+
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            let expected = window == TurnWindow::LastTurn;
+            // (1) FreeCastOfferRemaining.face_policy.filter.
+            let permission = permission_with(cleanup_with(
+                TargetFilter::Any,
+                None,
+                free_cast(
+                    face_policy(ltd_filter(window), None),
+                    None,
+                    PendingEntersModifications::default(),
+                ),
+            ));
+            assert_eq!(
+                casting_permission_history(&permission).reads_last_turn_damage_history(),
+                expected,
+                "face_policy.filter {window:?}"
+            );
+            // (2) FreeCastOfferRemaining.face_policy.constraint.
+            let permission = permission_with(cleanup_with(
+                TargetFilter::Any,
+                None,
+                free_cast(
+                    face_policy(
+                        TargetFilter::Any,
+                        Some(CastPermissionConstraint::ManaValue {
+                            comparator: Comparator::GE,
+                            value: ltd_expr(window),
+                        }),
+                    ),
+                    None,
+                    PendingEntersModifications::default(),
+                ),
+            ));
+            assert_eq!(
+                casting_permission_history(&permission).reads_last_turn_damage_history(),
+                expected,
+                "face_policy.constraint {window:?}"
+            );
+            // (3) FreeCastOfferRemaining.graveyard_replacement LibraryPosition depth.
+            let permission = permission_with(cleanup_with(
+                TargetFilter::Any,
+                None,
+                free_cast(
+                    face_policy(TargetFilter::Any, None),
+                    Some(SpellStackToGraveyardReplacement::Library {
+                        position: LibraryPosition::BeneathTop {
+                            depth: ltd_expr(window),
+                        },
+                    }),
+                    PendingEntersModifications::default(),
+                ),
+            ));
+            assert_eq!(
+                casting_permission_history(&permission).reads_last_turn_damage_history(),
+                expected,
+                "graveyard_replacement {window:?}"
+            );
+            // (4) FreeCastOfferRemaining.enters_with_modifications.
+            let permission = permission_with(cleanup_with(
+                TargetFilter::Any,
+                None,
+                free_cast(
+                    face_policy(TargetFilter::Any, None),
+                    None,
+                    PendingEntersModifications {
+                        modifications: vec![ContinuousModification::AddKeyword {
+                            keyword: Keyword::Mobilize(ltd_expr(window)),
+                        }],
+                        cast_filter: None,
+                        duration: None,
+                    },
+                ),
+            ));
+            assert_eq!(
+                casting_permission_history(&permission).reads_last_turn_damage_history(),
+                expected,
+                "enters_with_modifications {window:?}"
+            );
+            // Outer cleanup face_policy.filter is scanned too.
+            let permission = permission_with(cleanup_with(
+                ltd_filter(window),
+                None,
+                ResolutionCastSuccessAction::BottomMisses,
+            ));
+            assert_eq!(
+                casting_permission_history(&permission).reads_last_turn_damage_history(),
+                expected,
+                "cleanup.face_policy.filter {window:?}"
+            );
+        }
+
+        // Inert success-action arms and bound receipt/indicated-action metadata.
+        let inert = permission_with(cleanup_with(
+            TargetFilter::Any,
+            None,
+            ResolutionCastSuccessAction::RippleOfferRemaining {
+                remaining_hits: vec![ObjectId(1)],
+            },
+        ));
+        assert!(!casting_permission_history(&inert).reads_last_turn_damage_history());
+        let inert = permission_with(cleanup_with(
+            TargetFilter::Any,
+            None,
+            ResolutionCastSuccessAction::BottomMisses,
+        ));
+        assert!(!casting_permission_history(&inert).reads_last_turn_damage_history());
+    }
+
+    #[test]
+    fn round5_audit_scanner_fixes_cover_remaining_ast_bindings() {
+        use crate::types::ability::{
+            AdditionalTokenSpec, Duration, ExiledSpellRider, LibraryPosition, ParsedCondition,
+            SpellStackToGraveyardReplacement,
+        };
+        use crate::types::game_state_kinds::NextSpellModifier;
+        use crate::types::mana::ManaSpellGrant;
+        use crate::types::phase::{Phase, TurnSegment};
+        use crate::types::token_spec::{
+            TokenAttackRequest, TokenCharacteristics, TokenHostRequest, TokenSpec,
+        };
+
+        let check_keyword = |label: &str, build: &dyn Fn(TurnWindow) -> Keyword| {
+            for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+                assert_eq!(
+                    keyword_history(&build(window)).reads_last_turn_damage_history(),
+                    window == TurnWindow::LastTurn,
+                    "{label} {window:?}"
+                );
+            }
+        };
+        check_keyword("Morph", &|window| {
+            Keyword::Morph(MorphCost::NonMana(AbilityCost::PayLife {
+                amount: ltd_expr(window),
+            }))
+        });
+        check_keyword("Blitz", &|window| {
+            Keyword::Blitz(BlitzCost::NonMana(AbilityCost::PayLife {
+                amount: ltd_expr(window),
+            }))
+        });
+        check_keyword("Entwine", &|window| {
+            Keyword::Entwine(EntwineCost::NonMana(AbilityCost::PayLife {
+                amount: ltd_expr(window),
+            }))
+        });
+        check_keyword("Disguise", &|window| {
+            Keyword::Disguise(DisguiseCost::Reduced {
+                cost: ManaCost::generic(1),
+                reduction: Box::new(CostReduction {
+                    mode: crate::types::statics::CostModifyMode::Reduce,
+                    amount_per: 1,
+                    count: ltd_expr(window),
+                    condition: None,
+                }),
+            })
+        });
+        check_keyword("Replicate", &|window| {
+            Keyword::Replicate(ReplicateCost::TapOne(Box::new(ltd_filter(window))))
+        });
+
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            let expected = window == TurnWindow::LastTurn;
+            // Condition keyword payloads.
+            for (label, condition) in [
+                (
+                    "AbilityCondition::TargetHasKeywordInstead",
+                    AbilityCondition::TargetHasKeywordInstead {
+                        keyword: Keyword::Mobilize(ltd_expr(window)),
+                    },
+                ),
+                (
+                    "AbilityCondition::SourceLacksKeyword",
+                    AbilityCondition::SourceLacksKeyword {
+                        keyword: Keyword::Mobilize(ltd_expr(window)),
+                    },
+                ),
+            ] {
+                assert_eq!(
+                    ltd_history(scan_ability_condition(&condition, ScanMode::LoopFirewall)),
+                    expected,
+                    "{label} {window:?}"
+                );
+            }
+            for (label, condition) in [
+                (
+                    "ParsedCondition::SourceLacksKeyword",
+                    ParsedCondition::SourceLacksKeyword {
+                        keyword: Keyword::Mobilize(ltd_expr(window)),
+                    },
+                ),
+                (
+                    "ParsedCondition::ControlsCreatureWithKeyword",
+                    ParsedCondition::ControlsCreatureWithKeyword {
+                        controller: ControllerRef::You,
+                        keyword: Keyword::Mobilize(ltd_expr(window)),
+                    },
+                ),
+            ] {
+                assert_eq!(
+                    ltd_history(scan_parsed_condition(&condition, ScanMode::LoopFirewall)),
+                    expected,
+                    "{label} {window:?}"
+                );
+            }
+            // StaticDefinition.per_player_condition.
+            let mut per_player = StaticDefinition::new(StaticMode::Continuous);
+            per_player.per_player_condition = Some(ParsedCondition::QuantityComparison {
+                lhs: ltd_expr(window),
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            });
+            assert_eq!(
+                static_definition_history(&per_player).reads_last_turn_damage_history(),
+                expected,
+                "per_player_condition {window:?}"
+            );
+            // Effects.
+            let checks: Vec<(&str, Effect)> = vec![
+                (
+                    "FreeCastFromZones.graveyard_replacement",
+                    ltd_effect(
+                        "FreeCastFromZones",
+                        &[
+                            ("filter", ltd_json(&TargetFilter::Any)),
+                            ("zones", ltd_json(&vec![Zone::Graveyard])),
+                            (
+                                "graveyard_replacement",
+                                ltd_json(&Some(SpellStackToGraveyardReplacement::Library {
+                                    position: LibraryPosition::BeneathTop {
+                                        depth: ltd_expr(window),
+                                    },
+                                })),
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "EachPlayerCopyChosen.copy_modifications",
+                    ltd_effect(
+                        "EachPlayerCopyChosen",
+                        &[
+                            ("choose_filter", ltd_json(&TargetFilter::Any)),
+                            ("min", ltd_json(&1u32)),
+                            ("max", ltd_json(&2u32)),
+                            (
+                                "copy_modifications",
+                                ltd_json(&vec![ContinuousModification::AddKeyword {
+                                    keyword: Keyword::Mobilize(ltd_expr(window)),
+                                }]),
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "ChangeZone.conditional_enter_with_counters.filter",
+                    ltd_effect(
+                        "ChangeZone",
+                        &[
+                            ("destination", ltd_json(&Zone::Graveyard)),
+                            ("target", ltd_json(&TargetFilter::Any)),
+                            (
+                                "conditional_enter_with_counters",
+                                ltd_json(&vec![(
+                                    ltd_filter(window),
+                                    CounterType::Plus1Plus1,
+                                    QuantityExpr::Fixed { value: 1 },
+                                )]),
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "ChangeZone.conditional_enter_with_counters.quantity",
+                    ltd_effect(
+                        "ChangeZone",
+                        &[
+                            ("destination", ltd_json(&Zone::Graveyard)),
+                            ("target", ltd_json(&TargetFilter::Any)),
+                            (
+                                "conditional_enter_with_counters",
+                                ltd_json(&vec![(
+                                    TargetFilter::Any,
+                                    CounterType::Plus1Plus1,
+                                    ltd_expr(window),
+                                )]),
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "ChangeZone.enters_modified_if",
+                    ltd_effect(
+                        "ChangeZone",
+                        &[
+                            ("destination", ltd_json(&Zone::Graveyard)),
+                            ("target", ltd_json(&TargetFilter::Any)),
+                            ("enters_modified_if", ltd_json(&Some(ltd_filter(window)))),
+                        ],
+                    ),
+                ),
+                (
+                    "ChangeZone.face_down_profile.ward",
+                    ltd_effect(
+                        "ChangeZone",
+                        &[
+                            ("destination", ltd_json(&Zone::Battlefield)),
+                            ("target", ltd_json(&TargetFilter::Any)),
+                            (
+                                "face_down_profile",
+                                ltd_json(&Some(ltd_face_down_profile_with_ward(window))),
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "ChangeZoneAll.library_position",
+                    ltd_effect(
+                        "ChangeZoneAll",
+                        &[
+                            ("destination", ltd_json(&Zone::Library)),
+                            ("target", ltd_json(&TargetFilter::Any)),
+                            (
+                                "library_position",
+                                ltd_json(&Some(LibraryPosition::BeneathTop {
+                                    depth: ltd_expr(window),
+                                })),
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "ChangeZoneAll.face_down_profile.ward",
+                    ltd_effect(
+                        "ChangeZoneAll",
+                        &[
+                            ("destination", ltd_json(&Zone::Battlefield)),
+                            ("target", ltd_json(&TargetFilter::Any)),
+                            (
+                                "face_down_profile",
+                                ltd_json(&Some(ltd_face_down_profile_with_ward(window))),
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "Mill.position",
+                    ltd_effect(
+                        "Mill",
+                        &[(
+                            "position",
+                            ltd_json(&LibraryPosition::BeneathTop {
+                                depth: ltd_expr(window),
+                            }),
+                        )],
+                    ),
+                ),
+                (
+                    "ExileTop.position",
+                    ltd_effect(
+                        "ExileTop",
+                        &[(
+                            "position",
+                            ltd_json(&LibraryPosition::BeneathTop {
+                                depth: ltd_expr(window),
+                            }),
+                        )],
+                    ),
+                ),
+                (
+                    "PutOnTopOrBottom.top_position",
+                    ltd_effect(
+                        "PutOnTopOrBottom",
+                        &[
+                            ("target", ltd_json(&TargetFilter::Any)),
+                            (
+                                "top_position",
+                                ltd_json(&LibraryPosition::BeneathTop {
+                                    depth: ltd_expr(window),
+                                }),
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "AdditionalPhase.attacker_restriction",
+                    ltd_effect(
+                        "AdditionalPhase",
+                        &[
+                            (
+                                "recipient",
+                                ltd_json(&crate::types::ability::ExtraPhaseRecipient::Controller),
+                            ),
+                            ("segment", ltd_json(&TurnSegment::Step(Phase::Upkeep))),
+                            (
+                                "after",
+                                ltd_json(&crate::types::ability::ExtraPhaseAnchor::ThisStep),
+                            ),
+                            ("attacker_restriction", ltd_json(&Some(ltd_filter(window)))),
+                        ],
+                    ),
+                ),
+                (
+                    "Manifest.profile.ward",
+                    ltd_effect(
+                        "Manifest",
+                        &[
+                            ("target", ltd_json(&TargetFilter::Any)),
+                            ("count", ltd_json(&QuantityExpr::Fixed { value: 1 })),
+                            (
+                                "profile",
+                                ltd_json(&Some(ltd_face_down_profile_with_ward(window))),
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "TurnFaceDown.profile.ward",
+                    ltd_effect(
+                        "TurnFaceDown",
+                        &[
+                            ("target", ltd_json(&TargetFilter::Any)),
+                            (
+                                "profile",
+                                ltd_json(&Some(ltd_face_down_profile_with_ward(window))),
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "ExileResolvingSpellInsteadOfGraveyard.on_exile",
+                    ltd_effect(
+                        "ExileResolvingSpellInsteadOfGraveyard",
+                        &[(
+                            "on_exile",
+                            ltd_json(&Some(ExiledSpellRider::ReturnTo {
+                                destination: Zone::Hand,
+                                timing: DelayedTriggerCondition::WhenNextEvent {
+                                    trigger: Box::new(ltd_trigger(window)),
+                                    or_trigger: None,
+                                    lifetime: DelayedTriggerLifetime::Persistent,
+                                },
+                            })),
+                        )],
+                    ),
+                ),
+                (
+                    "GrantNextSpellAbility.modifier.HasKeyword",
+                    ltd_effect(
+                        "GrantNextSpellAbility",
+                        &[(
+                            "modifier",
+                            ltd_json(&NextSpellModifier::HasKeyword {
+                                keyword: Keyword::Mobilize(ltd_expr(window)),
+                            }),
+                        )],
+                    ),
+                ),
+                (
+                    "ForEachCategory.PutCounter.count",
+                    ltd_effect(
+                        "ForEachCategory",
+                        &[
+                            (
+                                "category",
+                                ltd_json(&crate::types::ability::IterationCategory::Color),
+                            ),
+                            (
+                                "action",
+                                ltd_json(&ForEachCategoryAction::PutCounter {
+                                    target: TargetFilter::Any,
+                                    counter_type: CounterType::Plus1Plus1,
+                                    count: ltd_expr(window),
+                                }),
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "Token.static_abilities",
+                    ltd_effect(
+                        "Token",
+                        &[
+                            ("name", ltd_json(&"Token".to_owned())),
+                            (
+                                "static_abilities",
+                                ltd_json(&{
+                                    let mut sd = StaticDefinition::new(StaticMode::Continuous);
+                                    sd.affected = Some(ltd_filter(window));
+                                    vec![sd]
+                                }),
+                            ),
+                        ],
+                    ),
+                ),
+            ];
+            for (label, effect) in checks {
+                let axes = scan_effect(&effect, ScanMode::LoopFirewall);
+                assert_eq!(ltd_history(axes), expected, "{label} {window:?}");
+            }
+            // Effect::Mana grant variants.
+            let grants = [
+                (
+                    "Mana.grant.CantBeCountered",
+                    ManaSpellGrant::CantBeCountered {
+                        filter: ltd_filter(window),
+                    },
+                ),
+                (
+                    "Mana.grant.EntersWithCounters",
+                    ManaSpellGrant::EntersWithCounters {
+                        filter: ltd_filter(window),
+                        counter_type: CounterType::Plus1Plus1,
+                        count: QuantityExpr::Fixed { value: 1 },
+                    },
+                ),
+                (
+                    "Mana.grant.AddKeywordUntilEndOfTurn",
+                    ManaSpellGrant::AddKeywordUntilEndOfTurn {
+                        keyword: Keyword::Mobilize(ltd_expr(window)),
+                        restriction: None,
+                        duration: Box::new(Duration::UntilEndOfTurn),
+                    },
+                ),
+                (
+                    "Mana.grant.TriggerOnSpend",
+                    ManaSpellGrant::TriggerOnSpend {
+                        filter: TargetFilter::Any,
+                        ability: Box::new(ltd_ability(window)),
+                    },
+                ),
+            ];
+            for (label, grant) in grants {
+                let effect = ltd_effect("Mana", &[("grants", ltd_json(&vec![grant]))]);
+                assert_eq!(
+                    ltd_history(scan_effect(&effect, ScanMode::LoopFirewall)),
+                    expected,
+                    "{label} {window:?}"
+                );
+            }
+        }
+
+        // ReplacementDefinition additional_token_spec.spec and ensure_token_specs.
+        let token_spec = |window: TurnWindow, carrier: &str| -> TokenSpec {
+            let mut characteristics = TokenCharacteristics {
+                display_name: "Token".to_owned(),
+                power: Some(1),
+                toughness: Some(1),
+                loyalty: None,
+                core_types: vec![],
+                subtypes: vec![],
+                supertypes: vec![],
+                colors: vec![],
+                keywords: vec![],
+            };
+            let mut static_abilities = vec![];
+            let mut sacrifice_at = None;
+            match carrier {
+                "keywords" => characteristics.keywords = vec![Keyword::Mobilize(ltd_expr(window))],
+                "static_abilities" => {
+                    let mut sd = StaticDefinition::new(StaticMode::Continuous);
+                    sd.affected = Some(ltd_filter(window));
+                    static_abilities = vec![sd];
+                }
+                "sacrifice_at" => {
+                    sacrifice_at = Some(Duration::ForAsLongAs {
+                        condition: StaticCondition::QuantityComparison {
+                            lhs: ltd_expr(window),
+                            comparator: Comparator::GE,
+                            rhs: QuantityExpr::Fixed { value: 1 },
+                        },
+                    });
+                }
+                "none" => {}
+                _ => unreachable!(),
+            }
+            TokenSpec {
+                characteristics,
+                script_name: "Token".to_owned(),
+                static_abilities,
+                enter_with_counters: vec![],
+                tapped: false,
+                enters_attacking: false,
+                attack_request: TokenAttackRequest::Unspecified,
+                sacrifice_at,
+                source_id: ObjectId(1),
+                controller: PlayerId(0),
+                attach_to: TokenHostRequest::NotRequested,
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
+            }
+        };
+        for carrier in ["keywords", "static_abilities", "sacrifice_at"] {
+            for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+                let expected = window == TurnWindow::LastTurn;
+                let mut append = ReplacementDefinition::new(ReplacementEvent::CreateToken);
+                append.additional_token_spec = Some(Box::new(AdditionalTokenSpec {
+                    spec: token_spec(window, carrier),
+                    count: QuantityExpr::Fixed { value: 1 },
+                }));
+                assert_eq!(
+                    replacement_definition_history(&append, None).reads_last_turn_damage_history(),
+                    expected,
+                    "additional_token_spec {carrier} {window:?}"
+                );
+                let mut ensure = ReplacementDefinition::new(ReplacementEvent::CreateToken);
+                ensure.ensure_token_specs = Some(vec![token_spec(window, carrier)]);
+                assert_eq!(
+                    replacement_definition_history(&ensure, None).reads_last_turn_damage_history(),
+                    expected,
+                    "ensure_token_specs {carrier} {window:?}"
+                );
+            }
+        }
+        let mut reader_free_append = ReplacementDefinition::new(ReplacementEvent::CreateToken);
+        reader_free_append.additional_token_spec = Some(Box::new(AdditionalTokenSpec {
+            spec: token_spec(TurnWindow::ThisTurn, "none"),
+            count: QuantityExpr::Fixed { value: 1 },
+        }));
+        assert!(!replacement_definition_history(&reader_free_append, None)
+            .reads_last_turn_damage_history());
+
+        // ManaProduction::AnyProduceableBy Colors: diagnostic-only.
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            let production = ManaProduction::AnyProduceableBy {
+                count: QuantityExpr::Fixed { value: 1 },
+                measure: CouldProduceMeasure::Colors,
+                land_filter: ltd_filter(window),
+            };
+            let axes = scan_mana_production(&production, ScanMode::LoopFirewall);
+            assert_eq!(
+                ltd_history(axes.clone()),
+                window == TurnWindow::LastTurn,
+                "AnyProduceableBy land_filter {window:?}"
+            );
+            assert!(!axes.event, "diagnostic-only must keep event axis");
+            assert!(!axes.projected, "diagnostic-only must keep projected axis");
+            assert!(
+                !axes.sibling.is_read(),
+                "diagnostic-only must keep sibling axis"
+            );
+            assert!(
+                !axes.history.reads(HistoryMember::TurnNumber),
+                "diagnostic-only must keep member bits"
+            );
+        }
+
+        // CardFace power/toughness PtValue::Quantity history.
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            let expected = window == TurnWindow::LastTurn;
+            let power_face = crate::types::card::CardFace {
+                power: Some(PtValue::Quantity(ltd_expr(window))),
+                ..Default::default()
+            };
+            let toughness_face = crate::types::card::CardFace {
+                toughness: Some(PtValue::Quantity(ltd_expr(window))),
+                ..Default::default()
+            };
+            assert_eq!(
+                card_face_history(&power_face).reads_last_turn_damage_history(),
+                expected,
+                "CardFace.power {window:?}"
+            );
+            assert_eq!(
+                card_face_history(&toughness_face).reads_last_turn_damage_history(),
+                expected,
+                "CardFace.toughness {window:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn conservative_scan_arms_do_not_hide_last_turn_damage_reads() {
+        use crate::types::keywords::{EmergeCost, HexproofFilter};
+
+        // Blanket conservative axes preserved, diagnostic clear.
+        let conservative = Axes::CONSERVATIVE;
+        assert!(conservative.event);
+        assert!(conservative.sibling.is_read());
+        assert!(conservative.projected);
+        assert!(conservative.source_counters);
+        assert_eq!(Axes::CONSERVATIVE.history, HistoryReads::ALL);
+        assert!(!Axes::CONSERVATIVE.history.reads_last_turn_damage_history());
+
+        for modification in [
+            ContinuousModification::CopyChosen,
+            ContinuousModification::RetainAllOtherAbilitiesFromSource,
+        ] {
+            let axes = scan_continuous_modification(&modification, ScanMode::LoopFirewall);
+            assert!(axes.event && axes.sibling.is_read() && axes.projected);
+            assert_eq!(axes.history, HistoryReads::ALL);
+            assert!(!axes.history.reads_last_turn_damage_history());
+        }
+        let hexproof_from = Keyword::HexproofFrom(HexproofFilter::Color(ManaColor::Blue));
+        let axes = scan_keyword(&hexproof_from, ScanMode::LoopFirewall);
+        assert!(axes.event && axes.sibling.is_read() && axes.projected);
+        assert!(!axes.history.reads_last_turn_damage_history());
+
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            let expected = window == TurnWindow::LastTurn;
+            // CopyValues: blanket axes retained, field scan propagates diagnostic.
+            let copy = ContinuousModification::CopyValues {
+                values: Box::new(ltd_copiable(window)),
+                display: Default::default(),
+            };
+            let axes = scan_continuous_modification(&copy, ScanMode::LoopFirewall);
+            assert!(axes.event && axes.sibling.is_read() && axes.projected);
+            assert_eq!(
+                axes.history.reads_last_turn_damage_history(),
+                expected,
+                "CopyValues {window:?}"
+            );
+            // Conservative keyword arms that OR scanned field reads.
+            for (label, keyword) in [
+                (
+                    "Bestow",
+                    Keyword::Bestow(BestowCost::NonMana(AbilityCost::PayLife {
+                        amount: ltd_expr(window),
+                    })),
+                ),
+                (
+                    "Emerge",
+                    Keyword::Emerge(EmergeCost {
+                        mana_cost: ManaCost::generic(1),
+                        sacrifice_filter: ltd_filter(window),
+                    }),
+                ),
+            ] {
+                let axes = scan_keyword(&keyword, ScanMode::LoopFirewall);
+                assert!(axes.event && axes.sibling.is_read() && axes.projected);
+                assert_eq!(
+                    axes.history.reads_last_turn_damage_history(),
+                    expected,
+                    "{label} {window:?}"
+                );
+            }
+            // ChangeZone / ChangeZoneAll conservative escalations still scan fields.
+            let change_zone = ltd_effect(
+                "ChangeZone",
+                &[
+                    ("destination", ltd_json(&Zone::Battlefield)),
+                    ("target", ltd_json(&TargetFilter::Any)),
+                    (
+                        "conditional_enter_with_counters",
+                        ltd_json(&vec![(
+                            ltd_filter(window),
+                            CounterType::Plus1Plus1,
+                            QuantityExpr::Fixed { value: 1 },
+                        )]),
+                    ),
+                ],
+            );
+            let axes = scan_effect(&change_zone, ScanMode::LoopFirewall);
+            assert!(axes.event && axes.sibling.is_read() && axes.projected);
+            assert_eq!(
+                axes.history.reads_last_turn_damage_history(),
+                expected,
+                "ChangeZone escalation {window:?}"
+            );
+            let mass_move = ltd_effect(
+                "ChangeZoneAll",
+                &[
+                    ("destination", ltd_json(&Zone::Battlefield)),
+                    ("target", ltd_json(&TargetFilter::Any)),
+                    (
+                        "face_down_profile",
+                        ltd_json(&Some(ltd_face_down_profile_with_ward(window))),
+                    ),
+                ],
+            );
+            let axes = scan_effect(&mass_move, ScanMode::LoopFirewall);
+            assert!(axes.event && axes.sibling.is_read() && axes.projected);
+            assert_eq!(
+                axes.history.reads_last_turn_damage_history(),
+                expected,
+                "ChangeZoneAll escalation {window:?}"
+            );
+        }
+
+        // Opaque fail-closed marker helper: diagnostic-only, cannot distinguish
+        // payload or window, so no paired ThisTurn negative is claimed for it.
+        let marker = Axes::NONE.with_unscanned_last_turn_damage_history();
+        assert_eq!(marker.history, HistoryReads::last_turn_damage_history());
+        assert!(marker.history.reads_last_turn_damage_history());
+        assert!(!marker.history.reads(HistoryMember::TurnNumber));
+        let marked = Axes::CONSERVATIVE.with_unscanned_last_turn_damage_history();
+        assert!(marked.history.reads_last_turn_damage_history());
+        assert!(marked.history.reads(HistoryMember::TurnNumber));
+        assert!(marked.event && marked.sibling.is_read() && marked.projected);
+
+        // Token Conservative arm remains blanket Axes::CONSERVATIVE.
+        let token = ltd_effect(
+            "Token",
+            &[
+                ("name", ltd_json(&"Token".to_owned())),
+                (
+                    "static_abilities",
+                    ltd_json(&{
+                        let mut sd = StaticDefinition::new(StaticMode::Continuous);
+                        sd.condition = Some(StaticCondition::QuantityComparison {
+                            lhs: ltd_expr(TurnWindow::LastTurn),
+                            comparator: Comparator::GE,
+                            rhs: QuantityExpr::Fixed { value: 1 },
+                        });
+                        vec![sd]
+                    }),
+                ),
+            ],
+        );
+        let axes = scan_effect(&token, ScanMode::Conservative);
+        assert!(axes.event && axes.sibling.is_read() && axes.projected);
+        assert_eq!(axes.history, HistoryReads::ALL);
+        assert!(!axes.history.reads_last_turn_damage_history());
+    }
+
+    #[test]
+    fn direct_history_reads_all_sites_preserve_members_and_scan_fields() {
+        use crate::analysis::resource::HistoryReads as ResourceReads;
+        use crate::types::ability::{
+            CardPlayMode, CastPermissionConstraint, ExileGrantCostProvenance,
+            PendingEntersModifications, ResolutionCastCleanup, ResolutionCastFacePolicy,
+            ResolutionCastSuccessAction, ResolutionMvRejectAction,
+        };
+        use strum::IntoEnumIterator;
+
+        // Resource KeywordAction direct ALL literal semantics: member bits only.
+        assert!(!ResourceReads::ALL.reads_last_turn_damage_history());
+        for member in crate::analysis::resource::HistoryMember::iter() {
+            assert!(ResourceReads::ALL.reads(member), "{member:?}");
+        }
+
+        // ParsedCondition::BeenAttackedThisStep direct ALL literal.
+        let axes = scan_parsed_condition(
+            &ParsedCondition::BeenAttackedThisStep,
+            ScanMode::LoopFirewall,
+        );
+        assert_eq!(axes.history, HistoryReads::ALL);
+        assert!(!axes.history.reads_last_turn_damage_history());
+
+        // ChangeZoneAll face-down conservative shape stays diagnostic false.
+        let mass_move = ltd_effect(
+            "ChangeZoneAll",
+            &[
+                ("destination", ltd_json(&Zone::Exile)),
+                ("target", ltd_json(&TargetFilter::Any)),
+                (
+                    "face_down_profile",
+                    ltd_json(&Some(FaceDownProfile::vanilla_2_2())),
+                ),
+            ],
+        );
+        let axes = scan_effect(&mass_move, ScanMode::LoopFirewall);
+        assert_eq!(axes.history, HistoryReads::ALL);
+        assert!(!axes.history.reads_last_turn_damage_history());
+
+        // ExileWithAltAbilityCost keeps ALL member bits and propagates diagnostic.
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            let permission = CastingPermission::ExileWithAltAbilityCost {
+                cost: AbilityCost::PayLife {
+                    amount: ltd_expr(window),
+                },
+                constraint: None,
+                granted_to: None,
+                duration: None,
+                source_id: None,
+                cast_cost_modifier: None,
+            };
+            let axes = casting_permission_axes(&permission, ScanMode::LoopFirewall);
+            for member in crate::analysis::resource::HistoryMember::iter() {
+                assert!(axes.history.reads(member), "{member:?}");
+            }
+            assert_eq!(
+                axes.history.reads_last_turn_damage_history(),
+                window == TurnWindow::LastTurn,
+                "ExileWithAltAbilityCost {window:?}"
+            );
+        }
+
+        // ExileWithAltCost keeps ALL member bits and scans cleanup fields.
+        for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
+            let cleanup = ResolutionCastCleanup {
+                source_id: ObjectId(1),
+                offer_id: None,
+                face_policy: ResolutionCastFacePolicy {
+                    filter: ltd_filter(window),
+                    source_id: ObjectId(1),
+                    controller: PlayerId(0),
+                    constraint: None,
+                    play_mode: CardPlayMode::Cast,
+                },
+                exiled_misses: vec![],
+                reject_action: ResolutionMvRejectAction::BottomWithMisses,
+                success_action: ResolutionCastSuccessAction::BottomMisses,
+                delayed_trigger_receipts: vec![],
+                indicated_action: None,
+            };
+            let permission = CastingPermission::ExileWithAltCost {
+                cost: ManaCost::generic(1),
+                cost_provenance: ExileGrantCostProvenance::Alternative,
+                cast_transformed: false,
+                constraint: Some(CastPermissionConstraint::ManaValue {
+                    comparator: Comparator::GE,
+                    value: QuantityExpr::Fixed { value: 1 },
+                }),
+                granted_to: None,
+                resolution_cleanup: Some(cleanup),
+                duration: None,
+                source_id: None,
+                graveyard_replacement: None,
+                enters_with_counter: None,
+                enters_with_modifications: PendingEntersModifications::default(),
+                mana_spend_permission: None,
+                cast_cost_modifier: None,
+                single_use_group: None,
+                alt_ability_cost: None,
+            };
+            let axes = casting_permission_axes(&permission, ScanMode::LoopFirewall);
+            for member in crate::analysis::resource::HistoryMember::iter() {
+                assert!(axes.history.reads(member), "{member:?}");
+            }
+            assert_eq!(
+                axes.history.reads_last_turn_damage_history(),
+                window == TurnWindow::LastTurn,
+                "ExileWithAltCost {window:?}"
+            );
+        }
     }
 }
 

@@ -476,6 +476,9 @@ pub(crate) struct TriggerModifiers {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) enum FirstTimeLimit {
-    EachTurn,
-    EachOpponentTurn,
+    Turn,
+    OpponentTurn,
+    /// "for the first time during each of your turns": the event's first
+    /// occurrence in its controller's own turn (CR 109.5 "your").
+    OwnTurn,
 }

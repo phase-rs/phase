@@ -47,9 +47,9 @@ use crate::types::ability::{
     AggregateFunction, AttachmentReferent, BlockPairDirection, CardTypeSetSource,
     CastManaObjectScope, CastManaSpentMetric, CombatRelation, CombatRelationSubject, Comparator,
     ControllerRef, CountBinding, CountScope, DamageChannel, DamageKindFilter, DevotionColors,
-    FilterProp, LetterQuery, NameStickerSet, ObjectProperty, ObjectScope, PlayerFilter,
-    PlayerRelation, PlayerScope, PropertyAggregate, PtStat, QuantityExpr, QuantityRef,
-    RoundingMode, SharedQuality, SubtypeExclusion, TargetFilter, ThisWayCause,
+    DieResultFilter, FilterProp, LetterQuery, NameStickerSet, ObjectProperty, ObjectScope, Parity,
+    PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, QuantityExpr,
+    QuantityRef, RoundingMode, SharedQuality, SubtypeExclusion, TargetFilter, ThisWayCause,
     TrackedAnaphorSource, TurnJournalKind, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::SubtypeSet;
@@ -5441,6 +5441,7 @@ fn parse_damage_dealt_this_turn_ref(input: &str) -> OracleResult<'_, QuantityRef
                 damage_kind: DamageKindFilter::NoncombatOnly,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
             tag("total amount of noncombat damage dealt to your opponents this turn"),
         ),
@@ -5460,6 +5461,7 @@ fn parse_damage_dealt_this_turn_ref(input: &str) -> OracleResult<'_, QuantityRef
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
             tag("damage dealt to target opponent this turn"),
         ),
@@ -6811,6 +6813,30 @@ fn parse_for_each_card_drawn_this_way(input: &str) -> OracleResult<'_, QuantityR
     Ok((rest, QuantityRef::EventContextAmount))
 }
 
+/// CR 706.4: "for each even result" / "for each odd result" — the instruction
+/// that rolled the dice says how to use their results (Luck Bobblehead, Clown
+/// Car, Attempted Murder). Counts the individual results of the most recent
+/// completed roll in this resolution with that parity. The word-boundary guard
+/// rejects "results" and other longer words.
+fn parse_for_each_die_result(input: &str) -> OracleResult<'_, QuantityRef> {
+    map(
+        terminated(
+            alt((
+                value(Parity::Even, tag("even")),
+                value(Parity::Odd, tag("odd")),
+            )),
+            terminated(
+                tag(" result"),
+                peek(alt((eof, tag(" "), tag(","), tag(".")))),
+            ),
+        ),
+        |parity| QuantityRef::DieResultCount {
+            filter: DieResultFilter::Parity(parity),
+        },
+    )
+    .parse(input)
+}
+
 /// CR 508.1a + CR 613.4c: "for each time it/they have attacked this turn"
 /// counts the recipient creature's own attack declarations. `Not(Another)` is
 /// the existing recipient-relative identity primitive: with the affected
@@ -7203,7 +7229,11 @@ fn parse_for_each_clause_ref_with_they_controller<'a>(
         // language is disjoint from every other arm's.
         parse_name_sticker_letter_count,
         parse_event_context_opponent_dealt_damage,
-        parse_for_each_card_drawn_this_way,
+        // Nested to keep the outer `alt` within nom's tuple arity.
+        alt((
+            parse_for_each_card_drawn_this_way,
+            parse_for_each_die_result,
+        )),
         parse_for_each_recipient_attack_count,
         // Nested to keep the outer `alt` within nom's tuple arity.
         alt((
@@ -14588,6 +14618,31 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_for_each_die_result_parity() {
+        // CR 706.4: "for each even/odd result" counts matching die results.
+        let (rest, q) = parse_for_each_clause_ref("even result").unwrap();
+        assert_eq!(
+            q,
+            QuantityRef::DieResultCount {
+                filter: DieResultFilter::Parity(Parity::Even)
+            }
+        );
+        assert_eq!(rest, "");
+        let (rest, q) = parse_for_each_clause_ref("odd result, create a token").unwrap();
+        assert_eq!(
+            q,
+            QuantityRef::DieResultCount {
+                filter: DieResultFilter::Parity(Parity::Odd)
+            }
+        );
+        assert_eq!(rest, ", create a token");
+        // Negatives: no parity, plural, and a longer word never bind.
+        assert!(parse_for_each_die_result("result").is_err());
+        assert!(parse_for_each_die_result("even results").is_err());
+        assert!(parse_for_each_die_result("even resultx").is_err());
+    }
+
+    #[test]
     fn test_parse_for_each_card_drawn_this_way() {
         let (rest, q) = parse_for_each_clause_ref("card drawn this way").unwrap();
         assert_eq!(q, QuantityRef::EventContextAmount);
@@ -17409,6 +17464,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             }
         );
 
@@ -17446,6 +17502,7 @@ mod tests {
                 damage_kind: DamageKindFilter::NoncombatOnly,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             }
         );
     }

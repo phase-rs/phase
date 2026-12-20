@@ -230,7 +230,7 @@ fn dynamic_power_value(modification: &ContinuousModification) -> Option<&Quantit
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -16629,11 +16629,11 @@ fn parse_compound_static_counter_minimum_variants() {
         .contains(&ContinuousModification::SetPower { value: 2 }));
 }
 
-// ── CR 510.1c: AssignDamageFromToughness (Doran-class) ─────────────
+// ── CR 510.1a + CR 101.1: AssignDamageFrom { basis: Toughness } (Doran-class) ─────────────
 
 #[test]
 fn static_assigns_damage_from_toughness_basic() {
-    // CR 510.1c: "Each creature you control assigns combat damage equal to its toughness"
+    // CR 510.1a + CR 101.1: "Each creature you control assigns combat damage equal to its toughness"
     let def = parse_static_line(
             "Each creature you control assigns combat damage equal to its toughness rather than its power.",
         )
@@ -16647,12 +16647,14 @@ fn static_assigns_damage_from_toughness_basic() {
     );
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
 fn static_assigns_damage_from_toughness_with_defender() {
-    // CR 510.1c: "Each creature you control with defender assigns combat damage..."
+    // CR 510.1a + CR 101.1: "Each creature you control with defender assigns combat damage..."
     let def = parse_static_line(
             "Each creature you control with defender assigns combat damage equal to its toughness rather than its power.",
         )
@@ -16670,12 +16672,14 @@ fn static_assigns_damage_from_toughness_with_defender() {
     );
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
 fn static_assigns_damage_from_toughness_gt_power() {
-    // CR 510.1c: "Each creature you control with toughness greater than its power..."
+    // CR 510.1a + CR 101.1: "Each creature you control with toughness greater than its power..."
     let def = parse_static_line(
             "Each creature you control with toughness greater than its power assigns combat damage equal to its toughness rather than its power.",
         )
@@ -16691,7 +16695,9 @@ fn static_assigns_damage_from_toughness_gt_power() {
     );
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
@@ -16715,7 +16721,9 @@ fn static_enchanted_creature_gets_pt_and_assigns_damage_from_toughness() {
         .contains(&ContinuousModification::AddToughness { value: 2 }));
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
@@ -16747,7 +16755,9 @@ fn static_attached_conditional_assigns_damage_from_toughness() {
         );
         assert!(def
             .modifications
-            .contains(&ContinuousModification::AssignDamageFromToughness));
+            .contains(&ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::Toughness
+            }));
     }
 }
 
@@ -23668,6 +23678,85 @@ fn conjunctive_every_creature_type_runed_stalactite() {
 }
 
 #[test]
+fn conjunctive_pump_and_color_on_enchanted_creature() {
+    // SHAPE: CR 303.4m + CR 604.4: both changes belong to one grant on the Aura's host.
+    for (name, text, toughness) in [
+        (
+            "Sinister Strength",
+            "Enchant creature\nEnchanted creature gets +3/+1 and is black.",
+            1,
+        ),
+        (
+            "Grave Servitude",
+            "You may cast this spell as though it had flash. If you cast it any time a sorcery couldn't have been cast, the controller of the permanent it becomes sacrifices it at the beginning of the next cleanup step.\nEnchant creature\nEnchanted creature gets +3/-1 and is black.",
+            -1,
+        ),
+    ] {
+        let parsed = oracle::parse_oracle_text(
+            text,
+            name,
+            &["Enchant".into()],
+            &["Enchantment".into()],
+            &["Aura".into()],
+        );
+        let mut roots = parsed.abilities.iter().chain(
+            parsed.triggers.iter().filter_map(|trigger| trigger.execute.as_deref()),
+        );
+        assert!(!roots.any(oracle::has_unimplemented), "{name}");
+        let [grant] = parsed.statics.as_slice() else {
+            panic!("{name}: expected a single static, got {:?}", parsed.statics);
+        };
+        assert_eq!(grant.mode, StaticMode::Continuous, "{name}");
+        assert_eq!(grant.condition, None, "{name}");
+        assert_eq!(
+            grant.affected,
+            Some(TargetFilter::Typed(
+                TypedFilter::creature().properties(vec![FilterProp::EnchantedBy])
+            )),
+            "{name}"
+        );
+        // CR 208.1 + CR 105.3: modify both stats and replace all previous colors.
+        let expected = [
+            ContinuousModification::AddPower { value: 3 },
+            ContinuousModification::AddToughness { value: toughness },
+            ContinuousModification::SetColor { colors: vec![ManaColor::Black] },
+        ];
+        assert_eq!(grant.modifications, expected, "{name}");
+
+        // The shared collector receives the predicate with or without the final period.
+        let line = text.lines().next_back().unwrap();
+        let lower = line.to_lowercase();
+        let (_, predicate) = attached_subject_filter(&TextPair::new(line, &lower)).unwrap();
+        for body in [predicate, predicate.trim_end_matches('.')] {
+            assert_eq!(parse_continuous_modifications(body), expected, "{body}");
+        }
+    }
+}
+
+#[test]
+fn conjunctive_pump_and_additive_color_and_type() {
+    // SHAPE: Ghoulflesh. CR 105.3 + CR 205.1b: "in addition" retains colors and types.
+    let grant = parse_static_line(
+        "Enchanted creature gets -1/-1 and is a black Zombie in addition to its other colors and types.",
+    )
+    .unwrap();
+    assert_eq!(grant.mode, StaticMode::Continuous);
+    assert_eq!(
+        grant.modifications,
+        [
+            ContinuousModification::AddPower { value: -1 },
+            ContinuousModification::AddToughness { value: -1 },
+            ContinuousModification::AddColor {
+                color: ManaColor::Black
+            },
+            ContinuousModification::AddSubtype {
+                subtype: "Zombie".into()
+            },
+        ]
+    );
+}
+
+#[test]
 fn parse_continuous_modifications_picks_up_every_creature_type() {
     // Direct test of the parse_continuous_modifications arm — used by
     // every conjunctive caller (parse_continuous_gets_has,
@@ -26419,11 +26508,11 @@ fn max_hand_size_set_to_five() {
     );
 }
 
-// --- Group A: AssignDamageFromToughness global and self-referential variants ---
+// --- Group A: AssignDamageFrom { basis: Toughness } global and self-referential variants ---
 
 #[test]
 fn static_assigns_damage_from_toughness_all_creatures() {
-    // CR 510.1c: Global variant without "you control" — affects all creatures.
+    // CR 510.1a + CR 101.1: Global variant without "you control" — affects all creatures.
     let def = parse_static_line(
         "Each creature assigns combat damage equal to its toughness rather than its power.",
     )
@@ -26435,12 +26524,14 @@ fn static_assigns_damage_from_toughness_all_creatures() {
     );
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
 fn static_assigns_damage_from_toughness_all_creatures_during_your_turn() {
-    // CR 510.1c + CR 611.3a: Baldin's global toughness-damage static is
+    // CR 510.1a + CR 101.1 + CR 611.3a: Baldin's global toughness-damage static is
     // active only during its controller's turn.
     let def = parse_static_line(
         "During your turn, each creature assigns combat damage equal to its toughness rather than its power.",
@@ -26453,13 +26544,15 @@ fn static_assigns_damage_from_toughness_all_creatures_during_your_turn() {
     );
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
     assert_eq!(def.condition, Some(StaticCondition::DuringYourTurn));
 }
 
 #[test]
 fn static_assigns_damage_from_toughness_self() {
-    // CR 510.1c: Self-referential variant — "This creature assigns..."
+    // CR 510.1a + CR 101.1: Self-referential variant — "This creature assigns..."
     let def = parse_static_line(
         "This creature assigns combat damage equal to its toughness rather than its power.",
     )
@@ -26468,7 +26561,101 @@ fn static_assigns_damage_from_toughness_self() {
     assert_eq!(def.affected, Some(TargetFilter::SelfRef));
     assert!(def
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
+}
+
+#[test]
+fn static_assigns_damage_as_though_positive_power_conditional() {
+    // CR 510.1a + CR 101.1: Loot, the Anomaly.
+    let def = parse_static_line(
+        "If ~'s power is negative, he assigns combat damage as though his power were positive.",
+    )
+    .expect("conditional positive-power assignment must parse");
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(def.affected, Some(TargetFilter::SelfRef));
+    assert!(def
+        .modifications
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::PositivePower
+        }));
+    assert_eq!(def.condition, None);
+}
+
+#[test]
+fn static_assigns_damage_as_though_positive_power_self() {
+    // CR 510.1a + CR 101.1: Zimone the Calculating.
+    let def = parse_static_line("~ assigns combat damage as though her power were positive.")
+        .expect("positive-power assignment must parse");
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(def.affected, Some(TargetFilter::SelfRef));
+    assert!(def
+        .modifications
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::PositivePower
+        }));
+    assert_eq!(def.condition, None);
+}
+
+#[test]
+fn printed_positive_power_cards_route_static_and_leave_no_unimplemented() {
+    use crate::parser::oracle::parse_oracle_text;
+    let loot = parse_oracle_text(
+        "If Loot's power is negative, he assigns combat damage as though his power were positive.\nThreshold \u{2014} Sacrifice another creature or planeswalker: Loot gets -2/-0 until end of turn. Activate only if there are seven or more cards in your graveyard.",
+        "Loot, the Anomaly",
+        &[],
+        &["Creature".to_string()],
+        &["Beast".to_string(), "Horror".to_string()],
+    );
+    assert_eq!(loot.statics.len(), 1, "{:#?}", loot.statics);
+    assert!(loot.statics[0]
+        .modifications
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::PositivePower
+        }));
+    assert_eq!(loot.statics[0].affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        loot.abilities.len(),
+        1,
+        "the activated Threshold ability must remain a non-Unimplemented ability: {:#?}",
+        loot.abilities
+    );
+    assert!(
+        matches!(*loot.abilities[0].effect, Effect::Pump { .. }),
+        "Loot's activated ability must lower to Pump, got {:?}",
+        loot.abilities[0].effect
+    );
+
+    let zimone = parse_oracle_text(
+        "Zimone assigns combat damage as though her power were positive.\nWhenever one or more cards are put into your graveyard from your library, Zimone becomes prepared.",
+        "Zimone the Calculating",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Warlock".to_string()],
+    );
+    assert_eq!(zimone.statics.len(), 1, "{:#?}", zimone.statics);
+    assert!(zimone.statics[0]
+        .modifications
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::PositivePower
+        }));
+    assert_eq!(zimone.statics[0].affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        zimone.triggers.len(),
+        1,
+        "the graveyard trigger must remain parsed: {:#?}",
+        zimone.triggers
+    );
+    let execute = zimone.triggers[0]
+        .execute
+        .as_deref()
+        .expect("prepared trigger execute");
+    assert!(
+        matches!(*execute.effect, Effect::BecomePrepared { .. }),
+        "Zimone's trigger must lower to BecomePrepared, got {:?}",
+        execute.effect
+    );
 }
 
 #[test]
@@ -46670,7 +46857,9 @@ fn lethal_damage_determined_by_power_parses_the_subject_filter() {
     .expect("Doran's static parses");
     assert!(doran
         .modifications
-        .contains(&ContinuousModification::AssignDamageFromToughness));
+        .contains(&ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness
+        }));
 }
 
 #[test]
@@ -47168,5 +47357,179 @@ fn mass_reanimation_riders_quoted_type_grant_preserves_original_case() {
                     && definition.effect.unimplemented_description().is_none()
         )),
         "{modifications:?}"
+    );
+}
+
+#[test]
+fn everlasting_torment_parses_as_damage_result_static() {
+    use crate::types::statics::DamageResultKeyword;
+
+    let text = "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)";
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        text,
+        "Everlasting Torment",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    let definition = parsed
+        .statics
+        .iter()
+        .find(|definition| matches!(definition.mode, StaticMode::DamageAsThoughSourceHad { .. }))
+        .expect("Everlasting Torment's wither clause must be parsed as a static");
+    assert_eq!(
+        definition,
+        &StaticDefinition::new(StaticMode::DamageAsThoughSourceHad {
+            keyword: DamageResultKeyword::Wither,
+        })
+        .affected(TargetFilter::Any)
+        .description("All damage is dealt as though its source had wither.".to_string())
+    );
+}
+
+#[test]
+fn zurgo_grants_the_prohibition_to_warrior_tokens_only_in_its_controllers_end_step() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        r#"Mobilize 2 (Whenever this creature attacks, create two tapped and attacking 1/1 red Warrior creature tokens. Sacrifice them at the beginning of the next end step.)
+During your end step, Warrior tokens you control have "This token can't be sacrificed.""#,
+        "Zurgo, Thunder's Decree",
+        &["Mobilize".into()],
+        &["Creature".into()],
+        &["Orc".into(), "Warrior".into()],
+    );
+    let [grant] = parsed.statics.as_slice() else {
+        panic!("expected one grant, got {:?}", parsed.statics);
+    };
+    assert_eq!(grant.mode, StaticMode::Continuous);
+    assert_eq!(
+        grant.condition,
+        Some(StaticCondition::And {
+            conditions: vec![
+                StaticCondition::DuringYourTurn,
+                StaticCondition::CurrentPhaseIs {
+                    phases: vec![Phase::End]
+                }
+            ],
+        })
+    );
+    assert_eq!(
+        grant.affected,
+        Some(TargetFilter::Typed(
+            TypedFilter::default()
+                .subtype("Warrior".into())
+                .properties(vec![FilterProp::Token])
+                .controller(ControllerRef::You)
+        ))
+    );
+    let [ContinuousModification::GrantStaticAbility { definition }] =
+        grant.modifications.as_slice()
+    else {
+        panic!("expected a granted static, got {:?}", grant.modifications);
+    };
+    assert_eq!(definition.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        definition.mode,
+        StaticMode::Other("CantBeSacrificed".into())
+    );
+}
+
+/// CR 601.3 + CR 113.6f: Dark Tutor's whole-line "(Cast only from your
+/// graveyard. Then exile it.)" lowers to the face's own graveyard permission
+/// plus the restriction confining every cast of it to the graveyard — the same
+/// pair as Haakon's "You may cast this card from your graveyard, but not from
+/// anywhere else."
+#[test]
+fn parenthesized_own_cast_zone_rule_lowers_permission_and_restriction() {
+    use crate::types::ability::CastingRestriction;
+    let line = "(Cast only from your graveyard. Then exile it.)";
+    let (permission, restriction) =
+        try_parse_parenthesized_own_cast_zone_rule(line).expect("Dark Tutor's rule lowers");
+    assert_eq!(
+        restriction,
+        CastingRestriction::OnlyFromZones {
+            zones: vec![Zone::Graveyard],
+            pool: GraveyardPermissionPool::OwnGraveyard,
+        }
+    );
+    assert_eq!(permission.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(permission.active_zones, vec![Zone::Graveyard]);
+    assert!(permission.condition.is_none());
+    assert_eq!(permission.description.as_deref(), Some(line));
+    // The pair is exactly the one Haakon's exclusive sentence carries.
+    let haakon = "You may cast this card from your graveyard, but not from anywhere else.";
+    let (haakon_permission, haakon_restriction) =
+        try_parse_exclusive_own_cast_permission(haakon, &haakon.to_lowercase())
+            .expect("Haakon's sentence lowers");
+    assert_eq!(permission.mode, haakon_permission.mode);
+    assert_eq!(permission.affected, haakon_permission.affected);
+    assert_eq!(permission.active_zones, haakon_permission.active_zones);
+    assert_eq!(restriction, haakon_restriction);
+}
+
+/// Dark Tutor's printed parenthetical parses to its cast-zone rule; every
+/// other shape here is reminder text or a near miss that must stay unparsed.
+/// The printed line also shows that the parser recognizes the rule at all.
+#[test]
+fn parenthesized_own_cast_zone_rule_rejects_other_shapes() {
+    let printed = "(Cast only from your graveyard. Then exile it.)";
+    assert!(
+        try_parse_parenthesized_own_cast_zone_rule(printed).is_some(),
+        "{printed} must lower"
+    );
+    for line in [
+        // Reminder text of a CR-defined rule (CR 205.4e legendary sorcery).
+        "(You may cast a legendary sorcery only if you control a legendary creature or planeswalker.)",
+        // Not parenthesized: a rules sentence, not this rule's statement.
+        "Cast only from your graveyard. Then exile it.",
+        // Trailing rules text after the parenthesis.
+        "(Cast only from your graveyard. Then exile it.) Draw a card.",
+        // A zone the permission authority does not model.
+        "(Cast only from your hand. Then exile it.)",
+        // Exile: no cast route reads an Adventure face's own exile permission.
+        "(Cast only from exile. Then exile it.)",
+        "(Cast only from your graveyard or from exile. Then exile it.)",
+        // An unmodeled rider after the zone.
+        "(Cast only from your graveyard during your turn. Then exile it.)",
+        // Without the resolution clause.
+        "(Cast only from your graveyard.)",
+    ] {
+        assert!(
+            try_parse_parenthesized_own_cast_zone_rule(line).is_none(),
+            "{line} must not lower"
+        );
+    }
+}
+
+/// CR 715.3a: the full Dark Tutor face text parses to its zone rule and its
+/// spell ability; the parenthesis is not dropped as reminder text.
+#[test]
+fn dark_tutor_face_carries_its_cast_zone_rule() {
+    use crate::types::ability::CastingRestriction;
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "(Cast only from your graveyard. Then exile it.)\nSearch your library for a card, put it into your hand or graveyard, then shuffle. You lose 3 life.",
+        "Dark Tutor",
+        &[],
+        &["Sorcery".to_string()],
+        &["Vengeance".to_string()],
+    );
+    assert_eq!(
+        parsed.casting_restrictions,
+        vec![CastingRestriction::OnlyFromZones {
+            zones: vec![Zone::Graveyard],
+            pool: GraveyardPermissionPool::OwnGraveyard,
+        }]
+    );
+    assert!(
+        parsed.statics.iter().any(
+            |s| matches!(s.mode, StaticMode::GraveyardCastPermission { .. })
+                && s.affected == Some(TargetFilter::SelfRef)
+                && s.active_zones == vec![Zone::Graveyard]
+        ),
+        "statics = {:?}",
+        parsed.statics
+    );
+    assert!(
+        !parsed.abilities.is_empty(),
+        "the spell ability still parses"
     );
 }

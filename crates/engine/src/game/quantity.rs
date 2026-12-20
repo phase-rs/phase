@@ -1299,6 +1299,7 @@ pub fn ability_definition_is_cast_stable_for_pre_cast(definition: &AbilityDefini
         granting_object: _,
         // CR 113.2c + CR 602.5c: re-donation lineage; a usage-key input, not a
         // quantity — cannot make a definition cast-unstable.
+        printed_clause: _,
         grant_chain: _,
     } = definition;
 
@@ -1447,6 +1448,7 @@ pub fn ability_definition_has_only_unbound_variable_quantities_for_pre_cast(
         granting_object: _,
         // CR 113.2c + CR 602.5c: re-donation lineage; a usage-key input, not a
         // quantity payload.
+        printed_clause: _,
         grant_chain: _,
     } = definition
     else {
@@ -2717,6 +2719,7 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
@@ -2796,7 +2799,7 @@ pub(crate) fn continuous_modification_dynamic_quantity(
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -2897,6 +2900,7 @@ pub(crate) fn static_condition_uses_unspent_mana(condition: &StaticCondition) ->
         | StaticCondition::AdditionalCostPaid
         | StaticCondition::CastingAsVariant { .. }
         | StaticCondition::PlayerAttackedPlayer { .. }
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => false,
     }
@@ -3072,6 +3076,7 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CommanderCastFromCommandZoneCount => false,
     }
@@ -3414,6 +3419,7 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         // CR 903.4: color identity is fixed by the printed card.
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => CharacteristicKinds::EMPTY,
     }
 }
@@ -3715,6 +3721,7 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CommanderCastFromCommandZoneCount => false,
     }
@@ -7049,26 +7056,18 @@ fn resolve_ref_exact(
             caused_by,
             destination,
         } => {
-            if let Some(results) = state.settled_discards_this_way.as_ref().filter(|_| {
+            if let Some(results) = state.settled_discards_this_way.as_deref().filter(|_| {
                 *caused_by == Some(crate::types::ability::ThisWayCause::Discarded)
                     && destination.is_none()
             }) {
-                if **filter == TargetFilter::Typed(TypedFilter::card()) {
-                    return i64::from(usize_to_i32_saturating(results.len()));
-                }
                 return i64::from(usize_to_i32_saturating(
-                    results
-                        .iter()
-                        .filter_map(|result| result.public_departure.as_deref())
-                        .filter(|record| {
-                            crate::game::filter::matches_target_filter_on_zone_change_record(
-                                state,
-                                record,
-                                filter,
-                                &filter_ctx,
-                            )
-                        })
-                        .count(),
+                    crate::game::filter::count_settled_discards_for_player(
+                        state,
+                        results,
+                        ability.and_then(crate::game::effects::discard_receipt_reader_scope),
+                        filter,
+                        &filter_ctx,
+                    ),
                 ));
             }
             let scoped_ids = if caused_by.is_none() && destination.is_none() {
@@ -7285,6 +7284,18 @@ fn resolve_ref_exact(
                 .last_vote_ballots
                 .iter()
                 .filter(|(_, ballot_choice)| *ballot_choice == *choice_index)
+                .count(),
+        ),
+        // CR 706.4 + CR 706.6 + CR 608.2c: count the individual results of the
+        // most recent completed roll instruction in this resolution that pass
+        // `filter` — "for each even result", "if you rolled 6 exactly seven
+        // times". The ledger holds post-modifier results (CR 706.2) of the
+        // surviving dice only.
+        QuantityRef::DieResultCount { filter } => usize_to_i32_saturating(
+            state
+                .die_results_this_resolution
+                .iter()
+                .filter(|&&result| filter.matches(result))
                 .count(),
         ),
         // CR 305.6: Count distinct basic land types among lands controlled by
@@ -7698,10 +7709,11 @@ fn resolve_ref_exact(
                 AggregateFunction::Sum => return sum_exact_i64(vals),
             }
         }
-        // CR 120.1 + CR 120.9 + CR 603.4: Damage dealt this turn matching the
-        // supplied source/target filters. `group_by` selects whether records are
-        // partitioned (per CR 120.9 "by a specific source") before `aggregate`
-        // collapses each group's sum into a single value.
+        // CR 120.1 + CR 120.9 + CR 500.1 + CR 500.7 + CR 603.4 + CR 614.10:
+        // Damage dealt during `window` matching the supplied source/target
+        // filters. `group_by` selects whether records are partitioned (per
+        // CR 120.9 "by a specific source") before `aggregate` collapses each
+        // group's sum into a single value.
         QuantityRef::DamageDealtThisTurn {
             source,
             target,
@@ -7709,6 +7721,7 @@ fn resolve_ref_exact(
             group_by,
             damage_kind,
             channel,
+            window,
         } => resolve_damage_dealt_this_turn(
             state,
             controller,
@@ -7721,6 +7734,7 @@ fn resolve_ref_exact(
             *group_by,
             *damage_kind,
             *channel,
+            *window,
         ),
         // CR 500: Cumulative turns taken by this player.
         QuantityRef::TurnsTaken => player.map_or(0, |p| u32_to_i32_saturating(p.turns_taken)),
@@ -8231,7 +8245,11 @@ fn damage_source_controller_matches(
 ) -> bool {
     match expected {
         ControllerRef::You => actual == controller,
-        ControllerRef::Opponent => actual != controller,
+        // CR 102.3 + CR 800.4i: Use the team-aware opponent relation so
+        // teammates in Two-Headed Giant / team formats are not treated as
+        // opponents while departed opponents remain opponents (team_id is pure
+        // seat/topology arithmetic and never filters on is_alive).
+        ControllerRef::Opponent => crate::game::topology::is_opponent(state, controller, actual),
         ControllerRef::ScopedPlayer => {
             actual == scoped_player_or_controller(ctx.scoped_player, ability, controller)
         }
@@ -8586,12 +8604,15 @@ fn aggregate_per_group<'a, K: Eq + std::hash::Hash>(
     aggregated.map(u32_to_i32_saturating).unwrap_or(0)
 }
 
-/// CR 120.1 + CR 120.9 + CR 603.4: Resolver for `QuantityRef::DamageDealtThisTurn`.
+/// CR 120.1 + CR 120.9 + CR 500.1 + CR 500.7 + CR 603.4 + CR 614.10 + CR 800.4i:
+/// Resolver for `QuantityRef::DamageDealtThisTurn`.
 ///
-/// Walks `state.damage_dealt_this_turn`, filters records whose source/target
-/// match the supplied filters, then either sums every match (no `group_by`) or
-/// partitions by the group key, sums each partition, and applies `aggregate`
-/// across the per-group sums.
+/// Walks the damage ledger selected by `window` (`state.damage_dealt_this_turn`
+/// for `TurnWindow::ThisTurn` or `state.damage_dealt_last_turn` for
+/// `TurnWindow::LastTurn`), filters records whose source/target match the
+/// supplied filters, then either sums every match (no `group_by`) or partitions
+/// by the group key, sums each partition, and applies `aggregate` across the
+/// per-group sums.
 ///
 /// Two grouping axes exist — one partition of the same record stream per
 /// participant role, each under its own authority (CR 120.9 for the source
@@ -8619,6 +8640,7 @@ fn resolve_damage_dealt_this_turn(
     // lethal/loyalty/defense. Used by the "was dealt excess damage this turn"
     // intervening-if condition class (Maarika, Rith, etc.).
     channel: DamageChannel,
+    window: TurnWindow,
 ) -> i32 {
     use crate::types::ability::DamageGroupKey;
 
@@ -8633,7 +8655,12 @@ fn resolve_damage_dealt_this_turn(
     let source_matches =
         |record: &DamageRecord| damage_record_source_matches(state, record, source, filter_ctx);
 
-    let matching = state.damage_dealt_this_turn.iter().filter(|record| {
+    let ledger = match window {
+        TurnWindow::ThisTurn => &state.damage_dealt_this_turn,
+        TurnWindow::LastTurn => &state.damage_dealt_last_turn,
+    };
+
+    let matching = ledger.iter().filter(|record| {
         // CR 120.10: the Excess channel gates on the per-record excess amount
         // captured at damage time, so a "was dealt excess damage" query never
         // double-counts separate non-overkill hits to the same target.
@@ -14699,6 +14726,7 @@ mod tests {
                 group_by: None,
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
             QuantityRef::DamageDealtThisTurn {
                 source: Box::new(TargetFilter::Any),
@@ -14707,6 +14735,7 @@ mod tests {
                 group_by: None,
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
             QuantityRef::PropertyAggregate(
                 crate::types::ability::PropertyAggregate::new(
@@ -17913,16 +17942,19 @@ mod tests {
             Zone::Graveyard,
         );
         let zubera = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Zubera".to_string(), "Spirit".to_string()],
             ..ZoneChangeRecord::test_minimal(ObjectId(10), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let non_zubera = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Human".to_string()],
             ..ZoneChangeRecord::test_minimal(ObjectId(11), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let zubera_bounced = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Zubera".to_string()],
             ..ZoneChangeRecord::test_minimal(ObjectId(12), Some(Zone::Battlefield), Zone::Hand)
@@ -17952,6 +17984,7 @@ mod tests {
             Zone::Battlefield,
         );
         let p0_owned = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             owner: PlayerId(0),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -17962,6 +17995,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(10), Some(Zone::Hand), Zone::Graveyard)
         };
         let p0_owned_stolen = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Artifact],
             owner: PlayerId(0),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -17972,6 +18006,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(11), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let p1_owned_stolen_by_p0 = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             owner: PlayerId(1),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -17982,6 +18017,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(12), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let token = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             owner: PlayerId(0),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -17993,6 +18029,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(ObjectId(13), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let nonpermanent = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Instant],
             owner: PlayerId(0),
             arrival: crate::types::game_state::ArrivalIdentity {
@@ -18041,18 +18078,21 @@ mod tests {
             Zone::Battlefield,
         );
         let dalek_a = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Dalek".to_string()],
             power: (Some(3)).into(),
             ..ZoneChangeRecord::test_minimal(ObjectId(10), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let dalek_b = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Dalek".to_string()],
             power: (Some(3)).into(),
             ..ZoneChangeRecord::test_minimal(ObjectId(11), Some(Zone::Battlefield), Zone::Graveyard)
         };
         let non_dalek = ZoneChangeRecord {
+            departed_face_down: None,
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Human".to_string()],
             power: (Some(7)).into(),
@@ -18251,6 +18291,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), source), 5);
@@ -18306,6 +18347,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), source), 1);
@@ -18348,6 +18390,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), source), 1);
@@ -18403,6 +18446,7 @@ mod tests {
                 group_by: None,
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert_eq!(
@@ -18526,6 +18570,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         // P0's single largest source contribution is 5 (Lightning Rig: 3+2),
@@ -18563,6 +18608,7 @@ mod tests {
                     group_by,
                     damage_kind: DamageKindFilter::Any,
                     channel: DamageChannel::Total,
+                    window: TurnWindow::ThisTurn,
                 },
             };
 
@@ -18784,6 +18830,7 @@ mod tests {
                 group_by: Some(DamageGroupKey::Target),
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert_eq!(
@@ -18804,6 +18851,7 @@ mod tests {
                 group_by: Some(DamageGroupKey::Target),
                 damage_kind: DamageKindFilter::Any,
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert_eq!(
@@ -18883,6 +18931,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         // P0 still sees their 4 damage even though the live source is now P1's.
@@ -18937,6 +18986,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
 
@@ -18999,6 +19049,7 @@ mod tests {
                 damage_kind: DamageKindFilter::NoncombatOnly,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
         };
         assert_eq!(
@@ -19030,6 +19081,7 @@ mod tests {
                 group_by,
                 damage_kind,
                 channel,
+                window,
             } => {
                 assert_eq!(*source, TargetFilter::Any);
                 assert_eq!(*target, TargetFilter::SelfRef);
@@ -19041,6 +19093,11 @@ mod tests {
                     DamageChannel::Total,
                     "legacy JSON should default channel to Total"
                 );
+                assert_eq!(
+                    window,
+                    TurnWindow::ThisTurn,
+                    "legacy JSON should default window to ThisTurn"
+                );
                 // Sanity: an explicit Max+SourceId still round-trips.
                 let new_form = QuantityRef::DamageDealtThisTurn {
                     source: Box::new(TargetFilter::Any),
@@ -19050,6 +19107,7 @@ mod tests {
                     damage_kind: DamageKindFilter::Any,
 
                     channel: DamageChannel::Total,
+                    window: TurnWindow::ThisTurn,
                 };
                 let round_trip: QuantityRef =
                     serde_json::from_str(&serde_json::to_string(&new_form).unwrap()).unwrap();
@@ -19057,6 +19115,94 @@ mod tests {
             }
             other => panic!("expected DamageDealtThisTurn, got {other:?}"),
         }
+    }
+
+    /// CR 120.1 + CR 120.2a + CR 120.2b + CR 500.1: `TurnWindow::ThisTurn` and
+    /// `TurnWindow::LastTurn` read strictly isolated damage ledgers and apply
+    /// `DamageKindFilter` independently on each ledger.
+    #[test]
+    fn resolve_damage_dealt_isolates_this_turn_and_last_turn_ledgers() {
+        use crate::types::ability::DamageKindFilter;
+        use crate::types::game_state::DamageRecord;
+
+        let mut state = GameState::new_two_player(42);
+        state.damage_dealt_this_turn.push_back(DamageRecord {
+            source_id: ObjectId(1),
+            target: TargetRef::Player(PlayerId(1)),
+            amount: 5,
+            is_combat: false,
+            ..Default::default()
+        });
+        state.damage_dealt_last_turn.push_back(DamageRecord {
+            source_id: ObjectId(2),
+            target: TargetRef::Player(PlayerId(1)),
+            amount: 2,
+            is_combat: false,
+            ..Default::default()
+        });
+        state.damage_dealt_last_turn.push_back(DamageRecord {
+            source_id: ObjectId(3),
+            target: TargetRef::Player(PlayerId(1)),
+            amount: 7,
+            is_combat: true,
+            ..Default::default()
+        });
+
+        let query = |window: TurnWindow, damage_kind: DamageKindFilter| QuantityExpr::Ref {
+            qty: QuantityRef::DamageDealtThisTurn {
+                source: Box::new(TargetFilter::Any),
+                target: Box::new(TargetFilter::And {
+                    filters: vec![
+                        TargetFilter::Player,
+                        TargetFilter::Typed(
+                            TypedFilter::default().controller(ControllerRef::Opponent),
+                        ),
+                    ],
+                }),
+                aggregate: AggregateFunction::Sum,
+                group_by: None,
+                damage_kind,
+                channel: DamageChannel::Total,
+                window,
+            },
+        };
+
+        assert_eq!(
+            resolve_quantity(
+                &state,
+                &query(TurnWindow::ThisTurn, DamageKindFilter::NoncombatOnly),
+                PlayerId(0),
+                ObjectId(99),
+            ),
+            5
+        );
+        assert_eq!(
+            resolve_quantity(
+                &state,
+                &query(TurnWindow::LastTurn, DamageKindFilter::NoncombatOnly),
+                PlayerId(0),
+                ObjectId(99),
+            ),
+            2
+        );
+        assert_eq!(
+            resolve_quantity(
+                &state,
+                &query(TurnWindow::LastTurn, DamageKindFilter::CombatOnly),
+                PlayerId(0),
+                ObjectId(99),
+            ),
+            7
+        );
+        assert_eq!(
+            resolve_quantity(
+                &state,
+                &query(TurnWindow::LastTurn, DamageKindFilter::Any),
+                PlayerId(0),
+                ObjectId(99),
+            ),
+            9
+        );
     }
 
     // CR 603.10a + CR 603.6e: Hateful Eidolon's "for each Aura you controlled that
@@ -19072,6 +19218,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let dying_id = ObjectId(200);
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             attachments: vec![
                 AttachmentSnapshot {
                     object_id: ObjectId(301),
@@ -20646,6 +20793,7 @@ mod tests {
                         damage_kind: DamageKindFilter::Any,
 
                         channel: DamageChannel::Total,
+                        window: TurnWindow::ThisTurn,
                     },
                 },
                 PlayerId(0),
@@ -25050,6 +25198,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets,
             trigger_context: None,
@@ -25243,6 +25392,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets,
             trigger_context: None,
@@ -25400,6 +25550,7 @@ mod tests {
                 next_index: 0,
                 running_total: 0,
                 rolled_any: false,
+                rolled_results: Vec::new(),
                 forced_ignored: vec![],
                 chain_root_targets: ability.context.chain_root_targets.clone(),
                 trigger_context: None,
@@ -25513,6 +25664,7 @@ mod tests {
                 next_index: 0,
                 running_total: 0,
                 rolled_any: false,
+                rolled_results: Vec::new(),
                 forced_ignored: vec![],
                 chain_root_targets: ability.context.chain_root_targets.clone(),
                 trigger_context: None,
@@ -25686,6 +25838,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: ability.context.chain_root_targets.clone(),
             trigger_context: None,
@@ -25912,6 +26065,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: ability.context.chain_root_targets.clone(),
             trigger_context: None,
@@ -26618,6 +26772,7 @@ mod tests {
             from: Some(Zone::Battlefield),
             to: Zone::Graveyard,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 linked_exile_snapshot: vec![
                     crate::types::game_state::LinkedExileSnapshot {
                         exiled_id: exiled_a,
@@ -27852,6 +28007,7 @@ mod tests {
         let object = state.objects.get_mut(&source).unwrap();
         object.mana_cost = ManaCost::generic(3);
         let record = ZoneChangeRecord {
+            departed_face_down: None,
             entered_incarnation: Some(object.incarnation),
             ..ZoneChangeRecord::test_minimal(source, None, Zone::Exile)
         };
@@ -31243,8 +31399,9 @@ mod tests {
             modifier: None,
             die_result: None,
             next_index: 1,
-            running_total: 0,
+            running_total: 3,
             rolled_any: true,
+            rolled_results: vec![3],
             forced_ignored: Vec::new(),
             chain_root_targets: root.context.chain_root_targets.clone(),
             trigger_context: None,
@@ -31626,6 +31783,7 @@ mod dandan_scoped_zone_tests {
     fn graveyard_power_leaving_this_turn(state: &GameState, owner: PlayerId) -> i32 {
         let mut state = state.clone();
         state.zone_changes_this_turn.push_back(ZoneChangeRecord {
+            departed_face_down: None,
             owner,
             arrival: crate::types::game_state::ArrivalIdentity {
                 owner,

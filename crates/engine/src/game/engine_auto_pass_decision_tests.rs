@@ -578,7 +578,7 @@ fn push_simple_stack_entry(state: &mut GameState, id: u64, controller: PlayerId)
         controller,
         kind: StackEntryKind::KeywordAction {
             action: KeywordAction::Crew {
-                vehicle_id: ObjectId(id),
+                source: ObjectIncarnationRef::of(ObjectId(id), 0),
                 paid_creature_ids: Vec::new(),
             },
         },
@@ -3429,7 +3429,7 @@ fn emit_resolution_halt_settles_priority_and_emits_event() {
             controller: PlayerId(0),
             kind: StackEntryKind::KeywordAction {
                 action: KeywordAction::Crew {
-                    vehicle_id: ObjectId(entry_id),
+                    source: ObjectIncarnationRef::of(ObjectId(entry_id), 0),
                     paid_creature_ids: Vec::new(),
                 },
             },

@@ -502,7 +502,11 @@ describe("multiplayerDraftStore", () => {
     guestRecovery.loadSession.mockResolvedValue(null);
     hostResume.restored = true;
     useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
-    setArrivingCardBoardPreferences(createDefaultDraftWorkspacePreferences().sideboard);
+    setArrivingCardBoardPreferences({
+      ...createDefaultDraftWorkspacePreferences().sideboard,
+      sort: "cmc",
+      order: "none",
+    });
     useMultiplayerDraftStore.getState().reset();
     useAppNotificationStore.setState({ notification: null, expiresAt: 0 });
     wasmMatchAdapterMock.reset();
@@ -2138,7 +2142,7 @@ describe("multiplayerDraftStore", () => {
     // only if the "color" preference really reached the placement.
     it("sorts arriving cards by the board preference the page published", () => {
       setArrivingCardBoardPreferences({
-        sort: "color",
+        sort: "color", order: "none",
         columnCount: 7,
         rows: "one",
         showHeaders: true,
@@ -2206,7 +2210,7 @@ describe("multiplayerDraftStore", () => {
       ];
 
       setArrivingCardBoardPreferences({
-        sort: "color",
+        sort: "color", order: "none",
         columnCount: 7,
         rows: "one",
         showHeaders: true,
@@ -3760,7 +3764,7 @@ describe("multiplayerDraftStore", () => {
     // assertion cannot be satisfied by any default.
     it("places a pick against the columns the page published, not the module default", async () => {
       setArrivingCardBoardPreferences({
-        sort: "cmc", columnCount: 3, rows: "one", showHeaders: true,
+        sort: "cmc", order: "none", columnCount: 3, rows: "one", showHeaders: true,
       });
       await useMultiplayerDraftStore.getState().hostDraft({
         poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
@@ -3819,7 +3823,7 @@ describe("multiplayerDraftStore", () => {
     // classification and the drop lands somewhere the player did not choose.
     it("leaves a row-less hint on a two-row board in the reconcile default row", async () => {
       setArrivingCardBoardPreferences({
-        sort: "cmc", columnCount: 7, rows: "two", showHeaders: true,
+        sort: "cmc", order: "none", columnCount: 7, rows: "two", showHeaders: true,
       });
       await useMultiplayerDraftStore.getState().hostDraft({
         poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
@@ -3906,7 +3910,7 @@ describe("multiplayerDraftStore", () => {
     // still keep the arriving pass off that card's row.
     it("leaves a row-less auto-pick hint on a two-row board in the reconcile default row", async () => {
       setArrivingCardBoardPreferences({
-        sort: "cmc", columnCount: 7, rows: "two", showHeaders: true,
+        sort: "cmc", order: "none", columnCount: 7, rows: "two", showHeaders: true,
       });
       await useMultiplayerDraftStore.getState().hostDraft({
         poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },

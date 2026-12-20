@@ -1229,19 +1229,22 @@ pub fn get_view() -> Result<JsValue, JsValue> {
     with_draft(|session| to_js(&filter_for_player(session, 0)))
 }
 
-/// Narrow a limited-pool listing through the ENGINE's filtering authority
-/// (#7546 review): the display sends the listing and a typed `PoolFilter`;
-/// it renders exactly the returned instance ids. Each instance is classified
-/// inside draft-core, so wire-delivered groups (of any protocol vintage) are
-/// not an input. Stateless — usable by P2P guests.
+/// Project a limited-pool listing for one display request through the
+/// ENGINE's ordering and filtering authority
+/// (`draft_core::view::project_pool_listing`): the display sends the physical
+/// copies it lists and what it asks for (primary grouping, secondary order,
+/// typed filter); it renders exactly the returned groups, order and counts.
+/// Each instance is classified inside draft-core, so wire-delivered groups (of
+/// any protocol vintage) are not an input. Stateless — usable by P2P guests
+/// without a draft session.
 #[wasm_bindgen]
-pub fn filter_pool_listing(listing_json: &str, filter_json: &str) -> Result<JsValue, JsValue> {
+pub fn project_pool_listing(listing_json: &str, request_json: &str) -> Result<JsValue, JsValue> {
     let listing: Vec<draft_core::types::DraftCardInstance> = serde_json::from_str(listing_json)
         .map_err(|e| JsValue::from_str(&format!("Failed to parse pool listing: {}", e)))?;
-    let filter: draft_core::view::PoolFilter = serde_json::from_str(filter_json)
-        .map_err(|e| JsValue::from_str(&format!("Failed to parse pool filter: {}", e)))?;
-    Ok(to_js(&draft_core::view::filter_pool_listing(
-        &listing, &filter,
+    let request: draft_core::view::PoolListingRequest = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Failed to parse pool listing request: {}", e)))?;
+    Ok(to_js(&draft_core::view::project_pool_listing(
+        &listing, &request,
     )))
 }
 
@@ -1901,6 +1904,8 @@ fn restorable_draft_session_from_json(json: &str) -> Result<DraftSession, String
     session
         .validate_persisted_snapshot()
         .map_err(|error| format!("Invalid draft snapshot: {error}"))?;
+    CARD_DB
+        .with(|cell| draft_core::cube::refresh_cube_copies(&mut session, cell.borrow().as_ref()))?;
     Ok(session)
 }
 
@@ -3998,12 +4003,14 @@ pub fn import_local_fifo_session(json: &str, difficulty: u8) -> Result<JsValue, 
 
 /// Pure-Rust core for [`import_local_fifo_session`].
 fn import_local_fifo_session_inner(json: &str, difficulty: u8) -> Result<LocalFifoSession, String> {
-    let session: DraftSession = serde_json::from_str(json)
+    let mut session: DraftSession = serde_json::from_str(json)
         .map_err(|e| format!("Failed to deserialize draft session: {e}"))?;
     admit_local_fifo_runtime(&session)?;
     session
         .validate_persisted_snapshot()
         .map_err(|e| format!("Invalid draft snapshot: {e}"))?;
+    CARD_DB
+        .with(|cell| draft_core::cube::refresh_cube_copies(&mut session, cell.borrow().as_ref()))?;
     // The revision moves on every committed application, so the seed offset
     // differs between save points of one draft.
     let revision = session
@@ -13490,6 +13497,7 @@ mod workspace_bridge_tests {
                 "collector_number": "183", "rarity": "common"
             }],
             "virtual_deck": [{ "instance_id": "ruins", "name": "Academy Ruins", "zone": "deck" }],
+            "deck_columns": { "wastes": 0, "ruins": 3 },
             "authorized_addition_names": ["Academy Ruins"]
         })
         .to_string();
@@ -13519,6 +13527,9 @@ mod workspace_bridge_tests {
             serde_json::to_value(workspace_analysis_inner(&request).expect("loaded")).unwrap();
         assert_eq!(analysis["total"], json!(2));
         assert_eq!(analysis["basic_land_ids"], json!(["wastes"]));
+        assert_eq!(analysis["basic_land_count"], json!(1));
+        assert_eq!(analysis["stack_counts"], json!([]));
+        assert_eq!(analysis["virtual_spells"], json!([]));
         assert_eq!(analysis["removable_virtual_ids"], json!(["ruins"]));
         assert_eq!(analysis["statistics"]["lands"], json!(2));
         assert_eq!(analysis["statistics"]["basic_lands"], json!(1));
@@ -13531,7 +13542,7 @@ mod workspace_bridge_tests {
             json!([{
                 "name": "Academy Ruins",
                 "card_type": { "supertypes": ["Legendary"], "core_types": ["Land"], "subtypes": [] },
-                "basic_land": false, "land": true, "snow": false
+                "basic_land": false, "land": true, "snow": false, "spell_stack": null
             }])
         );
     }

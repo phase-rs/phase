@@ -1,10 +1,17 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DraftPodPage } from "../DraftPodPage";
+import { DraftAdapter } from "../../adapter/draft-adapter";
+import { analyzeWorkspaceDeckFake, projectPoolListingFake } from "../../test/helpers/draftWorkspaceEngineFake";
+import { DraftWorkspace } from "../../components/draft/workspace/DraftWorkspace";
+import { NO_DECK_ONLY_IDS } from "../../components/draft/workspace/workspacePlacement";
+import type { WorkspaceDeckBuilderController } from "../../components/draft/LimitedDeckBuilder";
+import { createDefaultDraftWorkspacePreferences } from "../../components/draft/workspace/workspacePreferences";
+import { DRAFT_WORKSPACE_PREFERENCES_KEY } from "../../constants/storage";
 import { ShellProvider } from "../../components/chrome/ShellContext";
 
 const { captured, draftState, intergameWorkspace, playerView, sideboardPrompt } = vi.hoisted(() => {
@@ -25,7 +32,13 @@ const { captured, draftState, intergameWorkspace, playerView, sideboardPrompt } 
       { instanceId: "generated", name: "Forest" },
     ],
   };
-  const playerView = { pool };
+  const playerView = { pool, pool_groups: {
+    color_groups: [], type_groups: [], cmc_groups: [], rarity_groups: [],
+    type_filter_options: [], color_filter_options: [],
+    color_counts: { white: 0, blue: 0, black: 0, red: 0, green: 0 },
+    workspace_capabilities: { rarity_group_order: null },
+    workspace_row_classification: { creature_instance_ids: [], noncreature_instance_ids: [] },
+  } };
   const sideboardPrompt = {
     matchId: "bo3-1",
     gameNumber: 2,
@@ -34,6 +47,7 @@ const { captured, draftState, intergameWorkspace, playerView, sideboardPrompt } 
     timerMs: 60_000,
   };
   return { captured: { shellMode: "", menuShell: null as null | { compactTopPadding?: boolean; fillEmbeddedHeight?: boolean }, builderProps: null as null | {
+    local: WorkspaceDeckBuilderController;
     responsiveLayout?: string;
     responsiveHeightMode?: string;
   } }, intergameWorkspace, playerView, sideboardPrompt, draftState: {
@@ -62,7 +76,10 @@ const { captured, draftState, intergameWorkspace, playerView, sideboardPrompt } 
 // rows pin the shipped rule rather than a re-implementation in the mock.
 vi.mock("../../stores/multiplayerDraftStore", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../stores/multiplayerDraftStore")>()),
-  useMultiplayerDraftStore: (selector: (state: typeof draftState) => unknown) => selector(draftState),
+  useMultiplayerDraftStore: Object.assign(
+    (selector: (state: typeof draftState) => unknown) => selector(draftState),
+    { getState: () => draftState },
+  ),
 }));
 
 // Only the hook is stubbed; every other export of the module stays real. The
@@ -95,7 +112,7 @@ vi.mock("../../components/draft/HostControls", () => {
 });
 vi.mock("../../components/draft/LimitedDeckBuilder", () => ({
   LimitedDeckBuilder: (props: {
-    local: { capabilities?: { kind: string }; onSubmitDeck: (commanders: string[]) => void };
+    local: WorkspaceDeckBuilderController;
     responsiveLayout?: string;
     responsiveHeightMode?: string;
   }) => {
@@ -114,6 +131,7 @@ vi.mock("../../components/draft/LimitedDeckBuilder", () => ({
     );
   },
 }));
+vi.mock("../../hooks/useCardImage", () => ({ useCardImage: () => ({ src: null, isLoading: false }) }));
 vi.mock("../../components/draft/ScoreBadge", () => ({ ScoreBadge: () => <div data-testid="score-badge" /> }));
 // Mocking the COMPONENT — not padding the fixture with `standings`/`currentRound`
 // — is what isolates the unit under test (the page's routing) while keeping the
@@ -130,7 +148,11 @@ function setViewport(width: number, height: number) {
 }
 
 describe("DraftPodPage betweenGames", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
 
   beforeEach(() => {
     setViewport(1440, 900);
@@ -141,6 +163,7 @@ describe("DraftPodPage betweenGames", () => {
     draftState.submittedDeck = ["Twin", "Island"];
     draftState.view = playerView;
     draftState.intergameWorkspaceState = intergameWorkspace;
+    draftState.setIntergameWorkspaceState.mockReset();
     draftState.submitSideboard.mockClear();
     draftState.submitDeck.mockClear();
     captured.shellMode = "";
@@ -164,6 +187,52 @@ describe("DraftPodPage betweenGames", () => {
     );
     expect(draftState.submitSideboard).toHaveBeenCalledOnce();
     expect(draftState.submitDeck).not.toHaveBeenCalled();
+  });
+
+  it("ignores a pending re-sort when the sideboard prompt ends before the editor unmounts", async () => {
+    const saved = JSON.stringify(createDefaultDraftWorkspacePreferences());
+    localStorage.setItem(DRAFT_WORKSPACE_PREFERENCES_KEY, saved);
+    // Keep the captured editor mounted across the synchronous store update.
+    renderPage();
+    const controller = captured.builderProps!.local;
+    render(
+      <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
+        pool={controller.view.pool}
+        poolGroups={controller.view.pool_groups}
+        workspace={controller.workspace}
+        deckAnalysis={await analyzeWorkspaceDeckFake({
+          physical_deck: [controller.view.pool[0]],
+          virtual_deck: [{ instance_id: "drafted", name: "Island", zone: "deck" }],
+          authorized_addition_names: [],
+        })}
+        preferences={controller.preferences}
+        responsiveContext="builder"
+        fixedPool
+        readLatestWorkspace={controller.readLatestWorkspace}
+        onWorkspaceChange={controller.onWorkspaceChange}
+        onPreferencesChange={controller.onPreferencesChange}
+      />,
+    );
+    const original = draftState.intergameWorkspaceState;
+    let finishOrder!: (ids: string[]) => void;
+    const ordering = new Promise<string[]>((resolve) => { finishOrder = resolve; });
+    const order = vi.spyOn(DraftAdapter.prototype, "projectPoolListing").mockImplementation(
+      (listing, request) => ordering.then((ids) => projectPoolListingFake({ order: ids })(listing, request)),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Then order by" }));
+    fireEvent.click(screen.getByRole("option", { name: "Name" }));
+    expect(order).toHaveBeenCalledWith([playerView.pool[0]], expect.objectContaining({ order: "name" }));
+    expect(controller.readLatestWorkspace?.()?.workspace).toBe(original);
+
+    draftState.phase = "matchInProgress";
+    draftState.sideboardPrompt = null;
+    draftState.setIntergameWorkspaceState.mockReturnValue(false);
+    await act(async () => { finishOrder(["twin-a"]); });
+    expect(screen.getByRole("button", { name: "Then order by" })).toHaveTextContent("Mana value");
+    expect(draftState.setIntergameWorkspaceState).not.toHaveBeenCalled();
+    expect(draftState.intergameWorkspaceState).toBe(original);
+    expect(localStorage.getItem(DRAFT_WORKSPACE_PREFERENCES_KEY)).toBe(saved);
   });
 
   it("shows the submitted deck read-only while waiting for the opponent", () => {

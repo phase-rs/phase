@@ -646,6 +646,12 @@ pub struct PendingDieRoll {
     /// was ignored" (stamp `None`) from "the surviving total happens to be 0".
     #[serde(default)]
     pub rolled_any: bool,
+    /// CR 706.4 + CR 706.6: the surviving dice's post-modifier results counted
+    /// so far, in roll order, carried across a mid-loop branch suspension so the
+    /// completed instruction publishes every result to
+    /// `GameState::die_results_this_resolution`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rolled_results: Vec<u8>,
     /// CR 706.6: the rolls the ignore rules DETERMINED must go, held across the
     /// tie-break prompt.
     ///
@@ -5293,6 +5299,21 @@ impl ResolutionStack {
         self.push_inner(ResolutionFrame::PostReplacement(frame));
     }
 
+    /// Parks and identifies the rider owned by a staged delivery's shuffle capture.
+    pub(crate) fn push_identified_post_replacement(
+        &mut self,
+        mut frame: PostReplacementDrainStack,
+    ) -> PostReplacementFrameId {
+        let candidate =
+            PostReplacementFrameId(self.last_post_replacement_frame_id.saturating_add(1));
+        let id = frame.stamp_frame_id(candidate);
+        if id == candidate {
+            self.last_post_replacement_frame_id = candidate.0;
+        }
+        self.push_post_replacement(frame);
+        id
+    }
+
     /// Re-parks the active general post-replacement frame without clearing its
     /// resident event context.
     pub fn replace_active_post_replacement(
@@ -6598,7 +6619,9 @@ impl ResolutionStack {
 /// writers report a bare integer and an older reader cannot decode the object.
 /// A reported or parked life loss may also name its damage source
 /// (`damage_source`); an earlier save decodes with none.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 25;
+/// Version 26 serializes `SettledDiscardReceipt` as `{discards, ledger_binding}`;
+/// earlier writers serialize a bare array and decode with `DiscardLedgerBinding::Current`.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 26;
 
 /// The last writer without per-reader coordinated reveal bindings.
 const LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION: u64 = 23;
@@ -8108,6 +8131,7 @@ impl ResolutionStateWire {
             | 22
             | LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION
             | 24
+            | 25
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -8590,6 +8614,7 @@ impl ResolutionStateWire {
                 {
                     crate::game::turns::validate_cleanup_ownership(&wire.state)?;
                 }
+                crate::types::game_state::normalize_stale_kicker_stamps(&mut wire.state);
                 crate::types::game_state::validate_restored_event_context_pins(&wire.state)?;
                 Ok(wire)
             })
@@ -15273,7 +15298,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 25);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 26);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -15288,6 +15313,7 @@ mod tests {
             22,
             LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION,
             24,
+            25,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
@@ -15775,7 +15801,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in [17, 18, 19, 20, 21, 22, 23] {
+        for version in [17, 18, 19, 20, 21, 22, 23, 24, 25] {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -15790,6 +15816,8 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(22, 21).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(23, 22).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(24, 23).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(25, 24).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(26, 25).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,
@@ -15820,6 +15848,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: vec![],
             trigger_context: None,
@@ -16468,6 +16497,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: vec![],
             trigger_context: context,

@@ -1,5 +1,5 @@
 import { expect, type Page, type WebSocketRoute } from "@playwright/test";
-import type { GameAction } from "../src/adapter/types";
+import type { GameAction, GameEvent } from "../src/adapter/types";
 import { PROTOCOL_VERSION } from "../src/generated/protocol-versions";
 
 // The browser joins through its real adapter. Playwright supplies the server frames.
@@ -11,13 +11,21 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   yourPlayer = 0,
   resume = false,
   afterSelectCards,
+  preferences = {},
+  legalActions,
+  legalActionsByObject,
 }: {
   database: Record<string, unknown>;
   playerCount: number;
   yourPlayer?: number;
   resume?: boolean | Promise<void>;
   afterSelectCards?: Record<string, unknown>;
+  preferences?: Record<string, unknown>;
+  /** What the server says the viewer may do; by default nothing is offered. */
+  legalActions?: GameAction[];
+  legalActionsByObject?: Record<string, GameAction[]>;
 }) {
+  const offered = { ...(legalActions ? { legal_actions: legalActions } : {}), ...(legalActionsByObject ? { legal_actions_by_object: legalActionsByObject } : {}) };
   let state = initialState;
   const fullKey = { game_code: "GAME01", generation: 1 };
   const playerToken = "e2e-player-token";
@@ -32,8 +40,18 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
       your_player: yourPlayer,
       player_token: playerToken,
       full_key: fullKey,
+      ...offered,
     },
   }));
+  /** Send an update the viewer did not ask for, as another seat's action does. */
+  const deliver = (next: Record<string, unknown>, events: GameEvent[]) => {
+    state = next;
+    stateRevision += 1;
+    sockets[sockets.length - 1].send(JSON.stringify({
+      type: "StateUpdate",
+      data: { state_revision: stateRevision, state, events, full_key: fullKey, ...offered },
+    }));
+  };
   await page.routeWebSocket(WS_ENDPOINT, (socket) => {
     sockets.push(socket);
     // ServerHello: openPhaseSocket.ts:430-443 parses these four fields.
@@ -63,7 +81,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
         stateRevision += 1;
         socket.send(JSON.stringify({
           type: "StateUpdate",
-          data: { state_revision: stateRevision, state, events: [], full_key: fullKey },
+          data: { state_revision: stateRevision, state, events: [], full_key: fullKey, ...offered },
         }));
       } else if (message.type === "Reconnect") {
         expect(message.data).toMatchObject({ game_code: "GAME01", player_token: playerToken, full_key: fullKey });
@@ -83,18 +101,19 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
-  await page.addInitScript(() => {
+  await page.addInitScript((overrides) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
       state: {
         language: "en", animationSpeedMultiplier: 0, masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none",
         nativeEngineEnabled: false, logPanelLastChoice: "closed", multiplayerSplitLayoutNudgeDismissed: true,
         priorityPassingMode: "FullControl",
+        ...overrides,
       },
     }));
-  });
+  }, preferences);
   await page.goto(
     `/game/attack-target-e2e-ws?mode=join&code=GAME01&server=${encodeURIComponent(WS_ENDPOINT)}&players=${playerCount}`,
   );
-  return { sockets, actions };
+  return { sockets, actions, deliver };
 }

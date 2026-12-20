@@ -15,8 +15,8 @@ use crate::types::format::GameFormat;
 use crate::types::game_state::{
     AutoPassMode, EmptyPoolLifeLossCause, ExtraPhase, ExtraTurn, GameState, InsertedPhaseResume,
     PendingBatchZoneChangeCause, PendingCleanupDiscards, PendingCounterAddition,
-    PendingEffectResolved, PendingEmptyPoolLifeLoss, StagedMemberOperation, StepEntryResume,
-    TurnBoundary, UntapStepProgress, WaitingFor,
+    PendingEffectResolved, PendingEmptyPoolLifeLoss, PersistedRestoreError, StagedMemberOperation,
+    StepEntryResume, TurnBoundary, UntapStepProgress, WaitingFor,
 };
 use crate::types::identifiers::{ExtraTurnId, ObjectId};
 use crate::types::phase::{Phase, PhaseGroup, TurnSegment};
@@ -907,7 +907,7 @@ pub(super) fn advance_after_empty_attackers(
     if !state.stack.is_empty() {
         priority::reset_priority(state);
         return WaitingFor::Priority {
-            player: state.active_player,
+            player: super::engine::living_priority_seat(state),
         };
     }
     mark_empty_attackers_end_combat(state, events);
@@ -2447,7 +2447,13 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // "first time counters have been put on it this turn" intervening-ifs start
     // fresh each turn (mirrors the tap sibling).
     state.object_counter_placement_count_this_turn.clear();
-    state.damage_dealt_this_turn.clear();
+    // CR 120.1 + CR 500.1 + CR 500.7 + CR 514.2 + CR 603.4 + CR 614.10 + CR 800.4i:
+    // Latch the completed turn's damage ledger for TurnWindow::LastTurn queries
+    // while starting the new turn with an empty `damage_dealt_this_turn`.
+    // Both turn-skip early returns precede this line, so a skipped turn
+    // (CR 614.10) never overwrites the ledger, while an extra turn (CR 500.7)
+    // rotates it normally. Departed players' records remain intact (CR 800.4i).
+    *state.damage_dealt_last_turn = std::mem::take(&mut state.damage_dealt_this_turn);
     // CR 702.110b + CR 514: Clear the exploit ledger at cleanup.
     state.creatures_exploited_this_turn.clear();
     // CR 702.173a + CR 514: Clear the Freerunning eligibility ledger at
@@ -4600,20 +4606,14 @@ fn expire_end_of_turn_replacement_definitions(
     );
 }
 
-/// CR 702.171b: "Once a permanent has become saddled, it stays saddled until
-/// the end of the turn or it leaves the battlefield." Clear the designation
-/// at cleanup (CR 514).
-/// Objects that are not saddled are not written, so they stay shared with
-/// clones of the state.
+/// CR 702.171b + CR 514.2: both the designation and this turn's rider
+/// history expire at cleanup, even if only one was present.
 fn clear_saddled_designations(state: &mut GameState) {
     state.objects.update_where(
-        |_, obj| obj.is_saddled,
+        |_, obj| obj.is_saddled || !obj.saddled_by.is_empty(),
         |_, obj| {
-            if obj.is_saddled {
-                // CR 702.171b: the designation (and the saddling-creature record) ends at end of turn.
-                obj.is_saddled = false;
-                obj.saddled_by.clear();
-            }
+            obj.is_saddled = false;
+            obj.saddled_by.clear();
         },
     );
 }
@@ -4646,6 +4646,7 @@ fn hand_size_effect(mode: &StaticMode) -> Option<HandSizeEffect<'_>> {
         | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::DamageAsThoughSourceHad { .. }
         | StaticMode::CantAttack
         | StaticMode::CantBlock
         | StaticMode::CantAttackOrBlock
@@ -4870,6 +4871,24 @@ pub(crate) fn validate_legacy_hand_size_order(
             },
         ),
         None => Ok(()),
+    }
+}
+
+/// CR 120.1 + CR 120.2b + CR 500.1 + CR 603.4 + CR 514.2 + CR 113.6m: refuse a
+/// save whose prior-turn damage ledger was never persisted when the restored
+/// game can read last-turn damage. Unavailable history is never invented as a
+/// quiet turn; a recorded quiet turn (`[]`) never reaches this refusal.
+pub(crate) fn validate_legacy_damage_history(
+    state: &GameState,
+    legacy_unrecorded_damage_history: bool,
+) -> Result<(), PersistedRestoreError> {
+    if !legacy_unrecorded_damage_history {
+        return Ok(());
+    }
+    if crate::game::restore_history_scan::state_has_last_turn_damage_history_reader(state) {
+        Err(PersistedRestoreError::LegacyLastTurnDamageHistoryNotRestorable)
+    } else {
+        Ok(())
     }
 }
 
@@ -5250,6 +5269,7 @@ fn add_lore_counters_to_sagas(state: &mut GameState, events: &mut Vec<GameEvent>
                     counter_type: CounterType::Lore,
                     count: 1,
                     cause: CounterCause::Other,
+                    ability_tag: None,
                 })
                 .collect();
             super::effects::counters::stash_pending_counter_additions(
@@ -17113,13 +17133,11 @@ mod object_sweep_sharing_tests {
 
     // ---- S10: clear_saddled_designations ----
 
-    /// BASE-shaped unguarded saddle clear.
+    /// CR 514.2: unguarded reference for clearing both turn-limited values.
     fn reference_clear_saddled_designations(state: &mut GameState) {
         for obj in state.objects.iter_mut().map(|(_, v)| v) {
-            if obj.is_saddled {
-                obj.is_saddled = false;
-                obj.saddled_by.clear();
-            }
+            obj.is_saddled = false;
+            obj.saddled_by.clear();
         }
     }
 
@@ -17153,7 +17171,7 @@ mod object_sweep_sharing_tests {
     fn saddle_clear_matches_unguarded_sweep() {
         let (mut state, ids) = battlefield_fixture();
         saddle(&mut state, ids[0], ids[2]);
-        saddle(&mut state, ids[1], ids[3]);
+        object_mut(&mut state, ids[1]).saddled_by.push(ids[3]);
         assert_sweep_matches_reference(
             &state,
             &[ids[0], ids[1]],
@@ -17381,14 +17399,77 @@ mod object_sweep_sharing_tests {
         state.active_player = P0;
         state.turn_number = 1;
         saddle(&mut state, ids[0], ids[2]);
+        // CR 514.2 + CR 702.26d: rider history also expires without a designation.
+        object_mut(&mut state, ids[2]).saddled_by.push(ids[0]);
         push_live(&mut state, ids[1], expiring(RestrictionExpiry::EndOfTurn));
         push_base(&mut state, ids[1], expiring(RestrictionExpiry::EndOfTurn));
         let mut events = Vec::new();
         let _ = execute_cleanup(&mut state, &mut events);
         assert!(!state.objects[&ids[0]].is_saddled);
+        assert!(state.objects[&ids[2]].saddled_by.is_empty());
         assert!(state.objects[&ids[1]].replacement_definitions.is_empty());
         assert!(state.objects[&ids[1]]
             .base_replacement_definitions
             .is_empty());
+    }
+
+    /// CR 120.1 + CR 500.1 + CR 614.10: Starting the next turn rotates
+    /// `damage_dealt_this_turn` into `damage_dealt_last_turn`, skips do not
+    /// overwrite the latched ledger, and a subsequent quiet turn clears it.
+    #[test]
+    fn start_next_turn_rotates_damage_dealt_to_last_turn_and_respects_skips() {
+        let (mut state, ids) = battlefield_fixture();
+        state.active_player = P0;
+        state.turn_number = 1;
+        state
+            .damage_dealt_this_turn
+            .push_back(crate::types::game_state::DamageRecord {
+                source_id: ids[0],
+                source_controller: P0,
+                target: crate::types::ability::TargetRef::Player(P1),
+                target_controller: P1,
+                target_incarnation: None,
+                source_incarnation: None,
+                amount: 2,
+                is_combat: false,
+                source_name: "Shock".to_string(),
+                source_core_types: vec![crate::types::card_type::CoreType::Instant],
+                source_subtypes: vec![],
+                source_supertypes: vec![],
+                source_keywords: vec![],
+                source_power: crate::game::object_reads::SnapshotPt::from(None),
+                source_toughness: crate::game::object_reads::SnapshotPt::from(None),
+                source_colors: vec![],
+                source_mana_value: 1,
+                source_controller_snapshot: P0,
+                source_owner: P0,
+                source_zone: crate::types::zones::Zone::Stack,
+                excess: 0,
+            });
+        // Skip P1's upcoming turn (CR 614.10) — the skipped turn must NOT
+        // overwrite `damage_dealt_last_turn` with an empty vector.
+        state.turns_to_skip[1] = 1;
+
+        let mut events = Vec::new();
+        start_next_turn(&mut state, &mut events);
+        assert_eq!(state.active_player, P0, "P1's turn was skipped");
+        assert!(
+            state.damage_dealt_this_turn.is_empty(),
+            "new turn starts with empty damage_dealt_this_turn"
+        );
+        assert_eq!(
+            state.damage_dealt_last_turn.len(),
+            1,
+            "skipped turn must not overwrite Turn 1's damage record"
+        );
+        assert_eq!(state.damage_dealt_last_turn[0].amount, 2);
+
+        // Next turn (quiet Turn 2 -> Turn 3) overwrites `damage_dealt_last_turn` with empty.
+        start_next_turn(&mut state, &mut events);
+        assert_eq!(state.active_player, P1);
+        assert!(
+            state.damage_dealt_last_turn.is_empty(),
+            "quiet turn overwrites damage_dealt_last_turn with empty ledger"
+        );
     }
 }

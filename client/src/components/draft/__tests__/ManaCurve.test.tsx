@@ -80,6 +80,20 @@ describe("ManaCurve", () => {
     expect(container.querySelector("[data-color-distribution]")).toHaveTextContent("R 67%");
   });
 
+  it("keeps only the bars and their meter semantics in the tiny presentation", () => {
+    const { container } = render(
+      <ManaCurve curve={CURVE} unavailableLabel="unavailable" colorDistribution={DISTRIBUTION} presentation="tiny" />,
+    );
+    const curve = container.querySelector<HTMLElement>("[data-mana-curve]")!;
+    expect(meterSemantics(curve)).toHaveLength(7);
+    expect(meterSemantics(curve)[1]).toMatchObject({ now: "1" });
+    expect(curve.querySelector("[data-mana-curve-title]")).toHaveClass("sr-only");
+    expect(curve.querySelector("[data-mana-curve-count]")).toBeNull();
+    expect(curve.querySelector("[data-mana-curve-bucket]")).toBeNull();
+    expect(curve.querySelector<HTMLElement>("[data-mana-curve-plot]")!.style.height).toBe("20px");
+    expect(curve.textContent).not.toContain("50%");
+  });
+
   it("withholds the meters while the engine's curve is unavailable", () => {
     const { container } = render(
       <ManaCurve curve={null} unavailableLabel="Deck statistics are unavailable" colorDistribution={DISTRIBUTION} />,

@@ -28,7 +28,9 @@ import type {
   SubmitResult,
 } from "../../adapter/types";
 import { nextSnapshotSeq } from "../../adapter/types";
+import { COMBAT_STRIKE_BANDS } from "../../animation/combatStrike";
 import { normalizeEvents } from "../../animation/eventNormalizer";
+import { trackFlight } from "../../animation/presentationTail";
 import { audioManager } from "../../audio/AudioManager";
 import { useAnimationStore } from "../../stores/animationStore";
 import { useGameStore } from "../../stores/gameStore";
@@ -39,6 +41,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore";
 import {
   buildGameState,
   buildLegalActionsResult,
+  buildPlayers,
   buildPriorityWaitingFor,
 } from "../../test/factories/gameStateFactory";
 import { buildObjectMap, gameObjectFactory } from "../../test/factories/gameObjectFactory";
@@ -111,8 +114,8 @@ function lifeEvent(amount = -1): GameEvent[] {
 }
 
 /** An event that always starts its own animation step (and flashes the turn banner). */
-function turnStarted(playerId: number): GameEvent {
-  return { type: "TurnStarted", data: { player_id: playerId, turn_number: 2 } };
+function turnStarted(playerId: number, turnNumber = 2): GameEvent {
+  return { type: "TurnStarted", data: { player_id: playerId, turn_number: turnNumber } };
 }
 
 /** The `amount` tag of every committed `LifeChanged`, in history order. */
@@ -227,6 +230,45 @@ describe("processRemoteUpdate queue coalescing", () => {
       useUiStore.getState().resetTurnBanner();
       useMultiplayerStore.setState({ isSpectator: multiplayer.isSpectator });
       usePreferencesStore.setState({ pacingMultipliers: preferences.pacingMultipliers });
+    }
+  });
+
+  function ownDrawSnapshots() {
+    const before = snapshot(2);
+    const after = snapshot(2);
+    const players = buildPlayers([0, 1]);
+    players[0].library = [21, 22, 23];
+    players[0].hand = [24];
+    before.state.players = players;
+    after.state.players = [{ ...players[0], hand: [24, 21, 22], library: [23] }, players[1]];
+    return { before, after };
+  }
+
+  it("commits a queued update while the hand holds the drawn card's veil (art no longer holds anything)", async () => {
+    useGameStore.setState({ gameMode: "online" });
+    usePreferencesStore.setState({ pacingMultipliers: { effects: 1, combat: 1, banners: 1 } });
+    const { before, after } = ownDrawSnapshots();
+    await processRemoteUpdate(before, []);
+    const cancel = vi.fn();
+    const releaseVeil = useAnimationStore.getState().holdDrawVeil(21);
+    const finishTail = trackFlight(after.seq, cancel);
+    const draws: GameEvent[] = [21, 22].flatMap((object_id, index) => [
+      { type: "ZoneChanged", data: { object_id, from: "Library", to: "Hand" } },
+      { type: "CardDrawn", data: { object_id, player_id: 0, nth_in_turn: index + 1, nth_in_step: index + 1 } },
+    ]);
+    const draw = processRemoteUpdate(after, draws);
+    const following = snapshot(3);
+    const next = processRemoteUpdate(following, []);
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(useGameStore.getState().gameState).toBe(following.state);
+      expect(isDispatchIdle()).toBe(true);
+      expect(cancel).not.toHaveBeenCalled();
+      expect(useAnimationStore.getState().drawVeils.has(21)).toBe(true);
+    } finally {
+      releaseVeil();
+      finishTail();
+      await Promise.all([draw, next]);
     }
   });
 
@@ -451,6 +493,177 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(isDispatchIdle()).toBe(true);
   });
 
+  it.each([
+    { type: "SpellCast", position: "the original tail", turns: [6] },
+    { type: "SpellCast", position: "an overflow update", turns: [7] },
+    { type: "TokenCreated", position: "both tail and overflow", turns: [6, 7] },
+  ] as const)("plays $type from $position once through visible catch-up", async ({ type, turns }) => {
+    const summon = (id: number): GameEvent => type === "SpellCast"
+      ? { type, data: { card_id: id, controller: 1, object_id: id } }
+      : { type, data: { object_id: id, name: "Bear", source_id: 9 } };
+    const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    const playbackCount = () => playSfx.mock.calls.filter(([key]) => key === type).length;
+
+    const ordinary = processRemoteUpdate(snapshot(1), [summon(7)]);
+    await vi.runAllTimersAsync();
+    await ordinary;
+    expect(playbackCount()).toBe(1);
+    playSfx.mockClear();
+
+    const burstSummons = new Map<number, GameEvent>(turns.map((turn) => [turn, summon(turn + 2)]));
+    const calls = [2, 3, 4, 5, 6, 7, 8].map((turn) => {
+      const event = burstSummons.get(turn);
+      return processRemoteUpdate(snapshot(turn), event ? [event] : lifeEvent());
+    });
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+
+    expect(useGameStore.getState().gameState?.turn_number).toBe(8);
+    for (const summon of burstSummons.values()) {
+      expect(useGameStore.getState().eventHistory).toContainEqual(summon);
+    }
+    expect(playbackCount()).toBe(1);
+  });
+
+  it.each([
+    { description: "drops a stale tail's cue", order: [1, 2, 3, 5, 4, 6], castTurn: 4, sounds: 0 },
+    { description: "keeps the winning tail's cue", order: [1, 2, 3, 4, 6, 5], castTurn: 6, sounds: 1 },
+  ])("$description when the burst arrives out of order", async ({ order, castTurn, sounds }) => {
+    const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    const revisions = [1, 2, 3, 4, 5, 6].map(snapshot);
+    const cast: GameEvent = { type: "SpellCast", data: { card_id: 7, controller: 1, object_id: 7 } };
+    const calls = order.map((turn) => processRemoteUpdate(revisions[turn - 1], turn === castTurn ? [cast] : lifeEvent()));
+
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+    expect(useGameStore.getState().gameState?.turn_number).toBe(6);
+    expect(useGameStore.getState().eventHistory).toContainEqual(cast);
+    expect(playSfx.mock.calls.filter(([type]) => type === "SpellCast")).toHaveLength(sounds);
+  });
+
+  it("does not replay a hidden arrival when the remote burst drains in the foreground", async () => {
+    const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    const calls = [1, 2, 3, 4, 5].map((turn) => processRemoteUpdate(snapshot(turn), lifeEvent()));
+    const cast: GameEvent = { type: "SpellCast", data: { card_id: 7, controller: 1, object_id: 7 } };
+    setDocumentHidden(true);
+    calls.push(processRemoteUpdate(snapshot(6), [cast]));
+    setDocumentHidden(false);
+    calls.push(processRemoteUpdate(snapshot(7), lifeEvent()));
+
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+    expect(useGameStore.getState().eventHistory).toContainEqual(cast);
+    expect(playSfx.mock.calls.map(([type]) => type)).not.toContain("SpellCast");
+  });
+
+  it("keeps combat and death visible behind a burst of remote priority passes", async () => {
+    const commits = recordCommits();
+    const originalEnqueue = useAnimationStore.getState().enqueueSteps;
+    const enqueue = vi.spyOn(useAnimationStore.getState(), "enqueueSteps");
+    const attacker = gameObjectFactory.withId(1).creature(5, 5).onBattlefield().build();
+    const blocker = gameObjectFactory.withId(2).creature(1, 1).onBattlefield().build();
+    const waiting = processRemoteUpdate(snapshot(1), lifeEvent());
+    const passes: GameEvent[] = Array.from({ length: 8 }, (_, index) =>
+      ({ type: "PriorityPassed", data: { player_id: index % 2 } }));
+    const pendingPasses = passes.map((event, index) => {
+      const pass = snapshot(index + 2);
+      if (index === passes.length - 1) {
+        pass.state.objects = buildObjectMap(attacker, blocker);
+        pass.state.battlefield = [1, 2];
+        pass.state.combat = {
+          attackers: [{ object_id: 1, defending_player: 1, attack_target: { type: "Player", data: 1 } }],
+          blocker_assignments: { 1: [2] }, blocker_to_attacker: { 2: [1] }, blockers_declared_by: [1],
+          pending_blocker_declaration_events: [], damage_assignments: {}, pending_damage: [],
+          first_strike_done: false, damage_step_index: null, regular_damage_done: false,
+        };
+      }
+      return processRemoteUpdate(pass, [event], [logEntry(`pass-${index}`)]);
+    });
+    const afterCombat = snapshot(10);
+    afterCombat.state.objects = buildObjectMap(attacker);
+    afterCombat.state.battlefield = [1];
+    let blockerAtPresentation: unknown;
+    enqueue.mockImplementation((steps, seq, runId) => {
+      if (seq === afterCombat.seq) blockerAtPresentation = useGameStore.getState().gameState?.objects[2];
+      originalEnqueue(steps, seq, runId);
+    });
+    const attackerHit: GameEvent = {
+      type: "DamageDealt", data: { source_id: 1, target: { Object: 2 }, amount: 5, is_combat: true },
+    };
+    const blockerHit: GameEvent = {
+      type: "DamageDealt", data: { source_id: 2, target: { Object: 1 }, amount: 1, is_combat: true },
+    };
+    const death: GameEvent = { type: "CreatureDestroyed", data: { object_id: 2, source_id: 1 } };
+    const combat = processRemoteUpdate(afterCombat, [blockerHit, attackerHit, death]);
+
+    await vi.runAllTimersAsync();
+    await Promise.all([waiting, ...pendingPasses, combat]);
+
+    const effects = enqueue.mock.calls.find(([, seq]) => seq === afterCombat.seq)?.[0]
+      .flatMap((step) => step.effects) ?? [];
+    const hits = effects.filter(({ event }) => event.type === "DamageDealt");
+    expect(hits.map(({ event }) => event)).toEqual([attackerHit, blockerHit]);
+    expect(hits.map(({ strikeBand }) => strikeBand)).toEqual([COMBAT_STRIKE_BANDS.heavy, COMBAT_STRIKE_BANDS.heavy]);
+    expect(effects.map(({ event }) => event)).toContainEqual(death);
+    expect(blockerAtPresentation).toEqual(blocker);
+    expect(useGameStore.getState().gameState?.objects[2]).toBeUndefined();
+    expect(commits).toEqual([1, 9, 10]);
+    expect(useGameStore.getState().eventHistory.filter((event) => event.type === "PriorityPassed")).toEqual(passes);
+    expect(logLabels()).toEqual(passes.map((_, index) => `pass-${index}`));
+    expect(isDispatchIdle()).toBe(true);
+  });
+
+  it("animates every update when passes alternate with them", async () => {
+    const enqueue = vi.spyOn(useAnimationStore.getState(), "enqueueSteps");
+    const pass = (): GameEvent[] => [{ type: "PriorityPassed", data: { player_id: 1 } }];
+    const updates = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(snapshot);
+    // One in flight, then pass and change in turn: four animated updates and five passes wait.
+    const calls = updates.map((update, index) =>
+      processRemoteUpdate(update, index % 2 === 0 ? lifeEvent(-index - 1) : pass()));
+
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+    expect(enqueue.mock.calls.filter(([steps]) => steps.length > 0).map(([, seq]) => seq))
+      .toEqual(updates.filter((_, index) => index % 2 === 0).map(({ seq }) => seq));
+    expect(lifeAmounts()).toEqual([-1, -3, -5, -7, -9]);
+    expect(useGameStore.getState().gameState?.turn_number).toBe(10);
+  });
+
+  it("stays bounded when passes alternate with a backlog that is already full", async () => {
+    const commits = recordCommits();
+    const calls = Array.from({ length: 40 }, (_, index) => processRemoteUpdate(
+      snapshot(index + 1),
+      index < 5 || index % 2 === 0 ? lifeEvent() : [{ type: "PriorityPassed", data: { player_id: 1 } }],
+    ));
+
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+    // The first in flight, the full backlog, and one catch-up entry for all the rest.
+    expect(commits).toEqual([1, 2, 3, 4, 5, 40]);
+    expect(lifeAmounts()).toHaveLength(22);
+  });
+
+  it("coalesces eventless and priority updates without swallowing the adjacent coin flip", async () => {
+    const flash = vi.spyOn(useUiStore.getState(), "flashDiceRoll");
+    const commit = vi.spyOn(useGameStore.getState(), "commitEngineSnapshot");
+    const first = snapshot(1);
+    const eventless = snapshot(2);
+    const next = snapshot(3);
+    next.legalResult = buildLegalActionsResult({ actions: [{ type: "Concede", data: { player_id: 0 } }] });
+    const coinSnapshot = snapshot(4);
+    const calls = [
+      processRemoteUpdate(first, lifeEvent()),
+      processRemoteUpdate(eventless, []),
+      processRemoteUpdate(next, [{ type: "PriorityPassed", data: { player_id: 1 } }]),
+      processRemoteUpdate(coinSnapshot, [{ type: "CoinFlipped", data: { player_id: 1, won: true } }]),
+    ];
+
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+    expect(commit.mock.calls.map(([committed]) => committed)).toEqual([first, next, coinSnapshot]);
+    expect(flash).toHaveBeenCalledTimes(1);
+  });
+
   it("settles a visible merge tap without a flash and presents the next ordinary tap", async () => {
     const { container } = renderMountain();
     const card = () => container.querySelector('[data-permanent-card="7"]');
@@ -553,17 +766,51 @@ describe("processRemoteUpdate queue coalescing", () => {
     const opponent = me === 0 ? 1 : 0;
     const banner = vi.spyOn(useUiStore.getState(), "flashTurnBanner");
     const first = processRemoteUpdate(snapshot(1), lifeEvent(), []); // in flight
+    const otherTurn = snapshot(2);
+    otherTurn.state.active_player = opponent;
+    const myTurn = snapshot(3);
+    myTurn.state.active_player = me;
     setDocumentHidden(true);
     const calls = [
       first,
-      processRemoteUpdate(snapshot(2), [turnStarted(opponent)], []),
-      processRemoteUpdate(snapshot(3), [turnStarted(me)], []),
+      processRemoteUpdate(otherTurn, [turnStarted(opponent)], []),
+      processRemoteUpdate(myTurn, [turnStarted(me, 3)], []),
     ];
     await vi.runAllTimersAsync();
     await Promise.all(calls);
 
     expect(banner).toHaveBeenCalledTimes(1);
     expect(banner.mock.calls[0][0]).toBe("YOUR TURN");
+  });
+
+  it("shows the committed turn on return when a late older turn joined the hidden batch", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const me = getPlayerId();
+    const opponent = me === 0 ? 1 : 0;
+    const first = processRemoteUpdate(snapshot(1), lifeEvent());
+    const older = snapshot(2);
+    const newer = snapshot(3);
+    older.state.active_player = opponent;
+    newer.state.active_player = me;
+    setDocumentHidden(true);
+    try {
+      const current = processRemoteUpdate(newer, [turnStarted(me, 3)]);
+      const delayed = processRemoteUpdate(older, [turnStarted(opponent)]);
+      await vi.runAllTimersAsync();
+      await Promise.all([first, current, delayed]);
+
+      expect(useGameStore.getState().gameState).toBe(newer.state);
+      expect(useUiStore.getState().showTurnBanner).toBe(false);
+      visibility.mockReturnValue("visible");
+      setDocumentHidden(false);
+      document.dispatchEvent(new Event("visibilitychange"));
+
+      expect(useUiStore.getState().showTurnBanner).toBe(true);
+      expect(useUiStore.getState().turnBannerIsYours).toBe(true);
+    } finally {
+      useUiStore.getState().resetTurnBanner();
+      visibility.mockRestore();
+    }
   });
 
   it("(c) never reorders a remote update across a queued local action", async () => {
@@ -744,6 +991,22 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(useGameStore.getState().rewindTargets).toEqual(newerTargets);
   });
 
+  it("does not publish rewind targets from a priority update that became stale before catch-up", async () => {
+    const older = snapshot(1);
+    const clearing = snapshot(2);
+    const current = snapshot(3);
+    const calls = [
+      processRemoteUpdate(clearing, lifeEvent(), [], []),
+      processRemoteUpdate(older, [{ type: "PriorityPassed", data: { player_id: 1 } }], [], [{ turn_number: 1, active_player: 1 }]),
+      processRemoteUpdate(current, []),
+    ];
+
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+    expect(useGameStore.getState().gameState).toBe(current.state);
+    expect(useGameStore.getState().rewindTargets).toEqual([]);
+  });
+
   it("rejects every coalesced caller together when the merged entry fails", async () => {
     setDocumentHidden(true);
     const boom = new Error("commit failed");
@@ -827,10 +1090,10 @@ describe("processRemoteUpdate queue coalescing", () => {
     const banner = vi.spyOn(useUiStore.getState(), "flashTurnBanner");
     const enqueue = vi.spyOn(useAnimationStore.getState(), "enqueueSteps");
     const me = getPlayerId();
-    const events = [turnStarted(me), ...lifeEvent()];
-
     // Accepted: nothing newer is committed, so the banner shows and the step animates.
-    const accepted = processRemoteUpdate(snapshot(1), events, []);
+    const current = snapshot(1);
+    current.state.active_player = me;
+    const accepted = processRemoteUpdate(current, [turnStarted(me, 1), ...lifeEvent()], []);
     await vi.runAllTimersAsync();
     await accepted;
     expect(banner).toHaveBeenCalledTimes(1);
@@ -838,11 +1101,12 @@ describe("processRemoteUpdate queue coalescing", () => {
 
     // Stale: a newer pair is already committed, so this one is a history-only batch.
     const older = snapshot(2);
+    older.state.active_player = me;
     const newer = snapshot(3);
     useGameStore.getState().commitEngineSnapshot(newer);
     banner.mockClear();
     enqueue.mockClear();
-    const stale = processRemoteUpdate(older, events, []);
+    const stale = processRemoteUpdate(older, [turnStarted(me), ...lifeEvent()], []);
     await vi.runAllTimersAsync();
     await stale;
     expect(useGameStore.getState().lastCommittedSeq).toBe(newer.seq);

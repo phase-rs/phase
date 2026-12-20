@@ -12,9 +12,7 @@ use crate::types::ability::{ControllerRef, FilterProp, TargetFilter, TypedFilter
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
-use crate::types::game_state::{
-    GameState, ReplacementDestructionConsult, WaitingFor, ZoneChangeAnnouncement,
-};
+use crate::types::game_state::{GameState, WaitingFor, ZoneChangeAnnouncement};
 use crate::types::identifiers::ObjectId;
 use crate::types::match_config::MatchPhase;
 use crate::types::player::PlayerId;
@@ -1164,6 +1162,28 @@ fn sba_death_may_pause(state: &GameState, death: CreatureDeathSba) -> bool {
     }
 }
 
+/// CR 704.5g + CR 704.5h: lethal damage causes source-free destruction
+/// that can be replaced by regeneration.
+fn lethal_destruction_event(object_id: ObjectId) -> ProposedEvent {
+    ProposedEvent::Destroy {
+        object_id,
+        source: None,
+        cant_regenerate: false,
+        applied: HashSet::new(),
+    }
+}
+
+/// CR 702.89a: consult virtual replacements such as umbra armor even
+/// when the indexed Destroy bucket is empty.
+pub(crate) fn lethal_destruction_replaced(state: &GameState, object_id: ObjectId) -> bool {
+    !replacement::find_applicable_replacements(
+        state,
+        &lethal_destruction_event(object_id),
+        replacement::replacement_registry(),
+    )
+    .is_empty()
+}
+
 fn perform_creature_deaths(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -1206,9 +1226,7 @@ fn perform_creature_deaths(
         let mut deliveries: Vec<(ObjectId, Option<ObjectId>, Option<ApprovedZoneChange>, bool)> =
             Vec::with_capacity(to_die.len());
         let mut paused = false;
-        let outer_destructions = state
-            .replacement_destructions
-            .replace(ReplacementDestructionConsult::default());
+        let outer_destructions = state.replacement_destructions.replace(Box::default());
 
         for &death in to_die {
             if state.pending_replacement.is_some() {
@@ -1235,12 +1253,7 @@ fn perform_creature_deaths(
                 continue;
             }
 
-            let proposed = ProposedEvent::Destroy {
-                object_id: id,
-                source: None,
-                cant_regenerate: false,
-                applied: HashSet::new(),
-            };
+            let proposed = lethal_destruction_event(id);
 
             match replacement::replace_event(state, proposed, events) {
                 ReplacementResult::Execute(ProposedEvent::Destroy {
@@ -1362,12 +1375,7 @@ fn perform_creature_deaths(
             *any_performed = true;
             continue;
         }
-        let proposed = ProposedEvent::Destroy {
-            object_id: id,
-            source: None,
-            cant_regenerate: false,
-            applied: HashSet::new(),
-        };
+        let proposed = lethal_destruction_event(id);
 
         match replacement::replace_event(state, proposed, events) {
             ReplacementResult::Execute(event) => {

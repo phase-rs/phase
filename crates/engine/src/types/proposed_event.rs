@@ -10,8 +10,8 @@ use super::counter::CounterType;
 use super::definitions::ReplacementIdentity;
 
 use super::ability::{
-    ContinuousModification, CopiableValues, DieRollIgnoreRule, Duration, FaceDownProfile,
-    LibraryPosition, TargetFilter, TargetRef,
+    AbilityTag, ContinuousModification, CopiableValues, DieRollIgnoreRule, Duration,
+    FaceDownProfile, LibraryPosition, TargetFilter, TargetRef,
 };
 use super::events::{DamageResultSource, EventObjectSnapshot};
 use super::identifiers::{
@@ -406,6 +406,16 @@ pub enum CounterPlacement {
         /// CR 614.16 provenance; inert until the eligibility gate lands.
         #[serde(default)]
         cause: CounterCause,
+        /// CR 614.1a + CR 702.43a: keyword origin of the resolving ability that
+        /// proposes this placement ("a modular triggered ability", Zabaz). Stamped
+        /// only from `ResolvedAbility.context.ability_tag` by the PutCounter resolver
+        /// (`resolved_counter_additions`) and the probes that mirror it
+        /// (`resolution_prompt`'s chooser probe, `stack_reach::proposed_events`);
+        /// `None` for every other producer. Survives replacement modification
+        /// (appliers move `placement` whole; `promote_counter_placement_cause`
+        /// rewrites only `cause`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ability_tag: Option<AbilityTag>,
     },
     Player {
         actor: PlayerId,
@@ -461,7 +471,8 @@ impl ProposedEvent {
     /// counter appliers that return a modified placement (`add_counter_applier`'s
     /// three `Modified` arms and `apply_compleated_replacement`); every other
     /// shape — including the move's remove stage, which is not a "put" — is
-    /// returned unchanged.
+    /// returned unchanged. The placement's `ability_tag` is preserved: a
+    /// modified placement is still proposed by the same ability (CR 616.1f + CR 616.2).
     pub fn promote_counter_placement_cause(mut event: ProposedEvent) -> ProposedEvent {
         match &mut event {
             ProposedEvent::AddCounter { placement, .. } => match placement {
@@ -940,10 +951,15 @@ pub enum ProposedEvent {
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
     },
-    /// CR 701.37a + CR 614.1a: A creature is about to explore. Replacement
+    /// CR 701.44a + CR 614.1a: A permanent is about to explore. Replacement
     /// effects can modify the explore action (e.g., add a scry prelude).
     Explore {
-        object_id: ObjectId,
+        /// CR 400.7 + CR 701.44c: the exact exploring incarnation, bound once by
+        /// the explore resolver before this proposal. A replacement's explore
+        /// chain carries it onto every explore link, so a departed explorer is
+        /// still the object that explores. Intentionally no serde default: a
+        /// legacy raw-id-only parked event cannot reconstruct this authority.
+        explorer: ObjectIncarnationRef,
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
     },
@@ -2066,12 +2082,22 @@ impl ProposedEvent {
             | ProposedEvent::Untap { object_id, .. }
             | ProposedEvent::TurnFaceUp { object_id, .. }
             | ProposedEvent::Destroy { object_id, .. }
-            | ProposedEvent::RemoveCounter { object_id, .. }
-            | ProposedEvent::Explore { object_id, .. } => state
+            | ProposedEvent::RemoveCounter { object_id, .. } => state
                 .objects
                 .get(object_id)
                 .map(|o| o.controller)
                 .unwrap_or(PlayerId(0)),
+            // CR 616.1 + CR 701.44c: the affected object is the exploring
+            // incarnation; once it left, its last known controller chooses —
+            // never a new object at the same id.
+            ProposedEvent::Explore { explorer, .. } => {
+                crate::game::ability_utils::incarnation_controller(
+                    state,
+                    explorer.object_id,
+                    explorer.incarnation,
+                )
+                .unwrap_or(PlayerId(0))
+            }
             // CR 701.50a: The conniving permanent's controller is the affected
             // player — they draw/discard and choose the connive replacement order.
             ProposedEvent::Connive { subject, .. } => subject.controller,
@@ -2172,11 +2198,11 @@ impl ProposedEvent {
             | ProposedEvent::RemoveCounter { object_id, .. }
             | ProposedEvent::Discard { object_id, .. }
             | ProposedEvent::Sacrifice { object_id, .. }
-            | ProposedEvent::Explore { object_id, .. }
             | ProposedEvent::SearchFound { object_id, .. }
             // CR 614.1a: the conniving permanent is the affected object the
             // `valid_card` filter ("a creature you control") is matched against.
             | ProposedEvent::Connive { object_id, .. } => Some(*object_id),
+            ProposedEvent::Explore { explorer, .. } => Some(explorer.object_id),
             ProposedEvent::TokenEntry { entry_ref, .. }
             | ProposedEvent::OutsideGameCardEntry { entry_ref, .. } => Some(*entry_ref),
             ProposedEvent::AddCounter { placement, .. } => placement.object_id(),
@@ -2384,6 +2410,7 @@ mod tests {
                 object_id: ObjectId(1),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -2399,6 +2426,9 @@ mod tests {
         assert!(add_counter.get("actor").is_some());
         assert!(add_counter.get("object_id").is_some());
         assert!(add_counter.get("counter_type").is_some());
+        // CR 702.43a: an origin-less placement keeps the pre-origin wire shape
+        // (no `ability_tag` key at all).
+        assert!(add_counter.get("ability_tag").is_none());
 
         let roundtrip: ProposedEvent = serde_json::from_value(value).unwrap();
         assert!(matches!(
@@ -2416,6 +2446,50 @@ mod tests {
         ));
     }
 
+    /// CR 614.1a + CR 702.43a: a keyword-origin stamp serializes flat beside
+    /// `object_id`, round-trips, and a pre-origin save (no `ability_tag` key)
+    /// loads as `None`.
+    #[test]
+    fn add_counter_object_serde_carries_ability_tag() {
+        let event = ProposedEvent::AddCounter {
+            placement: CounterPlacement::Object {
+                actor: PlayerId(0),
+                object_id: ObjectId(1),
+                counter_type: CounterType::Plus1Plus1,
+                cause: CounterCause::ResolvingEffect,
+                ability_tag: Some(AbilityTag::Modular),
+            },
+            count: 2,
+            applied: HashSet::new(),
+        };
+        let mut wire = serde_json::to_value(&event).unwrap();
+        // Reach-guard: a fresh save carries the origin key flat in the payload.
+        assert_eq!(
+            wire["AddCounter"]["ability_tag"],
+            serde_json::json!({"type": "Modular"})
+        );
+        let roundtrip: ProposedEvent = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(roundtrip, event);
+
+        wire["AddCounter"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ability_tag");
+        let legacy: ProposedEvent = serde_json::from_value(wire).unwrap();
+        assert!(matches!(
+            legacy,
+            ProposedEvent::AddCounter {
+                placement: CounterPlacement::Object {
+                    object_id: ObjectId(1),
+                    ability_tag: None,
+                    ..
+                },
+                count: 2,
+                ..
+            }
+        ));
+    }
+
     #[test]
     fn add_counter_object_serde_accepts_legacy_missing_actor() {
         let event = ProposedEvent::AddCounter {
@@ -2424,6 +2498,7 @@ mod tests {
                 object_id: ObjectId(1),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -2464,6 +2539,7 @@ mod tests {
                 object_id: ObjectId(1),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             CounterPlacement::Player {
                 actor: PlayerId(0),
