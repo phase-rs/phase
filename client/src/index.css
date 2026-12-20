@@ -2986,13 +2986,20 @@ select.select-dark option {
   html:root { --k: clamp(1, calc(100dvh / 1000px), 1.3); }
   /* Drawn tile inside the strip with room for its outline and bar; the hit box stays 44px. */
   html:root .two-mains-step { height: calc(38px * var(--k)); min-width: 44px; }
-  /* A finger's 44px. The strip sits flush with the screen's bottom edge and the tile has 3px under it, so the hit area
-     may not run to that edge (the last half pixel takes no hit): it reaches 1.5px under the tile and the rest of the
-     44px goes above it, a little past the strip's top. The insets start inside the tile's border. */
-  html:root .two-mains-step::before { inset: calc(-1 * max(1px, 44.6px - 38px * var(--k))) 0 -2.5px; }
+  /* A finger's 44px. The strip sits flush with the screen's bottom edge, clips what is outside it, and the tile is centred in
+     it, so the hit area may fill the room above and below the tile (a little short of each edge: the last half pixel
+     at the screen's edge takes no hit). The insets start inside the tile's 1px border. */
+  html:root { --strip-extra: 0px; --tile-room: calc(3px * var(--k) + var(--strip-extra) / 2); }
+  html:root .two-mains-step::before { inset: calc(var(--tile-room) * -1 - 0.8px) 0 calc(var(--tile-room) * -1 - 0.5px); }
   html:root [data-density="4"], [data-density="5"] .two-mains-step:not([data-phase-current]) { min-width: 44px; }
   html:root [data-density="4"], [data-density="5"] .two-mains-step[data-phase-current] { min-width: calc(80px * var(--k)); }
   html:root [data-density="4"], [data-density="5"] .two-mains-avatar { display: grid; width: calc(20px * var(--k)); height: calc(20px * var(--k)); font-size: calc(10px * var(--k)); }
+}
+/* Up to a 1000px-tall screen (--k is 1) the strip is 44px, flush with the screen's bottom edge: the tile's 44px reach cannot fit
+   in it (the last half pixel at the edge takes no hit, and the strip clips what is above it). One pixel more. */
+@media (min-width: 64rem) and (pointer: coarse) and (max-height: 1000px) {
+  html:root { --strip-extra: 1px; --player-bar-height: calc(44px * var(--k) + 1px); }
+  html:root [data-two-mains] { --two-mains-h: calc(44px * var(--k) + 1px); }
 }
 @media (orientation: portrait) {
   /* The v2 hand's portrait peek: a bit more than half, so a name, cost and art stay readable (portrait only). */
@@ -3195,6 +3202,11 @@ html:root :is([data-density="3"], [data-density="4"]) .two-mains-step-slot { mar
   /* A clip is a stacking context, which would hold a carried card's layer below the bar. While one is carried the
      band is not clipped: nothing shows that the clip hid (it ends at the screen's edge, or under the bar's opaque surface). */
   html:root [data-slim-hand-band]:has([data-hand-carried]) { clip-path: none; }
+  /* Undo steps aside where it would cover the fan's cards (useUndoClearOfFan); the bar's zoom scales the move. */
+  html:root [data-undo-button] {
+    translate: calc(var(--undo-clear-shift, 0px) / var(--screen-scale, 1)) 0;
+    transition: translate 220ms cubic-bezier(0.2, 0, 0, 1);
+  }
   html:root [data-player-bar-slot] {
     translate: var(--band-centre-shift, 0px) 0;
     transition: translate 220ms cubic-bezier(0.2, 0, 0, 1);
@@ -3209,6 +3221,7 @@ html:root :is([data-density="3"], [data-density="4"]) .two-mains-step-slot { mar
 }
 @media (prefers-reduced-motion: reduce) {
   html:root [data-slim-hand-band] [data-flex-zone="playerHandRow"],
+  html:root [data-undo-button],
   html:root [data-player-bar-slot] { transition: none; }
 }
 
