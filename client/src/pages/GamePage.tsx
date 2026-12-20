@@ -2475,6 +2475,7 @@ function GamePageContent({
         <div
           data-mobile-action-right
           data-corner-controls=""
+          data-slim-corner={slimBar ? "" : undefined}
           data-tap-through
           // Beside the slim bar the column's width is fixed, since the bar is
           // placed from it: a wider one-time tip overhangs to the left instead.

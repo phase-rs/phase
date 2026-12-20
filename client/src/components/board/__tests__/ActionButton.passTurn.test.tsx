@@ -589,4 +589,112 @@ describe("End turn while its own look is still fading", () => {
       useAnimationStore.setState({ pace });
     }
   });
+
+  /** Runs `body` with a faked, never-ending movement and fake timers, at the given animation speed. */
+  function withFakeMotion(speedMultiplier: number, body: () => void) {
+    const speed = usePreferencesStore.getState().animationSpeedMultiplier;
+    const pace = useAnimationStore.getState().pace;
+    const animate = vi.spyOn(Element.prototype, "animate").mockImplementation(() => ({
+      playState: "running",
+      cancel: vi.fn(),
+      finished: new Promise<Animation>(() => {}),
+      effect: { getComputedTiming: () => ({ progress: 0.25 }) },
+    }) as unknown as Animation);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      useAnimationStore.setState({ pace: null });
+      usePreferencesStore.setState({ priorityPassingMode: "Standard", animationSpeedMultiplier: speedMultiplier });
+      body();
+    } finally {
+      vi.useRealTimers();
+      animate.mockRestore();
+      usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+      useAnimationStore.setState({ pace });
+    }
+  }
+
+  it("takes no press, by pointer or keyboard, on the buttons it holds", () => {
+    withFakeMotion(1, () => {
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+
+      act(() => useMultiplayerStore.setState({ actionPending: true }));
+      act(() => { vi.advanceTimersByTime(40); });
+      const endTurn = screen.getByRole("button", { name: "End turn" });
+      expect(endTurn).toBeEnabled();
+      // Enter or Space on the focused button arrives as a click with no pointer behind it (detail 0).
+      fireEvent.click(endTurn);
+      fireEvent.pointerDown(endTurn, { clientX: 0, clientY: 0 });
+      fireEvent.click(endTurn, { detail: 1 });
+      expect(sent()).toEqual([]);
+    });
+  });
+
+  it("takes no press that began on a held button, even when it ends after the hold", () => {
+    withFakeMotion(1, () => {
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+
+      act(() => useMultiplayerStore.setState({ actionPending: true }));
+      act(() => { vi.advanceTimersByTime(40); });
+      fireEvent.pointerDown(screen.getByRole("button", { name: "End turn" }), { clientX: 0, clientY: 0 });
+      // A keyboard activation in between (no pointer behind it) does not end the pointer's press.
+      fireEvent.click(screen.getByRole("button", { name: "End turn" }));
+      // The server answers within the hold with the same buttons, and the press ends afterwards.
+      act(() => useMultiplayerStore.setState({ actionPending: false }));
+      act(() => { vi.advanceTimersByTime(200); });
+      const endTurn = screen.getByRole("button", { name: "End turn" });
+      expect(endTurn).toBeEnabled();
+      fireEvent.click(endTurn, { detail: 1 });
+      expect(sent()).toEqual([]);
+      // The next press acts.
+      fireEvent.pointerDown(endTurn, { clientX: 0, clientY: 0 });
+      fireEvent.click(endTurn, { detail: 1 });
+      expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]);
+    });
+  });
+
+  it("brings the buttons' own colour transition back at once when motion is turned off", () => {
+    withFakeMotion(1, () => {
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+      const panel = document.querySelector(".corner-action-panel");
+
+      act(() => useMultiplayerStore.setState({ actionPending: true }));
+      act(() => { vi.advanceTimersByTime(200); });
+      expect(panel).toHaveAttribute("data-corner-moving");
+      act(() => usePreferencesStore.setState({ animationSpeedMultiplier: 0 }));
+      expect(panel).not.toHaveAttribute("data-corner-moving");
+    });
+  });
+
+  it("holds nothing with motion off", () => {
+    withFakeMotion(0, () => {
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+
+      act(() => useMultiplayerStore.setState({ actionPending: true }));
+      expect(document.querySelector(".corner-action-panel")).not.toHaveAttribute("data-corner-held");
+      expect(screen.getByRole("button", { name: "End turn" })).toBeDisabled();
+    });
+  });
+
+  it("stands the buttons' own colour transition down only while a movement runs", () => {
+    withFakeMotion(1, () => {
+      seatLocalPlayer(0, priorityState(0));
+      const { rerender } = render(<ActionButton />);
+      const panel = document.querySelector(".corner-action-panel");
+
+      // Drawn again with the same buttons: nothing moves, so hover and focus keep their transition.
+      rerender(<ActionButton />);
+      expect(panel).not.toHaveAttribute("data-corner-moving");
+
+      // The buttons change (the press outlasts the hold): down for the movement, back when it ends.
+      act(() => useMultiplayerStore.setState({ actionPending: true }));
+      act(() => { vi.advanceTimersByTime(200); });
+      expect(panel).toHaveAttribute("data-corner-moving");
+      act(() => { vi.advanceTimersByTime(1000); });
+      expect(panel).not.toHaveAttribute("data-corner-moving");
+    });
+  });
 });
