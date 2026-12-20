@@ -330,12 +330,6 @@ let inFlightLocalAction: {
   waitingFor: WaitingFor | null;
 } | null = null;
 
-/** The post-event state the normalizer reads spell announcements from, when a
- *  card-flight layer will present them. */
-function announcementStateFor(state: GameState): GameState | null {
-  return useAnimationStore.getState().cardVfxReady ? state : null;
-}
-
 function isCurrentDispatchGeneration(generation: DispatchGeneration): boolean {
   return generation === dispatchGeneration;
 }
@@ -1090,11 +1084,12 @@ async function runAction(
     ? []
     : normalizeEvents(events, {
         pacingMultipliers,
-        announcementState: announcementStateFor(newState),
+        announcementState: newState,
         // `gameState` was read before the action was submitted and the new
         // snapshot (`newState`) is still uncommitted: this is the pre-event state.
         preEventState: gameState,
         postEventState: newState,
+        skipBoardMotion: skipsDrawMotion() || result.delivery !== undefined,
         skipDrawMotion: skipsDrawMotion(),
         quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
       });
@@ -1123,7 +1118,8 @@ async function runAction(
   // THIS older pair is dropped rather than clobbering it.
   if (binding && receipt) {
     if (canPresentTyped()) {
-      publishLocalMutation(binding, receipt, snapshotResult, turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined);
+      publishLocalMutation(binding, receipt, snapshotResult, turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
+        result.delivery === undefined);
     }
     const outcome = await finishTyped(receipt, events);
     if (outcome.status === "applied" && useGameStore.getState().lastCommittedSeq === snapshotResult.seq) {
@@ -1157,6 +1153,7 @@ async function runAction(
     // (even synchronously) cannot settle an accepted board as abandoned.
     const committed = useGameStore.getState().commitEngineSnapshot(snapshotResult, {
       events,
+      presentedEvents: shown.status === "applied" ? events : undefined,
       logEntries: result.log_entries ?? [],
       undoCheckpoint: checkpoint ?? undefined,
       turnCheckpoint: turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
@@ -1761,10 +1758,11 @@ async function processRemoteUpdateInner(
     ? []
     : normalizeEvents(events, {
         pacingMultipliers,
-        announcementState: announcementStateFor(state),
+        announcementState: state,
         preEventState,
         postEventState: state,
         skipDrawMotion: skipsDrawMotion(),
+        skipBoardMotion: skipsDrawMotion(),
         quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
       });
 
@@ -1789,6 +1787,7 @@ async function processRemoteUpdateInner(
   const committed = useGameStore.getState().commitEngineSnapshot(snapshot, {
     events,
     presentEvents: !skipAnimation,
+    presentedEvents: skipAnimation ? undefined : events,
     logEntries,
     extraState: { restoredStackAutomation: null },
   });

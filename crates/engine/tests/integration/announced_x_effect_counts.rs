@@ -3,12 +3,14 @@
 
 use std::collections::BTreeMap;
 
-use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -406,9 +408,35 @@ fn flock_of_rabid_sheep_flips_x_coins() {
     assert_eq!(count_of(&runner, "Rabid Sheep(token)"), wins);
 }
 
-#[test]
-fn attempted_murder_rolls_x_dice() {
-    let mut scenario = GameScenario::new();
+/// The post-modifier result of every surviving die, in roll order.
+fn die_results(events: &[GameEvent]) -> Vec<u8> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DieRolled {
+                result: Some(result),
+                ..
+            } => Some(*result),
+            _ => None,
+        })
+        .collect()
+}
+
+/// (even, odd) counts of `results`.
+fn parity_counts(results: &[u8]) -> (usize, usize) {
+    let even = results.iter().filter(|r| *r % 2 == 0).count();
+    (even, results.len() - even)
+}
+
+/// The first seed in `0..600` for which `accept` holds.
+fn find_seed(what: &str, accept: impl Fn(u64) -> bool) -> u64 {
+    (0..600)
+        .find(|seed| accept(*seed))
+        .unwrap_or_else(|| panic!("no seed found for {what}"))
+}
+
+fn attempted_murder_x3(seed: u64) -> (CastOutcome, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(2, seed);
     scenario.at_phase(Phase::PreCombatMain);
     let victim = scenario.add_creature(P1, "Victim", 9, 9).id();
     let mut builder =
@@ -422,32 +450,450 @@ fn attempted_murder_rolls_x_dice() {
     let mut runner = scenario.build();
     add_mana(&mut runner, ManaType::Black, 5);
 
-    let outcome = runner.cast(spell).x(3).target_object(victim).resolve();
-
-    let rolls = count_events(outcome.events(), |e| {
-        matches!(e, GameEvent::DieRolled { .. })
-    });
-    assert_eq!(rolls, 3);
+    (
+        runner.cast(spell).x(3).target_object(victim).resolve(),
+        victim,
+    )
 }
 
+/// CR 706.4: two -1/-1 counters per even result on the chosen creature and one
+/// Storm Crow per odd result. Before the fix both "for each … result"
+/// sentences were unimplemented.
 #[test]
-fn clown_car_enters_and_rolls_x_dice() {
-    let mut scenario = GameScenario::new();
+fn attempted_murder_rolls_x_dice() {
+    let seed = find_seed("both parities", |seed| {
+        let (even, odd) = parity_counts(&die_results(attempted_murder_x3(seed).0.events()));
+        even > 0 && odd > 0
+    });
+    let (outcome, victim) = attempted_murder_x3(seed);
+
+    let results = die_results(outcome.events());
+    assert_eq!(results.len(), 3);
+    let (even, odd) = parity_counts(&results);
+    assert_eq!(
+        outcome.counters(victim, CounterType::Minus1Minus1),
+        2 * even as u32,
+        "two -1/-1 counters per even result in {results:?}"
+    );
+    let state = outcome.state();
+    let crows = state
+        .battlefield
+        .iter()
+        .filter(|id| state.objects[*id].name == "Storm Crow" && state.objects[*id].is_token)
+        .count();
+    assert_eq!(crows, odd, "one Storm Crow per odd result in {results:?}");
+}
+
+/// Clown Car as printed (CR 301.7a): a 1/1 Artifact — Vehicle with mana cost
+/// {X}, which isn't a creature until it's crewed. Set the printed 1/1 with
+/// [`set_printed_clown_car_pt`] once the scenario is built.
+fn clown_car_to_hand(scenario: &mut GameScenario) -> ObjectId {
+    let mut builder = scenario.add_artifact_to_hand_from_oracle(P0, "Clown Car", CLOWN_CAR);
+    builder
+        .with_subtypes(vec!["Vehicle"])
+        .from_oracle_text(CLOWN_CAR)
+        .with_mana_cost(cost(vec![ManaCostShard::X]));
+    builder.id()
+}
+
+/// Clown Car's printed 1/1 (CR 301.7: a Vehicle has power and toughness, which
+/// matter once it's crewed).
+fn set_printed_clown_car_pt(runner: &mut GameRunner, car: ObjectId) {
+    let car = runner.state_mut().objects.get_mut(&car).unwrap();
+    car.set_power(Some(1));
+    car.set_toughness(Some(1));
+    car.set_copiable_base_power(Some(1));
+    car.set_copiable_base_toughness(Some(1));
+}
+
+/// Clown Car has stayed an uncrewed Artifact — Vehicle: not a creature
+/// (CR 301.7a), so it is never "the next creature to enter" either.
+fn assert_uncrewed_vehicle(state: &GameState, car: ObjectId) {
+    let types = &state.objects[&car].card_types;
+    assert!(
+        types.core_types.contains(&CoreType::Artifact)
+            && types.subtypes.iter().any(|subtype| subtype == "Vehicle"),
+        "Clown Car is an Artifact — Vehicle, got {types:?}"
+    );
+    assert!(
+        !types.core_types.contains(&CoreType::Creature),
+        "Clown Car is not a creature: it was never crewed"
+    );
+}
+
+fn clown_car_x3(seed: u64) -> (GameRunner, CastOutcome, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(2, seed);
     scenario.at_phase(Phase::PreCombatMain);
-    let mut builder = scenario.add_creature_to_hand_from_oracle(P0, "Clown Car", 3, 3, CLOWN_CAR);
-    builder.with_mana_cost(cost(vec![ManaCostShard::X]));
-    builder.with_subtypes(vec!["Vehicle"]);
-    let spell = builder.id();
+    let spell = clown_car_to_hand(&mut scenario);
     let mut runner = scenario.build();
+    set_printed_clown_car_pt(&mut runner, spell);
     add_mana(&mut runner, ManaType::Red, 3);
 
     let outcome = runner.cast(spell).x(3).resolve();
+    (runner, outcome, spell)
+}
 
-    let rolls = count_events(outcome.events(), |e| {
-        matches!(e, GameEvent::DieRolled { .. })
+/// CR 706.4: one Clown Robot per odd result and one +1/+1 counter on the car
+/// per even result. The car is cast as the printed Artifact — Vehicle and is
+/// still not a creature once its trigger has resolved (CR 301.7a).
+#[test]
+fn clown_car_enters_and_rolls_x_dice() {
+    let seed = find_seed("both parities", |seed| {
+        let (even, odd) = parity_counts(&die_results(clown_car_x3(seed).1.events()));
+        even > 0 && odd > 0
     });
-    assert_eq!(rolls, 3);
+    let (runner, outcome, spell) = clown_car_x3(seed);
+
+    let results = die_results(outcome.events());
+    assert_eq!(results.len(), 3);
     assert_eq!(outcome.zone_of(spell), Zone::Battlefield);
+    assert_uncrewed_vehicle(outcome.state(), spell);
+    let (even, odd) = parity_counts(&results);
+    assert_eq!(
+        count_of(&runner, "Clown Robot(token)"),
+        odd,
+        "one Clown Robot per odd result in {results:?}"
+    );
+    assert_eq!(
+        outcome.counters(spell, CounterType::Plus1Plus1),
+        even as u32,
+        "one +1/+1 counter per even result in {results:?}"
+    );
+}
+
+const VORINCLEX: &str = "Trample, haste\nIf you would put one or more counters on a permanent \
+or player, put twice that many of each of those kinds of counters on that permanent or player \
+instead.\nIf an opponent would put one or more counters on a permanent or player, they put half \
+that many of each of those kinds of counters on that permanent or player instead, rounded down.";
+
+const MYSTIC_REFLECTION: &str = "Choose target nonlegendary creature. The next time one or more \
+creatures or planeswalkers enter this turn, they enter as copies of the chosen creature.\n\
+Foretell {U} (During your turn, you may pay {2} and exile this card from your hand face down. \
+Cast it on a later turn for its foretell cost.)";
+
+const CALLIDUS_ASSASSIN: &str = "Flash\nPolymorphine — You may have this creature enter tapped \
+as a copy of any creature on the battlefield, except it has \"When this creature enters, destroy \
+up to one other target creature with the same name as this creature.\"";
+
+const COLOSSAL_DREADMAW: &str = "Trample (This creature can deal excess combat damage to the \
+player or planeswalker it's attacking.)";
+
+/// Casts Mystic Reflection (an Instant) choosing `chosen`, and resolves it.
+fn resolve_mystic_reflection(runner: &mut GameRunner, mystic: ObjectId, chosen: ObjectId) {
+    let _ = runner.cast(mystic).target_object(chosen).resolve();
+    assert!(
+        runner.state().stack.is_empty(),
+        "reach guard: Mystic Reflection resolved"
+    );
+}
+
+/// The `CounterAdded` events that put `kind` counters on `object`, as their counts.
+fn counter_added_counts(events: &[GameEvent], object: ObjectId, kind: CounterType) -> Vec<u32> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CounterAdded {
+                object_id,
+                counter_type,
+                count,
+                ..
+            } if *object_id == object && *counter_type == kind => Some(*count),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The tokens P0 controls named `name`.
+fn p0_tokens_named(runner: &GameRunner, name: &str) -> Vec<ObjectId> {
+    p0_token_ids(runner)
+        .into_iter()
+        .filter(|id| runner.state().objects[id].name == name)
+        .collect()
+}
+
+/// Clown Car cast with X=2 while P1 controls Vorinclex, Monstrous Raider.
+fn clown_car_under_opposing_vorinclex(seed: u64) -> (GameRunner, CastOutcome, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(2, seed);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_creature_from_oracle(P1, "Vorinclex, Monstrous Raider", 6, 6, VORINCLEX);
+    let car = clown_car_to_hand(&mut scenario);
+    let mut runner = scenario.build();
+    set_printed_clown_car_pt(&mut runner, car);
+    add_mana(&mut runner, ManaType::Red, 2);
+
+    let outcome = runner.cast(car).x(2).resolve();
+    (runner, outcome, car)
+}
+
+/// CR 122.6 + CR 614.1a: "For each even result, put a +1/+1 counter on this
+/// Vehicle" after two even results is one placement of two counters, which an
+/// opponent's Vorinclex halves to one. Placing them one at a time halves each
+/// single counter to zero.
+#[test]
+fn clown_car_counters_are_one_placement_through_vorinclex() {
+    let seed = find_seed("two even results", |seed| {
+        parity_counts(&die_results(
+            clown_car_under_opposing_vorinclex(seed).1.events(),
+        )) == (2, 0)
+    });
+    let (runner, outcome, car) = clown_car_under_opposing_vorinclex(seed);
+
+    let results = die_results(outcome.events());
+    assert_eq!(
+        parity_counts(&results),
+        (2, 0),
+        "both results even: {results:?}"
+    );
+    assert_eq!(count_of(&runner, "Clown Robot(token)"), 0);
+    assert_uncrewed_vehicle(outcome.state(), car);
+    assert_eq!(
+        counter_added_counts(outcome.events(), car, CounterType::Plus1Plus1),
+        vec![1],
+        "one placement of two counters, halved to one"
+    );
+    assert_eq!(outcome.counters(car, CounterType::Plus1Plus1), 1);
+    // CR 608.2c: the die results end with the resolution that rolled them.
+    assert!(
+        outcome.state().stack.is_empty() && outcome.state().die_results_this_resolution.is_empty(),
+        "the finished resolution leaves no die results behind, left {:?}",
+        outcome.state().die_results_this_resolution
+    );
+}
+
+/// Grizzly Bears, Mystic Reflection resolved choosing it, then Clown Car cast
+/// with X=2.
+fn clown_car_after_mystic_reflection(seed: u64) -> (GameRunner, CastOutcome, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(2, seed);
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let mystic = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mystic Reflection", true, MYSTIC_REFLECTION)
+        .id();
+    let car = clown_car_to_hand(&mut scenario);
+    let mut runner = scenario.build();
+    set_printed_clown_car_pt(&mut runner, car);
+    resolve_mystic_reflection(&mut runner, mystic, bears);
+    add_mana(&mut runner, ManaType::Red, 2);
+
+    let outcome = runner.cast(car).x(2).resolve();
+    (runner, outcome, car)
+}
+
+/// CR 701.7a + CR 614.1c + CR 614.12: two odd results create both Clown Robots
+/// in one event, so Mystic Reflection's "the next time one or more creatures
+/// ... enter" makes both of them copies of Grizzly Bears.
+#[test]
+fn clown_car_robots_enter_together_as_mystic_reflection_copies() {
+    let seed = find_seed("two odd results", |seed| {
+        parity_counts(&die_results(
+            clown_car_after_mystic_reflection(seed).1.events(),
+        )) == (0, 2)
+    });
+    let (runner, outcome, car) = clown_car_after_mystic_reflection(seed);
+
+    let results = die_results(outcome.events());
+    assert_eq!(
+        parity_counts(&results),
+        (0, 2),
+        "both results odd: {results:?}"
+    );
+    assert_eq!(p0_token_ids(&runner).len(), 2, "one token per odd result");
+    assert_eq!(
+        p0_tokens_named(&runner, "Grizzly Bears").len(),
+        2,
+        "both Robots entered together as copies of Grizzly Bears"
+    );
+    assert_eq!(count_of(&runner, "Clown Robot(token)"), 0);
+    assert_eq!(outcome.state().objects[&car].name, "Clown Car");
+    assert_uncrewed_vehicle(outcome.state(), car);
+    assert_eq!(outcome.counters(car, CounterType::Plus1Plus1), 0);
+}
+
+/// Callidus Assassin and Grizzly Bears, Mystic Reflection resolved choosing the
+/// Assassin, then Clown Car cast with X=2. The cast stops at the Clown Robot's
+/// Polymorphine prompt when a result is odd.
+fn clown_car_robot_copies_callidus_assassin(
+    seed: u64,
+) -> (GameRunner, CastOutcome, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(2, seed);
+    scenario.at_phase(Phase::PreCombatMain);
+    let assassin = scenario
+        .add_creature_from_oracle(P0, "Callidus Assassin", 3, 3, CALLIDUS_ASSASSIN)
+        .id();
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let mystic = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mystic Reflection", true, MYSTIC_REFLECTION)
+        .id();
+    let car = clown_car_to_hand(&mut scenario);
+    let mut runner = scenario.build();
+    set_printed_clown_car_pt(&mut runner, car);
+    resolve_mystic_reflection(&mut runner, mystic, assassin);
+    add_mana(&mut runner, ManaType::Red, 2);
+
+    let outcome = runner.cast(car).x(2).resolve();
+    (runner, outcome, car, bears)
+}
+
+/// CR 608.2c + CR 707.5 + CR 614.12: the Clown Robot (odd result) enters as a
+/// copy of Callidus Assassin, whose Polymorphine copies Grizzly Bears. Answering
+/// that copy choice mid-resolution must not lose the die results, so the even
+/// result still puts a +1/+1 counter on Clown Car.
+#[test]
+fn clown_car_even_results_survive_a_robot_copy_choice() {
+    let seed = find_seed("one odd and one even result", |seed| {
+        parity_counts(&die_results(
+            clown_car_robot_copies_callidus_assassin(seed).1.events(),
+        )) == (1, 1)
+    });
+    let (mut runner, outcome, car, bears) = clown_car_robot_copies_callidus_assassin(seed);
+    let results = die_results(outcome.events());
+    assert_eq!(
+        parity_counts(&results),
+        (1, 1),
+        "one odd, one even: {results:?}"
+    );
+
+    let prompts = answer_copy_entry_prompts(&mut runner, Some(bears));
+    assert!(
+        prompts >= 2,
+        "the Robot accepts Polymorphine, then picks Grizzly Bears (answered {prompts})"
+    );
+    let copies = p0_tokens_named(&runner, "Grizzly Bears");
+    assert_eq!(
+        p0_token_ids(&runner).len(),
+        1,
+        "one token for the odd result"
+    );
+    assert_eq!(
+        copies.len(),
+        1,
+        "the Robot entered as a copy of Grizzly Bears"
+    );
+    assert!(
+        runner.state().objects[&copies[0]].tapped,
+        "Polymorphine: it enters tapped"
+    );
+    assert_eq!(
+        runner.state().objects[&car]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        1,
+        "the even result still puts a +1/+1 counter on Clown Car"
+    );
+
+    // The granted "destroy up to one other target creature" trigger: no target.
+    for _ in 0..10 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ) {
+            runner
+                .act(GameAction::SelectTargets { targets: vec![] })
+                .expect("the granted trigger targets up to one creature");
+        } else if runner.state().stack.is_empty() {
+            break;
+        } else {
+            runner.advance_until_stack_empty();
+        }
+    }
+    let state = runner.state();
+    assert!(state.stack.is_empty(), "everything resolved");
+    assert!(state.battlefield.contains(&bears), "no target was chosen");
+    assert_uncrewed_vehicle(state, car);
+    assert_eq!(
+        state.objects[&car]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
+        Some(1)
+    );
+    // CR 608.2c: the die results end with the resolution that rolled them.
+    assert!(
+        state.die_results_this_resolution.is_empty(),
+        "the finished resolution leaves no die results behind, left {:?}",
+        state.die_results_this_resolution
+    );
+}
+
+/// Attempted Murder cast with X=2 targeting P1's Colossal Dreadmaw, optionally
+/// after Mystic Reflection resolved choosing P0's Grizzly Bears.
+fn attempted_murder_x2(seed: u64, mystic_on_bears: bool) -> (GameRunner, CastOutcome, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(2, seed);
+    scenario.at_phase(Phase::PreCombatMain);
+    let dreadmaw = scenario
+        .add_creature_from_oracle(P1, "Colossal Dreadmaw", 6, 6, COLOSSAL_DREADMAW)
+        .id();
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let mystic = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mystic Reflection", true, MYSTIC_REFLECTION)
+        .id();
+    let mut builder =
+        scenario.add_spell_to_hand_from_oracle(P0, "Attempted Murder", false, ATTEMPTED_MURDER);
+    builder.with_mana_cost(cost(vec![
+        ManaCostShard::X,
+        ManaCostShard::Black,
+        ManaCostShard::Black,
+    ]));
+    let spell = builder.id();
+    let mut runner = scenario.build();
+    if mystic_on_bears {
+        resolve_mystic_reflection(&mut runner, mystic, bears);
+    }
+    add_mana(&mut runner, ManaType::Black, 4);
+
+    let outcome = runner.cast(spell).x(2).target_object(dreadmaw).resolve();
+    (runner, outcome, dreadmaw)
+}
+
+/// CR 122.6: "For each even result, put two -1/-1 counters on that creature"
+/// after two even results is one placement of four counters.
+#[test]
+fn attempted_murder_counters_are_one_placement() {
+    let seed = find_seed("two even results", |seed| {
+        parity_counts(&die_results(attempted_murder_x2(seed, false).1.events())) == (2, 0)
+    });
+    let (runner, outcome, dreadmaw) = attempted_murder_x2(seed, false);
+
+    let results = die_results(outcome.events());
+    assert_eq!(
+        parity_counts(&results),
+        (2, 0),
+        "both results even: {results:?}"
+    );
+    assert_eq!(
+        counter_added_counts(outcome.events(), dreadmaw, CounterType::Minus1Minus1),
+        vec![4],
+        "one placement of two counters per even result"
+    );
+    assert_eq!(outcome.counters(dreadmaw, CounterType::Minus1Minus1), 4);
+    assert_eq!(p0_tokens_named(&runner, "Storm Crow").len(), 0);
+}
+
+/// CR 701.7a + CR 614.1c + CR 614.12: two odd results create both Storm Crows
+/// in one event, so Mystic Reflection makes both of them copies of Grizzly Bears.
+#[test]
+fn attempted_murder_crows_enter_together_as_mystic_reflection_copies() {
+    let seed = find_seed("two odd results", |seed| {
+        parity_counts(&die_results(attempted_murder_x2(seed, true).1.events())) == (0, 2)
+    });
+    let (runner, outcome, dreadmaw) = attempted_murder_x2(seed, true);
+
+    let results = die_results(outcome.events());
+    assert_eq!(
+        parity_counts(&results),
+        (0, 2),
+        "both results odd: {results:?}"
+    );
+    assert_eq!(p0_token_ids(&runner).len(), 2, "one token per odd result");
+    assert_eq!(
+        p0_tokens_named(&runner, "Grizzly Bears").len(),
+        2,
+        "both Storm Crows entered together as copies of Grizzly Bears"
+    );
+    assert_eq!(p0_tokens_named(&runner, "Storm Crow").len(), 0);
+    assert_eq!(outcome.counters(dreadmaw, CounterType::Minus1Minus1), 0);
 }
 
 #[test]

@@ -3874,8 +3874,8 @@ pub fn load_and_hydrate_decks(
 pub(crate) fn hydrate_loaded_game_from_card_db(state: &mut GameState, db: &CardDatabase) {
     super::printed_cards::rehydrate_game_from_card_db(state, db);
     // CR 205.3m: Seed the creature subtype vocabulary from the full
-    // card corpus (not just loaded decks) so token-only types like
-    // Saproling and not-in-this-deck types like Golem are recognized
+    // card corpus (not just loaded decks) so types printed only on cards
+    // outside this deck, like Saproling and Golem, are recognized
     // by `SharesQuality::CreatureType` (Coat of Arms #1471), the
     // Changeling expansion, and `ChoiceType::CreatureType` (Morophon
     // #1472). The deck-only union performed by `load_deck_into_state`
@@ -5463,45 +5463,45 @@ mod tests {
     fn load_and_hydrate_seeds_creature_types_from_card_database() {
         // CR 205.3m + #1471/#1472: the creature type vocabulary must come from
         // the full CardDatabase corpus, not just from the loaded decks. A deck
-        // that lists only Grizzly Bears must still recognize "Saproling" and
-        // "Golem" as creature types because they appear on cards in the DB
-        // (Saproling token producers, Golem artifact creatures, etc.).
+        // that lists only Grizzly Bears must still recognize "Testling" and
+        // "Testgolem" as creature types because they appear on cards in the DB.
+        // They are made up, so the committed vocabulary cannot supply them.
         //
         // This is the building-block test for SharesQuality::CreatureType
         // (Coat of Arms) and ChoiceType::CreatureType (Morophon) — once the
         // vocabulary is populated from the corpus, both effects see the
         // complete creature-type universe regardless of deck composition.
         let bears = make_creature_face();
-        let saproling_token = CardFace {
-            name: "Saproling Token".to_string(),
+        let testling = CardFace {
+            name: "Testling".to_string(),
             card_type: CardType {
                 supertypes: vec![],
                 core_types: vec![crate::types::card_type::CoreType::Creature],
-                subtypes: vec!["Saproling".to_string()],
+                subtypes: vec!["Testling".to_string()],
             },
             ..make_creature_face()
         };
-        let golem_creature = CardFace {
-            name: "Walking Golem".to_string(),
+        let testgolem = CardFace {
+            name: "Walking Testgolem".to_string(),
             card_type: CardType {
                 supertypes: vec![],
                 core_types: vec![
                     crate::types::card_type::CoreType::Artifact,
                     crate::types::card_type::CoreType::Creature,
                 ],
-                subtypes: vec!["Golem".to_string()],
+                subtypes: vec!["Testgolem".to_string()],
             },
             ..make_creature_face()
         };
         let db_json = serde_json::json!({
             "grizzly bears": bears.clone(),
-            "saproling token": saproling_token,
-            "walking golem": golem_creature,
+            "testling": testling,
+            "walking testgolem": testgolem,
         })
         .to_string();
         let db = CardDatabase::from_json_str(&db_json).unwrap();
 
-        // Deck lists ONLY Grizzly Bears — Saproling and Golem must still be
+        // Deck lists ONLY Grizzly Bears — Testling and Testgolem must still be
         // recognized after hydration because the DB knows about them.
         let payload = DeckPayload {
             player: PlayerDeckPayload {
@@ -5519,16 +5519,31 @@ mod tests {
         load_and_hydrate_decks(&mut state, &payload, Some(&db));
 
         assert!(
-            state.all_creature_types.iter().any(|i| i == "Saproling"),
-            "Saproling must be recognized via corpus seeding (#1471 Coat of Arms)"
+            state.all_creature_types.iter().any(|i| i == "Testling"),
+            "Testling must be recognized via corpus seeding (#1471 Coat of Arms)"
         );
         assert!(
-            state.all_creature_types.iter().any(|i| i == "Golem"),
-            "Golem must be recognized via corpus seeding (#1472 Morophon)"
+            state.all_creature_types.iter().any(|i| i == "Testgolem"),
+            "Testgolem must be recognized via corpus seeding (#1472 Morophon)"
         );
         assert!(
             state.all_creature_types.iter().any(|i| i == "Bear"),
             "deck-listed subtype must still appear"
+        );
+        // CR 205.3m: the dialog offers a type neither the deck nor the corpus prints.
+        assert!(
+            crate::game::effects::choose::compute_options(
+                &state,
+                &crate::types::ability::ChoiceType::creature_type(),
+                PlayerId(0),
+                crate::types::identifiers::ObjectId(0),
+                None,
+                None,
+                &[],
+            )
+            .iter()
+            .any(|option| option == "Army"),
+            "Army must be offered although no card face prints it"
         );
         // Sorted and deduped.
         let mut sorted = state.all_creature_types.clone();
@@ -5542,11 +5557,14 @@ mod tests {
         // The db == None path must still seed creature types from the loaded
         // deck (the existing fallback behavior in `load_deck_into_state`).
         // This guards against regressing the safety net when callers do not
-        // thread a CardDatabase through.
+        // thread a CardDatabase through. The subtype is made up, so only the
+        // deck can supply it.
+        let mut testbear = make_creature_face();
+        testbear.card_type.subtypes = vec!["Testbear".to_string()];
         let payload = DeckPayload {
             player: PlayerDeckPayload {
                 main_deck: vec![DeckEntry {
-                    card: make_creature_face(),
+                    card: testbear,
                     count: 1,
                 }],
                 ..Default::default()
@@ -5557,7 +5575,7 @@ mod tests {
 
         let mut state = GameState::new_two_player(42);
         load_and_hydrate_decks(&mut state, &payload, None);
-        assert!(state.all_creature_types.iter().any(|i| i == "Bear"));
+        assert!(state.all_creature_types.iter().any(|i| i == "Testbear"));
     }
 
     #[test]
@@ -5568,7 +5586,7 @@ mod tests {
             card_type: CardType {
                 supertypes: vec![],
                 core_types: vec![crate::types::card_type::CoreType::Creature],
-                subtypes: vec!["Angel".to_string(), "Cleric".to_string()],
+                subtypes: vec!["Testangel".to_string(), "Testcleric".to_string()],
             },
             ..make_creature_face()
         };
@@ -5587,9 +5605,10 @@ mod tests {
 
         load_deck_into_state(&mut state, &payload);
 
-        // Commander creature subtypes are collected for Changeling CDA
-        assert!(state.all_creature_types.iter().any(|i| i == "Angel"));
-        assert!(state.all_creature_types.iter().any(|i| i == "Cleric"));
+        // Commander creature subtypes are collected for Changeling CDA. They are
+        // made up, so the committed vocabulary cannot supply them.
+        assert!(state.all_creature_types.iter().any(|i| i == "Testangel"));
+        assert!(state.all_creature_types.iter().any(|i| i == "Testcleric"));
     }
 
     fn twin_face_json(oracle_id: &str) -> serde_json::Value {

@@ -884,6 +884,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         last_put_at_library_position_arrived,
         exile_rider_countered_ids,
         last_vote_ballots,
+        die_results_this_resolution,
         player_actions_this_way,
         settled_discards_this_way,
         last_effect_amount,
@@ -1074,7 +1075,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         private_library_piles, unindexed_library_pile_reveals,
         last_parent_target_missing_reason, private_look_ids, private_look_player,
         last_zone_changed_ids, last_put_at_library_position_arrived,
-        exile_rider_countered_ids, last_vote_ballots, last_effect_amount,
+        exile_rider_countered_ids, last_vote_ballots, die_results_this_resolution,
+        last_effect_amount,
         last_effect_excess_amount, die_result_this_resolution, die_result_publication,
         last_effect_count, control_change_captures, next_control_change_capture_id,
         control_change_observations, next_control_change_observation_id,
@@ -3821,6 +3823,7 @@ impl AdvanceOperands for PendingDieRoll {
             next_index: _,
             running_total: _,
             rolled_any: _,
+            rolled_results: _,
             forced_ignored: _,
             chain_root_targets,
             trigger_context,
@@ -4593,22 +4596,22 @@ impl AdvanceOperands for KeywordAction {
                 target_creature.operands(f);
             }
             Self::Crew {
-                vehicle_id: host,
+                source,
                 paid_creature_ids,
             }
             | Self::Saddle {
-                mount_id: host,
+                source,
                 paid_creature_ids,
             } => {
-                host.operands(f);
+                source.operands(f);
                 paid_creature_ids.operands(f);
             }
             Self::Station {
-                spacecraft_id,
+                source,
                 paid_creature_id,
                 snapshot_power,
             } => {
-                spacecraft_id.operands(f);
+                source.operands(f);
                 paid_creature_id.operands(f);
                 reading(
                     f,
@@ -7168,9 +7171,11 @@ impl AdvanceOperands for GameEvent {
             }
             Self::VehicleCrewed {
                 vehicle_id,
+                source,
                 creatures,
             } => {
                 vehicle_id.operands(f);
+                source.operands(f);
                 creatures.operands(f);
             }
             Self::Stationed {
@@ -7184,9 +7189,11 @@ impl AdvanceOperands for GameEvent {
             }
             Self::Saddled {
                 mount_id,
+                source,
                 creatures,
             } => {
                 mount_id.operands(f);
+                source.operands(f);
                 creatures.operands(f);
             }
             Self::LibraryPileDisclosed(disclosure) => disclosure.private_cards.operands(f),

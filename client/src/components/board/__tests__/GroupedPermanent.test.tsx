@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AttackerInfo, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
+import type { AttackerInfo, GameObject, GameState, TargetRef, WaitingFor } from "../../../adapter/types.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import {
@@ -28,7 +29,7 @@ import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
 import { getGroupRenderMode, type BattlefieldRowType } from "../groupRenderMode.ts";
 import { GroupedPermanentDisplay } from "../GroupedPermanent.tsx";
 import { PermanentCard } from "../PermanentCard.tsx";
-import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers.ts";
+import { seedBlockRooms, setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
@@ -1434,5 +1435,295 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
       rafSpy.mockRestore();
       rectSpy.mockRestore();
     }
+  });
+});
+
+describe("GroupedPermanentDisplay target choice gate", () => {
+  const BEAR_IDS = [401, 402, 403, 404, 405];
+
+  function grizzlyBears(id: number, controller = 0): GameObject {
+    return buildGameObject({
+      id,
+      card_id: 400 + id,
+      owner: controller,
+      controller,
+      zone: "Battlefield",
+      name: "Grizzly Bears",
+      power: 2,
+      toughness: 2,
+      base_power: 2,
+      base_toughness: 2,
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
+      color: ["Green"],
+      base_color: ["Green"],
+      timestamp: id,
+    });
+  }
+
+  function bearsGroup(): GroupedPermanentType {
+    return {
+      name: "Grizzly Bears",
+      ids: BEAR_IDS,
+      count: BEAR_IDS.length,
+      representative: toCardProps(grizzlyBears(BEAR_IDS[0])),
+      isUnboundedPile: false,
+    };
+  }
+
+  function seedTargetChoice(player: number): void {
+    const legal: TargetRef[] = [{ Object: BEAR_IDS[0] }];
+    const waitingFor = buildTargetSelectionWaitingFor({
+      data: {
+        player,
+        pending_cast: buildPendingCast({
+          ability: { targets: [], description: "Lightning Bolt deals 3 damage to any target." },
+        }),
+        target_slots: [buildTargetSelectionSlot({ legal_targets: legal })],
+        selection: buildTargetSelectionProgress({ current_legal_targets: legal }),
+      },
+    });
+    const state = buildGameState({
+      players: buildPlayers([{ id: 0, life: 40 }, { id: 1, life: 40 }, { id: 2, life: 40 }]),
+      seat_order: [0, 1, 2],
+      eliminated_players: [],
+      objects: buildObjectMap(...BEAR_IDS.map((id) => grizzlyBears(id))),
+      battlefield: BEAR_IDS,
+      waiting_for: waitingFor,
+    });
+    useGameStore.setState({
+      gameState: state,
+      waitingFor,
+      legalActions: [],
+      legalActionsByObject: {},
+      manaPaymentPreviewSourceIds: [],
+      spellCosts: {},
+    });
+    useUiStore.setState({
+      selectedObjectId: null,
+      hoveredObjectId: null,
+      inspectedObjectId: null,
+      combatMode: null,
+      selectedAttackers: [],
+      pendingBlocker: null,
+      blockerAssignments: new Map(),
+      combatClickHandler: null,
+      selectedCardIds: [],
+      pendingAbilityChoice: null,
+    });
+    usePreferencesStore.setState({
+      battlefieldCardDisplay: "full_card",
+      showKeywordStrip: false,
+      tapRotation: "classic",
+    });
+    vi.mocked(dispatchAction).mockClear();
+  }
+
+  afterEach(() => {
+    cleanup();
+    useGameStore.setState({ gameMode: null });
+    useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false });
+  });
+
+  it("opens the target picker for seat 1 when seat 1 is choosing targets", () => {
+    seedTargetChoice(1);
+    useGameStore.setState({ gameMode: "online" });
+    useMultiplayerStore.setState({ activePlayerId: 1, isSpectator: false });
+    renderGroup({
+      group: bearsGroup(),
+      validTargetObjectIds: new Set(BEAR_IDS),
+    });
+
+    expect(screen.getByRole("button", { name: "Choose Grizzly Bears token" })).toBeInTheDocument();
+  });
+
+  it("keeps the target picker closed to a spectator watching seat 0 choose targets", () => {
+    seedTargetChoice(0);
+    useGameStore.setState({ gameMode: "spectate" });
+    useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: true });
+    renderGroup({
+      group: bearsGroup(),
+      validTargetObjectIds: new Set(BEAR_IDS),
+    });
+
+    expect(screen.getByRole("button", { name: "Expand Grizzly Bears group" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Choose Grizzly Bears token" })).toBeNull();
+  });
+});
+
+describe("GroupedPermanentDisplay creature choice authority", () => {
+  const BEAR_IDS = [501, 502, 503, 504, 505];
+  const EQUIPMENT_ID = 42;
+
+  function grizzlyBears(id: number, controller = 0): GameObject {
+    return buildGameObject({
+      id,
+      card_id: 500 + id,
+      owner: controller,
+      controller,
+      zone: "Battlefield",
+      name: "Grizzly Bears",
+      power: 2,
+      toughness: 2,
+      base_power: 2,
+      base_toughness: 2,
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
+      color: ["Green"],
+      base_color: ["Green"],
+      timestamp: id,
+    });
+  }
+
+  function bearsGroup(): GroupedPermanentType {
+    return {
+      name: "Grizzly Bears",
+      ids: BEAR_IDS,
+      count: BEAR_IDS.length,
+      representative: toCardProps(grizzlyBears(BEAR_IDS[0])),
+      isUnboundedPile: false,
+    };
+  }
+
+  function seedTapCost(player: number, authorizedSubmitter?: number): void {
+    const waitingFor: WaitingFor = {
+      type: "PayCost",
+      data: {
+        player,
+        kind: { type: "TapCreatures", mode: "Fixed" },
+        choices: [...BEAR_IDS],
+        count: 1,
+        min_count: 1,
+        resume: { type: "Resolution" },
+      },
+    };
+    seedChoice(waitingFor, player, authorizedSubmitter);
+  }
+
+  function seedChoice(waitingFor: WaitingFor, player: number, authorizedSubmitter?: number): void {
+    const equipment = gameObjectFactory.withId(EQUIPMENT_ID).named("Bonesplitter").artifact()
+      .params({ card_types: { subtypes: ["Equipment"] } }).ownedBy(player).onBattlefield().build();
+    const gameState = buildGameState({
+      players: buildPlayers([0, 1, 2]),
+      seat_order: [0, 1, 2],
+      eliminated_players: [],
+      active_player: player,
+      priority_player: authorizedSubmitter ?? player,
+      objects: buildObjectMap(...BEAR_IDS.map((id) => grizzlyBears(id, player)), equipment),
+      battlefield: [...BEAR_IDS, EQUIPMENT_ID],
+      waiting_for: waitingFor,
+      ...(authorizedSubmitter !== undefined && {
+        turn_decision_controller: authorizedSubmitter,
+        derived: { unique_authorized_submitter: authorizedSubmitter },
+      }),
+    });
+    setGameStoreForTest({
+      gameState,
+      legalActions: [],
+      legalActionsByObject: {},
+      manaPaymentPreviewSourceIds: [],
+      spellCosts: {},
+    });
+    useUiStore.setState({
+      selectedObjectId: null,
+      hoveredObjectId: null,
+      inspectedObjectId: null,
+      combatMode: null,
+      selectedAttackers: [],
+      pendingBlocker: null,
+      blockerAssignments: new Map(),
+      combatClickHandler: null,
+      selectedCardIds: [],
+      pendingAbilityChoice: null,
+    });
+    usePreferencesStore.setState({
+      battlefieldCardDisplay: "full_card",
+      showKeywordStrip: false,
+      tapRotation: "classic",
+    });
+    vi.mocked(dispatchAction).mockClear();
+  }
+
+  afterEach(() => {
+    cleanup();
+    useGameStore.setState({ gameMode: null });
+    useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false });
+  });
+
+  it("opens the tap picker for seat 1 when seat 1 is paying a tap-creatures cost", () => {
+    seedTapCost(1);
+    useGameStore.setState({ gameMode: "online" });
+    useMultiplayerStore.setState({ activePlayerId: 1, isSpectator: false });
+    renderGroup({ group: bearsGroup(), boardChoiceObjectIds: new Set(BEAR_IDS) });
+
+    expect(screen.getByRole("button", { name: "Choose Grizzly Bears token" })).toBeInTheDocument();
+  });
+
+  it.each([
+    { label: "seat 0", seat: 0, spectate: false },
+    { label: "seat 2", seat: 2, spectate: false },
+    { label: "a spectator", seat: 0, spectate: true },
+  ])("keeps the tap picker closed to $label while seat 1 pays a tap-creatures cost", ({ seat, spectate }) => {
+    seedTapCost(1);
+    useGameStore.setState({ gameMode: spectate ? "spectate" : "online" });
+    useMultiplayerStore.setState({ activePlayerId: seat, isSpectator: spectate });
+    renderGroup({ group: bearsGroup() });
+
+    expect(screen.getByRole("button", { name: "Expand Grizzly Bears group" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Choose Grizzly Bears token" })).toBeNull();
+  });
+
+  it("keeps the tap picker closed to a spectator watching seat 0 pay a tap-creatures cost", () => {
+    seedTapCost(0);
+    useGameStore.setState({ gameMode: "spectate" });
+    useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: true });
+    renderGroup({ group: bearsGroup() });
+
+    expect(screen.getByRole("button", { name: "Expand Grizzly Bears group" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Choose Grizzly Bears token" })).toBeNull();
+  });
+
+  it("submits a grouped tap-creatures cost for the authorized viewer during turn control", () => {
+    seedTapCost(1, 0);
+    useGameStore.setState({ gameMode: "online" });
+    useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false });
+    renderGroup({ group: bearsGroup(), boardChoiceObjectIds: new Set(BEAR_IDS) });
+
+    fireEvent.click(screen.getByRole("button", { name: "Choose Grizzly Bears token" }));
+    fireEvent.click(screen.getByRole("button", { name: "+1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "SelectCards", data: { cards: [BEAR_IDS[0]] } });
+  });
+
+  const equipPrompt: WaitingFor = {
+    type: "EquipTarget",
+    data: { player: 1, equipment_id: EQUIPMENT_ID, valid_targets: BEAR_IDS },
+  };
+
+  it("dispatches a concrete grouped Equip target for the authorized viewer during turn control", () => {
+    seedChoice(equipPrompt, 1, 0);
+    useGameStore.setState({ gameMode: "online" });
+    useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false });
+    const { container } = renderGroup({ group: bearsGroup(), validTargetObjectIds: new Set(BEAR_IDS) });
+
+    fireEvent.click(container.querySelector(`[data-object-id="${BEAR_IDS[0]}"]`)!);
+    fireEvent.click(screen.getByRole("button", { name: "#2" }));
+    expect(dispatchAction).toHaveBeenCalledWith({
+      type: "Equip",
+      data: { equipment_id: EQUIPMENT_ID, target_id: BEAR_IDS[1] },
+    });
+  });
+
+  it("does not dispatch Equip from the group for a named seat that cannot act", () => {
+    seedChoice(equipPrompt, 1, 0);
+    useGameStore.setState({ gameMode: "online" });
+    useMultiplayerStore.setState({ activePlayerId: 1, isSpectator: false });
+    const { container } = renderGroup({ group: bearsGroup(), validTargetObjectIds: new Set(BEAR_IDS) });
+
+    fireEvent.click(container.querySelector(`[data-object-id="${BEAR_IDS[0]}"]`)!);
+    // The target set is handed in directly here; GameBoard leaves it empty for a seat that cannot
+    // act, so a generic ChooseTarget from the card is not reachable in play. The grouped Equip
+    // picker must stay closed on its own gate.
+    expect(screen.queryByRole("button", { name: "Choose Grizzly Bears token" })).toBeNull();
+    expect(screen.queryAllByRole("button", { name: /^#\d+$/ })).toHaveLength(0);
+    expect(dispatchAction).not.toHaveBeenCalledWith(expect.objectContaining({ type: "Equip" }));
   });
 });
