@@ -1634,8 +1634,10 @@ fn break_open_pending_cast_during_manual_payment_refuses_legacy_targetless_save(
     );
 }
 
-/// CR 601.2c + CR 601.2h + persisted restore: Fist of Suns offers its printed
-/// alternative cost after Break Open's target declaration. A current save at
+/// CR 601.2c + CR 601.2h + persisted restore: the engine's existing prompt order
+/// offers Fist of Suns' alternative cost after Break Open's target declaration
+/// (CR 601.2b announces alternative costs before targets; that order predates
+/// this test and is not what it checks). A current save at
 /// that post-target optional-cost prompt restores and finishes the turn-up; a
 /// released v0.147.1 save paused there without a recorded target is refused.
 #[test]
@@ -1733,10 +1735,13 @@ fn break_open_post_target_optional_cost_choice_refuses_legacy_targetless_save() 
     );
 }
 
-/// CR 601.2b + CR 601.2c + persisted restore: a pre-target optional cost
-/// (Offering) pauses before Break Open's targets are declared. A current save at
+/// CR 601.2b + CR 601.2c + CR 702.48b + persisted restore: a pre-target optional
+/// cost (Offering) pauses before Break Open's targets are declared. A current save at
 /// that prompt still loads and resumes into target declaration, payment, and a
-/// successful turn-up.
+/// successful turn-up. Synthetic: Break Open has no Offering; the Spirit offering
+/// grant below only supplies a pre-target cost prompt to probe the restore guard's
+/// deferral exemption. The nearest printed Offering card is Patron of the Kitsune
+/// ("Fox offering").
 #[test]
 fn break_open_pre_target_cost_prompt_save_loads_and_resumes() {
     let mut scenario = GameScenario::new();
