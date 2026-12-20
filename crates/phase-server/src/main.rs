@@ -55225,12 +55225,15 @@ mod auto_pass_refusal_wire_tests {
         use engine::types::zones::Zone;
 
         let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
-        for (name, mana, controller) in [
-            ("Pouncing Kavu", ManaColor::Red, P0),
-            ("Blood Beckoning", ManaColor::Black, P0),
-            ("Archangel of Wrath", ManaColor::White, P0),
-            ("Everflowing Chalice", ManaColor::Blue, P0),
-            ("Pouncing Kavu", ManaColor::Red, P1),
+        for (name, mana, controller, casualty) in [
+            ("Pouncing Kavu", ManaColor::Red, P0, false),
+            ("Burst Lightning", ManaColor::Red, P0, false),
+            ("Burst Lightning", ManaColor::Red, P0, true),
+            ("Burst Lightning", ManaColor::Red, P1, false),
+            ("Blood Beckoning", ManaColor::Black, P0, false),
+            ("Archangel of Wrath", ManaColor::White, P0, false),
+            ("Everflowing Chalice", ManaColor::Blue, P0, false),
+            ("Pouncing Kavu", ManaColor::Red, P1, false),
         ] {
             let mut scenario = if controller == P0 {
                 GameScenario::new()
@@ -55242,6 +55245,10 @@ mod auto_pass_refusal_wire_tests {
             for color in [mana, mana, mana, mana, ManaColor::Red, ManaColor::Black] {
                 scenario.add_basic_land(P0, color);
             }
+            let sacrifice = casualty.then(|| {
+                scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, &db);
+                scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db)
+            });
             let targets = ["Silvercoat Lion", "Grizzly Bears"]
                 .map(|n| scenario.add_real_card(P0, n, Zone::Graveyard, &db));
             let slaver = (controller == P1).then(|| {
@@ -55349,6 +55356,33 @@ mod auto_pass_refusal_wire_tests {
                 },
             )
             .unwrap();
+            if let Some(bears) = sacrifice {
+                submit(
+                    &mut session,
+                    controller,
+                    GameAction::DecideOptionalCost { index: 0 },
+                )
+                .unwrap();
+                let waiting = &session.state.waiting_for;
+                if let WaitingFor::PayCost { choices, .. } = waiting {
+                    assert!(choices.contains(&bears));
+                    submit(
+                        &mut session,
+                        controller,
+                        GameAction::SelectCards { cards: vec![bears] },
+                    )
+                    .unwrap();
+                }
+            } else if name == "Burst Lightning" {
+                submit(
+                    &mut session,
+                    controller,
+                    GameAction::SelectTargets {
+                        targets: vec![TargetRef::Player(P1)],
+                    },
+                )
+                .unwrap();
+            }
             let multikicker = name == "Everflowing Chalice";
             if name == "Archangel of Wrath" || multikicker {
                 submit(
@@ -55366,6 +55400,17 @@ mod auto_pass_refusal_wire_tests {
                 let expected = &reference["derived"]["choice_presentation"];
                 assert_eq!(expected.is_object(), seat == controller);
                 if seat == controller {
+                    for (i, amount) in [4, 2].into_iter().enumerate() {
+                        let label = &expected["outcomes"][i]["label"];
+                        if name == "Burst Lightning" && !casualty {
+                            assert_eq!(label["damage_instruction"]["amount"], amount);
+                        } else {
+                            assert!(label.get("damage_instruction").is_none());
+                        }
+                        let decoded: engine::game::derived_views::ChoiceOutcomeLabel =
+                            serde_json::from_value(label.clone()).unwrap();
+                        assert_eq!(&serde_json::to_value(decoded).unwrap(), label);
+                    }
                     assert_eq!(expected["question"]["type"], "PayKicker");
                     assert!(expected["interaction_id"].is_string());
                     assert_eq!(expected["outcomes"][1]["label"]["type"], "DeclineKicker");
@@ -55388,6 +55433,12 @@ mod auto_pass_refusal_wire_tests {
                     serde_json::to_value(decoded.choice_presentation).unwrap(),
                     *expected
                 );
+            }
+            if casualty {
+                assert!(
+                    matches!(&state.waiting_for, WaitingFor::OptionalCostChoice {pending_cast,..} if pending_cast.ability.context.additional_cost_paid)
+                );
+                continue;
             }
             if multikicker {
                 submit(
@@ -55444,6 +55495,8 @@ mod auto_pass_refusal_wire_tests {
                         )
                         .unwrap();
                         selected
+                    } else if name == "Burst Lightning" {
+                        vec![TargetRef::Player(P1)]
                     } else {
                         vec![]
                     };
