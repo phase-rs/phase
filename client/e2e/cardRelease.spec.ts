@@ -183,6 +183,13 @@ test.describe("iPad landscape, touch targets", () => {
     const trigger = 'button[aria-label="Organize hand"]';
     await expectTouchSized(page, trigger);
     await page.locator(trigger).tap();
+    // The organizer scales in from 90%: measured mid-way a 44px select reads 39px. Wait for it to rest.
+    await expect.poll(() => page.locator("select").first().evaluate((select) => {
+      for (let node: Element | null = select; node; node = node.parentElement) {
+        if (getComputedStyle(node).transform !== "none") return false;
+      }
+      return true;
+    }), { intervals: [100] }).toBe(true);
     await expectTouchSized(page, "select >> nth=0");
     await expectTouchSized(page, "select >> nth=1");
   });
