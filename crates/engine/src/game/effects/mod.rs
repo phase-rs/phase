@@ -28316,10 +28316,33 @@ fn perform_player_scope_sacrifices(
         }
     }
 
+    // CR 603.10a + CR 701.21a: Capture pre-event battlefield snapshots before
+    // the first sacrifice in this simultaneous instruction moves and severs
+    // live attachment edges (CR 701.3d).
+    if completion.departure_snapshots.is_empty() && completion.sacrificed.is_empty() {
+        let delivery_ids: Vec<ObjectId> = completion
+            .pending_deliveries
+            .iter()
+            .filter_map(|delivery| delivery.sacrifice.object_id())
+            .collect();
+        completion.departure_snapshots =
+            crate::game::zones::capture_simultaneous_departure_snapshots(state, &delivery_ids);
+    }
     while !completion.pending_deliveries.is_empty() {
         let delivery = completion.pending_deliveries.remove(0);
+        let member_id = delivery.sacrifice.object_id();
         let events_before_card = events.len();
-        let outcome = crate::game::sacrifice::deliver_consulted_sacrifice(state, delivery, events);
+        let outcome = match member_id {
+            Some(id) => crate::game::zones::with_departure_snapshot(
+                state,
+                &completion.departure_snapshots,
+                id,
+                |state| {
+                    crate::game::sacrifice::deliver_consulted_sacrifice(state, delivery, events)
+                },
+            ),
+            None => crate::game::sacrifice::deliver_consulted_sacrifice(state, delivery, events),
+        };
         let completed =
             record_sacrifice_batch_events(&mut completion, &events[events_before_card..]);
         emit_sacrifice_batch_follow_ups(&mut completion, completed, events);

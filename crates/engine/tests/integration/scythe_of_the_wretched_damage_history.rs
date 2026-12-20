@@ -14,12 +14,15 @@ use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{Effect, TriggerCondition};
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card::CardFace;
-use engine::types::card_type::{CardType, CoreType};
-use engine::types::game_state::{StackEntryKind, WaitingFor};
+use engine::types::card_type::{CardType, CoreType, Supertype};
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{
+    CastPaymentMode, PayCostKind, PersistedGameState, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
@@ -998,4 +1001,561 @@ fn wipe_records_keep_the_equipment_edge_when_the_equipment_moves_first() {
 #[test]
 fn wipe_records_keep_the_equipment_edge_when_the_host_moves_first() {
     wipe_records_keep_the_equipment_edge(CastOrder::HostFirst);
+}
+
+const VALOR_OF_THE_WORTHY: &str = "Enchant creature\nEnchanted creature gets +1/+1.\nWhen enchanted creature leaves the battlefield, create a 1/1 white Spirit creature token with flying.";
+const CYCLONIC_RIFT: &str = "Return target nonland permanent you don't control to its owner's hand.\nOverload {6}{U} (You may cast this spell for its overload cost. If you do, change \"target\" in its text to \"each.\")";
+const KAERVEKS_SPITE: &str = "As an additional cost to cast this spell, sacrifice all permanents you control and discard your hand.\nTarget player loses 5 life.";
+const KULDOTHA_FORGEMASTER: &str = "{T}, Sacrifice three artifacts: Search your library for an artifact card, put it onto the battlefield, then shuffle.";
+const TRISKELION: &str = "This creature enters with three +1/+1 counters on it.\nRemove a +1/+1 counter from this creature: It deals 1 damage to any target.";
+const SOL_RING: &str = "{T}: Add {C}{C}.";
+const RENOUNCE: &str =
+    "Sacrifice any number of permanents. You gain 2 life for each permanent sacrificed this way.";
+
+fn strip_departure_attachments_field(value: &mut serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut stripped = usize::from(map.remove("departure_attachments").is_some());
+            for child in map.values_mut() {
+                stripped += strip_departure_attachments_field(child);
+            }
+            stripped
+        }
+        serde_json::Value::Array(items) => items
+            .iter_mut()
+            .map(strip_departure_attachments_field)
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// Review 5 F1 (CR 603.10a + CR 903.9b): A v0.147.1 save paused mid-batch on a
+/// commander's bounce replacement choice has `DepartureCombatSnapshot` entries
+/// without `departure_attachments`. Restoring that save must fall back to the
+/// live object rather than overwriting Isamaru's still-live Valor of the Worthy
+/// Aura with empty defaults, so the Spirit token trigger still fires.
+#[test]
+fn legacy_v0147_save_mid_batch_bounce_keeps_live_valor_of_the_worthy_trigger() {
+    for to_command_zone in [true, false] {
+        let mut s = GameScenario::new_with_format(FormatConfig::commander(), 2, 10754);
+        s.at_phase(Phase::PreCombatMain);
+        let isamaru = s
+            .add_creature(P0, "Isamaru, Hound of Konda", 2, 2)
+            .with_subtypes(vec!["Hound"])
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::White],
+                generic: 0,
+            })
+            .id();
+        s.with_commander(isamaru);
+        let valor = s
+            .add_enchantment_to_hand_from_oracle(P0, "Valor of the Worthy", "")
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant"], VALOR_OF_THE_WORTHY)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::White],
+                generic: 0,
+            })
+            .id();
+        let rift = s
+            .add_spell_to_hand(P1, "Cyclonic Rift", true)
+            .from_oracle_text_with_keywords(&["Overload"], CYCLONIC_RIFT)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 1,
+            })
+            .id();
+        s.with_mana_pool(
+            P0,
+            vec![
+                ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]),
+            ],
+        );
+        let mut p1_mana = vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])];
+        p1_mana.extend(colorless_mana(6));
+        s.with_mana_pool(P1, p1_mana);
+
+        let mut runner = s.build();
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&isamaru)
+            .expect("Isamaru exists")
+            .card_types
+            .supertypes
+            .push(Supertype::Legendary);
+        // P0 casts commander Isamaru from the command zone, then enchants it with Valor of the Worthy.
+        runner.cast(isamaru).resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&isamaru].zone,
+            Zone::Battlefield,
+            "reach guard: Isamaru enters the battlefield from the command zone"
+        );
+        // P0 casts Valor of the Worthy enchanting Isamaru.
+        runner.cast(valor).target_objects(&[isamaru]).resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&valor].attached_to,
+            Some(AttachTarget::Object(isamaru)),
+            "reach guard: Valor of the Worthy enchants Isamaru before Cyclonic Rift (zone={:?}, waiting_for={:?})",
+            runner.state().objects[&valor].zone,
+            runner.state().waiting_for
+        );
+
+        // P0 passes priority so P1 can cast overloaded Cyclonic Rift.
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 passes priority");
+        let rift_card_id = runner.state().objects[&rift].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: rift,
+                card_id: rift_card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("P1 initiates Cyclonic Rift cast");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::AlternativeCastChoice { .. }
+            ),
+            "reach guard: Cyclonic Rift offers Overload, got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ChooseAlternativeCast {
+                choice: AlternativeCastDecision::Alternative,
+            })
+            .expect("P1 chooses Overload");
+
+        // Pass priority until the overloaded bounce pauses on Isamaru's CR 903.9b
+        // command-zone replacement choice.
+        for _ in 0..8 {
+            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                break;
+            }
+            runner.act(GameAction::PassPriority).expect("pass priority");
+        }
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::CommanderZoneChoice {
+                    player: P0,
+                    commander_id,
+                    ..
+                } if commander_id == isamaru
+            ) || matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { player: P0, .. }
+            ),
+            "reach guard: Cyclonic Rift pauses on P0's CR 903.9b choice for Isamaru, got {:?}",
+            runner.state().waiting_for
+        );
+
+        // Reach guard: Valor of the Worthy is still live on the battlefield and
+        // attached to Isamaru at the CR 903.9b pause; a v0.147.1 save without
+        // `departure_attachments` would otherwise overwrite this live attachment
+        // with empty defaults.
+        assert_eq!(
+            (
+                runner.state().objects[&valor].zone,
+                runner.state().objects[&valor].attached_to,
+            ),
+            (Zone::Battlefield, Some(AttachTarget::Object(isamaru))),
+            "reach guard: Valor of the Worthy is still live on Isamaru at the pause"
+        );
+
+        // Simulate a v0.147.1 save by stripping `departure_attachments` from every
+        // `DepartureCombatSnapshot` in the persisted state.
+        let mut wire = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+            .expect("paused state serializes");
+        let stripped = strip_departure_attachments_field(&mut wire);
+        assert!(
+            stripped >= 1,
+            "reach guard: paused batch save carried departure_attachments before legacy stripping"
+        );
+
+        let restored_state = serde_json::from_value::<PersistedGameState>(wire)
+            .expect("legacy v0.147.1 save deserializes")
+            .into_game_state()
+            .expect("legacy v0.147.1 save restores");
+        let mut restored = GameRunner::from_state(restored_state);
+
+        // Answer Isamaru's CR 903.9b choice (either Command zone or Hand).
+        match restored.state().waiting_for.clone() {
+            WaitingFor::CommanderZoneChoice { .. } => {
+                restored
+                    .act(GameAction::DecideOptionalEffect {
+                        accept: to_command_zone,
+                    })
+                    .expect("answer commander zone choice");
+            }
+            WaitingFor::ReplacementChoice { candidates, .. } => {
+                let wanted = if to_command_zone {
+                    "command zone"
+                } else {
+                    "hand"
+                };
+                let index = candidates
+                    .iter()
+                    .position(|c| c.description.to_ascii_lowercase().contains(wanted))
+                    .unwrap_or_else(|| {
+                        panic!("expected a {wanted:?} candidate, got {candidates:?}")
+                    });
+                restored
+                    .act(GameAction::ChooseReplacement { index })
+                    .expect("answer CR 903.9b replacement choice");
+            }
+            other => panic!("unexpected restored prompt: {other:?}"),
+        }
+        restored.advance_until_stack_empty();
+
+        let expected_isamaru_zone = if to_command_zone {
+            Zone::Command
+        } else {
+            Zone::Hand
+        };
+        assert_eq!(
+            restored.state().objects[&isamaru].zone,
+            expected_isamaru_zone,
+            "to_command_zone={to_command_zone}: Isamaru moved to the chosen zone"
+        );
+        let spirit_tokens: Vec<_> = restored
+            .state()
+            .battlefield
+            .iter()
+            .filter_map(|id| restored.state().objects.get(id))
+            .filter(|obj| obj.is_token && obj.controller == P0 && obj.name == "Spirit")
+            .collect();
+        assert_eq!(
+            spirit_tokens.len(),
+            1,
+            "to_command_zone={to_command_zone}: Valor of the Worthy's LTB trigger must create a 1/1 white Spirit token after restoring a legacy save"
+        );
+    }
+}
+
+/// Review 5 F2 (CR 603.10a + CR 601.2h): Equip Hawkeye with Scythe, have him
+/// deal 1 damage to himself, then cast Kaervek's Spite ("As an additional cost
+/// to cast this spell, sacrifice all permanents you control and discard your
+/// hand."). Whichever sacrifice order the player chooses, Scythe's trigger
+/// must see the pre-sacrifice attachment edge, return Hawkeye under P0's
+/// control, and leave Scythe in the graveyard.
+fn kaerveks_spite_with_scythe_and_self_damaged_hawkeye(order: CastOrder) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let scythe = s
+        .add_artifact_from_oracle(P0, "Scythe of the Wretched", SCYTHE)
+        .with_subtypes(vec!["Equipment"])
+        .id();
+    let hawkeye = s
+        .add_creature_from_oracle(P0, "Hawkeye, Avenging Archer", 3, 4, HAWKEYE)
+        .id();
+    let spite = s
+        .add_spell_to_hand_from_oracle(P0, "Kaervek's Spite", true, KAERVEKS_SPITE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![
+                ManaCostShard::Black,
+                ManaCostShard::Black,
+                ManaCostShard::Black,
+            ],
+            generic: 0,
+        })
+        .id();
+    let mut runner = s.build();
+
+    activate_equip(&mut runner, scythe, hawkeye, 4);
+    activate_hawkeye_ping(&mut runner, hawkeye, hawkeye);
+
+    for _ in 0..3 {
+        runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
+            ManaType::Black,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+    let spite_card_id = runner.state().objects[&spite].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spite,
+            card_id: spite_card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("initiate Kaervek's Spite cast");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(engine::types::ability::TargetRef::Player(P1)),
+            })
+            .expect("target P1 with Kaervek's Spite");
+    }
+
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayCost {
+                player: P0,
+                kind: PayCostKind::Sacrifice,
+                ..
+            }
+        ),
+        "{order:?}: reach guard: Kaervek's Spite prompts to order sacrificed permanents, got {:?}",
+        runner.state().waiting_for
+    );
+    let sacrifice_order = match order {
+        CastOrder::EquipmentFirst => vec![scythe, hawkeye],
+        CastOrder::HostFirst => vec![hawkeye, scythe],
+    };
+    runner
+        .act(GameAction::SelectCards {
+            cards: sacrifice_order,
+        })
+        .expect("submit sacrifice order");
+    runner.advance_until_stack_empty();
+
+    let state = runner.state();
+    assert_eq!(
+        (
+            state.objects[&hawkeye].zone,
+            state.objects[&hawkeye].controller
+        ),
+        (Zone::Battlefield, P0),
+        "{order:?}: Hawkeye must return to the battlefield under P0's control"
+    );
+    assert_eq!(
+        state.objects[&scythe].zone,
+        Zone::Graveyard,
+        "{order:?}: Scythe stays in the graveyard"
+    );
+    assert_eq!(
+        state.players[1].life, 15,
+        "{order:?}: Kaervek's Spite resolved for 5 life loss"
+    );
+}
+
+#[test]
+fn kaerveks_spite_returns_self_damaged_host_when_scythe_sacrificed_first() {
+    kaerveks_spite_with_scythe_and_self_damaged_hawkeye(CastOrder::EquipmentFirst);
+}
+
+#[test]
+fn kaerveks_spite_returns_self_damaged_host_when_host_sacrificed_first() {
+    kaerveks_spite_with_scythe_and_self_damaged_hawkeye(CastOrder::HostFirst);
+}
+
+/// Theme 2 sibling (CR 603.10a + CR 602.2b): Multi-permanent activated
+/// sacrifice cost (`SelectedNonSelf`, Kuldotha Forgemaster) must preserve
+/// pre-sacrifice attachment edges in both selection orders.
+fn kuldotha_forgemaster_sacrifice_cost_with_scythe_and_self_damaged_triskelion(order: CastOrder) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let scythe = s
+        .add_artifact_from_oracle(P0, "Scythe of the Wretched", SCYTHE)
+        .with_subtypes(vec!["Equipment"])
+        .id();
+    let triskelion = s
+        .add_creature_from_oracle(P0, "Triskelion", 1, 1, TRISKELION)
+        .with_plus_counters(3)
+        .id();
+    let sol_ring = s.add_artifact_from_oracle(P0, "Sol Ring", SOL_RING).id();
+    let forgemaster = s
+        .add_creature_from_oracle(P0, "Kuldotha Forgemaster", 3, 5, KULDOTHA_FORGEMASTER)
+        .id();
+    let mut runner = s.build();
+    for id in [triskelion, forgemaster] {
+        let obj = runner.state_mut().objects.get_mut(&id).unwrap();
+        if !obj.card_types.core_types.contains(&CoreType::Artifact) {
+            obj.card_types.core_types.push(CoreType::Artifact);
+            obj.base_card_types = obj.card_types.clone();
+        }
+    }
+
+    activate_equip(&mut runner, scythe, triskelion, 4);
+    // Have Triskelion deal 1 damage to itself by removing a +1/+1 counter.
+    let ping_idx = runner.state().objects[&triskelion]
+        .abilities
+        .iter()
+        .position(|a| matches!(a.effect.as_ref(), Effect::DealDamage { .. }))
+        .expect("Triskelion must carry its ping activated ability");
+    runner
+        .activate(triskelion, ping_idx)
+        .target_object(triskelion)
+        .resolve();
+    runner.advance_until_stack_empty();
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: forgemaster,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Kuldotha Forgemaster");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayCost {
+                player: P0,
+                kind: PayCostKind::Sacrifice,
+                ..
+            }
+        ),
+        "{order:?}: reach guard: Kuldotha Forgemaster prompts to choose three artifacts, got {:?}",
+        runner.state().waiting_for
+    );
+    let sacrifice_order = match order {
+        CastOrder::EquipmentFirst => vec![scythe, triskelion, sol_ring],
+        CastOrder::HostFirst => vec![triskelion, scythe, sol_ring],
+    };
+    runner
+        .act(GameAction::SelectCards {
+            cards: sacrifice_order,
+        })
+        .expect("choose Kuldotha Forgemaster sacrifices");
+    // Kuldotha Forgemaster's ability resolves (empty library -> SearchChoice if prompted).
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::SearchChoice { .. } => {
+                runner
+                    .act(GameAction::SelectCards { cards: vec![] })
+                    .expect("decline empty search");
+            }
+            other => panic!("{order:?}: unexpected prompt while settling Forgemaster: {other:?}"),
+        }
+    }
+
+    let state = runner.state();
+    assert_eq!(
+        (
+            state.objects[&triskelion].zone,
+            state.objects[&triskelion].controller
+        ),
+        (Zone::Battlefield, P0),
+        "{order:?}: Triskelion must return to the battlefield under P0's control"
+    );
+    assert_eq!(
+        state.objects[&scythe].zone,
+        Zone::Graveyard,
+        "{order:?}: Scythe stays in the graveyard"
+    );
+}
+
+#[test]
+fn kuldotha_forgemaster_sacrifice_cost_returns_self_damaged_host_scythe_first() {
+    kuldotha_forgemaster_sacrifice_cost_with_scythe_and_self_damaged_triskelion(
+        CastOrder::EquipmentFirst,
+    );
+}
+
+#[test]
+fn kuldotha_forgemaster_sacrifice_cost_returns_self_damaged_host_host_first() {
+    kuldotha_forgemaster_sacrifice_cost_with_scythe_and_self_damaged_triskelion(
+        CastOrder::HostFirst,
+    );
+}
+
+/// Theme 2 sibling (CR 603.10a + CR 701.21a): Simultaneous player-scope
+/// sacrifice effect (Renounce) must preserve pre-sacrifice attachment edges
+/// whichever permanent is ordered first.
+fn renounce_sacrifice_effect_with_scythe_and_self_damaged_hawkeye(order: CastOrder) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let scythe = s
+        .add_artifact_from_oracle(P0, "Scythe of the Wretched", SCYTHE)
+        .with_subtypes(vec!["Equipment"])
+        .id();
+    let hawkeye = s
+        .add_creature_from_oracle(P0, "Hawkeye, Avenging Archer", 3, 4, HAWKEYE)
+        .id();
+    let renounce = s
+        .add_spell_to_hand_from_oracle(P0, "Renounce", true, RENOUNCE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 1,
+        })
+        .id();
+    let mut runner = s.build();
+
+    activate_equip(&mut runner, scythe, hawkeye, 4);
+    activate_hawkeye_ping(&mut runner, hawkeye, hawkeye);
+
+    runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
+        ManaType::White,
+        ObjectId(0),
+        false,
+        vec![],
+    ));
+    runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
+        ManaType::Colorless,
+        ObjectId(0),
+        false,
+        vec![],
+    ));
+    runner.cast(renounce).commit();
+    for _ in 0..8 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::EffectZoneChoice { player: P0, .. }
+        ),
+        "{order:?}: reach guard: Renounce prompts P0 to choose permanents to sacrifice, got {:?}",
+        runner.state().waiting_for
+    );
+    let sacrifice_order = match order {
+        CastOrder::EquipmentFirst => vec![scythe, hawkeye],
+        CastOrder::HostFirst => vec![hawkeye, scythe],
+    };
+    runner
+        .act(GameAction::SelectCards {
+            cards: sacrifice_order,
+        })
+        .expect("choose permanents for Renounce");
+    runner.advance_until_stack_empty();
+
+    let state = runner.state();
+    assert_eq!(
+        (
+            state.objects[&hawkeye].zone,
+            state.objects[&hawkeye].controller
+        ),
+        (Zone::Battlefield, P0),
+        "{order:?}: Hawkeye must return to the battlefield under P0's control"
+    );
+    assert_eq!(
+        state.objects[&scythe].zone,
+        Zone::Graveyard,
+        "{order:?}: Scythe stays in the graveyard"
+    );
+    assert_eq!(
+        state.players[0].life, 24,
+        "{order:?}: Renounce gained 4 life for sacrificing two permanents"
+    );
+}
+
+#[test]
+fn renounce_sacrifice_effect_returns_self_damaged_host_scythe_first() {
+    renounce_sacrifice_effect_with_scythe_and_self_damaged_hawkeye(CastOrder::EquipmentFirst);
+}
+
+#[test]
+fn renounce_sacrifice_effect_returns_self_damaged_host_host_first() {
+    renounce_sacrifice_effect_with_scythe_and_self_damaged_hawkeye(CastOrder::HostFirst);
 }

@@ -3552,20 +3552,31 @@ pub struct DepartureCopyObservation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct DepartureCombatSnapshot {
+pub struct DepartureCombatSnapshot {
     pub identity: ObjectIncarnationRef,
     pub status: ZoneChangeCombatStatus,
     pub block_pairs: Vec<BlockHistoryPair>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) departure_copy: Option<DepartureCopyObservation>,
+    /// CR 603.10a + CR 603.6e: the member's Aura/Equipment attachment edges
+    /// immediately before the batch's first member moved. Wrapped in `Option`
+    /// so a save created before this field existed (`None`) falls back to the
+    /// live object instead of overwriting live attachments with empty defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) departure_attachments: Option<DepartureAttachmentSnapshot>,
+}
+
+/// CR 603.10a + CR 603.6e + CR 301.5a + CR 303.4b: Pre-event attachment edges
+/// captured for one member of a simultaneous departure batch before the first
+/// member's exit severs live edges (CR 701.3d).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DepartureAttachmentSnapshot {
     /// CR 603.10a + CR 603.6e: the member's Aura/Equipment attachments
-    /// immediately before the batch's first member moved. A member delivered
-    /// later in the same event would otherwise read a host whose attachment
-    /// an earlier member's departure already severed (CR 701.3d).
+    /// immediately before the batch's first member moved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) attachments: Vec<AttachmentSnapshot>,
     /// CR 603.10a + CR 301.5a + CR 303.4b: what the member was attached to
-    /// immediately before the batch's first member moved, for the same reason.
+    /// immediately before the batch's first member moved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) attached_to: Option<AttachTarget>,
 }
@@ -8769,6 +8780,18 @@ pub enum PendingSacrificeMove {
     },
 }
 
+impl PendingSacrificeMove {
+    /// The permanent this consulted sacrifice moves (or keeps when prevented).
+    pub(crate) fn object_id(&self) -> Option<ObjectId> {
+        match self {
+            Self::Sacrifice { object_id, .. } | Self::InnerPrevented { object_id, .. } => {
+                Some(*object_id)
+            }
+            Self::DirectMove { zone_event } => zone_event.affected_object_id(),
+        }
+    }
+}
+
 /// CR 101.4 + CR 701.21a: Accumulated terminal state for a simultaneous
 /// player-scope sacrifice action that may span one or more CR 616.1 choices.
 /// The individual choice queue can become empty while the final proposed
@@ -8842,6 +8865,12 @@ pub struct PendingPlayerScopeSacrificeCompletion {
     /// batch has been consulted too. `None` while the batch is delivering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consult_pause: Option<PendingSacrificeProvenance>,
+    /// CR 603.10a + CR 608.2h: Pre-delivery battlefield snapshots for this
+    /// simultaneous sacrifice batch, captured immediately before the first
+    /// member moves so later deliveries still see pre-event attachment edges
+    /// even across a replacement-choice pause.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub departure_snapshots: Vec<DepartureCombatSnapshot>,
 }
 
 /// CR 702.110b + CR 701.21a + CR 616.1: A per-sacrifice consequence carried
@@ -15733,6 +15762,11 @@ pub enum PendingCostMoveResume {
         /// moves before a replacement-choice boundary.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         departure_record_indices: Vec<usize>,
+        /// CR 603.10a + CR 608.2h: Pre-event snapshots for this multi-object
+        /// cost move, retained across a replacement-choice pause so later
+        /// departures keep their pre-event attachment and combat observations.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        departure_snapshots: Vec<DepartureCombatSnapshot>,
     },
     SacrificeForCost {
         player: PlayerId,
@@ -15755,6 +15789,10 @@ pub enum PendingCostMoveResume {
         /// sacrifices before a replacement-choice boundary.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         departure_record_indices: Vec<usize>,
+        /// CR 603.10a + CR 608.2h: Pre-event snapshots for this simultaneous
+        /// sacrifice payment, retained across a replacement-choice pause.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        departure_snapshots: Vec<DepartureCombatSnapshot>,
     },
     /// CR 702.21a + CR 701.21 + CR 614.1 + CR 616.1: A ward sacrifice payment
     /// that must wait for a competing replacement choice before its unpaid
@@ -15944,10 +15982,36 @@ pub enum PendingCostMoveResume {
         /// is stamped as one simultaneous departure across replacement pauses.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         departure_record_indices: Vec<usize>,
+        /// CR 603.10a + CR 608.2h: Pre-event snapshots for this multi-object
+        /// turn-face-up cost move, retained across a replacement-choice pause.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        departure_snapshots: Vec<DepartureCombatSnapshot>,
     },
     /// CR 101.4 + CR 118.12a + CR 616.1: A settled player-scope unless poll
     /// whose cost discard paused on a replacement choice.
     PlayerScopeUnlessSettlement(Box<PlayerScopeUnlessSettlement>),
+}
+
+impl PendingCostMoveResume {
+    /// CR 603.10a + CR 608.2h: Pre-event departure snapshots carried by a
+    /// paused multi-object cost move or sacrifice payment.
+    pub(crate) fn departure_snapshots(&self) -> Option<&[DepartureCombatSnapshot]> {
+        match self {
+            Self::Cast {
+                departure_snapshots,
+                ..
+            }
+            | Self::SacrificeForCost {
+                departure_snapshots,
+                ..
+            }
+            | Self::TurnFaceUpCostMove {
+                departure_snapshots,
+                ..
+            } if !departure_snapshots.is_empty() => Some(departure_snapshots.as_slice()),
+            _ => None,
+        }
+    }
 }
 
 /// CR 702.37e: The kind of cost move being performed to turn a permanent face up.
@@ -70629,6 +70693,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             requested_cost_count: None,
             deferred_cost_events: vec![deferred_event],
             departure_record_indices: vec![],
+            departure_snapshots: vec![],
         });
         // No stack entry or other carrier names either incarnation.
         state
@@ -70686,10 +70751,13 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             requested_cost_count: None,
             deferred_cost_events: vec![],
             departure_record_indices: vec![],
+            departure_snapshots: vec![],
         };
         let json = serde_json::to_string(&root).expect("serialize the root");
         assert!(
-            !json.contains("deferred_cost_events") && !json.contains("departure_record_indices"),
+            !json.contains("deferred_cost_events")
+                && !json.contains("departure_record_indices")
+                && !json.contains("departure_snapshots"),
             "an empty ledger is not written: {json}"
         );
         // Reach guard: a non-empty ledger is written, and survives a round trip.
@@ -70703,6 +70771,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             requested_cost_count: None,
             deferred_cost_events: vec![],
             departure_record_indices: vec![4, 5],
+            departure_snapshots: vec![],
         };
         let populated_json = serde_json::to_string(&populated).expect("serialize");
         assert!(populated_json.contains("departure_record_indices"));
@@ -87642,6 +87711,7 @@ mod restored_exact_attack_authority_tests {
                         requested_cost_count: None,
                         deferred_cost_events: vec![],
                         departure_record_indices: vec![],
+                        departure_snapshots: vec![],
                     });
                     state.waiting_for.clone()
                 }
@@ -87661,6 +87731,7 @@ mod restored_exact_attack_authority_tests {
                         requested_cost_count: None,
                         deferred_cost_events: vec![],
                         departure_record_indices: vec![],
+                        departure_snapshots: vec![],
                     });
                     state.waiting_for.clone()
                 }
@@ -87679,6 +87750,7 @@ mod restored_exact_attack_authority_tests {
                             },
                             deferred_cost_events: vec![],
                             departure_record_indices: vec![],
+                            departure_snapshots: vec![],
                         });
                     state.waiting_for.clone()
                 }
@@ -88167,6 +88239,7 @@ mod restored_exact_attack_authority_tests {
                             },
                             deferred_cost_events: vec![],
                             departure_record_indices: vec![],
+                            departure_snapshots: vec![],
                         });
                 }
                 _ => unreachable!(),
