@@ -8085,15 +8085,17 @@ fn continue_deferred_spell_sacrifice_batch(
                     }
                 }
             }
-            // CR 603.10a + CR 601.2h: Capture every departing permanent's
-            // pre-event attachment and combat state before the first sacrifice
-            // of the payment moves and severs live edges (CR 701.3d).
-            if batch.payment_index == 0
-                && batch.next_delivery_offset == 0
-                && departure_snapshots.is_empty()
-            {
-                departure_snapshots =
-                    crate::game::zones::capture_simultaneous_departure_snapshots(state, &chosen);
+            // CR 603.10a + CR 601.2h: Capture the pre-event attachment and
+            // combat state of THIS payment's departing permanents before its
+            // first sacrifice moves and severs live edges (CR 701.3d). Each
+            // payment is its own simultaneous group, so a later payment must
+            // see the board the earlier ones produced, not their snapshot.
+            // A non-empty snapshot here means this payment paused midway.
+            if batch.next_delivery_offset == 0 && departure_snapshots.is_empty() {
+                departure_snapshots = crate::game::zones::capture_simultaneous_departure_snapshots(
+                    state,
+                    &chosen[payment.clone()],
+                );
             }
             while let Some(outcome) = batch.deliveries.pop_front() {
                 batch.next_delivery_offset += 1;
@@ -8122,6 +8124,7 @@ fn continue_deferred_spell_sacrifice_batch(
             next_consult = payment.end;
             batch.next_delivery_offset = 0;
             batch.payment_index += 1;
+            departure_snapshots.clear();
         }
         None
     };

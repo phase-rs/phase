@@ -1559,3 +1559,166 @@ fn renounce_sacrifice_effect_returns_self_damaged_host_scythe_first() {
 fn renounce_sacrifice_effect_returns_self_damaged_host_host_first() {
     renounce_sacrifice_effect_with_scythe_and_self_damaged_hawkeye(CastOrder::HostFirst);
 }
+
+const SIMIAN_SLING: &str = "Equipped creature gets +1/+1.\nWhenever this creature or equipped creature becomes blocked, it deals 1 damage to defending player.\nReconfigure {2} ({2}: Attach to target creature you control; or unattach from a creature. Reconfigure only as a sorcery. While attached, this isn't a creature.)";
+const SILVERQUILL: &str = "Flying, vigilance\nEach instant and sorcery spell you cast has casualty 1. (As you cast that spell, you may sacrifice a creature with power 1 or greater. When you do, copy the spell and you may choose new targets for the copy.)";
+const SYDRI: &str = "{U}: Target noncreature artifact becomes an artifact creature with power and toughness each equal to its mana value until end of turn.";
+const AKKI: &str = "Whenever a nontoken modified creature you control dies, create a 1/1 colorless Spirit creature token. (Equipment, Auras you control, and counters are modifications.)";
+
+/// Review 6 F1 (CR 603.10a + CR 700.9 + CR 601.2h): a spell's separate
+/// sacrifice payments each depart as their own group. Casualty sacrifices an
+/// attached creature-Equipment first; Kaervek's Spite's own cost then
+/// sacrifices the host, which is no longer modified (CR 700.9), so Akki must
+/// make no Spirit. The look-back snapshot of the second payment must be taken
+/// after the first payment, not once before both.
+#[test]
+fn second_sacrifice_payment_does_not_see_equipment_the_first_one_removed() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    s.add_creature_from_oracle(P0, "Akki Ember-Keeper", 2, 1, AKKI);
+    let host = s
+        .add_creature_from_oracle(P0, "Silverquill, the Disputant", 4, 4, SILVERQUILL)
+        .id();
+    let sydri = s
+        .add_creature_from_oracle(P0, "Sydri, Galvanic Genius", 2, 2, SYDRI)
+        .id();
+    let sling = s
+        .add_artifact_from_oracle(P0, "Simian Sling", SIMIAN_SLING)
+        .with_subtypes(vec!["Equipment"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    let spite = s
+        .add_spell_to_hand_from_oracle(P0, "Kaervek's Spite", true, KAERVEKS_SPITE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black; 3],
+            generic: 0,
+        })
+        .id();
+    let mut runner = s.build();
+    // Sydri animates the Sling first. The attachment is then set up directly so
+    // the cast reaches both sacrifice payments without a state-based-action
+    // pass between them (CR 704.3 runs only when a player would receive
+    // priority), which is the board the review describes.
+    runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
+        ManaType::Blue,
+        ObjectId(0),
+        false,
+        vec![],
+    ));
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: sydri,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("activate Sydri");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::SelectTargets {
+                targets: vec![engine::types::ability::TargetRef::Object(sling)],
+            })
+            .expect("target the Sling");
+    }
+    runner.advance_until_stack_empty();
+    engine::game::effects::attach::attach_to(runner.state_mut(), sling, host);
+    {
+        // Re-apply Sydri's result after the attachment so the Sling is an
+        // attached creature at the moment the cast begins.
+        let object = runner.state_mut().objects.get_mut(&sling).unwrap();
+        object.card_types.core_types.push(CoreType::Creature);
+    }
+    // Reach guard: the Sling is an attached creature before the cast.
+    assert_eq!(
+        runner.state().objects[&sling].attached_to,
+        Some(AttachTarget::Object(host))
+    );
+    assert!(runner.state().objects[&sling]
+        .card_types
+        .core_types
+        .contains(&CoreType::Creature));
+    let spirits_before = spirit_tokens(&runner);
+
+    for _ in 0..3 {
+        runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
+            ManaType::Black,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+    let card_id = runner.state().objects[&spite].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spite,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Kaervek's Spite");
+    for _ in 0..12 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(engine::types::ability::TargetRef::Player(P1)),
+                    })
+                    .expect("target P1");
+            }
+            WaitingFor::OptionalCostChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalCost { index: 0 })
+                    .expect("pay casualty");
+            }
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                choices,
+                count,
+                ..
+            } => {
+                // Casualty's single creature is the Sling; Spite's cost takes
+                // every remaining permanent.
+                let cards = if count == 1 { vec![sling] } else { choices };
+                runner
+                    .act(GameAction::SelectCards { cards })
+                    .expect("sacrifice");
+            }
+            WaitingFor::ManaPayment { .. } => {
+                runner.act(GameAction::PassPriority).expect("pay mana");
+            }
+            _ => break,
+        }
+    }
+    runner.advance_until_stack_empty();
+
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&sling].zone,
+        Zone::Graveyard,
+        "casualty sacrificed the Sling"
+    );
+    assert_eq!(
+        state.objects[&host].zone,
+        Zone::Graveyard,
+        "Spite sacrificed the host"
+    );
+    assert_eq!(
+        spirit_tokens(&runner),
+        spirits_before,
+        "CR 700.9: the host had no Equipment left when it died, so Akki makes no Spirit"
+    );
+}
+
+fn spirit_tokens(runner: &GameRunner) -> usize {
+    runner
+        .state()
+        .objects
+        .values()
+        .filter(|o| o.zone == Zone::Battlefield && o.is_token && o.name == "Spirit")
+        .count()
+}
