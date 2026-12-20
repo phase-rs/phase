@@ -19,8 +19,8 @@ export const BLOCK_RING =
 /**
  * Solid lime ring and glow: this object is one of the current prompt's legal
  * targets. One mark everywhere: permanents, dialog cards, the graveyard and
- * exile piles and the cards in their viewer (and, by design, a library top that
- * may be played now: LIBRARY_TOP_PLAYABLE). Its dark outline turns white under
+ * exile piles and the cards in their viewer (and, by design, a library top with
+ * an action available now: LIBRARY_TOP_PLAYABLE). Its dark outline turns white under
  * keyboard focus, so Tab still shows which lit control is focused.
  */
 export const TARGET_MARK =
@@ -48,9 +48,10 @@ export const TARGET_MARK_GLIDE = "transition-[box-shadow,border-color] duration-
 // still glides. Written out in full: Tailwind only finds literal class names.
 
 /**
- * The same lime ring on a library top that may be played now (Future Sight,
- * Courser of Kruphix): the one zone where lime means "you may play this" rather
- * than "legal target", chosen so the top reads like the rest of the zones.
+ * The same lime ring on a library top with an action available now, such as
+ * playing it (Future Sight, Courser of Kruphix) or plotting it (Fblthp, Lost on
+ * the Range): the one zone where lime means an available action rather than a
+ * legal target, chosen so the top reads like the rest of the zones.
  */
 export const LIBRARY_TOP_PLAYABLE =
   "border-lime-300 outline outline-2 outline-black/80 focus-visible:outline-white ring-4 ring-lime-300 shadow-[0_4px_6px_-1px_rgb(0_0_0/0.1),0_2px_4px_-2px_rgb(0_0_0/0.1),0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]";
