@@ -277,57 +277,58 @@ test.describe("on a touch tablet", () => {
   }
 });
 
-test("the boxes around the bar take no pointer at its rounded corners", async ({ page }) => {
+test("the bar stays whole on screen wherever it is dragged, and the boxes around it take no pointer", async ({ page }) => {
   await load(page, 1920, 1080, "closed", 1);
-  const card = page.locator("[data-hand-card]");
   const bar = page.locator("[data-player-bar-layout]");
   await page.waitForTimeout(600);
-  const resting = (await card.boundingBox())!;
-  const point = { x: resting.x + resting.width / 2, y: resting.y + 40 };
-  const dragTo = async (left: number) => {
-    await page.keyboard.press("Control+Shift+L");
-    // The in-flow toolbar pushes the bar below the viewport until the frame's
-    // ResizeObserver updates the grid. Measure only once the bar is back.
-    await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
-    // Back in place vertically: the whole bar between the top and bottom of the viewport. Not horizontally: the first drag below
-    // leaves the bar's left end past the screen's left edge by design (the strip is 1174px wide at 1920, wider than twice the card's
-    // centre), so the second pass starts with part of it off to the left. Its grip, the middle of the bar, is on screen.
-    await expect.poll(async () => {
-      const box = (await bar.boundingBox())!;
-      const size = page.viewportSize()!;
-      return box.y >= 0 && box.y + box.height <= size.height + 0.5 && box.x + box.width / 2 > 0 && box.x + box.width / 2 < size.width;
-    }).toBe(true);
+  // Every drawn control of the bar (life, chip, step name, tiles, the more tile, play, mana) with any part past a screen edge.
+  const offScreen = () => page.evaluate(() => {
+    const row = document.querySelector("[data-player-bar-layout]")!;
+    const out: string[] = [];
+    row.querySelectorAll("*").forEach((el) => {
+      if (el.closest(".two-mains-sizer") || el.closest(".sr-only") || el.classList.contains("two-mains-fade")) return;
+      if (!(el as HTMLElement).checkVisibility({ visibilityProperty: true, opacityProperty: true })) return;
+      if ((el.children.length > 0 && el.tagName !== "svg") || (el.closest("svg") && el.tagName !== "svg")) return;
+      const box = el.getBoundingClientRect();
+      if (box.width < 1 || box.height < 1) return;
+      if (box.left < -0.5 || box.top < -0.5 || box.right > innerWidth + 0.5 || box.bottom > innerHeight + 0.5) {
+        out.push(`${el.getAttribute("data-testid") || el.getAttribute("aria-label") || el.tagName} ${Math.round(box.left)}..${Math.round(box.right)} x ${Math.round(box.top)}..${Math.round(box.bottom)}`);
+      }
+    });
+    return out;
+  });
+  expect(await offScreen(), "docked").toEqual([]);
+  await page.keyboard.press("Control+Shift+L");
+  // The in-flow toolbar pushes the bar below the viewport until the frame's ResizeObserver updates the grid: measure once it is back.
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  await expect.poll(async () => {
+    const box = (await bar.boundingBox())!;
+    return box.y >= 0 && box.y + box.height <= page.viewportSize()!.height + 0.5;
+  }).toBe(true);
+  // Drag as far as the pointer goes in each direction (the old test dragged the bar's end to the card's centre, which at 1920 puts the
+  // strip's left end 218px past the screen: its life total and avatar could be parked where nobody can reach them).
+  for (const [dx, dy] of [[-3000, 0], [3000, 0], [0, -1500], [0, 1500], [-3000, -1500], [3000, 1500]]) {
     const home = (await bar.boundingBox())!;
-    const top = point.y - home.height / 2;
     const grip = { x: home.x + home.width / 2, y: home.y + 2 };
     await page.mouse.move(grip.x, grip.y);
     await page.mouse.down();
-    await page.mouse.move(grip.x + left - home.x, grip.y + top - home.y, { steps: 12 });
+    await page.mouse.move(grip.x + dx, grip.y + dy, { steps: 12 });
     await page.mouse.up();
-    await page.keyboard.press("Control+Shift+L");
-    await page.mouse.move(10, 10);
-    await page.waitForTimeout(600);
-    return (await bar.boundingBox())!;
-  };
-  const cardAt = (x: number, y: number) => page.evaluate(({ x, y }) =>
-    document.elementFromPoint(x, y)?.closest("[data-hand-card]")?.getAttribute("data-object-id"), { x, y });
-  // The row has no rounded plate corners now; the wrapper boxes must still let a
-  // card showing just outside either end of the row take the pointer.
-  const homeWidth = (await bar.boundingBox())!.width;
-  const rightEnded = await dragTo(point.x - homeWidth - 4);
-  const rightPoint = { x: rightEnded.x + rightEnded.width + 2, y: point.y };
-  expect(Math.abs(rightPoint.x - point.x)).toBeLessThan(3);
-  expect(await cardAt(rightPoint.x, rightPoint.y)).toBe("1");
-  const leftEnded = await dragTo(point.x + 4);
-  const leftPoint = { x: leftEnded.x - 2, y: point.y };
-  expect(Math.abs(leftPoint.x - point.x)).toBeLessThan(3);
-  // Positive evidence: the point outside the row's end exposes this card.
-  // Reverting GamePage's HUD DraggableWidget pointer-events-none fails here.
-  expect(await cardAt(leftPoint.x, leftPoint.y)).toBe("1");
-  await card.evaluate((node) => node.addEventListener("click", () => node.setAttribute("data-took-click", ""), { once: true }));
-  await page.mouse.click(leftPoint.x, leftPoint.y);
-  // The card itself gets the click; a HUD wrapper over it would take it.
-  await expect(card).toHaveAttribute("data-took-click", "");
+    await page.waitForTimeout(300);
+    expect(await offScreen(), `after dragging by ${dx},${dy}`).toEqual([]);
+  }
+  await page.keyboard.press("Control+Shift+L");
+  await page.mouse.move(10, 10);
+  await page.waitForTimeout(600);
+  expect(await offScreen(), "after leaving Flex Layout").toEqual([]);
+  // The boxes around the bar take no pointer: at either end of the drawn row, at its height, nothing of the HUD wrapper answers.
+  const end = (await bar.boundingBox())!;
+  const middle = end.y + end.height / 2;
+  for (const x of [end.x - 2, end.x + end.width + 2]) {
+    if (x < 0 || x >= page.viewportSize()!.width) continue;
+    expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-flex-zone='playerHud']") != null, { x, y: middle }),
+      `the wrapper at x=${Math.round(x)} takes the pointer`).toBe(false);
+  }
 });
 
 test("a hand card ignores a pointer passing across it", async ({ page }) => {

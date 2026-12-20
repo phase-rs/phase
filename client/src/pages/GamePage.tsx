@@ -50,6 +50,7 @@ import { useDraftStore } from "../stores/draftStore";
 import { loadActiveQuickDraft } from "../services/quickDraftPersistence";
 import type { DraftMatchResult } from "../services/quickDraftPersistence";
 import { useRailDragBounds } from "../hooks/useRailDragBounds.ts";
+import { usePlayerHudBounds } from "../hooks/usePlayerHudBounds.ts";
 import { useNudgeYieldsToOpponentRows } from "../hooks/useNudgeYieldsToOpponentRows.ts";
 import { HAND_BAND_FLOOR, useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResolvedGridRows.ts";
 import { useHandBandFloor } from "../hooks/useHandBandFloor.ts";
@@ -1782,6 +1783,7 @@ function GamePageContent({
   // has no action buttons), so mobile geometry is unchanged.
   const reservesRail = !isMobile && !isSpectatorMode;
   const railDragBounds = useRailDragBounds(reservesRail);
+  const playerHudBounds = usePlayerHudBounds(slimBar);
   useLayoutEffect(() => {
     const page = containerRef.current;
     if (!page || !reservesRail) return;
@@ -2397,6 +2399,7 @@ function GamePageContent({
               <DraggableWidget
                 target={{ kind: "widget", key: "playerHud" }}
                 flexZone="playerHud"
+                offsetBounds={playerHudBounds}
                 // Only the bar and its buttons take the pointer: the boxes
                 // around them would take it from a card showing past the
                 // bar's rounded corners.
