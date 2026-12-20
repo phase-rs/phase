@@ -19084,6 +19084,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -28808,6 +28809,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::CommanderManaValue { .. }
             | QuantityRef::DistinctColorsAmong { .. }
             | QuantityRef::DistinctCounterKindsAmong { .. }
+            | QuantityRef::DieResultCount { .. }
             | QuantityRef::VoteCount { .. } => false,
         },
         QuantityExpr::DivideRounded { .. }
@@ -63245,6 +63247,54 @@ fn try_fold_token_repeat_into_count(effect: &mut Effect, qty: &QuantityExpr) -> 
     true
 }
 
+/// CR 706.4 + CR 701.7a + CR 122.6 + CR 614.1a: "For each even/odd result,
+/// <create a token | put N counters on X>" is ONE creation / ONE counter
+/// placement of (N × matching results), not one event per result, so a
+/// replacement that modifies the event (Vorinclex's halving, Mystic
+/// Reflection's "the next time one or more creatures enter") applies once to
+/// the whole batch. A die-result iteration binds no per-iteration referent (no
+/// iterated object or player), so the fold is safe whatever siblings follow it
+/// — unlike the general `try_fold_token_repeat_into_count`, which stays
+/// single-clause because its iterations can bind referents.
+///
+/// Returns false (the caller keeps the `repeat_for` loop) for any other
+/// quantity or effect shape: the effect match is a closed allow-list, so every
+/// other effect kind keeps its loop.
+fn try_fold_die_result_repeat_into_count(effect: &mut Effect, qty: &QuantityExpr) -> bool {
+    if !matches!(
+        qty,
+        QuantityExpr::Ref {
+            qty: QuantityRef::DieResultCount { filter: _ }
+        }
+    ) {
+        return false;
+    }
+    let count = match effect {
+        Effect::Token {
+            count,
+            attach_to: None,
+            ..
+        }
+        | Effect::PutCounter {
+            counter_type: _,
+            count,
+            target: _,
+        } => count,
+        _ => return false,
+    };
+    let QuantityExpr::Fixed { value } = *count else {
+        return false;
+    };
+    let Ok(per_unit) = u32::try_from(value) else {
+        return false;
+    };
+    if per_unit == 0 {
+        return false;
+    }
+    *count = qty.scaled_by(per_unit);
+    true
+}
+
 /// CR 608.2c: a "for each <players>" iteration folded into one token batch
 /// makes "that player" each counted player in turn, so the token names one
 /// destination for each counted player.
@@ -70667,6 +70717,99 @@ mod iteration_destination_rebinding_tests {
             destination_of(&folded(TokenAttackDestination::ControllerChooses, &qty)),
             &TokenAttackDestination::ControllerChooses
         );
+    }
+
+    fn die_results(parity: crate::types::ability::Parity) -> QuantityExpr {
+        QuantityExpr::Ref {
+            qty: QuantityRef::DieResultCount {
+                filter: crate::types::ability::DieResultFilter::Parity(parity),
+            },
+        }
+    }
+
+    fn put_counters(count: QuantityExpr) -> Effect {
+        Effect::PutCounter {
+            counter_type: crate::types::counter::CounterType::Minus1Minus1,
+            count,
+            target: TargetFilter::ParentTarget,
+        }
+    }
+
+    /// CR 706.4 + CR 122.6: a die-result iteration folds into the effect's
+    /// count, scaled by its per-result amount ("a token" → the matching
+    /// results; "two -1/-1 counters" → twice the matching results). The token
+    /// is a stand-in; `clown_car_parses_for_each_odd_and_even_result` and
+    /// `attempted_murder_parses_for_each_even_and_odd_result` cover the printed
+    /// cards through assembly.
+    #[test]
+    fn die_result_fold_scales_the_per_unit_count() {
+        use crate::types::ability::Parity;
+        let odd = die_results(Parity::Odd);
+        let mut token = token_naming(TokenAttackDestination::ControllerChooses);
+        assert!(try_fold_die_result_repeat_into_count(&mut token, &odd));
+        let Effect::Token { count, .. } = &token else {
+            panic!("expected a Token effect");
+        };
+        assert_eq!(count, &odd);
+
+        let even = die_results(Parity::Even);
+        let mut counters = put_counters(QuantityExpr::Fixed { value: 2 });
+        assert!(try_fold_die_result_repeat_into_count(&mut counters, &even));
+        assert_eq!(
+            counters,
+            put_counters(QuantityExpr::Multiply {
+                factor: 2,
+                inner: Box::new(even),
+            })
+        );
+    }
+
+    /// The die-result fold refuses the non-die quantities and the effect shapes
+    /// below and leaves the effect unchanged. This exercises the helper alone,
+    /// not a printed card's assembled ability.
+    #[test]
+    fn die_result_fold_refuses_other_quantities_and_shapes() {
+        use crate::types::ability::Parity;
+        let odd = die_results(Parity::Odd);
+        let unchanged = token_naming(TokenAttackDestination::ControllerChooses);
+
+        for qty in [
+            players_counted(PlayerFilter::Opponent),
+            QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::Typed(TypedFilter::creature()),
+                },
+            },
+        ] {
+            let mut token = unchanged.clone();
+            assert!(!try_fold_die_result_repeat_into_count(&mut token, &qty));
+            assert_eq!(token, unchanged);
+        }
+
+        let mut attached = unchanged.clone();
+        if let Effect::Token { attach_to, .. } = &mut attached {
+            *attach_to = Some(TargetFilter::ParentTarget);
+        }
+        let attached_before = attached.clone();
+        assert!(!try_fold_die_result_repeat_into_count(&mut attached, &odd));
+        assert_eq!(attached, attached_before);
+
+        let mut draw = Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        };
+        let draw_before = draw.clone();
+        assert!(!try_fold_die_result_repeat_into_count(&mut draw, &odd));
+        assert_eq!(draw, draw_before);
+
+        let x_counters = put_counters(QuantityExpr::Ref {
+            qty: QuantityRef::Variable {
+                name: "X".to_string(),
+            },
+        });
+        let mut counters = x_counters.clone();
+        assert!(!try_fold_die_result_repeat_into_count(&mut counters, &odd));
+        assert_eq!(counters, x_counters);
     }
 }
 

@@ -114,7 +114,7 @@ use crate::types::ability::{
     TargetFilter, TokenAttackDestination, TrackedAnaphorSource, TriggerCondition,
     TriggerConstraint, TriggerDefinition, TriggerLimitSpend, TurnWindow, TypedFilter,
     UnlessPayModifier, UnlessPayScaling, UntilCondition, VoteSubject, ZoneChangeClause,
-    ZoneChoiceCandidateSource, ZoneOwner,
+    ZoneChangeOccurrence, ZoneChoiceCandidateSource, ZoneOwner,
 };
 #[cfg(test)]
 use crate::types::ability::{AttackRelationReading, CoAttackerScope};
@@ -4592,6 +4592,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             acc
         }
         QuantityRef::VoteCount { choice_index: _ } => Axes::NONE,
+        QuantityRef::DieResultCount { filter: _ } => Axes::NONE,
     }
 }
 
@@ -5698,6 +5699,7 @@ fn scan_trigger_definition(
         // CR 508.3a: later declarations derive their ordinals from this turn's
         // exact attack history, so the matcher can observe its growth.
         attack_declaration_ordinal,
+        zone_change_occurrence,
 
         // ---- read-free: the Room-half (door) STAMP — a matcher key like the
         //      filters above, at its most inert end. `RoomDoor` is a fieldless two-variant
@@ -5803,6 +5805,12 @@ fn scan_trigger_definition(
     } else {
         Axes::NONE
     };
+    // CR 603.2c: matching the first group reads the turn's zone changes,
+    // a journal omitted from the projected state.
+    matcher = matcher.or(match zone_change_occurrence.unwrap_or_default() {
+        ZoneChangeOccurrence::Any => Axes::NONE,
+        ZoneChangeOccurrence::FirstEachTurn => Axes::CONSERVATIVE,
+    });
     for f in [valid_card, valid_target, valid_subject_player, valid_source]
         .into_iter()
         .flatten()
@@ -16771,6 +16779,25 @@ mod tests {
             "paired positive: the SAME matcher's board read still propagates, so the \
              mask above is axis-scoped and not a re-muted path"
         );
+
+        // CR 603.2c: first-event history also propagates through the matcher
+        // mask without introducing a resolution-time event read.
+        let mut group = TriggerDefinition::new(TriggerMode::ChangesZoneAll);
+        group.batched = true;
+        group.destination = Some(Zone::Graveyard);
+        group.valid_card = Some(TargetFilter::Typed(TypedFilter::card()));
+        for (occurrence, reads) in [
+            (None, HistoryReads::NONE),
+            (Some(ZoneChangeOccurrence::Any), HistoryReads::NONE),
+            (Some(ZoneChangeOccurrence::FirstEachTurn), HistoryReads::ALL),
+        ] {
+            group.zone_change_occurrence = occurrence;
+            let axes =
+                scan_trigger_definition(&group, ScanMode::LoopFirewall, DefinitionPart::Whole);
+            assert_eq!(trigger_definition_gate_history(&group), reads);
+            assert_eq!(axes.history, reads);
+            assert!(!axes.event);
+        }
     }
 
     /// CR 603.4 + CR 608.2k: Valakut, the Molten Pinnacle's intervening "if you control at

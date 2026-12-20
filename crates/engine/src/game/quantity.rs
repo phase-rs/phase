@@ -37,7 +37,7 @@ use crate::types::ability::{
     SpellCastingOption, StaticCondition, StaticDefinition, SubtypeExclusion,
     TargetDamageSourceBinding, TargetFilter, TargetRef, ThisWayCause, TrackedAnaphorSource,
     TriggerCondition, TriggerDefinition, TurnJournalKind, TurnWindow, TypeFilter, TypedFilter,
-    ZoneRef,
+    ZoneChangeOccurrence, ZoneRef,
 };
 use crate::types::card_type::{noncreature_subtype_set, CoreType, SubtypeSet};
 use crate::types::counter::{positive_counter_types, CounterType};
@@ -1881,6 +1881,7 @@ pub fn trigger_definition_is_cast_stable_for_pre_cast(definition: &TriggerDefini
         expend_threshold: _,
         attack_target_filter: _,
         attack_declaration_ordinal: _,
+        zone_change_occurrence: None | Some(ZoneChangeOccurrence::Any),
         // CR 509.3e: a blocker filter, checked like the other matcher filters.
         blocker_count,
         player_actions: _,
@@ -2719,6 +2720,7 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
@@ -3075,6 +3077,7 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CommanderCastFromCommandZoneCount => false,
     }
@@ -3417,6 +3420,7 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         // CR 903.4: color identity is fixed by the printed card.
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => CharacteristicKinds::EMPTY,
     }
 }
@@ -3718,6 +3722,7 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CommanderCastFromCommandZoneCount => false,
     }
@@ -7280,6 +7285,18 @@ fn resolve_ref_exact(
                 .last_vote_ballots
                 .iter()
                 .filter(|(_, ballot_choice)| *ballot_choice == *choice_index)
+                .count(),
+        ),
+        // CR 706.4 + CR 706.6 + CR 608.2c: count the individual results of the
+        // most recent completed roll instruction in this resolution that pass
+        // `filter` — "for each even result", "if you rolled 6 exactly seven
+        // times". The ledger holds post-modifier results (CR 706.2) of the
+        // surviving dice only.
+        QuantityRef::DieResultCount { filter } => usize_to_i32_saturating(
+            state
+                .die_results_this_resolution
+                .iter()
+                .filter(|&&result| filter.matches(result))
                 .count(),
         ),
         // CR 305.6: Count distinct basic land types among lands controlled by
@@ -25182,6 +25199,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets,
             trigger_context: None,
@@ -25375,6 +25393,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets,
             trigger_context: None,
@@ -25532,6 +25551,7 @@ mod tests {
                 next_index: 0,
                 running_total: 0,
                 rolled_any: false,
+                rolled_results: Vec::new(),
                 forced_ignored: vec![],
                 chain_root_targets: ability.context.chain_root_targets.clone(),
                 trigger_context: None,
@@ -25645,6 +25665,7 @@ mod tests {
                 next_index: 0,
                 running_total: 0,
                 rolled_any: false,
+                rolled_results: Vec::new(),
                 forced_ignored: vec![],
                 chain_root_targets: ability.context.chain_root_targets.clone(),
                 trigger_context: None,
@@ -25818,6 +25839,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: ability.context.chain_root_targets.clone(),
             trigger_context: None,
@@ -26044,6 +26066,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: ability.context.chain_root_targets.clone(),
             trigger_context: None,
@@ -31377,8 +31400,9 @@ mod tests {
             modifier: None,
             die_result: None,
             next_index: 1,
-            running_total: 0,
+            running_total: 3,
             rolled_any: true,
+            rolled_results: vec![3],
             forced_ignored: Vec::new(),
             chain_root_targets: root.context.chain_root_targets.clone(),
             trigger_context: None,
