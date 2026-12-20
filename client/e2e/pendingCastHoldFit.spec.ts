@@ -213,9 +213,18 @@ const placement = (page: Page) => page.evaluate((selectors): Placement | null =>
   const boxes = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector), (node) => toBox(node.getBoundingClientRect()))
     .filter((box) => box.width > 0 && box.height > 0);
   const drawnBoxes = [hold, badge].filter((box): box is Box => box !== null && box.width > 0 && box.height > 0);
-  const holdOverlaps = (selector: string): Box[] => {
+  // A veiled card (the Bolt's own hand copy while it is cast) paints nothing, so it cannot overlap the hold;
+  // boltHandCardVisible asserts separately that it stays unpainted.
+  const paintedBoxes = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector))
+    .filter((node) => {
+      const style = getComputedStyle(node);
+      return style.visibility !== "hidden" && Number(style.opacity) > 0;
+    })
+    .map((node) => toBox(node.getBoundingClientRect()))
+    .filter((box) => box.width > 0 && box.height > 0);
+  const holdOverlaps = (selector: string, painted = false): Box[] => {
     if (drawnBoxes.length === 0) return [];
-    return boxes(selector).filter((box) => drawnBoxes.some((drawnBox) => overlaps(drawnBox, box)));
+    return (painted ? paintedBoxes(selector) : boxes(selector)).filter((box) => drawnBoxes.some((drawnBox) => overlaps(drawnBox, box)));
   };
   const battlefieldOverlaps: Box[] = [];
   for (const drawnBox of drawnBoxes) {
@@ -264,7 +273,7 @@ const placement = (page: Page) => page.evaluate((selectors): Placement | null =>
     panel,
     inside,
     fullyOnScreen,
-    handOverlaps: holdOverlaps(selectors.hand),
+    handOverlaps: holdOverlaps(selectors.hand, true),
     zoneFanOverlaps: holdOverlaps(selectors.zoneFan),
     logOverlaps: holdOverlaps(selectors.log),
     battlefieldOverlaps,
