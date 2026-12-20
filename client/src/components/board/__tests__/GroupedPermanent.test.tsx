@@ -29,7 +29,7 @@ import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
 import { getGroupRenderMode, type BattlefieldRowType } from "../groupRenderMode.ts";
 import { GroupedPermanentDisplay } from "../GroupedPermanent.tsx";
 import { PermanentCard } from "../PermanentCard.tsx";
-import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers.ts";
+import { seedBlockRooms, setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
@@ -1550,8 +1550,9 @@ describe("GroupedPermanentDisplay target choice gate", () => {
   });
 });
 
-describe("GroupedPermanentDisplay tap-creatures cost picker gate", () => {
+describe("GroupedPermanentDisplay creature choice authority", () => {
   const BEAR_IDS = [501, 502, 503, 504, 505];
+  const EQUIPMENT_ID = 42;
 
   function grizzlyBears(id: number, controller = 0): GameObject {
     return buildGameObject({
@@ -1582,7 +1583,7 @@ describe("GroupedPermanentDisplay tap-creatures cost picker gate", () => {
     };
   }
 
-  function seedTapCost(player: number): void {
+  function seedTapCost(player: number, authorizedSubmitter?: number): void {
     const waitingFor: WaitingFor = {
       type: "PayCost",
       data: {
@@ -1594,19 +1595,28 @@ describe("GroupedPermanentDisplay tap-creatures cost picker gate", () => {
         resume: { type: "Resolution" },
       },
     };
-    const state = buildGameState({
-      players: buildPlayers([{ id: 0, life: 40 }, { id: 1, life: 40 }, { id: 2, life: 40 }]),
+    seedChoice(waitingFor, player, authorizedSubmitter);
+  }
+
+  function seedChoice(waitingFor: WaitingFor, player: number, authorizedSubmitter?: number): void {
+    const equipment = gameObjectFactory.withId(EQUIPMENT_ID).named("Bonesplitter").artifact()
+      .params({ card_types: { subtypes: ["Equipment"] } }).ownedBy(player).onBattlefield().build();
+    const gameState = buildGameState({
+      players: buildPlayers([0, 1, 2]),
       seat_order: [0, 1, 2],
       eliminated_players: [],
       active_player: player,
-      priority_player: player,
-      objects: buildObjectMap(...BEAR_IDS.map((id) => grizzlyBears(id))),
-      battlefield: [...BEAR_IDS],
+      priority_player: authorizedSubmitter ?? player,
+      objects: buildObjectMap(...BEAR_IDS.map((id) => grizzlyBears(id, player)), equipment),
+      battlefield: [...BEAR_IDS, EQUIPMENT_ID],
       waiting_for: waitingFor,
+      ...(authorizedSubmitter !== undefined && {
+        turn_decision_controller: authorizedSubmitter,
+        derived: { unique_authorized_submitter: authorizedSubmitter },
+      }),
     });
-    useGameStore.setState({
-      gameState: state,
-      waitingFor,
+    setGameStoreForTest({
+      gameState,
       legalActions: [],
       legalActionsByObject: {},
       manaPaymentPreviewSourceIds: [],
@@ -1669,5 +1679,47 @@ describe("GroupedPermanentDisplay tap-creatures cost picker gate", () => {
 
     expect(screen.getByRole("button", { name: "Expand Grizzly Bears group" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Choose Grizzly Bears token" })).toBeNull();
+  });
+
+  it("submits a grouped tap-creatures cost for the authorized viewer during turn control", () => {
+    seedTapCost(1, 0);
+    useGameStore.setState({ gameMode: "online" });
+    useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false });
+    renderGroup({ group: bearsGroup(), boardChoiceObjectIds: new Set(BEAR_IDS) });
+
+    fireEvent.click(screen.getByRole("button", { name: "Choose Grizzly Bears token" }));
+    fireEvent.click(screen.getByRole("button", { name: "+1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "SelectCards", data: { cards: [BEAR_IDS[0]] } });
+  });
+
+  const equipPrompt: WaitingFor = {
+    type: "EquipTarget",
+    data: { player: 1, equipment_id: EQUIPMENT_ID, valid_targets: BEAR_IDS },
+  };
+
+  it("dispatches a concrete grouped Equip target for the authorized viewer during turn control", () => {
+    seedChoice(equipPrompt, 1, 0);
+    useGameStore.setState({ gameMode: "online" });
+    useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false });
+    const { container } = renderGroup({ group: bearsGroup(), validTargetObjectIds: new Set(BEAR_IDS) });
+
+    fireEvent.click(container.querySelector(`[data-object-id="${BEAR_IDS[0]}"]`)!);
+    fireEvent.click(screen.getByRole("button", { name: "#2" }));
+    expect(dispatchAction).toHaveBeenCalledWith({
+      type: "Equip",
+      data: { equipment_id: EQUIPMENT_ID, target_id: BEAR_IDS[1] },
+    });
+  });
+
+  it("does not dispatch Equip from the group for a named seat that cannot act", () => {
+    seedChoice(equipPrompt, 1, 0);
+    useGameStore.setState({ gameMode: "online" });
+    useMultiplayerStore.setState({ activePlayerId: 1, isSpectator: false });
+    const { container } = renderGroup({ group: bearsGroup() });
+
+    fireEvent.click(container.querySelector(`[data-object-id="${BEAR_IDS[0]}"]`)!);
+    expect(screen.queryByRole("button", { name: "Choose Grizzly Bears token" })).toBeNull();
+    expect(dispatchAction).not.toHaveBeenCalled();
   });
 });

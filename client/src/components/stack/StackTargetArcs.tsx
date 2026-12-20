@@ -2,13 +2,12 @@ import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useStat
 import { createPortal } from "react-dom";
 
 import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
-import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { objectAnchorSelector } from "../../utils/objectAnchorSelector.ts";
 import { visibleRect } from "../../utils/visibleRect.ts";
 import { getArcPath } from "../targeting/arcPath.ts";
 import { StackPanelLeavingContext } from "./stackPanelLeaving.ts";
-import type { GameObject, ObjectId, StackEntry, StackEntryDisplay } from "../../adapter/types.ts";
+import type { ObjectId, StackEntry, StackEntryDisplay } from "../../adapter/types.ts";
 
 interface StackTargetArcsProps {
   stack: StackEntry[];
@@ -20,17 +19,13 @@ interface StackTargetArcsProps {
 
 // ── Types ────────────────────────────────────────────────────────────────
 
-interface ArcTargetMark {
-  key: string;
-  objectId: ObjectId;
-}
-
 interface ArcDatum {
   key: string;
   stackEntryId: ObjectId;
+  targetIndex: number;
   sourceSelector: string;
   targetSelector: string;
-  targetMark?: ArcTargetMark;
+  targetObjectId?: ObjectId;
   /** The source is the drawn pending-cast hold standing in for the entry. */
   heldPendingCast?: boolean;
 }
@@ -43,29 +38,22 @@ function drawnPendingCastHold(id: ObjectId): HTMLElement | null {
   return el.style.visibility === "hidden" || getComputedStyle(el).visibility === "hidden" ? null : el;
 }
 
-interface TargetMark {
-  zone: GameObject["zone"];
-  incarnation: number;
-}
-
 interface ArcPosition {
   from: { x: number; y: number };
   to: { x: number; y: number };
 }
 
-function targetLeft(
-  target: ArcTargetMark,
-  mark: TargetMark | undefined,
-  liveObjects: Readonly<Record<number, GameObject>> | undefined,
+/** The engine's `current` flag is the only authority for target identity. The
+ *  exit animation also reads the post snapshot the active flight is heading to:
+ *  a veiled target whose post slot is no longer current hides before commit. */
+function targetDepartsInFlight(
+  target: ArcDatum,
   veiledIds: ReadonlySet<number>,
-  postObjects: Readonly<Record<number, GameObject>> | undefined,
+  postTargetSlots: Readonly<Record<string, StackEntryDisplay>>,
 ): boolean {
-  if (!mark) return false;
-  const live = liveObjects?.[target.objectId];
-  if (live && (live.zone !== mark.zone || (live.incarnation ?? 0) !== mark.incarnation)) return true;
-  if (!veiledIds.has(target.objectId) || postObjects === undefined) return false;
-  const post = postObjects[target.objectId];
-  return post === undefined || post.zone !== mark.zone || (post.incarnation ?? 0) !== mark.incarnation;
+  if (target.targetObjectId === undefined || !veiledIds.has(target.targetObjectId)) return false;
+  const postSlot = postTargetSlots[String(target.stackEntryId)]?.targets?.[target.targetIndex];
+  return postSlot?.current === false;
 }
 
 // ── Colors ───────────────────────────────────────────────────────────────
@@ -83,15 +71,13 @@ export function StackTargetArcs({
   stackEntryRepresentatives,
 }: StackTargetArcsProps) {
   const vfxQuality = usePreferencesStore((s) => s.vfxQuality);
-  const liveObjects = useGameStore((s) => s.gameState?.objects);
   const veiledIds = useAnimationStore((s) => s.flightVeiledObjectIds);
   const flightVeilScopes = useAnimationStore((s) => s.flightVeilScopes);
-  const postObjects = useAnimationStore((s) => s.animationNewState?.objects);
+  const postTargetSlots = useAnimationStore((s) => s.animationNewState?.derived?.stack_entry_details);
   // A hold reveals itself when its cast flight lands without changing the veil
   // it already holds in common with the flight, so re-read the hold on the
   // hold's own reveal tick rather than waiting for an unrelated render.
   useAnimationStore((s) => s.pendingCastHoldShownAt);
-  const targetMarks = useRef(new Map<string, TargetMark>());
   const isMinimal = vfxQuality === "minimal";
   const panelLeaving = useContext(StackPanelLeavingContext);
 
@@ -114,58 +100,33 @@ export function StackTargetArcs({
     for (const entry of stack) {
       const targets = detailsByEntry[String(entry.id)]?.targets ?? [];
       const held = heldEntries.has(entry.id);
-      for (let i = 0; i < targets.length; i++) {
-        // The engine owns whether the announced target is still that object
-        // (CR 400.7): a slot it marked stale never draws an arrow, even on a
-        // client that mounted after the object changed zones and came back.
-        if (targets[i].current === false) continue;
-        const target = targets[i].target;
+      for (const [i, { target, current }] of targets.entries()) {
+        // A stale engine slot never draws an arrow, including on late mount.
+        if (current === false) continue;
         let targetSelector: string;
-        let targetMark: ArcTargetMark | undefined;
+        let targetObjectId: ObjectId | undefined;
         if ("Object" in target) {
+          targetObjectId = target.Object;
           const representative = stackEntryRepresentatives.get(target.Object);
           targetSelector = representative != null
             ? `[data-stack-entry="${representative}"]`
             : objectAnchorSelector(target.Object);
-          if (representative == null) {
-            targetMark = { key: `${entry.id}:${target.Object}`, objectId: target.Object };
-          }
         } else {
           targetSelector = `[data-player-hud="${target.Player}"]`;
         }
         result.push({
           key: `${entry.id}-${i}`,
           stackEntryId: entry.id,
+          targetIndex: i,
           sourceSelector: held ? `[data-pending-cast-hold="${entry.id}"]` : `[data-stack-entry="${entry.id}"]`,
           targetSelector,
-          ...(targetMark && { targetMark }),
+          ...(targetObjectId !== undefined && { targetObjectId }),
           ...(held && { heldPendingCast: true }),
         });
       }
     }
     return result;
   }, [detailsByEntry, heldEntryIds, stack, stackEntryRepresentatives]);
-
-  useEffect(() => {
-    const active = new Set<string>();
-    for (const arc of arcData) {
-      if (arc.targetMark) active.add(arc.targetMark.key);
-    }
-    for (const key of targetMarks.current.keys()) {
-      if (!active.has(key)) targetMarks.current.delete(key);
-    }
-    for (const arc of arcData) {
-      const target = arc.targetMark;
-      if (!target || targetMarks.current.has(target.key)) continue;
-      const object = liveObjects?.[target.objectId];
-      if (object) {
-        targetMarks.current.set(target.key, {
-          zone: object.zone,
-          incarnation: object.incarnation ?? 0,
-        });
-      }
-    }
-  }, [arcData, liveObjects]);
 
   // A row leaving with a departing panel stays hidden for its whole exit once
   // veiled (useFlightVeil). Its arrow follows the same latch: remember which
@@ -185,13 +146,9 @@ export function StackTargetArcs({
 
   // Every commit and veil asks again, but the arcs keep their identity until the
   // answer changes: a new list restarts the position polling.
-  const departedKeys = arcData.filter((arc) => arc.targetMark && targetLeft(
-    arc.targetMark,
-    targetMarks.current.get(arc.targetMark.key),
-    liveObjects,
-    veiledIds,
-    postObjects,
-  )).map((arc) => arc.key).join(" ");
+  const departedKeys = postTargetSlots && veiledIds.size > 0
+    ? arcData.filter((arc) => targetDepartsInFlight(arc, veiledIds, postTargetSlots)).map((arc) => arc.key).join(" ")
+    : "";
   const drawnArcs = useMemo(() => {
     if (departedKeys === "") return arcData;
     const departed = new Set(departedKeys.split(" "));

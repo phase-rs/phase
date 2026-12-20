@@ -6,6 +6,7 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { selectCastableZoneObjects } from "../../../hooks/useCastableZoneObjects.ts";
 import { isCompactHeightViewport } from "../../../hooks/useIsCompactHeight.ts";
+import { getPerspectivePlayerId } from "../../../hooks/usePlayerId.ts";
 import {
   DRAWER_CARD_BOX_CLASS,
   DRAWER_REORDER_BUTTON_BOX_CLASS,
@@ -492,6 +493,12 @@ export function boardFlightEndpoint(route: CardFlightRoute, id: ObjectId, layer?
 const reviewHandSelector = (ownerId: PlayerId) =>
   `[data-mulligan-panel="open"] [data-draw-review-hand="${ownerId}"]`;
 const drawerHandSelector = (ownerId: PlayerId) => `[data-draw-drawer-hand="${ownerId}"]`;
+const drawerCardSelector = (ownerId: PlayerId, id: ObjectId) =>
+  `${drawerHandSelector(ownerId)} [data-draw-hand-card="${id}"]`;
+
+function drawerOpenFor(ownerId: PlayerId): boolean {
+  return useUiStore.getState().mobileHandOpen && ownerId === getPerspectivePlayerId();
+}
 
 /** Whether `el` is a card in the mobile hand drawer, which paints above the
  *  board's overlays. */
@@ -518,10 +525,21 @@ export function drawerHand(ownerId: PlayerId): HTMLElement | null {
   return grid && onScreen(grid) ? grid : null;
 }
 
+/** Wait for the drawer to mount and slide in. A card clipped by the scroll
+ * grid won't become visible just because the grid and card translate together. */
+export function handReturnAwaitingDrawer(ownerId: PlayerId, id: ObjectId): boolean {
+  if (!drawerOpenFor(ownerId)) return false;
+  const drawer = firstRendered(drawerHandSelector(ownerId));
+  if (!drawer) return true;
+  const card = firstRendered(drawerCardSelector(ownerId, id));
+  if (card) return card.getBoundingClientRect().top >= window.innerHeight && inDrawerViewport(card, drawer);
+  return drawer.getBoundingClientRect().top >= window.innerHeight;
+}
+
 function drawerHandCard(id: ObjectId, ownerId: PlayerId): HTMLElement | null {
   const drawer = drawerHand(ownerId);
   if (!drawer) return null;
-  const card = firstRendered(`${drawerHandSelector(ownerId)} [data-draw-hand-card="${id}"]`);
+  const card = firstRendered(drawerCardSelector(ownerId, id));
   return card && onScreen(card) && inDrawerViewport(card, drawer) ? card : null;
 }
 
@@ -813,11 +831,12 @@ export interface DrawAnchors {
 }
 
 /** Which hand surface a card arriving in `ownerId`'s hand lands on: the review
- *  row, the open mobile drawer, or the board. Live layout, read when a flight launches. */
+ *  row, the open mobile drawer, or the board. An opening drawer need not be on screen yet. */
 export function handLandingLayer(ownerId: PlayerId): DrawHandLayer {
   const review = firstRendered(reviewHandSelector(ownerId));
   const reviewBound = awaitsMulliganReview(useAnimationStore.getState().animationNewState, ownerId);
-  return (review && onScreen(review)) || reviewBound ? "review" : drawerHand(ownerId) ? "drawer" : "board";
+  if ((review && onScreen(review)) || reviewBound) return "review";
+  return drawerOpenFor(ownerId) ? "drawer" : "board";
 }
 
 /** Whether `ownerId`'s hand is on screen as an opponent row. */

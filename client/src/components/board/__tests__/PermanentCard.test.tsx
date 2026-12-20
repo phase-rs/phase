@@ -16,6 +16,7 @@ import type {
 import { dispatchAction, dispatchInteraction } from "../../../game/dispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
@@ -30,7 +31,7 @@ import {
   buildTargetSelectionWaitingFor,
   buildTriggerTargetSelectionWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
-import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers.ts";
+import { seedBlockRooms, setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { AttachmentFan } from "../AttachmentFan.tsx";
 import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
 import { PermanentCard } from "../PermanentCard.tsx";
@@ -3814,6 +3815,124 @@ describe("PermanentCard", () => {
         act(() => useAnimationStore.getState().clearQueue());
       }
     });
+  });
+});
+
+describe("PermanentCard choices under a controlled turn", () => {
+  const BEAR_ID = 1;
+  const EQUIPMENT_ID = 2;
+  const ELVES_ID = 3;
+
+  function seedControlledPrompt(waitingFor: WaitingFor, viewer: number): void {
+    useMultiplayerStore.setState({ activePlayerId: viewer, isSpectator: false });
+    setGameStoreForTest({
+      gameMode: "online",
+      gameState: buildGameState({
+        players: buildPlayers([0, 1]),
+        active_player: 1,
+        priority_player: 0,
+        turn_decision_controller: 0,
+        objects: buildObjectMap(
+          gameObjectFactory.withId(BEAR_ID).named("Grizzly Bears").creature(2, 2).ownedBy(1).onBattlefield().build(),
+          gameObjectFactory.withId(EQUIPMENT_ID).named("Bonesplitter").artifact().ownedBy(1)
+            .params({ card_types: { subtypes: ["Equipment"] } }).onBattlefield().build(),
+          gameObjectFactory.withId(ELVES_ID).named("Llanowar Elves").creature(1, 1).ownedBy(1).onBattlefield().build(),
+        ),
+        battlefield: [BEAR_ID, EQUIPMENT_ID, ELVES_ID],
+        waiting_for: waitingFor,
+        derived: { unique_authorized_submitter: 0 },
+      }),
+      legalActions: [],
+      legalActionsByObject: {},
+      spellCosts: {},
+    });
+  }
+
+  function renderBear(
+    validTargetObjectIds: Set<number>,
+    selectableManaCostCreatureIds: Set<number> = new Set(),
+  ) {
+    return render(
+      <BoardInteractionContext.Provider
+        value={{
+          activatableObjectIds: new Set(),
+          blockableAttackerIds: new Set(),
+          boardChoiceObjectIds: new Set(),
+          committedAttackerIds: new Set(),
+          committedBlockerIds: new Set<number>(),
+          incomingAttackerCounts: new Map(),
+          manaTappableObjectIds: new Set(),
+          selectableSacrificeObjectIds: new Set(),
+          selectableManaCostCreatureIds,
+          showActivationRings: true,
+          undoableTapObjectIds: new Set(),
+          validAttackerIds: new Set(),
+          validTargetObjectIds,
+        }}
+      >
+        <PermanentCard objectId={BEAR_ID} />
+      </BoardInteractionContext.Provider>,
+    );
+  }
+
+  const equipPrompt: WaitingFor = {
+    type: "EquipTarget",
+    data: { player: 1, equipment_id: EQUIPMENT_ID, valid_targets: [BEAR_ID, ELVES_ID] },
+  };
+  const tapCreaturesPrompt: WaitingFor = {
+    type: "PayCost",
+    data: {
+      player: 1,
+      kind: { type: "TapCreatures", mode: "Fixed" },
+      choices: [BEAR_ID],
+      count: 1,
+      min_count: 1,
+      resume: { type: "Resolution" },
+    },
+  };
+
+  beforeEach(() => {
+    useGameStore.getState().reset();
+    useUiStore.setState({ selectedCardIds: [], debugInteractionMode: false });
+    vi.mocked(dispatchAction).mockClear();
+  });
+  afterEach(() => {
+    cleanup();
+    useGameStore.getState().reset();
+    useUiStore.setState({ selectedCardIds: [] });
+    useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false });
+  });
+
+  it("dispatches Equip for the viewer who can act for the waiting state but is not its named seat", () => {
+    seedControlledPrompt(equipPrompt, 0);
+    const { container } = renderBear(new Set([BEAR_ID, ELVES_ID]));
+    expect(affordanceHighlightClass(container)).toContain("ring-lime-300");
+    fireEvent.click(container.querySelector(`[data-object-id="${BEAR_ID}"]`)!);
+    expect(dispatchAction).toHaveBeenCalledWith({
+      type: "Equip",
+      data: { equipment_id: EQUIPMENT_ID, target_id: BEAR_ID },
+    });
+  });
+
+  it("does not dispatch Equip for a viewer who cannot act for the waiting state", () => {
+    seedControlledPrompt(equipPrompt, 1);
+    const { container } = renderBear(new Set());
+    fireEvent.click(container.querySelector(`[data-object-id="${BEAR_ID}"]`)!);
+    expect(dispatchAction).not.toHaveBeenCalled();
+  });
+
+  it("toggles the tap-creatures choice for the viewer who can act for the waiting state but is not its named seat", () => {
+    seedControlledPrompt(tapCreaturesPrompt, 0);
+    const { container } = renderBear(new Set(), new Set([BEAR_ID]));
+    fireEvent.click(container.querySelector(`[data-object-id="${BEAR_ID}"]`)!);
+    expect(useUiStore.getState().selectedCardIds).toEqual([BEAR_ID]);
+  });
+
+  it("does not toggle the tap-creatures choice for a viewer who cannot act for the waiting state", () => {
+    seedControlledPrompt(tapCreaturesPrompt, 1);
+    const { container } = renderBear(new Set(), new Set([BEAR_ID]));
+    fireEvent.click(container.querySelector(`[data-object-id="${BEAR_ID}"]`)!);
+    expect(useUiStore.getState().selectedCardIds).toEqual([]);
   });
 });
 

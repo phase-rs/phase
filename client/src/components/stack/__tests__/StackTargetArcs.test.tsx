@@ -2,7 +2,7 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { StackEntryDisplay } from "../../../adapter/types.ts";
+import type { GameObject, StackEntryDisplay } from "../../../adapter/types.ts";
 import { PendingCastHoldCard } from "../../animation/PendingCastHoldCard.tsx";
 import { holdFlightVeil } from "../../../animation/presenters/flightVeilHold.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
@@ -30,13 +30,37 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
 }));
 
 const stack = [buildStackEntry({ id: 7, source_id: 7 })];
-const details: Record<string, StackEntryDisplay> = {
-  "7": {
-    source_name: "Lightning Bolt",
-    kind_label: "Spell",
-    targets: [{ target: { Object: 42 }, label: "Grizzly Bears" }],
-  },
-};
+function targetDetails(current?: boolean): Record<string, StackEntryDisplay> {
+  return {
+    "7": {
+      source_name: "Lightning Bolt",
+      kind_label: "Spell",
+      targets: [{
+        target: { Object: 42 },
+        label: "Grizzly Bears",
+        ...(current !== undefined && { current }),
+      }],
+    },
+  };
+}
+const details = targetDetails();
+function grizzlyBears(incarnation: number): GameObject {
+  return gameObjectFactory.withId(42).named("Grizzly Bears").creature(2, 2).onBattlefield()
+    .params({ incarnation }).build();
+}
+function bearsSnapshot(incarnation: number, current?: boolean) {
+  return buildGameState({
+    objects: buildObjectMap(grizzlyBears(incarnation)),
+    battlefield: [42],
+    stack,
+    derived: { stack_entry_details: targetDetails(current) },
+  });
+}
+
+function CommittedArcs() {
+  const committed = useGameStore((s) => s.gameState?.derived?.stack_entry_details);
+  return arcs(false, committed);
+}
 const representatives = new Map();
 
 function anchor(attribute: string, value: string, x: number): HTMLElement {
@@ -68,39 +92,78 @@ describe("StackTargetArcs", () => {
     document.body.innerHTML = "";
     useGameStore.getState().reset();
     useMultiplayerStore.setState({ activePlayerId: null, playerNames: new Map() });
-    useAnimationStore.setState({ flightVeiledObjectIds: new Set(), flightVeilScopes: new Map() });
+    useAnimationStore.setState({ animationNewState: null, flightVeiledObjectIds: new Set(), flightVeilScopes: new Map() });
   });
 
-  it("draws no arrow for a target the engine marked no longer current", () => {
+  it("hides the arrow when the committed target becomes stale after a blink while mounted", () => {
     anchor("data-stack-entry", "7", 500);
     anchor("data-object-id", "42", 100);
-    const stale: Record<string, StackEntryDisplay> = {
-      "7": {
-        source_name: "Lightning Bolt",
-        kind_label: "Spell",
-        targets: [{ target: { Object: 42 }, label: "Grizzly Bears", current: false }],
-      },
-    };
-    render(arcs(false, stale));
+    setGameStoreForTest({ gameState: bearsSnapshot(1, true) });
+    render(<CommittedArcs />);
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(path()).toBeTruthy();
+
+    setGameStoreForTest({ gameState: bearsSnapshot(3, false) });
+    expect(path()).toBeUndefined();
+  });
+
+  it("draws no arrow on a late mount whose committed slot says current false", () => {
+    anchor("data-stack-entry", "7", 500);
+    anchor("data-object-id", "42", 100);
+    setGameStoreForTest({ gameState: bearsSnapshot(3, false) });
+    render(<CommittedArcs />);
     act(() => { vi.advanceTimersByTime(400); });
     expect(path()).toBeUndefined();
+  });
+
+  it.each([true, undefined])("draws a same-ID retarget to the returned anchor after a skipped stale snapshot (current=%s)", (current) => {
+    anchor("data-stack-entry", "7", 500);
+    const original = anchor("data-object-id", "42", 100);
+    setGameStoreForTest({ gameState: bearsSnapshot(1, true) });
+    const view = render(<CommittedArcs />);
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(path()).toMatch(/ 105 105$/);
+
+    // The Bears went to exile and back, and Lightning Bolt was retargeted
+    // before this client received its next snapshot.
+    original.remove();
+    anchor("data-object-id", "42", 240);
+    setGameStoreForTest({ gameState: bearsSnapshot(3, current) });
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(path()).toMatch(/ 245 105$/);
+
+    view.unmount();
+    render(<CommittedArcs />);
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(path()).toMatch(/ 245 105$/);
+  });
+
+  it("hides a veiled target's arrow when the post snapshot marks its slot no longer current", () => {
+    anchor("data-stack-entry", "7", 500);
+    anchor("data-object-id", "42", 100);
+    setGameStoreForTest({ gameState: bearsSnapshot(1, true) });
+    render(<CommittedArcs />);
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(path()).toBeTruthy();
+
+    // Keep the object's fields identical: only the post slot authorizes hiding.
+    act(() => { useAnimationStore.getState().setAnimationNewState(bearsSnapshot(1, false)); });
+    expect(path()).toBeTruthy();
+
+    let release: (() => void) | undefined;
+    try {
+      act(() => { release = holdFlightVeil(42); });
+      expect(path()).toBeUndefined();
+    } finally {
+      act(() => release?.());
+    }
   });
 
   it.each([undefined, true])("draws the arrow for a target whose engine current flag is %s", (current) => {
     anchor("data-stack-entry", "7", 500);
     anchor("data-object-id", "42", 100);
-    const currentDetails: Record<string, StackEntryDisplay> = {
-      "7": {
-        source_name: "Lightning Bolt",
-        kind_label: "Spell",
-        targets: [{
-          target: { Object: 42 },
-          label: "Grizzly Bears",
-          ...(current !== undefined && { current }),
-        }],
-      },
-    };
-    render(arcs(false, currentDetails));
+    setGameStoreForTest({ gameState: bearsSnapshot(3, current) });
+    render(<CommittedArcs />);
     act(() => { vi.advanceTimersByTime(400); });
     expect(path()).toBeTruthy();
   });

@@ -547,27 +547,15 @@ export const PermanentCard = memo(function PermanentCard({
     const choice = getBoardChoiceView(waitingFor, gameObjects);
     return canActForWaitingState ? choice : null;
   }, [canActForWaitingState, gameObjects, waitingFor]);
-  // A spectator's display seat is PLAYER_ID (0), so the seat comparison alone
-  // would let a spectator toggle seat 0's choices; gate on the prompt authority.
-  const tapCreatureCostChoice = useMemo(
-    () =>
-      canActForWaitingState
-      && waitingFor?.type === "PayCost"
-      && waitingFor.data.kind.type === "TapCreatures"
-      && waitingFor.data.player === playerId
-        ? waitingFor.data
-        : null,
-    [canActForWaitingState, playerId, waitingFor],
-  );
-  const equipTargetChoice = useMemo(
-    () =>
-      canActForWaitingState
-      && waitingFor?.type === "EquipTarget"
-      && waitingFor.data.player === playerId
-        ? waitingFor.data
-        : null,
-    [canActForWaitingState, playerId, waitingFor],
-  );
+  // The prompt authority may authorize a different viewer from its named seat.
+  const tapCreatureCostChoice = canActForWaitingState
+    && waitingFor?.type === "PayCost"
+    && waitingFor.data.kind.type === "TapCreatures"
+    ? waitingFor.data
+    : null;
+  const equipTargetChoice = canActForWaitingState && waitingFor?.type === "EquipTarget"
+    ? waitingFor.data
+    : null;
   const isSelectableForManaCost = selectableManaCostCreatureIds.has(objectId);
   const isSelectedForManaCost = isSelectableForManaCost && selectedCardIds.includes(objectId);
   const isSelectableForBoardChoice = boardChoiceObjectIds.has(objectId) && boardChoice != null;

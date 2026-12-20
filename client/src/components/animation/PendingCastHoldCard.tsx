@@ -5,6 +5,7 @@ import { holdFlightVeil } from "../../animation/presenters/flightVeilHold.ts";
 import { usePendingCastSlotRect } from "../../hooks/usePendingCastSlotRect.ts";
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useSeatColor } from "../../hooks/useSeatColor.ts";
+import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { objectBack } from "../../services/sleeves.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -39,10 +40,11 @@ export function PendingCastHoldCard({ motionEnabled, flyingIds }: {
   const pendingDetails = id === null ? undefined : game?.derived?.stack_entry_details?.[String(id)];
   const caster = pendingDetails?.controller ?? pendingEntry?.controller;
   const playerId = usePlayerId();
+  const spectator = useSpectatorMode();
   const seatColor = useSeatColor(caster);
   // Subscribe for lobby-name updates; store helper owns display-name fallback.
   useMultiplayerStore((s) => s.playerNames);
-  const casterName = caster === undefined ? "" : getPlayerDisplayName(caster, playerId);
+  const casterName = caster === undefined ? "" : getPlayerDisplayName(caster, spectator ? undefined : playerId);
   // Wake only for the prompt's identity (waitingFor + pending_cast), not every
   // ordinary game-state commit, which would restart the bounded poll mid-flight.
   const promptRevision = useGameStore((s) => {

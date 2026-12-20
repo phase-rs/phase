@@ -1,5 +1,6 @@
 import {
-  boardFlightEndpoint, handLandingLayer, onScreen, opponentHandRow, sourceElement, viewportCardPose, type CardPose,
+  boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow, sourceElement,
+  viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { flashCardArrival, playCardLanding, rememberCardLanding } from "../cardLanding.ts";
@@ -86,6 +87,9 @@ export const presentBoardFlight = (
   };
   const accepts: BoardArcRequest["accepts"] = (game, presentedEvents) =>
     game === post && !!presentedEvents?.has(event) && stillThere(game);
+  const waitForAim = route.to === "Hand"
+    ? () => placementAtLaunch().layer === "drawer" && handReturnAwaitingDrawer(route.ownerId, objectId)
+    : undefined;
   const launch = (aim: () => CardPose | null) => {
     if (!from || context.presentationLifetime?.aborted) {
       releaseVeil?.();
@@ -96,6 +100,7 @@ export const presentBoardFlight = (
       flight: spec,
       timing: context.boardTiming,
       launchPlacement: placementAtLaunch,
+      ...(waitForAim && { waitForAim }),
       accepts,
       stillThere,
       onSettled: releaseVeil,

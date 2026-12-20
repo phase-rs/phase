@@ -148,7 +148,7 @@ beforeEach(() => {
   useGameStore.getState().reset();
   useAnimationStore.setState({ flightVeiledObjectIds: new Set(), flightVeilScopes: new Map() });
   usePreferencesStore.setState({ showOpponentsSleeves: true });
-  useMultiplayerStore.setState({ activePlayerId: 0, playerNames: new Map() });
+  useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false, playerNames: new Map() });
   setViewport(1024, 768);
   rafCalls = 0;
   vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
@@ -170,7 +170,7 @@ afterEach(() => {
   rafCalls = 0;
   document.body.innerHTML = "";
   useGameStore.getState().reset();
-  useMultiplayerStore.setState({ activePlayerId: null, playerNames: new Map() });
+  useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false, playerNames: new Map() });
   useAnimationStore.setState({ flightVeiledObjectIds: new Set(), flightVeilScopes: new Map() });
   vi.restoreAllMocks();
   if (widthDescriptor) Object.defineProperty(window, "innerWidth", widthDescriptor);
@@ -428,7 +428,9 @@ describe("PendingCastHoldCard", () => {
 
   it("shows the viewer's own cast with the You pill in the viewer's seat colour inside the stack slot", () => {
     mountStage(new DOMRect(120, 80, 100, 140));
+    useMultiplayerStore.setState({ playerNames: new Map([[0, "Alice"]]) });
     setGameStoreForTest({
+      gameMode: "online",
       gameState: pendingState(visibleElves(), { players: buildPlayers([0, 1, 2, 3]), seat_order: [0, 1, 2, 3] }),
     });
     const hold = renderHold();
@@ -443,6 +445,18 @@ describe("PendingCastHoldCard", () => {
     expect(caster.style.top).toBe(`${stackNameTagHitTopPx(cardSize.height)}px`);
     expect(caster.style.paddingTop).toBe(`${stackNameTagPillOffsetPx(cardSize.height)}px`);
     expect(caster.style.maxWidth).toBe(stackNameTagMaxWidthStyle(cardSize.height));
+  });
+
+  it("shows seat zero's real name to a spectator watching a held Lightning Bolt cast", () => {
+    mountStage(new DOMRect(120, 80, 100, 140));
+    useMultiplayerStore.setState({ activePlayerId: null, isSpectator: true, playerNames: new Map([[0, "Alice"]]) });
+    const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").instant().inHand().build();
+    const gameState = pendingState(bolt, {
+      derived: { stack_entry_details: { [X]: { source_name: "Lightning Bolt", kind_label: "Spell", is_pending: true } } },
+    });
+    setGameStoreForTest({ gameMode: "spectate", gameState });
+
+    expect(casterPill(renderHold())).toHaveTextContent(/^Alice$/);
   });
 
   it("shows an opponent's face-down cast with their display name and seat colour", () => {

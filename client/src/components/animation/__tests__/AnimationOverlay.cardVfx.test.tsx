@@ -55,9 +55,15 @@ vi.mock("../cardVfx/CardVfxLayer.tsx", async (importOriginal) => {
   };
 });
 
+const classic = vi.hoisted(() => ({ render: false }));
 vi.mock("../CastArcAnimation.tsx", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../CastArcAnimation.tsx")>();
-  return { ...actual, CastArcAnimation: vi.fn(() => null) };
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    CastArcAnimation: vi.fn((props: Parameters<typeof actual.CastArcAnimation>[0]) =>
+      classic.render ? createElement(actual.CastArcAnimation, props) : null),
+  };
 });
 vi.mock("../CardRevealBurst.tsx", () => ({ CardRevealBurst: vi.fn(() => null) }));
 vi.mock("../QuietRemovalAnimation.tsx", async (importOriginal) => {
@@ -166,6 +172,7 @@ const overlayCanvas = () => document.querySelector("canvas[data-card-vfx]");
 beforeEach(() => {
   currentSnapshot.clear();
   motion.reduced = false;
+  classic.render = false;
   useGameStore.setState({ lastCommittedSeq: 0 });
   layer.supported = undefined;
   usePreferencesStore.setState({
@@ -848,7 +855,89 @@ describe("commit-owned cast and arrival", () => {
     }
   });
 
-  it("hands a spell returned to an opponent's hand row to Classic with the row's clip and turn", () => {
+  it("keeps a Remand return above the opening drawer, waits at the origin, and lands in its slot", () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    layer.supported = true;
+    classic.render = true;
+    const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").instant();
+    const remand = gameObjectFactory.withId(X + 1).named("Remand").instant()
+      .params({ zone: "Stack", color: ["Blue"] }).build();
+    const pre = buildGameState({
+      objects: buildObjectMap(bolt.params({ zone: "Stack" }).build(), remand),
+      stack: [
+        buildStackEntry({ id: X, source_id: X }),
+        buildStackEntry({ id: X + 1, source_id: X + 1 }),
+      ],
+    });
+    const post = buildGameState({
+      objects: buildObjectMap(bolt.params({ zone: "Hand" }).build(), { ...remand, zone: "Graveyard" }),
+    });
+    const cancelled = { type: "SpellCountered", data: { object_id: X, countered_by: X + 1 } } as const;
+    const exit = { type: "ZoneChanged", data: { object_id: X, from: "Stack", to: "Hand" } } as const;
+    const events = [cancelled, exit];
+    const { container } = render(<div />);
+    mountAnchor(container, "data-stack-entry", X, 40, 270);
+    useGameStore.setState({ gameState: pre });
+    act(() => {
+      const animation = useAnimationStore.getState();
+      animation.setAnimationNewState(post);
+      animation.enqueueSteps([
+        { effects: events.map((event) => ({ event, duration: 500 })), duration: 500 },
+      ], 1);
+    });
+    renderOverlay();
+    expect(castArcs()).toEqual([]);
+
+    let gridTop = window.innerHeight + 50;
+    const drawer = document.createElement("div");
+    drawer.setAttribute("data-draw-drawer-hand", "0");
+    Object.defineProperty(drawer, "offsetWidth", { value: 400 });
+    Object.defineProperty(drawer, "offsetHeight", { value: 500 });
+    drawer.getBoundingClientRect = () => new DOMRect(0, gridTop, 400, 500);
+    const slot = document.createElement("div");
+    slot.setAttribute("data-draw-hand-card", String(X));
+    Object.defineProperty(slot, "offsetWidth", { value: 63 });
+    Object.defineProperty(slot, "offsetHeight", { value: 88 });
+    slot.getBoundingClientRect = () => new DOMRect(200, gridTop + 100, 63, 88);
+    drawer.append(slot);
+    document.body.append(drawer);
+    useUiStore.setState({ mobileHandOpen: true });
+
+    try {
+      commitPresentedState(events);
+      const arc = castArcs().at(-1);
+      expect(arc?.mode).toBe("stack-transfer");
+      expect(arc?.board.layer).toBe("drawer");
+      expect(arc?.board.aim()).toBeNull();
+
+      act(() => { vi.advanceTimersToNextFrame(); });
+      const flight = document.querySelector<HTMLElement>('[data-board-card-flight="stack-transfer"]');
+      expect(flight?.style.zIndex).toBe(String(GAME_Z.mobileHandDrawer + 1));
+      expect(flight?.style.visibility).toBe("visible");
+      expect(flight?.style.transform).toContain("translate(40px, 270px)");
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(true);
+
+      // The grid is now visible, but the slot still hasn't entered the viewport.
+      gridTop = window.innerHeight - 10;
+      act(() => { vi.advanceTimersByTime(350); });
+      expect(flight).toBeInTheDocument();
+      expect(flight?.style.transform).toContain("translate(40px, 270px)");
+
+      gridTop = 300;
+      expect(arc?.board.aim()).toMatchObject({ x: 231.5, y: 444, w: 63, h: 88 });
+      act(() => { vi.advanceTimersToNextFrame(); });
+      expect(flight).toBeInTheDocument();
+      act(() => { vi.advanceTimersByTime(1200); });
+      expect(flight).not.toBeInTheDocument();
+      expect(flight?.style.transform).toBe("translate(200px, 400px) rotate(0deg) scale(1, 1)");
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Hand")).toBe(false);
+    } finally {
+      drawer.remove();
+      useUiStore.setState({ mobileHandOpen: false });
+    }
+  });
+
+  it("keeps a return to an opponent's row on its clipped board layer even with the viewer's drawer open", () => {
     layer.supported = true;
     // Lightning Bolt controlled by seat 0, returned to its owner seat 1 by Remand.
     const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").ownedBy(1).controlledBy(0).instant();
@@ -867,6 +956,7 @@ describe("commit-owned cast and arrival", () => {
     const { container } = render(<div />);
     mountAnchor(container, "data-stack-entry", X, 40, 270);
     seed(exit, bolt.params({ zone: "Stack" }).build(), bolt.params({ zone: "Hand" }).build());
+    useUiStore.setState({ mobileHandOpen: true });
     try {
       renderOverlay();
       commitPresentedState([exit]);
@@ -878,6 +968,7 @@ describe("commit-owned cast and arrival", () => {
       act(() => castArcs()[0]?.onComplete());
     } finally {
       row.remove();
+      useUiStore.setState({ mobileHandOpen: false });
     }
   });
 

@@ -438,6 +438,11 @@ describe("zone-scoped anchors", () => {
     expect(anchors(1).opponentRow).toBe(true);
     expect(anchors(2).opponentRow).toBeUndefined();
     expect(anchors(3).opponentRow).toBeUndefined();
+
+    useGameStore.setState({ gameState: buildGameState({ active_player: 2, turn_decision_controller: 0 }) });
+    useUiStore.setState({ mobileHandOpen: true });
+    expect(anchors(1)).toMatchObject({ layer: "board", opponentRow: true });
+    expect(anchors(2).layer).toBe("drawer");
   });
 
   it("predicts no poses or board layer for a simultaneous-mulligan redraw whose review row is not on screen yet", () => {

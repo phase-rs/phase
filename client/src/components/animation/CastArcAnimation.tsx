@@ -9,6 +9,7 @@ import type { BackPresentation } from "../../services/sleeves.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import type { BoardFlightLayer } from "../../animation/boardMotion.ts";
 import { CardBackFallback } from "../card/CardBackFallback.tsx";
+import type { CardPose } from "./cardVfx/cardAnchors.ts";
 import { opponentRowStripProgress, useOpponentRowFlight } from "./opponentRowFlight.ts";
 
 import {
@@ -85,21 +86,9 @@ export function CastArcAnimation({
     const origin = board.from;
     const duration = boardFlightMs(mode) * timeScale;
     const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * timeScale : 0;
-    const startedAtMs = board.timing?.startedAtMs;
-    let began: number | undefined;
+    let began = board.timing?.startedAtMs;
     let frame: number;
-    const tick = (now: number) => {
-      if (board.signal?.aborted || !(duration > 0)) {
-        onComplete();
-        return;
-      }
-      const destination = board.aim();
-      if (!destination) {
-        onComplete();
-        return;
-      }
-      began ??= startedAtMs ?? Math.max(now, board.timing?.leaveAtMs ?? now);
-      const elapsed = Math.max(0, now - began);
+    const paint = (destination: CardPose, elapsed: number, now: number) => {
       const { t, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs);
       node.style.width = `${w}px`;
       node.style.height = `${h}px`;
@@ -115,6 +104,27 @@ export function CastArcAnimation({
       }
       if (arrivalRef.current) arrivalRef.current.style.visibility = t >= 0.5 ? "inherit" : "hidden";
       if (departureRef.current) departureRef.current.style.visibility = t < 0.5 ? "inherit" : "hidden";
+    };
+    const tick = (now: number) => {
+      if (board.signal?.aborted || !(duration > 0)) {
+        onComplete();
+        return;
+      }
+      const destination = board.aim();
+      if (!destination) {
+        if (board.waitForAim?.()) {
+          // Hold at the origin; start travel once the destination exists.
+          began = undefined;
+          paint(origin, 0, now);
+          frame = requestAnimationFrame(tick);
+          return;
+        }
+        onComplete();
+        return;
+      }
+      began ??= Math.max(now, board.timing?.leaveAtMs ?? now);
+      const elapsed = Math.max(0, now - began);
+      paint(destination, elapsed, now);
       if (elapsed >= duration + pressMs) onComplete();
       else frame = requestAnimationFrame(tick);
     };
