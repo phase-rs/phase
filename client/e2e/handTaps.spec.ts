@@ -137,6 +137,12 @@ async function sweepHand(page: Page) {
     let tappable = 0;
     let highest: { x: number; y: number; id: string } | undefined;
     const unseen = new Set<string>();
+    // The slim bar's glass runs over the hand's lower edge (the approved bar, served as 6183): the cards show through it,
+    // and a tap there belongs to the bar. What a card owes a finger is its visible part above the bar's top edge.
+    const bar = document.querySelector("[data-player-bar-slot]");
+    const row = document.querySelector("[data-two-mains]");
+    const barTop = bar ? Math.min(bar.getBoundingClientRect().top, row?.getBoundingClientRect().top ?? Infinity) : Infinity;
+    const above = new Map<string, number>();
     const wrong = new Set<string>();
     const overlapped = new Set<string>();
     for (const [x, y, card] of points) {
@@ -148,6 +154,7 @@ async function sweepHand(page: Page) {
       }
       if (taken) {
         tappable++;
+        if (y < barTop) above.set(card.dataset.objectId ?? "", (above.get(card.dataset.objectId ?? "") ?? 0) + 1);
         // A finger is not a pixel: a touch screen snaps a tap near an edge to the neighbouring card.
         const solid = card.matches("[data-hand-card]") && [[-12, 0], [12, 0], [0, 12], [0, -2]].every(([dx, dy]) => document.elementFromPoint(x + dx, y + dy)?.closest(fan) === card);
         if (card.matches("[data-zone-fan-card]") && cards.some((other) => {
@@ -161,11 +168,15 @@ async function sweepHand(page: Page) {
       // A control inside a scaled rail can reach a fraction of a pixel past its buttons: that is the button's edge, not an empty box.
       if (hit && Array.from(hit.querySelectorAll("button"), (button) => button.getBoundingClientRect())
         .some((r) => x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 1 && y <= r.bottom + 1)) continue;
+      if (bar && hit && (bar.contains(hit) || row?.contains(hit))) continue;
       let node = hit;
       while (node && !node.contains(card) && !paints(node)) node = node.parentElement;
       if (!node || node.contains(card)) unseen.add(`${hit?.tagName.toLowerCase()}.${hit?.getAttribute("class")}`.slice(0, 120));
     }
-    return { tappable, highest, unseen: [...unseen], wrong: [...wrong], overlapped: [...overlapped].sort() };
+    // With a bar, every hand card must take taps on a real stretch of itself above the bar (8 probes 4px apart is 32px of it).
+    const hand = cards.filter((card) => card.matches("[data-hand-card]")).map((card) => card.dataset.objectId ?? "");
+    const barred = bar ? hand.filter((id) => (above.get(id) ?? 0) < 8) : [];
+    return { tappable, highest, unseen: [...unseen], wrong: [...wrong], overlapped: [...overlapped].sort(), barred };
   });
 }
 
@@ -200,9 +211,10 @@ for (const size of sizes.filter((entry) => process.env.PHASE_E2E_FULL || default
 
     test(`every part of ${size.hand} hand cards that shows takes the tap`, async ({ page }) => {
       await loadBoard(page, size.hand, size.seats);
-      const { tappable, highest, unseen, wrong } = await sweepHand(page);
+      const { tappable, highest, unseen, wrong, barred } = await sweepHand(page);
       expect(wrong).toEqual([]);
       expect(unseen).toEqual([]);
+      expect(barred, "hand cards with under 8 tap probes above the bar").toEqual([]);
       expect(tappable).toBeGreaterThan(500);
       await expectRailButtonsTappable(page);
 
