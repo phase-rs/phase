@@ -955,7 +955,7 @@ fn card_database_creature_type_vocabulary_excludes_canonical_noncreature_subtype
             "",
         ),
         build_real_face(
-            "Lowercase Vehicle Kindred",
+            "Uppercase Vehicle Kindred",
             ManaCost::Cost {
                 shards: Vec::new(),
                 generic: 2,
@@ -963,7 +963,7 @@ fn card_database_creature_type_vocabulary_excludes_canonical_noncreature_subtype
             CardType {
                 supertypes: Vec::new(),
                 core_types: vec![CoreType::Kindred, CoreType::Artifact],
-                subtypes: vec!["vehicle".to_string(), "Testpilot".to_string()],
+                subtypes: vec!["VEHICLE".to_string(), "Testpilot".to_string()],
             },
             None,
             &[],
@@ -993,7 +993,7 @@ fn card_database_creature_type_vocabulary_excludes_canonical_noncreature_subtype
             CardType {
                 supertypes: Vec::new(),
                 core_types: vec![CoreType::Artifact, CoreType::Creature],
-                subtypes: vec!["customgadget".to_string(), "Testrat".to_string()],
+                subtypes: vec!["Customgadget".to_string(), "Testrat".to_string()],
             },
             Some((2, 2)),
             &[],
