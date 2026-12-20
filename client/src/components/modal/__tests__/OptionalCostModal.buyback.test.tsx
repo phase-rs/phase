@@ -1,8 +1,8 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { I18nextProvider } from "react-i18next";
 import { capturedBuyback } from "../../../adapter/__tests__/buybackFixture";
-import type { ChoicePresentation } from "../../../adapter/types";
+import type { ChoicePresentation, ManaCost } from "../../../adapter/types";
 import i18n from "../../../i18n";
 import { SUPPORTED_LNGS } from "../../../i18n/resources";
 import { OptionalCostModal } from "../../../pages/GamePage";
@@ -124,14 +124,41 @@ it.each(["absent", "wrong", "missing", "extra", "duplicate", "null", "answer", "
 const broken = [undefined, { type: "NoCost" }, ...[
   { generic: 3 }, { shards: [] },
   ...[-1, 0.5, 2 ** 32, "3"].map((generic) => ({ generic, shards: [] })),
-  ...[["X"], ["Bogus"], [null], {}, 7].map((shards) => ({ generic: 3, shards })),
+  ...[["X", "Bogus"], ["Bogus"], [null], {}, 7].map((shards) => ({ generic: 3, shards })),
 ].map((fields) => ({ type: "Cost", ...fields }))];
 
-it.each([...broken, { type: "Cost", generic: 4, shards: [] }])("falls back on question price %j", (cost) => {
+it.each([
+  ...broken, { type: "Cost", generic: 3, shards: ["X"] }, { type: "Cost", generic: 4, shards: [] },
+])("falls back on question price %j", (cost) => {
   for (const name of ["Capsize", "MindGames"] as const) {
     const frame = capturedBuyback(name);
     frame.view!.question = { type: "PayBuyback", cost } as never;
     fallback(frame, frame.view!.interaction_id!, name);
+  }
+});
+
+it.each([
+  ["Replicate", /^Cast without paying/],
+  ["Other", "Skip"],
+] as const)("keeps legacy %s answers for {X}{R} even with a matching buyback question", (origin, decline) => {
+  const frame = capturedBuyback();
+  const offer = frame.wait.data.cost;
+  if (offer.type !== "Optional") throw Error();
+  const cost: ManaCost = { type: "Cost", generic: 0, shards: ["X", "Red"] };
+  frame.wait.data.origin = origin;
+  offer.data.repeatable = origin === "Replicate";
+  offer.data.cost.cost = cost;
+  frame.view!.question = { type: "PayBuyback", cost };
+  for (const view of [undefined, frame.view]) {
+    mount({ ...frame, view });
+    expect(screen.queryByText(yes)).toBeNull();
+    const pay = button(/^Pay /);
+    expect(within(pay).getAllByRole("img").map((img) => img.getAttribute("alt"))).toEqual(["X", "R"]);
+    fireEvent.click(pay);
+    fireEvent.click(button(decline));
+    expect(dispatch.mock.calls).toEqual([[payload(0)], [payload(1)]]);
+    dispatch.mockClear();
+    cleanup();
   }
 });
 
