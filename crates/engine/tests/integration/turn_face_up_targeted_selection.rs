@@ -10,7 +10,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{Effect, EffectKind, TargetRef};
+use engine::types::ability::{Effect, EffectKind, TargetChoiceTiming, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
@@ -865,6 +865,158 @@ fn zimone_landfall_otherwise_selects_one_face_down_permanent() {
         "reach-guard: the chosen permanent restored its real face"
     );
     assert_clean_priority(&runner);
+}
+
+/// CR 115.10a + CR 608.2d + persisted restore: a save written while Zimone's
+/// second landfall trigger (carrying the described `else` turn-up) is on the
+/// stack restores and offers only face-down permanents. A legacy v0.147.1 save
+/// whose `else` turn-up still carries stack timing with no recorded target is
+/// refused instead of prompting with illegal face-up choices.
+#[test]
+fn zimone_save_with_second_landfall_trigger_restores_and_legacy_branch_is_refused() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_creature_from_oracle(P0, "Zimone, Mystery Unraveler", 3, 3, ORACLE_ZIMONE)
+        .id();
+    scenario
+        .add_enchantment_from_oracle(P0, "Exploration", ORACLE_EXPLORATION)
+        .id();
+    let glacial = scenario
+        .add_creature_to_hand_from_oracle(P0, "Glacial Stalker", 4, 5, ORACLE_GLACIAL_STALKER)
+        .id();
+    let sagu = scenario
+        .add_creature_to_library_top(P0, "Sagu Archer", 2, 5)
+        .from_oracle_text(ORACLE_SAGU_ARCHER)
+        .id();
+    let land_one = scenario
+        .add_land_to_hand(P0, "Forest")
+        .as_basic()
+        .with_subtypes(vec!["Forest"])
+        .id();
+    let land_two = scenario
+        .add_land_to_hand(P0, "Island")
+        .as_basic()
+        .with_subtypes(vec!["Island"])
+        .id();
+    let mut runner = scenario.build();
+
+    stage_face_down_preexisting(&mut runner, P0, glacial);
+    let first_card_id = runner.state().objects[&land_one].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: land_one,
+            card_id: first_card_id,
+        })
+        .expect("first land play is accepted");
+    drive_to_priority(&mut runner);
+    assert!(
+        runner.state().objects[&sagu].zone == Zone::Battlefield
+            && runner.state().objects[&sagu].face_down,
+        "reach-guard: first landfall manifested Sagu Archer face down"
+    );
+
+    let second_card_id = runner.state().objects[&land_two].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: land_two,
+            card_id: second_card_id,
+        })
+        .expect("Exploration makes the second land play legal");
+    assert!(
+        runner.state().stack.iter().any(|entry| matches!(
+            &entry.kind,
+            StackEntryKind::TriggeredAbility { ability, .. }
+                if ability_contains_targeted_turn_face_up(ability)
+        )),
+        "reach-guard: Zimone's second landfall trigger is on the stack, waiting_for={:?}",
+        runner.state().waiting_for
+    );
+
+    // A save written by this build round-trips through the wire form and
+    // resumes with only face-down permanents as turn-up choices.
+    let saved = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+        .expect("current save serializes");
+    let restored = serde_json::from_str::<PersistedGameState>(&saved)
+        .expect("current save decodes")
+        .into_game_state()
+        .expect("a save written by this build must still restore");
+    let mut resumed = GameRunner::from_state(restored);
+    resolve_stack_until_prompt(&mut resumed);
+    assert!(
+        matches!(
+            resumed.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+        ),
+        "restored save reaches Zimone's optional turn-up, got {:?}",
+        resumed.state().waiting_for
+    );
+    resumed
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept the optional turn-up");
+    let WaitingFor::ChooseFromZoneChoice { cards, .. } = resumed.state().waiting_for.clone() else {
+        panic!(
+            "expected ChooseFromZoneChoice, got {:?}",
+            resumed.state().waiting_for
+        );
+    };
+    assert_eq!(
+        sorted_ids(cards),
+        sorted_ids(vec![glacial, sagu]),
+        "the restored described choice offers only face-down permanents"
+    );
+
+    // The released v0.147.1 shape omits `target_choice_timing` (defaulting to
+    // Stack) with no recorded target, so the same trigger would build an
+    // illegal target slot from the `else` branch.
+    fn make_legacy_stack_timed(node: &mut engine::types::ability::ResolvedAbility) -> bool {
+        if matches!(
+            &node.effect,
+            Effect::TurnFaceUp { target } if !target.is_context_ref()
+        ) {
+            assert_eq!(
+                node.target_choice_timing,
+                TargetChoiceTiming::Resolution,
+                "reach-guard: this build stamps the described turn-up resolution-timed"
+            );
+            node.target_choice_timing = TargetChoiceTiming::Stack;
+            node.targets.clear();
+            return true;
+        }
+        node.child_links_mut()
+            .any(|(_, child)| make_legacy_stack_timed(child))
+    }
+
+    let mut legacy = runner.state().clone();
+    let entry = legacy.stack.back_mut().expect("second landfall trigger");
+    let ability = entry.ability_mut().expect("triggered ability on the stack");
+    assert!(
+        make_legacy_stack_timed(ability),
+        "reach-guard: the trigger carries a targeted TurnFaceUp branch"
+    );
+    let legacy_json = serde_json::to_string(&PersistedGameState::capture(legacy))
+        .expect("legacy save serializes");
+    let error = serde_json::from_str::<PersistedGameState>(&legacy_json)
+        .expect("legacy save decodes")
+        .into_game_state()
+        .expect_err("a legacy save whose Zimone else branch lost its target must be refused");
+    assert_eq!(
+        error,
+        PersistedRestoreError::UnsupportedStackObject(
+            "targeted TurnFaceUp stack object is missing its recorded target"
+        )
+    );
+}
+
+fn ability_contains_targeted_turn_face_up(
+    ability: &engine::types::ability::ResolvedAbility,
+) -> bool {
+    matches!(
+        &ability.effect,
+        Effect::TurnFaceUp { target } if !target.is_context_ref()
+    ) || ability
+        .child_links()
+        .any(|(_, child)| ability_contains_targeted_turn_face_up(child))
 }
 
 /// CR 608.2d + CR 116.2b + CR 708.7: real Karlov Watchdog ("Permanents your

@@ -73,11 +73,12 @@ pub fn resolve(
         if !object_can_be_turned_face_up(state, id) {
             continue;
         }
-        // CR 701.40g + CR 701.58g + CR 730.2g: a battlefield face-down
-        // permanent represented by an instant or sorcery card is revealed and
-        // left face down instead of being turned face up (no TurnedFaceUp
-        // event, so turn-face-up triggers do not fire). The exile path below
-        // for Imprint flip cards (Clone Shell class) is unchanged.
+        // CR 701.40g + CR 701.58g: an unmerged battlefield face-down permanent
+        // represented by an instant or sorcery card is revealed and left face
+        // down instead of being turned face up (no TurnedFaceUp event, so
+        // turn-face-up triggers do not fire). Merged permanents are not covered
+        // by this guard (CR 730.2f/g remain outside this PR's claim). The exile
+        // path below for Imprint flip cards (Clone Shell class) is unchanged.
         let represented_by_instant_or_sorcery = state.objects.get(&id).is_some_and(|obj| {
             obj.zone == Zone::Battlefield
                 && obj.back_face.as_ref().is_some_and(|back| {
