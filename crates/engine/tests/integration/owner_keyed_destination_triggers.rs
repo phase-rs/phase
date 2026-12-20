@@ -3786,7 +3786,7 @@ fn teysa_doubles_bastion_but_not_sefris_for_the_same_death() {
 }
 
 #[test]
-fn teysa_doubles_the_first_land_event_but_respects_sand_scouts_trigger_limit() {
+fn teysa_doubles_a_lone_first_land_death_but_respects_sand_scouts_trigger_limit() {
     let db = shared_card_db().expect("integration card database");
     for manifest in [false, true] {
         let mut scenario = GameScenario::new();
@@ -4591,8 +4591,8 @@ fn doubler_reads_only_the_selected_graveyard_firing_ceiling() {
                 runner.state().objects[&forest].card_types.core_types,
                 [CoreType::Land]
             );
-            // CR 603.2d + CR 603.2h: Teysa adds a firing unless the
-            // selected ability has reached its own firing ceiling.
+            // CR 101.2 + CR 603.2d: for this lone death, Teysa adds a
+            // firing unless the selected ability has reached its printed ceiling.
             assert_teysa_triggers(&mut runner, &[watcher; 3][..=firings]);
             let state = runner.state();
             assert_eq!(
