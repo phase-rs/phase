@@ -821,7 +821,15 @@ export function additionalCostChoices(
       const operand = cost.data?.cost;
       if (!operand || typeof operand.type !== "string"
         || (operand.type === "Mana" && !isDisplayableManaCost(operand.cost))) {
-        return { title: i18n.t("game:cardChoice.discard.reason.additionalCost"), options: [] };
+        // Older saves can still be waiting for an unpayable replicate cost.
+        // Preserve the engine's decline index without formatting a mana price.
+        const restoredReplicate = origin === "Replicate" && operand?.type === "Mana"
+          && typeof operand.cost === "object" && operand.cost !== null
+          && "type" in operand.cost && operand.cost.type === "NoCost";
+        return {
+          title: i18n.t("game:cardChoice.discard.reason.additionalCost"),
+          options: restoredReplicate ? [{ id: "1", label: i18n.t("game:optionalCost.replicate.decline") }] : [],
+        };
       }
       if (origin === "Replicate" && cost.data.cost.type !== "Mana") {
         return {

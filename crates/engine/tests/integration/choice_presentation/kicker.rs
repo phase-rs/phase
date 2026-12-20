@@ -1577,7 +1577,6 @@ pub(super) fn cascade_hit(
     name: &str,
     budget: &str,
 ) -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
-    use engine::types::{actions::CastChoice, game_state::CastOfferKind};
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
     pool(&mut s, P0, budget);
@@ -1585,6 +1584,23 @@ pub(super) fn cascade_hit(
     let miss = card(&mut s, P0, "Mountain", Zone::Library);
     let hit = card(&mut s, P0, name, Zone::Library);
     let bottom = card(&mut s, P0, "Forest", Zone::Library);
+    let (r, parent) = cast_cascade_hit(s, elf, miss, hit);
+    let grant = offer(&r, hit).1.casting_permission_index.unwrap();
+    assert!(r.state().objects[&hit]
+        .casting_permissions
+        .get(grant.0)
+        .is_some());
+    assert_eq!(r.state().resolving_stack_entry.as_ref().unwrap().id, parent);
+    (r, elf, miss, hit, bottom)
+}
+
+fn cast_cascade_hit(
+    s: GameScenario,
+    elf: ObjectId,
+    miss: ObjectId,
+    hit: ObjectId,
+) -> (GameRunner, ObjectId) {
+    use engine::types::{actions::CastChoice, game_state::CastOfferKind};
     let mut r = start(s, elf);
     assert_eq!(r.state().library_of(P0).front(), Some(&miss));
     let parent = r.state().stack.last().unwrap().id;
@@ -1597,13 +1613,26 @@ pub(super) fn cascade_hit(
     })
     .unwrap();
 
-    let grant = offer(&r, hit).1.casting_permission_index.unwrap();
-    assert!(r.state().objects[&hit]
-        .casting_permissions
-        .get(grant.0)
-        .is_some());
-    assert_eq!(r.state().resolving_stack_entry.as_ref().unwrap().id, parent);
-    (r, elf, miss, hit, bottom)
+    (r, parent)
+}
+
+#[test]
+fn cascade_skips_unpayable_replicate() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    pool(&mut s, P0, "CCRG");
+    card(&mut s, P0, "Djinn Illuminatus", Zone::Battlefield);
+    let elf = card(&mut s, P0, "Bloodbraid Elf", Zone::Hand);
+    let miss = card(&mut s, P0, "Mountain", Zone::Library);
+    let hit = card(&mut s, P0, "Crashing Footfalls", Zone::Library);
+    let (r, _) = cast_cascade_hit(s, elf, miss, hit);
+    finished(&r, hit, &[], 0);
+    assert!(r.state().resolving_stack_entry.is_none());
+    assert!(r.state().objects[&hit].casting_permissions.is_empty());
+    assert_eq!(
+        r.state().stack.iter().map(|e| e.id).collect::<Vec<_>>(),
+        [elf, hit]
+    );
 }
 
 #[test]

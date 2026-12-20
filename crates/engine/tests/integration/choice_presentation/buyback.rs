@@ -228,6 +228,7 @@ fn draw_offer() {
             assert!(p.ability.targets.is_empty() && p.casting_permission_index.is_none());
             assert_eq!(p.alternative_cost_election, Election::Undecided);
             assert_eq!(presented(&r, id, "{5}").is_string(), bound);
+            assert_buyback_answers(&r);
             assert!(r.state().objects[&id].casting_permissions.is_empty());
             let mut broken = r.state().clone();
             pending(&mut broken).casting_permission_index = Some(CastingPermissionIndex(0));
@@ -271,6 +272,7 @@ fn foretold_four_branches() {
             assert_eq!(p.additional_cost_flow, Some(optional("{5}")));
             answer(&mut r, alt);
             presented(&r, id, "{5}");
+            assert_buyback_answers(&r);
             assert_eq!(
                 offer(&r, id).1.alternative_cost_election,
                 if alt == 0 {
@@ -349,7 +351,7 @@ fn provisional_announcement() {
 fn occurrence_authority() {
     let (r, id) = spell(DRAW, "CCCCCU");
     presented(&r, id, "{5}");
-    for change in 0..8 {
+    for change in 0..5 {
         let mut state = r.state().clone();
         let slots = &mut state.active_interaction_slots;
         assert_eq!(slots.len(), 1);
@@ -359,15 +361,32 @@ fn occurrence_authority() {
             1 => slots.push(slots[0].clone()),
             2 => state.interaction_session_id = Some(InteractionSessionId(String::new())),
             3 => state.next_interaction_serial = "0".into(),
-            4 => state.next_interaction_serial = "x".into(),
-            _ => {
-                slots[0].interaction_id.0 = match change {
-                    5 => String::new(),
-                    6 => "  ".into(),
-                    _ => "a".repeat(257),
-                }
-            }
+            _ => state.next_interaction_serial = "x".into(),
         }
+        withheld(&state);
+    }
+}
+
+#[test]
+fn unusable_occurrence() {
+    use engine::game::interaction::{derive_viewer_interaction, MAX_INTERACTION_STRING_LEN};
+
+    let (r, id) = spell(DRAW, "CCCCCU");
+    presented(&r, id, "{5}");
+    for invalid in [
+        String::new(),
+        "  ".into(),
+        "a".repeat(MAX_INTERACTION_STRING_LEN + 1),
+    ] {
+        let mut state = r.state().clone();
+        state.active_interaction_slots[0].interaction_id.0 = invalid;
+        // Slot ownership and lookup still agree. Only the occurrence ID is unusable.
+        let filtered = filter_state_for_viewer(&state, P0);
+        let interaction = derive_viewer_interaction(&state, &filtered, P0);
+        assert_eq!(
+            interaction.interaction_ids,
+            [state.active_interaction_slots[0].interaction_id.clone()]
+        );
         withheld(&state);
     }
 }
@@ -510,9 +529,31 @@ fn buyback_grant_attribution() {
                         keyword: keyword(grant),
                     },
                 });
-            for granted in [&battlefield, &player, &next_spell] {
-                withheld(granted);
+            for granted in [battlefield, player, next_spell] {
+                withheld(&granted);
                 assert_eq!(granted.waiting_for, state.waiting_for);
+
+                // Decline and inspect the actual cast snapshot. An identical
+                // grant merges with the printed keyword, a distinct one survives.
+                let mut cast = GameRunner::from_state(granted);
+                answer(&mut cast, 1);
+                assert!(matches!(
+                    cast.state().waiting_for,
+                    WaitingFor::Priority { .. }
+                ));
+                assert!(cast.state().pending_cast.is_none());
+                assert_eq!(zone(&cast, id), Zone::Stack);
+                let merged = cast.state().objects[&id]
+                    .cast_spell_keywords
+                    .iter()
+                    .filter(|kw| matches!(kw, Keyword::Buyback(_)))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                assert!(merged.contains(&keyword(grant)));
+                assert_eq!(merged.len(), 1 + usize::from(printed && grant != cost));
+                if printed {
+                    assert!(merged.contains(&keyword(cost)));
+                }
             }
         }
     }
@@ -807,31 +848,35 @@ fn capture_buyback_frames() {
     .unwrap();
 }
 
+fn assert_buyback_answers(r: &GameRunner) {
+    for actions in [
+        engine::ai_support::legal_actions(r.state()),
+        engine::ai_support::candidate_actions(r.state())
+            .into_iter()
+            .map(|c| c.action)
+            .collect(),
+    ] {
+        assert_eq!(
+            actions
+                .into_iter()
+                .filter_map(|a| if let GameAction::DecideOptionalCost { index } = a {
+                    Some(index)
+                } else {
+                    None
+                })
+                .collect::<Vec<_>>(),
+            [0, 1]
+        );
+    }
+}
+
 #[test]
 fn binary_buyback() {
     for i in [0, 1] {
         let (mut r, id, bears) = targeted(BOUNCE, "CCCCUU");
         let first = presented(&r, id, "{3}");
         let before = checkpoint(r.state());
-        for actions in [
-            engine::ai_support::legal_actions(r.state()),
-            engine::ai_support::candidate_actions(r.state())
-                .into_iter()
-                .map(|c| c.action)
-                .collect(),
-        ] {
-            assert_eq!(
-                actions
-                    .into_iter()
-                    .filter_map(|a| if let GameAction::DecideOptionalCost { index } = a {
-                        Some(index)
-                    } else {
-                        None
-                    })
-                    .collect::<Vec<_>>(),
-                [0, 1]
-            );
-        }
+        assert_buyback_answers(&r);
         for index in [2, usize::MAX] {
             assert!(matches!(
                 r.act(GameAction::DecideOptionalCost { index }),
@@ -1128,7 +1173,7 @@ fn cost_shape() {
             repeatability: Repeat::Once,
         },
     ];
-    for change in 0..9 {
+    for change in 0..4 {
         let mut value = optional("{3}");
         let AdditionalCost::Optional {
             cost,
@@ -1142,27 +1187,6 @@ fn cost_shape() {
             0 => *repeatability = Repeat::Repeatable,
             1 => *printed_additional_cost_ordinal = Some(0),
             2 => *cost = mana_cost("{4}"),
-            3 => *cost = mana_cost("{X}"),
-            4 => {
-                *cost = AbilityCost::Mana {
-                    cost: ManaCost::NoCost,
-                }
-            }
-            5 => {
-                *cost = AbilityCost::Mana {
-                    cost: ManaCost::SelfManaCost,
-                }
-            }
-            6 => {
-                *cost = AbilityCost::Mana {
-                    cost: ManaCost::SelfManaValue,
-                }
-            }
-            7 => {
-                *cost = AbilityCost::Mana {
-                    cost: ManaCost::SelfManaCostReduced { reduction: 1 },
-                }
-            }
             _ => {
                 *cost = AbilityCost::PayLife {
                     amount: engine::types::ability::QuantityExpr::Fixed { value: 3 },
@@ -1178,6 +1202,52 @@ fn cost_shape() {
         };
         *cost = value;
         withheld(&bad);
+    }
+}
+
+#[test]
+fn matching_buyback_cost_shape() {
+    use engine::database::card_db::CardDatabase;
+
+    let (r, id, _) = targeted(BOUNCE, "CCCCUU");
+    presented(&r, id, "{3}");
+    let db = r.state().card_db.as_ref().unwrap();
+    let mut data: Value =
+        serde_json::from_str(&db.export_subset_json(&[BOUNCE.to_owned()].into())).unwrap();
+    // No printed buyback has a symbolic price. Change every mirror together
+    // so agreement with the face cannot mask a missing fixed-price check.
+    for (mana, fixed) in [
+        (price("{2}{U}"), true),
+        (price("{X}"), false),
+        (ManaCost::NoCost, false),
+        (ManaCost::SelfManaCost, false),
+        (ManaCost::SelfManaValue, false),
+        (ManaCost::SelfManaCostReduced { reduction: 1 }, false),
+    ] {
+        let mut state = r.state().clone();
+        let WaitingFor::OptionalCostChoice { cost, .. } = &mut state.waiting_for else {
+            panic!()
+        };
+        *cost = AdditionalCost::Optional {
+            cost: AbilityCost::Mana { cost: mana.clone() },
+            repeatability: Repeat::Once,
+            printed_additional_cost_ordinal: None,
+        };
+        let spell = state.objects.get_mut(&id).unwrap();
+        spell.additional_cost = Some(cost.clone());
+        spell.keywords = vec![Keyword::Buyback(BuybackCost::Mana(mana.clone()))];
+        spell.base_keywords.clone_from(&spell.keywords);
+        data["capsize"]["keywords"] = json!(spell.keywords);
+        data["capsize"]["additional_cost"] = json!(cost);
+        engine::game::install_card_db(
+            &mut state,
+            std::sync::Arc::new(CardDatabase::from_json_str(&data.to_string()).unwrap()),
+        );
+        if fixed {
+            presented(&GameRunner::from_state(state), id, "{2}{U}");
+        } else {
+            withheld(&state);
+        }
     }
 }
 

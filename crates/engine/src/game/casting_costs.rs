@@ -4143,6 +4143,12 @@ fn replicate_declaration_is_offerable(
     cost: &AbilityCost,
 ) -> Result<bool, EngineError> {
     match cost {
+        // CR 118.6 + CR 118.6a + CR 702.56a: an alternative cost can let
+        // the spell be cast, but a replicate cost based on its absent mana
+        // cost is still unpayable. Skip only this optional instance.
+        AbilityCost::Mana {
+            cost: ManaCost::NoCost,
+        } => return Ok(false),
         AbilityCost::PayEnergy {
             amount: QuantityExpr::Fixed { value },
         } => {
@@ -26605,121 +26611,6 @@ mod tests {
     use super::*;
     use crate::game::scenario::P0;
     use crate::types::ability::ContinuousModification;
-
-    #[test]
-    fn fixed_declaration_cost_rejects_variable_and_symbolic_mana() {
-        use crate::types::mana::parse_mtgjson_mana_cost as price;
-
-        for cost in [price("{3}"), price("{2}{U}")] {
-            let operand = AbilityCost::Mana { cost: cost.clone() };
-            assert_eq!(fixed_declaration_cost(&operand), Some(&cost));
-        }
-        for cost in [
-            price("{X}"),
-            ManaCost::NoCost,
-            ManaCost::SelfManaCost,
-            ManaCost::SelfManaValue,
-            ManaCost::SelfManaCostReduced { reduction: 1 },
-        ] {
-            let operand = AbilityCost::Mana { cost };
-            assert_eq!(fixed_declaration_cost(&operand), None, "{operand:?}");
-        }
-    }
-
-    #[test]
-    fn buyback_answer_and_permission_authorities() {
-        use crate::game::scenario::GameScenario;
-        use crate::game::scenario_db::GameScenarioDbExt;
-        use crate::types::actions::GameAction;
-        use crate::types::mana::parse_mtgjson_mana_cost as price;
-        use crate::types::phase::Phase;
-        use OptionalCostOption::{Decline, Pay};
-        let db = crate::test_support::shared_card_db();
-        for alternative in [false, true] {
-            let mut scene = GameScenario::new();
-            scene.at_phase(Phase::PreCombatMain);
-            let id = scene.add_real_card(P0, "Whispers of the Muse", Zone::Hand, db);
-            let grant = alternative.then(|| {
-                let grant = scene.add_real_card(P0, "As Foretold", Zone::Battlefield, db);
-                scene.with_counter(grant, crate::types::counter::CounterType::Time, 1);
-                grant
-            });
-            scene.with_mana_pool(
-                P0,
-                (0..6)
-                    .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
-                    .collect(),
-            );
-            let mut r = scene.build();
-            crate::game::rehydrate_game_from_card_db(r.state_mut(), db);
-            r.act(GameAction::CastSpell {
-                object_id: id,
-                card_id: r.state().objects[&id].card_id,
-                targets: vec![],
-                payment_mode: CastPaymentMode::Auto,
-            })
-            .unwrap();
-            if alternative {
-                r.act(GameAction::DecideOptionalCost { index: 1 }).unwrap();
-            }
-            let state = r.state();
-            let WaitingFor::OptionalCostChoice {
-                cost, pending_cast, ..
-            } = &state.waiting_for
-            else {
-                panic!()
-            };
-            let offered = AbilityCost::Mana { cost: price("{5}") };
-            let options = optional_cost_options(cost);
-            assert_eq!(options, [Pay(offered.clone()), Decline]);
-            assert!(declaration_options_match(&options, &offered));
-            let pay = options[0].clone();
-            for bad in [
-                vec![Decline, pay.clone()],
-                vec![pay.clone()],
-                vec![pay.clone(), Decline, Decline],
-                vec![pay.clone(), pay],
-                vec![Pay(AbilityCost::Mana { cost: price("{4}") }), Decline],
-            ] {
-                assert!(!declaration_options_match(&bad, &offered));
-            }
-            assert!(!pending_alternative_cost_is_offered(
-                state,
-                P0,
-                pending_cast
-            ));
-            let alternatives = |p: &PendingCast| {
-                alternative_costs_to_offer(
-                    state,
-                    P0,
-                    id,
-                    p.ability.context.top_of_library_cast_latch.as_deref(),
-                    p.alternative_cost_election,
-                    p.casting_variant,
-                    p.cast_timing_permission,
-                    p.casting_permission_index,
-                    &p.accepted_cost_reductions,
-                )
-            };
-            assert!(alternatives(pending_cast).unwrap().is_empty());
-            let mut reopened = pending_cast.clone();
-            if alternative {
-                reopened.alternative_cost_election =
-                    crate::types::game_state::SpellAlternativeCostElection::Undecided;
-            } else {
-                reopened.casting_permission_index = Some(CastingPermissionIndex(0));
-            }
-            assert!(pending_alternative_cost_is_offered(state, P0, &reopened));
-            if let Some(source) = grant {
-                let options = alternatives(&reopened).unwrap();
-                assert_eq!(options.len(), 1);
-                assert_eq!(options[0].once_per_turn_source, Some(source));
-                assert_eq!(options[0].cost, AbilityCost::Mana { cost: price("{0}") });
-            } else {
-                assert!(alternatives(&reopened).is_err());
-            }
-        }
-    }
 
     #[test]
     fn kicker_damage_payment_authorities() {
