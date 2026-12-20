@@ -3238,3 +3238,13 @@ html[data-strip="1"] :is([data-density="3"], [data-density="4"]) .two-mains-step
    scaled with the row that is 78px of box for a 50px icon, which put the pair's boxes 19px past the strip. Trim the unused part
    (the target stays 60px wide) so the row fits its frame. */
 html[data-strip="1"] [data-density="5"] [data-testid="priority-mode-chips"] > button { width: 34px; }
+
+/* iPad held upright (the tightest fit): the current step's name comes back, on two small lines of 10px, in a 60px slot. The room comes
+   from the five step tiles, which were 57px wide for a 44px target, and from the gaps between the icons. */
+html[data-strip="1"] [data-density="5"] .two-mains-left,
+html[data-strip="1"] [data-density="5"] .two-mains-track { gap: 8px; }
+html[data-strip="1"] [data-density="5"] .two-mains-track > .two-mains-step:not([data-phase-current]) { width: 44px; min-width: 44px; padding-inline: 0; }
+html[data-strip="1"] [data-density="5"] .two-mains-step-slot,
+html[data-strip="1"] [data-density="5"] .two-mains-step-slot[data-wrap] {
+  display: block; width: 60px; margin-right: 0; font-size: 10px; line-height: 1.1; white-space: normal; text-overflow: clip; overflow: visible; text-align: center;
+}
