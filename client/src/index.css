@@ -2986,6 +2986,8 @@ select.select-dark option {
 /* Gathered, the row can still be a few pixels too wide (iPad portrait, 1.3 scale): its side padding gives way, so the mana stays on the strip. */
 @media (min-width: 64rem) {
   html:root [data-player-bar-layout]:has([data-gathered]) { padding-inline: 4px; }
+  html:root [data-player-bar-layout]:has([data-gathered]) > .min-w-0 { padding-left: 4px; }
+  html:root [data-player-bar-layout]:has([data-gathered]) .two-mains-track { margin-inline: 0; }
 }
 }
 @media (min-width: 64rem) and (pointer: coarse) {
