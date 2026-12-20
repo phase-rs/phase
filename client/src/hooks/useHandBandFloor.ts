@@ -47,6 +47,13 @@ export function useHandBandFloor(active: boolean): void {
       // The slot is where the plate is docked; the plate itself moves with the player's saved offset.
       const slot = document.querySelector<HTMLElement>("[data-player-bar-slot]");
       // The hand and the plate mount after this page does: watch each once it exists.
+      // A node the page replaced is gone: stop holding it.
+      for (const node of watched) {
+        if (!node.isConnected) {
+          watched.delete(node);
+          observer?.unobserve(node);
+        }
+      }
       for (const node of [probe, row, slot, document.querySelector<HTMLElement>('[data-flex-zone="battlefield"]')]) {
         if (node && !watched.has(node)) {
           watched.add(node);
