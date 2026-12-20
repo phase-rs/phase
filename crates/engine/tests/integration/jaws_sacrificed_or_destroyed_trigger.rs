@@ -1159,17 +1159,20 @@ fn jaws_leaves_as_a_noncreature_artifact(departure: OwnDeparture) {
                     payment_mode: CastPaymentMode::Auto,
                 })
                 .expect("activate Krark-Clan Ironworks");
-            if matches!(
-                runner.state().waiting_for,
-                WaitingFor::PayCost {
-                    kind: PayCostKind::Sacrifice,
-                    ..
-                }
-            ) {
-                runner
-                    .act(GameAction::SelectCards { cards: vec![jaws] })
-                    .expect("sacrifice Jaws");
-            }
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::PayCost {
+                        kind: PayCostKind::Sacrifice,
+                        ..
+                    }
+                ),
+                "Krark-Clan Ironworks asks for the sacrifice: {:?}",
+                runner.state().waiting_for
+            );
+            runner
+                .act(GameAction::SelectCards { cards: vec![jaws] })
+                .expect("sacrifice Jaws");
             for _ in 0..6 {
                 match runner.state().waiting_for.clone() {
                     WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
