@@ -1004,7 +1004,9 @@ fn another_permanent_entering_doubler_cause_excludes_the_doubler() {
             StaticMode::DoubleTriggers {
                 cause: TriggerCause::EntersBattlefield {
                     core_types: vec![],
+                    subtypes: Vec::new(),
                     entrant,
+                    entrant_controller: crate::types::ability::PlayerRelation::All,
                 }
             },
             "{text}"

@@ -1437,14 +1437,18 @@ mod tests {
             (
                 TriggerCause::EntersBattlefield {
                     core_types: vec![],
+                    subtypes: Vec::new(),
                     entrant: crate::types::statics::CausingObject::Any,
+                    entrant_controller: crate::types::ability::PlayerRelation::All,
                 },
                 CausedAbilitySource::CausingObject,
             ),
             (
                 TriggerCause::EntersBattlefield {
                     core_types: vec![],
+                    subtypes: Vec::new(),
                     entrant: crate::types::statics::CausingObject::Any,
+                    entrant_controller: crate::types::ability::PlayerRelation::All,
                 },
                 CausedAbilitySource::Any,
             ),

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "TriggerCause::EntersBattlefield gains optional entrant qualifiers: subtypes, disjunctive with core_types, and entrant_controller, a PlayerRelation relative to the doubler's controller (CR 603.2d, CR 109.5). Traveling Chocobo's \"a land or Bird you control entering\" and Naban, Dean of Iteration's \"a Wizard you control entering\" now carry them. These are serialized in card definitions inside GameState, so an older peer ignores the new fields and doubles triggers the printed entrant excludes."
+}

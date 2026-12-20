@@ -7,13 +7,15 @@
 //! when a printed cause clause matches no arm (the line stays a flagged gap).
 
 use nom::branch::alt;
-use nom::bytes::complete::{tag, take_until};
-use nom::combinator::value;
+use nom::bytes::complete::{tag, take_until, take_while1};
+use nom::combinator::{all_consuming, map, map_parser, opt, rest, value, verify};
+use nom::multi::separated_list1;
 use nom::sequence::{preceded, terminated};
 use nom::Parser;
 
 use super::oracle_nom::error::OracleError;
 use super::oracle_nom::primitives as nom_primitives;
+use super::oracle_util::{canonicalize_subtype_name, is_subtype_word};
 use crate::types::ability::PlayerRelation;
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::statics::{
@@ -144,9 +146,12 @@ pub(crate) fn classify_trigger_cause(lower: &str) -> Option<TriggerCause> {
         } else {
             CausingObject::Any
         };
+        let (subtypes, entrant_controller) = parse_entrant_qualifiers(lower);
         TriggerCause::EntersBattlefield {
             core_types,
+            subtypes,
             entrant,
+            entrant_controller,
         }
     } else if nom_primitives::scan_preceded(lower, |i| {
         tag::<_, _, OracleError<'_>>("causes a triggered ability").parse(i)
@@ -162,6 +167,59 @@ pub(crate) fn classify_trigger_cause(lower: &str) -> Option<TriggerCause> {
         TriggerCause::Any
     };
     Some(cause)
+}
+
+/// CR 205.3 + CR 109.5: the subtypes and the controller an entering cause's
+/// entrant phrase names — "a land or Bird you control entering" (Traveling
+/// Chocobo) gives `["Bird"]` and `Controller`; "a Wizard you control entering"
+/// (Naban, Dean of Iteration) gives `["Wizard"]` and `Controller`. The
+/// phrase's core types stay with the caller's scan. An entrant phrase that is
+/// not a type disjunction ("a wordy permanent") names no subtype and no
+/// controller.
+fn parse_entrant_qualifiers(lower: &str) -> (Vec<String>, PlayerRelation) {
+    nom_primitives::scan_preceded(lower, |i| {
+        terminated(
+            (
+                separated_list1(
+                    alt((
+                        tag::<_, _, OracleError<'_>>(", or "),
+                        tag(" or "),
+                        tag(", "),
+                    )),
+                    parse_entrant_type_word,
+                ),
+                opt(value(PlayerRelation::Controller, tag(" you control"))),
+            ),
+            tag(" entering"),
+        )
+        .parse(i)
+    })
+    .map_or(
+        (Vec::new(), PlayerRelation::All),
+        |(_, (words, controller), _)| {
+            (
+                words.into_iter().flatten().collect(),
+                controller.unwrap_or(PlayerRelation::All),
+            )
+        },
+    )
+}
+
+/// One word of an entrant's type disjunction: a core type or "permanent"
+/// (`None`; the caller's scan owns core types), or a subtype (CR 205.3) in its
+/// canonical spelling.
+fn parse_entrant_type_word(input: &str) -> nom::IResult<&str, Option<String>, OracleError<'_>> {
+    map_parser(
+        take_while1(|c: char| c.is_alphabetic() || c == '-'),
+        all_consuming(alt((
+            value(None, nom_primitives::parse_core_type),
+            value(None, tag("permanent")),
+            map(verify(rest, is_subtype_word), |word| {
+                Some(canonicalize_subtype_name(word))
+            }),
+        ))),
+    )
+    .parse(input)
 }
 
 /// CR 603.6a + CR 603.6c: Extract disjunctive qualifiers on the permanent whose
@@ -264,7 +322,9 @@ mod tests {
             ),
             Some(TriggerCause::EntersBattlefield {
                 core_types: vec![CoreType::Creature],
+                subtypes: vec![],
                 entrant: CausingObject::Any,
+                entrant_controller: PlayerRelation::All,
             })
         );
         // Strict Proctor condition: "permanent" names no core type.
@@ -274,7 +334,51 @@ mod tests {
             ),
             Some(TriggerCause::EntersBattlefield {
                 core_types: vec![],
+                subtypes: vec![],
                 entrant: CausingObject::Any,
+                entrant_controller: PlayerRelation::All,
+            })
+        );
+    }
+
+    #[test]
+    fn entering_cause_keeps_the_entrants_subtypes_and_controller() {
+        // Traveling Chocobo (verbatim, lowercased): "a land or Bird" is a
+        // core type or a subtype; "you control" scopes the entrant, while
+        // "of a permanent you control" scopes the doubled ability's source.
+        assert_eq!(
+            classify_trigger_cause(
+                "if a land or bird you control entering the battlefield causes a triggered ability of a permanent you control to trigger, that ability triggers an additional time."
+            ),
+            Some(TriggerCause::EntersBattlefield {
+                core_types: vec![CoreType::Land],
+                subtypes: vec!["Bird".to_string()],
+                entrant: CausingObject::Any,
+                entrant_controller: PlayerRelation::Controller,
+            })
+        );
+        // Naban, Dean of Iteration (verbatim, lowercased).
+        assert_eq!(
+            classify_trigger_cause(
+                "if a wizard you control entering causes a triggered ability of a permanent you control to trigger, that ability triggers an additional time."
+            ),
+            Some(TriggerCause::EntersBattlefield {
+                core_types: vec![],
+                subtypes: vec!["Wizard".to_string()],
+                entrant: CausingObject::Any,
+                entrant_controller: PlayerRelation::Controller,
+            })
+        );
+        // Panharmonicon (verbatim, lowercased): core types only, any controller.
+        assert_eq!(
+            classify_trigger_cause(
+                "if an artifact or creature entering causes a triggered ability of a permanent you control to trigger, that ability triggers an additional time."
+            ),
+            Some(TriggerCause::EntersBattlefield {
+                core_types: vec![CoreType::Artifact, CoreType::Creature],
+                subtypes: vec![],
+                entrant: CausingObject::Any,
+                entrant_controller: PlayerRelation::All,
             })
         );
     }

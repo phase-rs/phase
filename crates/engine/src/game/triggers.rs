@@ -2838,7 +2838,9 @@ fn cause_axis_events(
         TriggerCause::CreatureAttacking,
         TriggerCause::EntersBattlefield {
             core_types: Vec::new(),
+            subtypes: Vec::new(),
             entrant: crate::types::statics::CausingObject::Any,
+            entrant_controller: crate::types::ability::PlayerRelation::All,
         },
     ];
     events
@@ -20563,11 +20565,12 @@ pub fn trigger_cause_can_match_control_change(cause: &TriggerCause) -> bool {
 /// - `TriggerCause::Any` matches any event (even absent events — some state
 ///   triggers carry `trigger_event = None`, and unrestricted doublers should
 ///   still cover them).
-/// - `TriggerCause::EntersBattlefield { core_types }` matches `ZoneChanged`
-///   events moving to the battlefield whose object's core types intersect
-///   the predicate's `core_types`. An empty `core_types` list means "any
-///   permanent" (reserved for hypothetical cards that don't narrow by type).
-///   `entrant: OtherThanDoubler` rejects the doubler's own entering.
+/// - `TriggerCause::EntersBattlefield` matches `ZoneChanged` events moving to
+///   the battlefield whose object has one of the predicate's `core_types` or
+///   `subtypes`. Both empty means "any permanent". `entrant: OtherThanDoubler`
+///   rejects the doubler's own entering, and `entrant_controller` requires the
+///   entering object's controller to stand in that relation to
+///   `doubler_controller`.
 /// - `TriggerCause::CreatureAttacking` matches `AttackersDeclared` events.
 ///   CR 508.1a: every object declared as an attacker must be a creature,
 ///   so no further type check is required.
@@ -20589,7 +20592,9 @@ pub(super) fn trigger_cause_matches(
         TriggerCause::Any => true,
         TriggerCause::EntersBattlefield {
             core_types,
+            subtypes,
             entrant,
+            entrant_controller,
         } => {
             let Some(GameEvent::ZoneChanged {
                 to: Zone::Battlefield,
@@ -20605,21 +20610,55 @@ pub(super) fn trigger_cause_matches(
             if *entrant == CausingObject::OtherThanDoubler && *object_id == doubler_id {
                 return false;
             }
-            if core_types.is_empty() {
+            // Read the live object's post-layer characteristics if available
+            // (e.g., after Ashaya's layer effect adds the Land type). Fall back
+            // to the record's snapshot if the object is not in state.objects.
+            let entering = state.objects.get(object_id);
+            // CR 109.4 + CR 109.5: "a land or Bird you control entering"
+            // (Traveling Chocobo) names the entering permanent's controller
+            // relative to the doubler's controller.
+            let entrant_controller_id = entering.map_or(record.controller, |obj| obj.controller);
+            if !super::players::matches_relation(
+                state,
+                entrant_controller_id,
+                doubler_controller,
+                *entrant_controller,
+            ) {
+                return false;
+            }
+            if core_types.is_empty() && subtypes.is_empty() {
                 return true;
             }
-            // CR 603.6a: The entering permanent's core types must include at
-            // least one of the predicate's listed types. Panharmonicon uses
-            // `[Artifact, Creature]` — either type qualifies.
-            // Use the live object's post-layer core_types if available (e.g., after
-            // Ashaya's layer effect adds the Land type). Fall back to the record's
-            // pre-layer types if the object is not in state.objects.
-            let core_types_to_check = if let Some(obj) = state.objects.get(object_id) {
-                &obj.card_types.core_types
-            } else {
-                &record.core_types
-            };
-            core_types_to_check.iter().any(|ct| core_types.contains(ct))
+            // CR 603.6a + CR 205.3: The entering permanent must have one of the
+            // listed types, core type or subtype alike. Panharmonicon names
+            // `[Artifact, Creature]`; Traveling Chocobo's "a land or Bird"
+            // names `[Land]` and `["Bird"]`.
+            match entering {
+                Some(obj) => {
+                    obj.card_types
+                        .core_types
+                        .iter()
+                        .any(|ct| core_types.contains(ct))
+                        || subtypes.iter().any(|subtype| {
+                            super::filter::type_filter_matches(
+                                &TypeFilter::Subtype(subtype.clone()),
+                                obj,
+                                &state.all_creature_types,
+                            )
+                        })
+                }
+                None => {
+                    record.core_types.iter().any(|ct| core_types.contains(ct))
+                        || subtypes.iter().any(|subtype| {
+                            super::filter::subtype_matches_with_changeling(
+                                subtype,
+                                &record.subtypes,
+                                &record.keywords,
+                                &state.all_creature_types,
+                            )
+                        })
+                }
+            }
         }
         TriggerCause::CreatureAttacking => {
             matches!(event, Some(GameEvent::AttackersDeclared { .. }))
@@ -28767,7 +28806,9 @@ pub mod tests {
                     let observer = TriggerDefinition::new(TriggerMode::AbilityTriggered {
                         cause: TriggerCause::EntersBattlefield {
                             core_types: Vec::new(),
+                            subtypes: Vec::new(),
                             entrant: crate::types::statics::CausingObject::Any,
+                            entrant_controller: crate::types::ability::PlayerRelation::All,
                         },
                         source: crate::types::triggers::CausedAbilitySource::Any,
                     })
@@ -30056,11 +30097,15 @@ pub mod tests {
             TriggerCause::Any,
             TriggerCause::EntersBattlefield {
                 core_types: vec![],
+                subtypes: Vec::new(),
                 entrant: CausingObject::Any,
+                entrant_controller: crate::types::ability::PlayerRelation::All,
             },
             TriggerCause::EntersBattlefield {
                 core_types: vec![],
+                subtypes: Vec::new(),
                 entrant: CausingObject::OtherThanDoubler,
+                entrant_controller: crate::types::ability::PlayerRelation::All,
             },
             TriggerCause::CreatureAttacking,
             TriggerCause::CreatureDying,
@@ -30098,6 +30143,50 @@ pub mod tests {
                 "{cause:?}"
             );
         }
+    }
+
+    /// CR 603.2d + CR 109.5: an entering cause's entrant qualifiers read the
+    /// zone-change record once the entering object is gone from `objects`.
+    /// Traveling Chocobo: "If a land or Bird you control entering the
+    /// battlefield causes a triggered ability of a permanent you control to
+    /// trigger, that ability triggers an additional time."
+    #[test]
+    fn entering_cause_reads_a_departed_entrants_record() {
+        use crate::types::ability::PlayerRelation;
+        use crate::types::card_type::CoreType;
+        let state = setup();
+        let chocobo_cause = TriggerCause::EntersBattlefield {
+            core_types: vec![CoreType::Land],
+            subtypes: vec!["Bird".to_string()],
+            entrant: CausingObject::Any,
+            entrant_controller: PlayerRelation::Controller,
+        };
+        let departed_bird = |controller: PlayerId| GameEvent::ZoneChanged {
+            object_id: ObjectId(900),
+            from: Some(Zone::Hand),
+            to: Zone::Battlefield,
+            record: Box::new(ZoneChangeRecord {
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["Bird".to_string()],
+                controller,
+                ..ZoneChangeRecord::test_minimal(ObjectId(900), Some(Zone::Hand), Zone::Battlefield)
+            }),
+        };
+        assert!(!state.objects.contains_key(&ObjectId(900)));
+        assert!(trigger_cause_matches(
+            &state,
+            &chocobo_cause,
+            Some(&departed_bird(PlayerId(0))),
+            PlayerId(0),
+            ObjectId(2),
+        ));
+        assert!(!trigger_cause_matches(
+            &state,
+            &chocobo_cause,
+            Some(&departed_bird(PlayerId(1))),
+            PlayerId(0),
+            ObjectId(2),
+        ));
     }
 
     #[test]

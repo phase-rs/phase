@@ -17146,11 +17146,11 @@ pub enum PlayerRelation {
     All,
 }
 
-fn player_relation_all() -> PlayerRelation {
+pub(crate) fn player_relation_all() -> PlayerRelation {
     PlayerRelation::All
 }
 
-fn is_player_relation_all(relation: &PlayerRelation) -> bool {
+pub(crate) fn is_player_relation_all(relation: &PlayerRelation) -> bool {
     matches!(relation, PlayerRelation::All)
 }
 

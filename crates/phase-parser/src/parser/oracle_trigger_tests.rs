@@ -50928,7 +50928,9 @@ fn trigger_aboleth_spawn_entering_observer() {
         TriggerMode::AbilityTriggered {
             cause: TriggerCause::EntersBattlefield {
                 core_types: vec![CoreType::Creature],
+                subtypes: Vec::new(),
                 entrant: CausingObject::Any,
+                entrant_controller: crate::types::ability::PlayerRelation::All,
             },
             source: CausedAbilitySource::CausingObject,
         }
@@ -50971,7 +50973,9 @@ fn trigger_strict_proctor_entering_observer() {
         TriggerMode::AbilityTriggered {
             cause: TriggerCause::EntersBattlefield {
                 core_types: vec![],
+                subtypes: Vec::new(),
                 entrant: CausingObject::Any,
+                entrant_controller: crate::types::ability::PlayerRelation::All,
             },
             source: CausedAbilitySource::Any,
         }

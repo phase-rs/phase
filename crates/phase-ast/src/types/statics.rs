@@ -776,16 +776,27 @@ pub enum TriggerCause {
     /// Unrestricted doubler — matches any trigger cause.
     Any,
     /// CR 603.6a: Trigger was caused by a permanent entering the battlefield
-    /// (Panharmonicon-class). The `core_types` list narrows the entering
-    /// permanent's type — for Panharmonicon this is
-    /// `[Artifact, Creature]`; for a hypothetical creature-only Panharmonicon
-    /// it would be `[Creature]`. `entrant` excludes the doubler's own entering
-    /// for "another permanent entering" (The Fish Brewer).
+    /// (Panharmonicon-class). `core_types` and `subtypes` together narrow the
+    /// entering permanent's type, disjunctively: Panharmonicon names
+    /// `[Artifact, Creature]`, Traveling Chocobo's "a land or Bird" names
+    /// `[Land]` and `["Bird"]`, Naban, Dean of Iteration's "a Wizard" names
+    /// `["Wizard"]`; both empty means any permanent. `entrant` excludes the
+    /// doubler's own entering for "another permanent entering" (The Fish
+    /// Brewer). `entrant_controller` is the entering permanent's controller
+    /// relative to the doubler's controller (CR 109.5): "a land or Bird you
+    /// control entering" is `Controller`; the unqualified form is `All`.
     EntersBattlefield {
         #[serde(default)]
         core_types: Vec<super::card_type::CoreType>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        subtypes: Vec<String>,
         #[serde(default, skip_serializing_if = "CausingObject::is_any")]
         entrant: CausingObject,
+        #[serde(
+            default = "super::ability::player_relation_all",
+            skip_serializing_if = "super::ability::is_player_relation_all"
+        )]
+        entrant_controller: super::ability::PlayerRelation,
     },
     /// CR 508.1 + CR 308.1: Trigger was caused by a creature attacking
     /// (Isshin-class). Matches `GameEvent::AttackersDeclared` regardless of
@@ -853,15 +864,25 @@ impl fmt::Display for TriggerCause {
             TriggerCause::Any => write!(f, "Any"),
             TriggerCause::EntersBattlefield {
                 core_types,
+                subtypes,
                 entrant,
+                entrant_controller,
             } => {
-                let names: Vec<String> = core_types.iter().map(|ct| format!("{ct:?}")).collect();
+                let names: Vec<String> = core_types
+                    .iter()
+                    .map(|ct| format!("{ct:?}"))
+                    .chain(subtypes.iter().cloned())
+                    .collect();
+                write!(f, "EntersBattlefield(")?;
                 match entrant {
-                    CausingObject::Any => write!(f, "EntersBattlefield([{}])", names.join(",")),
-                    CausingObject::OtherThanDoubler => {
-                        write!(f, "EntersBattlefield(another,[{}])", names.join(","))
-                    }
+                    CausingObject::Any => {}
+                    CausingObject::OtherThanDoubler => write!(f, "another,")?,
                 }
+                match entrant_controller {
+                    super::ability::PlayerRelation::All => {}
+                    relation => write!(f, "{relation:?},")?,
+                }
+                write!(f, "[{}])", names.join(","))
             }
             TriggerCause::CreatureAttacking => write!(f, "CreatureAttacking"),
             TriggerCause::CreatureDying => write!(f, "CreatureDying"),
@@ -4372,7 +4393,9 @@ impl FromStr for StaticMode {
                         super::card_type::CoreType::Artifact,
                         super::card_type::CoreType::Creature,
                     ],
+                    subtypes: Vec::new(),
                     entrant: CausingObject::Any,
+                    entrant_controller: crate::types::ability::PlayerRelation::All,
                 },
             },
             "IgnoreHexproof" => StaticMode::IgnoreHexproof,
@@ -5270,7 +5293,16 @@ mod tests {
             TriggerCause::Any,
             TriggerCause::EntersBattlefield {
                 core_types: vec![super::super::card_type::CoreType::Land],
+                subtypes: Vec::new(),
                 entrant: CausingObject::OtherThanDoubler,
+                entrant_controller: crate::types::ability::PlayerRelation::All,
+            },
+            // Traveling Chocobo: "a land or Bird you control entering".
+            TriggerCause::EntersBattlefield {
+                core_types: vec![super::super::card_type::CoreType::Land],
+                subtypes: vec!["Bird".to_string()],
+                entrant: CausingObject::Any,
+                entrant_controller: crate::types::ability::PlayerRelation::Controller,
             },
             TriggerCause::CreatureAttacking,
             TriggerCause::CreatureDying,
@@ -5309,10 +5341,25 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&TriggerCause::EntersBattlefield {
                 core_types: vec![],
+                subtypes: Vec::new(),
                 entrant: CausingObject::Any,
+                entrant_controller: crate::types::ability::PlayerRelation::All,
             })
             .unwrap(),
             r#"{"EntersBattlefield":{"core_types":[]}}"#
+        );
+        // Card data written before the entrant qualifiers reads back unqualified.
+        assert_eq!(
+            serde_json::from_str::<TriggerCause>(
+                r#"{"EntersBattlefield":{"core_types":["Land"]}}"#
+            )
+            .unwrap(),
+            TriggerCause::EntersBattlefield {
+                core_types: vec![super::super::card_type::CoreType::Land],
+                subtypes: Vec::new(),
+                entrant: CausingObject::Any,
+                entrant_controller: crate::types::ability::PlayerRelation::All,
+            }
         );
     }
 
@@ -5449,7 +5496,9 @@ mod tests {
             StaticMode::DoubleTriggers {
                 cause: TriggerCause::EntersBattlefield {
                     core_types: vec![CoreType::Artifact, CoreType::Creature],
+                    subtypes: Vec::new(),
                     entrant: CausingObject::Any,
+                    entrant_controller: crate::types::ability::PlayerRelation::All,
                 },
             }
         );
