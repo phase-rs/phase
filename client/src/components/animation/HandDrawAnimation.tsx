@@ -17,7 +17,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { CardBackFallback } from "../card/CardBackFallback.tsx";
 import { OPPONENT_CARD_TURN } from "../hand/handFanPresentation.ts";
 import { ResolvedAnimationImage } from "./ResolvedAnimationImage.tsx";
-import { createHandSettleTracker, drawHandSurface, measureDrawHandCard, type CardPose } from "./cardVfx/cardAnchors.ts";
+import { createHandSettleTracker, createDrawRaiseFollower, drawHandSurface, measureDrawHandCard, type CardPose } from "./cardVfx/cardAnchors.ts";
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const clamp = (t: number) => Math.min(1, Math.max(0, t));
@@ -118,6 +118,7 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
     let retargetAt = 0;
     let tracking = false;
     const fanSettled = createHandSettleTracker(ownerId);
+    const raiseNow = createDrawRaiseFollower(ownerId);
     const paint = (pose: CardPose) => {
       node.style.width = `${pose.w}px`;
       node.style.height = `${pose.h}px`;
@@ -183,6 +184,9 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
             retargetAt = now;
           }
           targetPose = live;
+        } else if (!committed) {
+          // Before the commit the aim is the predicted slot under the hand's raise as it is now.
+          targetPose = { ...to, y: to.y + raiseNow() };
         }
         let aimed = targetPose;
         let gliding = false;

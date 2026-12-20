@@ -39,6 +39,7 @@ import {
   type Aim,
   type CardPose,
   battlefieldSummary,
+  createDrawRaiseFollower,
   createHandSettleTracker,
   exileGhostNode,
   isDrawerHandCard,
@@ -1019,6 +1020,7 @@ class CardVfxController {
     }
     const projection = draw && { objectId, snapshotSeq, projectionEpoch: draw.projectionEpoch };
     const fan = draw && createHandSettleTracker(route.ownerId);
+    const raiseNow = draw ? createDrawRaiseFollower(route.ownerId) : undefined;
     const holder = this.nextToken++;
     const spectator = useMultiplayerStore.getState().isSpectator || useGameStore.getState().gameMode === "spectate";
     const viewer = spectator ? null : getPlayerId();
@@ -1064,7 +1066,7 @@ class CardVfxController {
         tier: this.tier,
         landingColors: spec.endColors,
         aim: (origin) => draw
-          ? resolveDrawAim(route, objectId, origin, committed(snapshotSeq), draw.anchors.to, fan)
+          ? resolveDrawAim(route, objectId, origin, committed(snapshotSeq), draw.anchors.to, fan, raiseNow?.())
           : drain ? this.quietGraveyardAim(route, objectId, origin) : this.aim(route, objectId, origin),
         committed: () => committed(snapshotSeq),
         // A pile stands in for its card before the commit moves it there, so

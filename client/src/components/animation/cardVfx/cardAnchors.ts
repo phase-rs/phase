@@ -833,9 +833,9 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
     const peek = probe ? { width: probe.width, drop: probe.width * HAND_CARD_HEIGHT_SCALE - probe.height } : null;
     for (const [i, { el: slot, position }] of slots.entries()) {
       const id = ids[i];
-      // The hand's own raise, read where it is set, so a raised hand's draw lands raised.
-      const raise = container.hasAttribute("data-hand-raised") ? -SLIM_HAND_RAISE_PX : 0;
-      const resting = peek ? slimHandRestingPose(fan, position, peek, raise) : null;
+      // Measured unraised: the raise is read live (drawHandRaise), so a hand raised or lowered after
+      // this prediction was taken moves the aim with it instead of leaving it where it was.
+      const resting = peek ? slimHandRestingPose(fan, position, peek, 0) : null;
       const rotation = resting ? resting.rotation : fan.rotation(position);
       const y = resting ? resting.y : metrics.restingY + fan.arc(position);
       slot.style.transform = `translateY(${y}px) rotate(${rotation}deg)`;
@@ -875,6 +875,30 @@ export function drawAnchors(route: CardFlightRoute, id: ObjectId, to: CardPose):
   };
 }
 
+/** The vertical shift the hand fan carries right now (negative = raised), read where the hand sets it,
+ *  so a flight's provisional aim follows a raise or lower while the card is still in the air. */
+export function drawHandRaise(ownerId: PlayerId): number {
+  const container = drawerHand(ownerId) ?? firstRendered(`[data-draw-hand="${ownerId}"]`);
+  return container?.hasAttribute("data-hand-raised") ? -SLIM_HAND_RAISE_PX : 0;
+}
+
+/** Time constant of the aim's follow of a raise or lower: about the hand's own settle, so a flight
+ *  bends toward the new pose over a few frames instead of jumping by the raise at once. */
+const DRAW_RAISE_FOLLOW_MS = 90;
+
+/** One draw's follower of the hand raise: call it once a frame for the raise to aim with. */
+export function createDrawRaiseFollower(ownerId: PlayerId): () => number {
+  let shown: number | null = null;
+  let lastMs = 0;
+  return () => {
+    const target = drawHandRaise(ownerId);
+    const now = performance.now();
+    shown = shown === null ? target : shown + (target - shown) * Math.min(1, Math.max(0, now - lastMs) / DRAW_RAISE_FOLLOW_MS);
+    lastMs = now;
+    return shown;
+  };
+}
+
 export function resolveDrawAim(
   route: CardFlightRoute,
   id: ObjectId,
@@ -882,13 +906,14 @@ export function resolveDrawAim(
   committed: boolean,
   to: CardPose,
   fan?: () => boolean,
+  raise = 0,
 ): Aim {
   const own = committed ? drawHandSurface(id, route.ownerId) : null;
   if (own) {
     const measured = measureDrawHandCard(own, origin);
     return { kind: "own", el: own, ...measured, faceImagesSettled: faceImagesSettled(own), settled: fan?.() };
   }
-  return { kind: "provisional", el: null, pose: { ...to, x: to.x - origin.left, y: to.y - origin.top } };
+  return { kind: "provisional", el: null, pose: { ...to, x: to.x - origin.left, y: to.y + raise - origin.top } };
 }
 
 /** This frame's aim for object `id` on `route`: its own node, else a

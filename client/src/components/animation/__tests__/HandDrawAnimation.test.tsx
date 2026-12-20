@@ -8,6 +8,7 @@ import { GAME_Z } from "../../../constants/ui.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { SLIM_HAND_RAISE_PX } from "../../hand/handFanPresentation.ts";
 import { HandDrawAnimation } from "../HandDrawAnimation.tsx";
 
 vi.mock("../../card/CardBackFallback.tsx", () => ({ CardBackFallback: () => <span>Card back</span> }));
@@ -481,5 +482,56 @@ it("cancels only the rejected snapshot's projections", () => {
     expect(second).toHaveBeenCalledTimes(1);
   } finally {
     retireSecond();
+  }
+});
+
+it("bends an uncommitted Classic flight toward the hand raise and lower as they change", () => {
+  const { advance } = drawFrames();
+  const draw = drawFixture({ from: null });
+  const { unmount, container } = render(<>
+    <div data-player-hand data-draw-hand="4" />
+    <HandDrawAnimation draw={draw} />
+  </>);
+  try {
+    const hand = container.querySelector<HTMLElement>("[data-draw-hand]")!;
+    Object.defineProperty(hand, "offsetWidth", { configurable: true, value: 1000 });
+    const flight = screen.getByText("Card back").closest<HTMLElement>("[data-hand-draw-flight]")!;
+    const translateY = () => {
+      const match = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(flight.style.transform);
+      return Number(match?.[2]);
+    };
+
+    // No arc without a departure pose: to.y minus half the card height, origin at (0, 0).
+    advance(0);
+    const base = translateY();
+    expect(base).toBeCloseTo(100 - 84 / 2, 5);
+
+    hand.setAttribute("data-hand-raised", "");
+    let previous = base;
+    let now = 0;
+    for (let elapsed = 16; elapsed <= 320; elapsed += 16) {
+      now = elapsed;
+      advance(now);
+      const y = translateY();
+      // Several smooth frames upward toward the raise, never past it.
+      expect(y).toBeLessThan(previous);
+      expect(y).toBeGreaterThanOrEqual(base - SLIM_HAND_RAISE_PX);
+      previous = y;
+    }
+    expect(Math.abs(previous - (base - SLIM_HAND_RAISE_PX))).toBeLessThanOrEqual(SLIM_HAND_RAISE_PX * 0.05);
+
+    hand.removeAttribute("data-hand-raised");
+    for (let elapsed = 16; elapsed <= 320; elapsed += 16) {
+      now += 16;
+      advance(now);
+      const y = translateY();
+      expect(y).toBeGreaterThan(previous);
+      expect(y).toBeLessThanOrEqual(base);
+      previous = y;
+    }
+    expect(Math.abs(previous - base)).toBeLessThanOrEqual(SLIM_HAND_RAISE_PX * 0.05);
+    expect(draw.release).not.toHaveBeenCalled();
+  } finally {
+    unmount();
   }
 });

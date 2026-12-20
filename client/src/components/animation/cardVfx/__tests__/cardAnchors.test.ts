@@ -8,10 +8,13 @@ import { useUiStore } from "../../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers } from "../../../../test/factories/gameStateFactory.ts";
 import { objectAnchorSelector } from "../../../../utils/objectAnchorSelector.ts";
+import { SLIM_HAND_RAISE_PX } from "../../../hand/handFanPresentation.ts";
 import {
+  createDrawRaiseFollower,
   createHandSettleTracker,
   drawAnchors,
   drawHandSurface,
+  drawHandRaise,
   faceImages,
   faceImagesSettled,
   isDrawerHandCard,
@@ -22,6 +25,7 @@ import {
   ownNode,
   provisionalNode,
   resolveAim,
+  resolveDrawAim,
   sourceElement,
   zoneSurface,
 } from "../cardAnchors.ts";
@@ -796,5 +800,73 @@ describe("hand settle tracker", () => {
     layOut(card, { left: 101, top: 200, width: 120, height: 168 });
     now += 16;
     expect(atRest()).toBe(false);
+  });
+});
+
+describe("draw hand raise", () => {
+  it("reads the hand's raise from the container attribute", () => {
+    const hand = mount({ "data-player-hand": "", "data-draw-hand": "4" });
+
+    expect(drawHandRaise(4)).toBe(0);
+    hand.setAttribute("data-hand-raised", "");
+    expect(drawHandRaise(4)).toBe(-SLIM_HAND_RAISE_PX);
+    hand.removeAttribute("data-hand-raised");
+    expect(drawHandRaise(4)).toBe(0);
+    expect(drawHandRaise(5)).toBe(0);
+  });
+
+  it("follows a raise change smoothly: live first value, monotonic, no overshoot, within 5% after ~300 ms", () => {
+    let now = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const hand = mount({ "data-player-hand": "", "data-draw-hand": "4" });
+    hand.setAttribute("data-hand-raised", "");
+    const follow = createDrawRaiseFollower(4);
+
+    expect(follow()).toBe(-SLIM_HAND_RAISE_PX);
+
+    hand.removeAttribute("data-hand-raised");
+    let previous = -SLIM_HAND_RAISE_PX;
+    let elapsed = 0;
+    while (elapsed < 300) {
+      now += 16;
+      elapsed += 16;
+      const value = follow();
+      // Moves toward 0 (upward), never jumps there and never overshoots past it.
+      expect(value).toBeGreaterThan(previous);
+      expect(value).toBeLessThanOrEqual(0);
+      previous = value;
+    }
+    expect(elapsed).toBeGreaterThanOrEqual(300);
+    expect(Math.abs(previous - 0)).toBeLessThanOrEqual(SLIM_HAND_RAISE_PX * 0.05);
+
+    hand.setAttribute("data-hand-raised", "");
+    while (elapsed < 604) {
+      now += 16;
+      elapsed += 16;
+      const value = follow();
+      // The reverse direction is symmetric: toward -SLIM_HAND_RAISE_PX without passing it.
+      expect(value).toBeLessThan(previous);
+      expect(value).toBeGreaterThanOrEqual(-SLIM_HAND_RAISE_PX);
+      previous = value;
+    }
+    expect(Math.abs(previous + SLIM_HAND_RAISE_PX)).toBeLessThanOrEqual(SLIM_HAND_RAISE_PX * 0.05);
+  });
+
+  it("shifts a provisional draw aim's y by the raise", () => {
+    const route = { from: "Library", to: "Hand", ownerId: 0 } as const;
+    const origin = new DOMRect(10, 20, 1000, 800);
+    const to = { x: 300, y: 200, w: 120, h: 168, angleDeg: 15 };
+
+    expect(resolveDrawAim(route, 32, origin, false, to, undefined, -SLIM_HAND_RAISE_PX)).toEqual({
+      kind: "provisional",
+      el: null,
+      pose: { ...to, x: to.x - origin.left, y: to.y - SLIM_HAND_RAISE_PX - origin.top },
+    });
+    // The default raise is zero, so a caller that passes none aims at the predicted pose.
+    expect(resolveDrawAim(route, 32, origin, false, to)).toEqual({
+      kind: "provisional",
+      el: null,
+      pose: { ...to, x: to.x - origin.left, y: to.y - origin.top },
+    });
   });
 });

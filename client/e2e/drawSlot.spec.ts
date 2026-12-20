@@ -55,6 +55,7 @@ function drawState(handSize: number, active: number, seats: number) {
 }
 
 interface Box { left: number; top: number; width: number; height: number }
+interface TrailPoint extends Box { at: number }
 interface Flight {
   /** The last place the flight painted before it handed over to the hand card. */
   parked: Box;
@@ -65,7 +66,7 @@ interface Flight {
 /** Records every flight from inside the page's own frames. */
 async function recordFlights(page: Page, handCard: string, count: number) {
   await page.evaluate(({ handCard, count }) => {
-    const seen: { parked?: unknown } = {};
+    const seen: { parked?: unknown; trail: TrailPoint[] } = { trail: [] };
     let aimed: unknown;
     Object.assign(window, { drawFlight: seen });
     const sample = () => {
@@ -74,6 +75,7 @@ async function recordFlights(page: Page, handCard: string, count: number) {
       // the one just before it hands over, not the one at the commit.
       if (flight && getComputedStyle(flight).visibility === "visible") {
         const { left, top, width, height } = flight.getBoundingClientRect();
+        seen.trail.push({ at: performance.now(), left, top, width, height });
         // Where the flight was heading when the hand committed the card: the slot it predicted.
         const aim = flight.getAttribute("data-draw-aim");
         if (aim !== null && document.querySelectorAll(handCard).length === count) {
@@ -86,6 +88,17 @@ async function recordFlights(page: Page, handCard: string, count: number) {
     };
     requestAnimationFrame(sample);
   }, { handCard, count });
+}
+
+/** The consecutive-frame displacements of the flight's painted box, split at the hand's raise toggle. */
+function flightSteps(trail: readonly TrailPoint[], toggleAt: number) {
+  const before: number[] = [];
+  const after: number[] = [];
+  for (let i = 1; i < trail.length; i++) {
+    const step = Math.hypot(trail[i].left - trail[i - 1].left, trail[i].top - trail[i - 1].top);
+    (trail[i].at < toggleAt ? before : after).push(step);
+  }
+  return { before, after };
 }
 
 async function load(
@@ -233,10 +246,32 @@ for (const [width, height] of [[1920, 1080], [1366, 768]] as const) {
         await raise();
         await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(1);
       }
-      const { flight, slot } = await drawForTurn(page, "[data-hand-card]", 7,
-        change === "raised" ? raise : () => page.mouse.move(10, 10));
+      let toggledAt = 0;
+      const { flight, slot } = await drawForTurn(page, "[data-hand-card]", 7, async () => {
+        // Toggle only after a flight has painted while the hand still shows the old count (uncommitted).
+        await expect.poll(() => page.evaluate(() => {
+          const node = document.querySelector<HTMLElement>("[data-hand-draw-flight]");
+          const state = window as unknown as { drawFlight?: { trail?: unknown[] } };
+          return node !== null
+            && getComputedStyle(node).visibility === "visible"
+            && document.querySelectorAll("[data-hand-card]").length === 7
+            && (state.drawFlight?.trail?.length ?? 0) >= 2;
+        }), { intervals: [16] }).toBe(true);
+        toggledAt = await page.evaluate(() => performance.now());
+        if (change === "raised") await raise();
+        else await page.mouse.move(10, 10);
+      });
       await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(change === "raised" ? 1 : 0);
       expectSameSlot(flight.parked, slot);
+      const trail = await page.evaluate(() => {
+        const state = window as unknown as { drawFlight: { trail: TrailPoint[] } };
+        return state.drawFlight.trail;
+      });
+      const { before, after } = flightSteps(trail, toggledAt);
+      expect(before.length, "the flight painted before the hand changed").toBeGreaterThan(0);
+      expect(after.length, "the flight kept painting after the hand changed").toBeGreaterThan(0);
+      expect(Math.max(...after), "the hand change bends the flight without a jump")
+        .toBeLessThanOrEqual(2 * Math.max(...before) + 10);
     });
   }
 }
