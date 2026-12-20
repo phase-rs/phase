@@ -23,7 +23,7 @@ use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -337,14 +337,18 @@ fn sanctum_lurker_enters_empowers_jace_and_grants_token_plus_two() {
             .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, Vec::new()))
             .collect(),
     );
+    // B3: three untapped Swamps on the battlefield pay Murder's printed
+    // {1}{B}{B} cost on turn 8 (the initial pool empties at the end of the
+    // step/phase, CR 500.5) through production cast payment.
+    let swamps: [_; 3] = std::array::from_fn(|_| scenario.add_basic_land(P0, ManaColor::Black));
     let lurker = scenario
         .add_creature_to_hand_from_oracle(P0, "Sanctum Lurker", 3, 2, SANCTUM_LURKER_ORACLE)
         .with_subtypes(vec!["Horror"])
         .with_mana_cost(parse_mtgjson_mana_cost("{2}{B}"))
         .id();
     // B3: real Murder with its printed {1}{B}{B} cost and instant card type;
-    // its mana is added on its own turn because the initial pool empties at
-    // the end of the step/phase (CR 500.5).
+    // its cost is paid on turn 8 by tapping the three Swamps through
+    // production cast payment (CR 601.2g/CR 601.2h, CR 305.6).
     let murder = scenario
         .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER_ORACLE)
         .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{B}"))
@@ -505,16 +509,30 @@ fn sanctum_lurker_enters_empowers_jace_and_grants_token_plus_two() {
     assert_eq!(outcome.state().objects[&lurker].zone, Zone::Battlefield);
 
     // Turn 8 main: the initial pool emptied at the end of its phase (CR 500.5),
-    // so fund Murder's printed {1}{B}{B} cost directly in P0's mana pool.
-    let black_units: Vec<_> = (0..3)
-        .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, Vec::new()))
-        .collect();
-    for unit in black_units {
-        runner.state_mut().players[P0.0 as usize]
-            .mana_pool
-            .add(unit);
+    // so Murder's printed {1}{B}{B} cost is paid by tapping the three untapped
+    // Swamps through production cast payment (CR 601.2g/CR 601.2h, CR 305.6),
+    // not by injecting mana.
+    assert!(
+        runner.state().players[P0.0 as usize].mana_pool.is_empty(),
+        "no mana floats or is injected before Murder"
+    );
+    for &swamp in &swamps {
+        assert!(
+            !runner.state().objects[&swamp].tapped,
+            "Swamp {swamp:?} must be untapped before Murder so tapping is real payment"
+        );
     }
     let outcome = runner.cast(murder).target_object(lurker).resolve();
+    for &swamp in &swamps {
+        assert!(
+            outcome.state().objects[&swamp].tapped,
+            "production payment must tap Swamp {swamp:?} for Murder's {{1}}{{B}}{{B}} cost"
+        );
+    }
+    assert!(
+        outcome.state().players[P0.0 as usize].mana_pool.is_empty(),
+        "no mana remains in the pool after Murder's payment"
+    );
     assert_eq!(outcome.zone_of(murder), Zone::Graveyard);
     assert_eq!(outcome.zone_of(lurker), Zone::Graveyard);
     assert!(outcome.state().players[P0.0 as usize]

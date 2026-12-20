@@ -202,6 +202,7 @@ mod tests {
     use engine::types::game_state::{GameState, WaitingFor};
     use engine::types::identifiers::{CardId, ObjectId};
     use engine::types::keywords::Keyword;
+    use engine::types::phase::Phase;
     use engine::types::statics::StaticMode;
     use engine::types::zones::Zone;
     use std::sync::Arc;
@@ -304,6 +305,49 @@ mod tests {
 
     fn loyalty_verdict(state: &GameState, source_id: ObjectId) -> PolicyVerdict {
         loyalty_verdict_for_ability(state, source_id, 0)
+    }
+
+    /// Score the loyalty activation the engine itself offers for `source_id`:
+    /// find the matching `GameAction::ActivateAbility` candidate in
+    /// `engine::ai_support::build_decision_context(state)` (the engine-issued
+    /// legal-action list, not a hand-built `CandidateAction`) and run
+    /// `PlaneswalkerLoyaltyPolicy::verdict` on it.
+    fn offered_loyalty_verdict(
+        state: &GameState,
+        source_id: ObjectId,
+        ability_index: usize,
+    ) -> PolicyVerdict {
+        let decision = engine::ai_support::build_decision_context(state);
+        assert!(matches!(
+            decision.waiting_for,
+            WaitingFor::Priority { player } if player == AI
+        ));
+        let candidate = decision
+            .candidates
+            .iter()
+            .find(|candidate| {
+                matches!(
+                    candidate.action,
+                    GameAction::ActivateAbility { source_id: s, ability_index: a, .. }
+                        if s == source_id && a == ability_index
+                )
+            })
+            .expect(
+                "engine-issued decision context must offer the planeswalker's loyalty activation",
+            );
+        let config = AiConfig::default();
+        let context = AiContext::empty(&config.weights);
+        let ctx = PolicyContext {
+            state,
+            decision: &decision,
+            candidate,
+            ai_player: AI,
+            config: &config,
+            context: &context,
+            cast_facts: None,
+            search_depth: crate::policies::context::SearchDepth::Root,
+        };
+        PlaneswalkerLoyaltyPolicy.verdict(&ctx)
     }
 
     fn assert_score(verdict: PolicyVerdict, expect_kind: &str, expect_delta: f64) {
@@ -476,11 +520,15 @@ mod tests {
     /// F3 reach + RR10a preservation: real printed Ajani, Caller of the Pride
     /// parsed from verbatim Oracle text at 3 loyalty, activating its `[−3]`
     /// combat-trick minus (flying + double strike, `is_combat_trick` true):
-    /// resulting loyalty 3 + (−3) = 0. With an AI-owned Sanctum Lurker, Ajani
-    /// is exempt from CR 704.5i's zero-loyalty state-based action (controller
-    /// scope per CR 109.5, CR 704.3), stays at 0 (CR 306.5c), and the
-    /// activation is not a sacrifice (`USE_BONUS`, "planeswalker_minus_ability";
-    /// CR 606.3 context for the activation candidate). With no Lurker or a
+    /// resulting loyalty 3 + (−3) = 0. Every board has a legal creature target
+    /// (real printed Grizzly Bears) and starts at main-phase priority, so the
+    /// scored activation candidate comes from
+    /// `engine::ai_support::build_decision_context` (the engine-issued
+    /// legal-action list, not a hand-built `CandidateAction`; CR 606.3).
+    /// With an AI-owned Sanctum Lurker, Ajani is exempt from CR 704.5i's
+    /// zero-loyalty state-based action (controller scope per CR 109.5, CR
+    /// 704.3), stays at 0 (CR 306.5c), and the activation is not a sacrifice
+    /// (`USE_BONUS`, "planeswalker_minus_ability"). With no Lurker or a
     /// P1-owned Lurker, P0's Ajani is not protected by P1's Lurker (CR 109.5),
     /// so reaching 0 puts it into its owner's graveyard by CR 704.5i and the
     /// combat-trick sacrifice penalty applies. At 4 loyalty with an AI-owned
@@ -520,6 +568,8 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
             ),
         ] {
             let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let bears = scenario.add_creature(AI, "Grizzly Bears", 2, 2).id();
             if let Some(owner) = lurker_owner {
                 scenario.add_creature_from_oracle(
                     owner,
@@ -541,6 +591,17 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
             let mut runner = scenario.build();
             engine::game::layers::evaluate_layers(runner.state_mut());
             let state = runner.state();
+            assert!(matches!(
+                state.waiting_for,
+                WaitingFor::Priority { player } if player == AI
+            ));
+            assert!(
+                state.objects.get(&bears).is_some_and(|obj| {
+                    obj.zone == Zone::Battlefield
+                        && obj.card_types.core_types.contains(&CoreType::Creature)
+                }),
+                "reach guard: every board must have a legal creature target for Ajani's [−3]"
+            );
             let minus_three_index = state.objects[&ajani]
                 .abilities
                 .iter()
@@ -553,7 +614,7 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
                 "real parsed Ajani [−3] (flying + double strike, ParentTarget) must reach is_combat_trick"
             );
             assert_score(
-                loyalty_verdict_for_ability(state, ajani, minus_three_index),
+                offered_loyalty_verdict(state, ajani, minus_three_index),
                 expect_kind,
                 expect_delta,
             );

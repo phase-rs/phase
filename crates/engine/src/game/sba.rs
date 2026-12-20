@@ -1556,6 +1556,37 @@ pub(crate) fn stamp_sba_departures(
     crate::game::triggers::restamp_collected_occurrence_copies(state, events);
 }
 
+/// CR 704.5i / CR 704.5j: exact-action presence gate for one rule-modification
+/// SBA exemption. Both exemptions share `StaticModeKind::RuleModExemption`, so
+/// the O(1) `StaticModePresence` kind cache is only the first half of the static
+/// gate: `any_functioning_static_mode` checks that a functioning static (CR
+/// 604.1) with the exact action exists. The transient clause stays outside the
+/// kind gate so transient-only exemptions (Hall of Echoes, CR 611.2c) still
+/// reach per-object liveness.
+#[derive(Debug, Clone, Copy)]
+struct RuleModExemptionGate {
+    static_carriers_present: bool,
+    transient_effects_present: bool,
+}
+
+impl RuleModExemptionGate {
+    fn detect(state: &GameState, mode: &StaticMode) -> Self {
+        Self {
+            static_carriers_present: static_kind_present(state, mode.kind())
+                && any_functioning_static_mode(state, |m| m == mode),
+            transient_effects_present: super::static_abilities::transient_object_rule_effects(
+                state, mode,
+            )
+            .next()
+            .is_some(),
+        }
+    }
+
+    fn is_present(self) -> bool {
+        self.static_carriers_present || self.transient_effects_present
+    }
+}
+
 /// CR 704.5j: A legendary permanent is exempt from the legend rule while a
 /// functioning static (Mirror Box, Cadric, Soul Kindler) or a live rule effect
 /// (Hall of Echoes) exempts it. The affected filter is evaluated per permanent
@@ -1572,8 +1603,11 @@ pub fn legend_rule_exempt(
     state: &GameState,
     permanent_id: crate::types::identifiers::ObjectId,
 ) -> bool {
-    let has_legend_rule_exemption = legend_rule_exemption_present(state);
-    legend_rule_exempt_with_gate(state, permanent_id, has_legend_rule_exemption)
+    let gate = legend_rule_exemption_gate(state);
+    if !gate.is_present() {
+        return false;
+    }
+    object_rule_exempt_with_gate(state, permanent_id, &LEGEND_RULE_EXEMPTION, gate)
 }
 
 /// CR 704.3: state-based actions are performed simultaneously from the
@@ -1586,9 +1620,13 @@ pub fn legend_rule_exempt(
 /// Captured live per candidate from the check-start battlefield snapshot, then
 /// discarded and recomputed for the next check's check-start state. It lives
 /// only in the check iteration body: never stored in `GameState` and never
-/// persisted. Each action's presence gate is checked once per non-empty check,
-/// and per-candidate static scans happen only when that gate is true, so an
-/// absent (or wrong-action) static keeps the old per-consumer cost.
+/// persisted. Each action's exact-action gate is checked once per non-empty
+/// check. A functioning static's carriers for that exact action are resolved
+/// once per check with `functioning_static_carriers` (CR 604.1) and each
+/// candidate is tested with `carrier_static_applies`; live rule effects (CR
+/// 611.2c) are evaluated separately with `transient_object_rule_applies`. An
+/// absent (or wrong-action) static and a zero-subject action keep the old
+/// per-consumer cost.
 #[derive(Debug, Default)]
 struct RuleModExemptionSnapshot {
     exempt: HashMap<RuleModExemptionAction, HashSet<ObjectId>>,
@@ -1600,19 +1638,23 @@ impl RuleModExemptionSnapshot {
     fn capture(state: &GameState, battlefield_snapshot: &[ObjectId]) -> Self {
         let mut snapshot = Self::default();
         // CR 704.5j: this is the once-per-check legend-rule mode gate scan.
-        if legend_rule_exemption_present(state) {
+        let legend_gate = legend_rule_exemption_gate(state);
+        if legend_gate.is_present() {
             snapshot.capture_action(
                 state,
                 battlefield_snapshot,
                 RuleModExemptionAction::LegendRule,
+                legend_gate,
             );
         }
         // CR 704.5i: zero-loyalty action gate (no perf counter).
-        if rule_mod_exemption_present(state, &ZERO_LOYALTY_EXEMPTION) {
+        let zero_gate = RuleModExemptionGate::detect(state, &ZERO_LOYALTY_EXEMPTION);
+        if zero_gate.is_present() {
             snapshot.capture_action(
                 state,
                 battlefield_snapshot,
                 RuleModExemptionAction::ZeroLoyalty,
+                zero_gate,
             );
         }
         snapshot
@@ -1623,16 +1665,46 @@ impl RuleModExemptionSnapshot {
         state: &GameState,
         battlefield_snapshot: &[ObjectId],
         action: RuleModExemptionAction,
+        gate: RuleModExemptionGate,
     ) {
         let mode = StaticMode::RuleModExemption { action };
-        let exempt: HashSet<ObjectId> = battlefield_snapshot
+        let subjects: Vec<ObjectId> = battlefield_snapshot
             .iter()
             .copied()
             .filter(|id| {
-                live_battlefield_object(state, id).is_some_and(|obj| {
-                    rule_mod_exemption_subject(action, obj)
-                        && object_rule_exempt_with_gate(state, *id, &mode, true)
-                })
+                live_battlefield_object(state, id)
+                    .is_some_and(|obj| rule_mod_exemption_subject(action, obj))
+            })
+            .collect();
+        if subjects.is_empty() {
+            return;
+        }
+        // CR 604.1: static abilities are always on. Resolve the carriers of
+        // this exact action once for the whole check, then test each candidate
+        // against them; `functioning_static_carriers` records one full scan
+        // when a functioning static of this exact action exists.
+        let carriers = if gate.static_carriers_present {
+            super::static_abilities::functioning_static_carriers(state, &mode)
+        } else {
+            Vec::new()
+        };
+        // CR 704.3: freeze this check's exemption membership. CR 611.2c: a
+        // transient rule effect reads the live candidate population.
+        let exempt: HashSet<ObjectId> = subjects
+            .into_iter()
+            .filter(|&id| {
+                carriers.iter().any(|&carrier| {
+                    super::static_abilities::carrier_static_applies(
+                        state,
+                        carrier,
+                        &mode,
+                        &super::static_abilities::StaticCheckContext {
+                            target_id: Some(id),
+                            ..Default::default()
+                        },
+                    )
+                }) || (gate.transient_effects_present
+                    && super::static_abilities::transient_object_rule_applies(state, id, &mode))
             })
             .collect();
         if !exempt.is_empty() {
@@ -1664,63 +1736,42 @@ fn rule_mod_exemption_subject(
     }
 }
 
-/// Whether any functioning `mode` static or live rule effect can exempt an
-/// object from this SBA. Because both exemption actions share
-/// `StaticModeKind::RuleModExemption`, the O(1) `StaticModePresence` kind cache
-/// is only a first gate: `any_functioning_static_mode` checks that a functioning
-/// static with the exact action exists before per-object checks reach the
-/// `check_static_ability` full scan. The transient clause stays outside the kind
-/// gate so transient-only exemptions (Hall of Echoes) reach the per-permanent
-/// liveness check.
-fn rule_mod_exemption_present(state: &GameState, mode: &StaticMode) -> bool {
-    (static_kind_present(state, mode.kind()) && any_functioning_static_mode(state, |m| m == mode))
-        || super::static_abilities::transient_object_rule_effects(state, mode)
-            .next()
-            .is_some()
-}
-
-/// Per-permanent half of a rule-modification SBA exemption: the object is
-/// exempt when a functioning static of `mode` applies to it (with the
-/// candidate as the target object) or when a live resolved rule effect does.
+/// Per-permanent half of a rule-modification SBA exemption for the live public
+/// authorities: the object is exempt when a functioning static carrier of
+/// `mode` applies to it (with the candidate as the target object, CR 604.1) or
+/// when a live resolved rule effect does (CR 611.2c). The carrier list comes
+/// from `functioning_static_carriers`, the same sweep and per-carrier predicates
+/// `check_static_ability` uses, so verdicts are unchanged; an absent or
+/// wrong-action static performs no static scan.
 fn object_rule_exempt_with_gate(
     state: &GameState,
     permanent_id: crate::types::identifiers::ObjectId,
     mode: &StaticMode,
-    has_exemption: bool,
+    gate: RuleModExemptionGate,
 ) -> bool {
-    if !has_exemption {
-        return false;
-    }
-    super::static_abilities::check_static_ability(
-        state,
-        mode.clone(),
-        &super::static_abilities::StaticCheckContext {
+    let static_applies = gate.static_carriers_present && {
+        let context = super::static_abilities::StaticCheckContext {
             target_id: Some(permanent_id),
             ..Default::default()
-        },
-    ) || super::static_abilities::transient_object_rule_applies(state, permanent_id, mode)
+        };
+        super::static_abilities::functioning_static_carriers(state, mode)
+            .into_iter()
+            .any(|carrier| {
+                super::static_abilities::carrier_static_applies(state, carrier, mode, &context)
+            })
+    };
+    static_applies
+        || (gate.transient_effects_present
+            && super::static_abilities::transient_object_rule_applies(state, permanent_id, mode))
 }
 
 /// CR 704.5j: the legend-rule presence gate, recording the mechanical
 /// `legend_rule_mode_gate_scans` counter. Called once per non-empty SBA check
 /// by [`RuleModExemptionSnapshot::capture`], and live by public
 /// [`legend_rule_exempt`].
-fn legend_rule_exemption_present(state: &GameState) -> bool {
+fn legend_rule_exemption_gate(state: &GameState) -> RuleModExemptionGate {
     crate::game::perf_counters::record_legend_rule_mode_gate_scan();
-    rule_mod_exemption_present(state, &LEGEND_RULE_EXEMPTION)
-}
-
-fn legend_rule_exempt_with_gate(
-    state: &GameState,
-    permanent_id: crate::types::identifiers::ObjectId,
-    has_legend_rule_exemption: bool,
-) -> bool {
-    object_rule_exempt_with_gate(
-        state,
-        permanent_id,
-        &LEGEND_RULE_EXEMPTION,
-        has_legend_rule_exemption,
-    )
+    RuleModExemptionGate::detect(state, &LEGEND_RULE_EXEMPTION)
 }
 
 /// CR 704.5i: A planeswalker is exempt from the zero-loyalty state-based
@@ -1736,8 +1787,11 @@ pub fn zero_loyalty_exempt(
     state: &GameState,
     permanent_id: crate::types::identifiers::ObjectId,
 ) -> bool {
-    let has_exemption = rule_mod_exemption_present(state, &ZERO_LOYALTY_EXEMPTION);
-    object_rule_exempt_with_gate(state, permanent_id, &ZERO_LOYALTY_EXEMPTION, has_exemption)
+    let gate = RuleModExemptionGate::detect(state, &ZERO_LOYALTY_EXEMPTION);
+    if !gate.is_present() {
+        return false;
+    }
+    object_rule_exempt_with_gate(state, permanent_id, &ZERO_LOYALTY_EXEMPTION, gate)
 }
 
 /// Whether an SBA check left an event unsettled — parked on a CR 616.1
@@ -6709,6 +6763,248 @@ mod tests {
         // Live authority (counter already read above: this call records a scan).
         assert!(legend_rule_exempt(&state, id1));
         assert!(legend_rule_exempt(&state, id2));
+    }
+
+    /// CR 704.5j + CR 704.3 + CR 604.1 + CR 611.2c: a Hall of Echoes transient
+    /// legend-rule exemption on a board that also has Sanctum Lurker's static
+    /// (a different `RuleModExemption` action, ZeroLoyalty) must keep both
+    /// same-name legends and must not scan for a static legend-rule carrier per
+    /// legendary candidate. The paired Mirror Gallery leg supplies a real
+    /// static `LegendRule` carrier and proves the hoisted lookup runs exactly
+    /// once for the check (base scanned once per legendary candidate).
+    #[test]
+    fn sba_hall_rule_exemption_with_lurker_static_does_not_scan_per_legend() {
+        use crate::types::ability::{ContinuousModification, Duration};
+
+        let lurker_def = parse_static_line(
+            "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.",
+        )
+        .expect("Sanctum Lurker's printed line must parse");
+        assert_eq!(lurker_def.mode, ZERO_LOYALTY_EXEMPTION);
+        let hall_def =
+            parse_static_line("The \"legend rule\" doesn't apply to permanents you control.")
+                .expect("Hall of Echoes' granted rule line must parse");
+        assert_eq!(hall_def.mode, LEGEND_RULE_EXEMPTION);
+
+        // (a) Hall transient + Lurker ZeroLoyalty static: no static LegendRule
+        // carrier exists, so the legend exemption must record zero full scans.
+        let mut state = setup();
+        let id1 = add_legendary(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        let id2 = add_legendary(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        let lurker = create_creature(&mut state, CardId(3), PlayerId(0), "Sanctum Lurker", 3, 2);
+        state
+            .objects
+            .get_mut(&lurker)
+            .unwrap()
+            .static_definitions
+            .push(lurker_def.clone());
+        let _ = state.add_transient_continuous_effect(
+            ObjectId(9999),
+            PlayerId(0),
+            Duration::UntilEndOfTurn,
+            hall_def.affected.clone().expect("Hall scope"),
+            vec![ContinuousModification::AddStaticMode {
+                mode: LEGEND_RULE_EXEMPTION,
+            }],
+            None,
+        );
+        crate::game::layers::evaluate_layers(&mut state);
+        assert!(
+            state.objects.values().all(|obj| obj
+                .static_definitions
+                .iter_all()
+                .all(|def| def.mode != LEGEND_RULE_EXEMPTION)),
+            "reach guard: the board must have no static LegendRule carrier"
+        );
+        assert!(
+            crate::game::functioning_abilities::static_kind_present(
+                &state,
+                StaticModeKind::RuleModExemption
+            ),
+            "reach guard: Lurker's ZeroLoyalty static makes the shared RuleModExemption kind present"
+        );
+        assert!(
+            crate::game::functioning_abilities::any_functioning_static_mode(&state, |m| {
+                m == &ZERO_LOYALTY_EXEMPTION
+            }),
+            "reach guard: Lurker's exact ZeroLoyalty static is functioning"
+        );
+
+        crate::game::perf_counters::reset();
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+        let counters = crate::game::perf_counters::snapshot();
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::ChooseLegend { .. }),
+            "Hall's transient legend exemption must suppress the legend-rule choice"
+        );
+        for id in [id1, id2] {
+            assert!(state.battlefield.contains(&id));
+            assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+        }
+        assert!(state.battlefield.contains(&lurker));
+        assert_eq!(
+            counters.legend_rule_mode_gate_scans, 1,
+            "CR 704.3: capture must evaluate the legend-rule gate once per non-empty check"
+        );
+        assert_eq!(
+            counters.static_full_scans, 0,
+            "no static LegendRule carrier exists, so the legend exemption must not scan per candidate"
+        );
+        // Live authority (counter already read above: these calls record scans).
+        assert!(legend_rule_exempt(&state, id1));
+        assert!(legend_rule_exempt(&state, id2));
+
+        // (b) Paired control: a functioning Mirror Gallery static carrier beside
+        // the same Hall transient and Lurker static. The carrier lookup is
+        // hoisted once for the check (positive reach guard for the instrument).
+        let mut state = setup();
+        let id1 = add_legendary(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        let id2 = add_legendary(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Isamaru, Hound of Konda",
+            1,
+        );
+        let lurker = create_creature(&mut state, CardId(3), PlayerId(0), "Sanctum Lurker", 3, 2);
+        state
+            .objects
+            .get_mut(&lurker)
+            .unwrap()
+            .static_definitions
+            .push(lurker_def);
+        let _ = state.add_transient_continuous_effect(
+            ObjectId(9999),
+            PlayerId(0),
+            Duration::UntilEndOfTurn,
+            hall_def.affected.clone().expect("Hall scope"),
+            vec![ContinuousModification::AddStaticMode {
+                mode: LEGEND_RULE_EXEMPTION,
+            }],
+            None,
+        );
+        let gallery_def = parse_static_line("The \"legend rule\" doesn't apply.")
+            .expect("Mirror Gallery's printed line must parse");
+        assert_eq!(gallery_def.mode, LEGEND_RULE_EXEMPTION);
+        assert!(
+            gallery_def.affected.is_none(),
+            "Mirror Gallery's legend-rule exemption must be global"
+        );
+        let gallery = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(0),
+            "Mirror Gallery".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&gallery).unwrap();
+            obj.card_types.core_types.push(CoreType::Artifact);
+            obj.static_definitions.push(gallery_def);
+        }
+        crate::game::layers::evaluate_layers(&mut state);
+
+        crate::game::perf_counters::reset();
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+        let counters = crate::game::perf_counters::snapshot();
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::ChooseLegend { .. }),
+            "the combined static and transient legend exemptions must suppress the choice"
+        );
+        for id in [id1, id2] {
+            assert!(state.battlefield.contains(&id));
+            assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+        }
+        assert!(state.battlefield.contains(&lurker));
+        assert!(state.battlefield.contains(&gallery));
+        assert_eq!(
+            counters.legend_rule_mode_gate_scans, 1,
+            "CR 704.3: capture must evaluate the legend-rule gate once per non-empty check"
+        );
+        assert_eq!(
+            counters.static_full_scans, 1,
+            "a functioning LegendRule static carrier is looked up once for the check, not once per legendary candidate"
+        );
+    }
+
+    /// CR 704.5i + CR 704.3 + CR 604.1: the zero-loyalty branch hoists the
+    /// Lurker static carrier lookup once per check for multiple 0-loyalty
+    /// planeswalker candidates, and both candidates stay exempt.
+    #[test]
+    fn sba_zero_loyalty_snapshot_hoists_lurker_carriers_once() {
+        let lurker_def = parse_static_line(
+            "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.",
+        )
+        .expect("Sanctum Lurker's printed line must parse");
+        assert_eq!(lurker_def.mode, ZERO_LOYALTY_EXEMPTION);
+
+        let mut state = setup();
+        let lurker = create_creature(&mut state, CardId(1), PlayerId(0), "Sanctum Lurker", 3, 2);
+        state
+            .objects
+            .get_mut(&lurker)
+            .unwrap()
+            .static_definitions
+            .push(lurker_def);
+        let first = create_planeswalker(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "The Theorist, Jace Beleren",
+            0,
+        );
+        let second = create_planeswalker(&mut state, CardId(3), PlayerId(0), "Jace Beleren", 0);
+        crate::game::layers::evaluate_layers(&mut state);
+        assert!(
+            crate::game::functioning_abilities::static_kind_present(
+                &state,
+                StaticModeKind::RuleModExemption
+            ),
+            "reach guard: Lurker's ZeroLoyalty static makes the shared RuleModExemption kind present"
+        );
+
+        crate::game::perf_counters::reset();
+        let mut events = Vec::new();
+        check_state_based_actions(&mut state, &mut events);
+        let counters = crate::game::perf_counters::snapshot();
+
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::ChooseLegend { .. }),
+            "neither 0-loyalty planeswalker carries the Legendary supertype"
+        );
+        for id in [first, second] {
+            assert!(state.battlefield.contains(&id));
+            assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+        }
+        assert!(state.battlefield.contains(&lurker));
+        assert_eq!(
+            counters.legend_rule_mode_gate_scans, 1,
+            "CR 704.3: capture must evaluate the legend-rule gate once per non-empty check"
+        );
+        assert_eq!(
+            counters.static_full_scans, 1,
+            "the Lurker static carrier is looked up once for two 0-loyalty planeswalker candidates"
+        );
     }
 
     /// Three-player FFA fixture under the pre-M14 legend scope.
