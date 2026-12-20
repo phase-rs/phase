@@ -20,6 +20,7 @@ import { blockerAssignmentPairs, useUiStore } from "../../stores/uiStore.ts";
 import { buildAttacks, hasMultipleAttackTargets, getValidAttackTargets, getValidAttackTargetsByAttacker } from "../../utils/combat.ts";
 import { controlMotionMs } from "../../animation/controlMotion.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
+import { useCornerLabelFit } from "./useCornerLabelFit.ts";
 import { useCornerMotion } from "./useCornerMotion.ts";
 import { useCornerPressGuard } from "./useCornerPressGuard.ts";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
@@ -122,6 +123,8 @@ function useSettledRows(rows: ReactNode, pending: boolean): { rows: ReactNode; h
 export function ActionButton() {
   const { t } = useTranslation("game");
   const panelRef = useRef<HTMLDivElement>(null);
+  // Before the motion reads the new buttons, so it moves them as they will be drawn.
+  useCornerLabelFit(panelRef);
   useCornerMotion(panelRef);
   const pressGuard = useCornerPressGuard();
   const pace = usePresentationPace();

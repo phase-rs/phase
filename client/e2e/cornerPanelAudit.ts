@@ -165,10 +165,11 @@ export function expectCleanPanel(m: PanelMeasure, { touch, handRow = true }: { t
   labelled(panel.y, "panel inside the viewport (top)").toBeGreaterThanOrEqual(-0.5);
   labelled(panel.x + panel.w, "panel inside the viewport (right)").toBeLessThanOrEqual(m.viewport.w + 0.5);
   labelled(panel.y + panel.h, "panel inside the viewport (bottom)").toBeLessThanOrEqual(m.viewport.h + 0.5);
-  // 11px everywhere: beside the slim bar the screen-sized panel's labels run from 11px at 1366px wide to 12px at
-  // 1920px. Its rows have fixed heights (24px and 28px at 768px tall), and a label wrapped to two lines at 12px needs
-  // about 30.8px, so a 12px floor would spill the words out of the row.
-  const minFont = 11;
+  // 10px everywhere: beside the slim bar the screen-sized panel's labels run from 11px at 1366px wide to 12px at
+  // 1920px, and its rows have fixed heights (24px and 28px at 768px tall). A label too long for its button is drawn
+  // smaller, down to 10px, the floor of the slim bar's step names (useCornerLabelFit): at 12px a label wrapped to two
+  // lines needs about 30.8px, more than the row has.
+  const minFont = 10;
   const seen = shownInOffers(m);
   const shown = m.buttons.filter(seen);
   labelled(shown.length, "some control is shown").toBeGreaterThan(0);

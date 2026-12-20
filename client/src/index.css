@@ -153,9 +153,9 @@
       width: var(--corner-panel-width);
       --corner-pad: 4px;
       --corner-gap: 4px;
-      --corner-primary-height: clamp(34px, calc(34px + (100vh - 768px) * 0.01923), 40px);
-      --corner-secondary-height: clamp(24px, calc(24px + (100vh - 768px) * 0.01282), 28px);
-      --corner-offer-height: clamp(28px, calc(28px + (100vh - 768px) * 0.01282), 32px);
+      --corner-primary-height: clamp(34px, calc(34px + (100vh - 768px) * 6 / 312), 40px);
+      --corner-secondary-height: clamp(24px, calc(24px + (100vh - 768px) * 4 / 312), 28px);
+      --corner-offer-height: clamp(28px, calc(28px + (100vh - 768px) * 4 / 312), 32px);
       --corner-font: clamp(11px, calc(11px + (100vw - 1366px) * 0.0018), 12px);
       --corner-primary-font: clamp(13px, calc(13px + (100vw - 1366px) * 0.00451), 15.5px);
     }
@@ -313,6 +313,20 @@
     flex: none;
     min-height: var(--corner-offer-height);
     scroll-snap-align: start;
+  }
+}
+
+/* Beside the slim bar the rows keep their sizes whatever their labels: a label too long for its button is drawn
+   smaller, down to 10px, and wraps to two tight lines only past that (useCornerLabelFit). A row never grows for it. */
+@media (min-width: 64rem) {
+  [data-slim-corner] .corner-action-primary {
+    height: var(--corner-primary-height);
+  }
+  [data-slim-corner] .corner-action-secondary-button {
+    height: var(--corner-secondary-height);
+  }
+  [data-slim-corner] .corner-action-offers > button {
+    height: var(--corner-offer-height);
   }
 }
 
