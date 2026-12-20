@@ -146,7 +146,8 @@
   /* Beside the slim bar, from 1024px up, the panel is sized by the screen
      (--corner-panel-width): 160px wide up to 1366px, 200px at 1920px, and the corner zoom
      grows it past 1080p. The rows follow the screen's height: a 34px main button and 24px
-     second row at 768px tall, 40px and 28px from 1080px. A finger keeps 44px rows. */
+     second row at 768px tall, 40px and 28px from 1080px. The main button's label is the
+     larger one. A finger keeps 44px rows. */
   @variant slim-corner {
     @media (min-width: 64rem) {
       width: var(--corner-panel-width);
@@ -155,8 +156,7 @@
       --corner-primary-height: clamp(34px, calc(34px + (100vh - 768px) * 0.01923), 40px);
       --corner-secondary-height: clamp(24px, calc(24px + (100vh - 768px) * 0.01282), 28px);
       --corner-offer-height: clamp(28px, calc(28px + (100vh - 768px) * 0.01282), 32px);
-      /* Labels keep main's 12px floor; the main button's label is the larger one. */
-      --corner-font: 12px;
+      --corner-font: clamp(11px, calc(11px + (100vw - 1366px) * 0.0018), 12px);
       --corner-primary-font: clamp(13px, calc(13px + (100vw - 1366px) * 0.00451), 15.5px);
     }
     @media (min-width: 64rem) and (pointer: coarse) {

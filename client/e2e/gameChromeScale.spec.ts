@@ -4914,9 +4914,9 @@ test(`opponent command dock keeps the ${signature ? "Polish signature spell" : "
   }).toBe(true);
   const pressed = await follow.getAttribute("aria-pressed");
   const box = (await follow.boundingBox())!;
-  // Near the right edge, level with the ribbon that used to project over it.
-  const badge = (await ribbon.boundingBox())!;
-  await page.mouse.click(box.x + box.width - 3, Math.min(box.y + box.height - 6, Math.max(box.y + 6, badge.y + badge.height / 2)));
+  // Near the right edge, where the ribbon used to project over it when it held the card's top edge (now the
+  // bottom), at mid-height so the rounded corner does not take the press.
+  await page.mouse.click(box.x + box.width - 3, box.y + box.height / 2);
   await expect(follow).toHaveAttribute("aria-pressed", pressed === "true" ? "false" : "true");
 });
 
