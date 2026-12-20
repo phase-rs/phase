@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { GameEvent, GameObject, StackEntry } from "../../adapter/types";
-import { buildGameObject } from "../../test/factories/gameObjectFactory";
+import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory";
 import { buildGameState, buildPlayers, buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
 import type { AnimationStep } from "../types";
 import { normalizeEvents } from "../eventNormalizer";
@@ -161,6 +161,116 @@ describe("normalizeEvents", () => {
       .flatMap(({ effects }) => effects);
     expect(effects.filter(({ drawFlight }) => drawFlight).map(({ event }) => event.type)).toEqual(["ZoneChanged"]);
     expect(effects.filter(({ drawSound, event }) => drawSound || event.type === "CardDrawn")).toHaveLength(1);
+  });
+
+  it("flies each of an opponent's counted draws from the engine's count, one flight per count", () => {
+    // CR 121.2: Divination ("Draw two cards.") reaches the opponent as two face-down library-to-hand
+    // moves, each followed by the count-only marker the engine sends instead of the card.
+    const drawn = [101, 102, 103];
+    const objects = buildObjectMap(...drawn.map((id) => buildGameObject({ id, owner: 1, zone: "Hand" })));
+    const post = buildGameState({ objects, players: buildPlayers([0, 1]) });
+    const counted = (ids: number[]): GameEvent[] => ids.flatMap((object_id): GameEvent[] => [
+      { type: "ZoneChanged", data: { object_id, from: "Library", to: "Hand" } },
+      { type: "CardsDrawn", data: { player_id: 1, count: 1 } },
+    ]);
+    const flights = (ids: number[]) => normalizeEvents(counted(ids), { postEventState: post })
+      .flatMap(({ effects }) => effects)
+      .filter(({ drawFlight }) => drawFlight);
+    const one = flights([101]);
+    expect(one).toHaveLength(1);
+    expect(one[0].drawSound).toBe(true);
+    expect(one[0].drawFlight).toMatchObject({ ownerId: 1, slotIndex: 0, drawCount: 1 });
+    const three = flights(drawn);
+    expect(three.map(({ drawFlight }) => [drawFlight!.ownerId, drawFlight!.slotIndex, drawFlight!.drawCount]))
+      .toEqual([[1, 0, 3], [1, 1, 3], [1, 2, 3]]);
+    // The same move without the engine's count is a tutor's search, not a draw (CR 121.5).
+    const tutor = normalizeEvents(counted(drawn).filter((event) => event.type === "ZoneChanged"), { postEventState: post })
+      .flatMap(({ effects }) => effects);
+    expect(tutor.some(({ drawFlight, drawSound }) => drawFlight || drawSound)).toBe(false);
+  });
+
+  describe("a draw reported to a viewer who may not see the hand: the count, with no move and no id", () => {
+    // CR 400.2 + CR 121.2: the engine drops the library-to-hand move for such a viewer and sends one
+    // `CardsDrawn { count: 1 }` per card (crates/engine/tests/integration/cr121_opponent_draw_projection.rs).
+    const handOf = (hand: number[]) => {
+      const players = buildPlayers([0, 1]);
+      players[0] = { ...players[0], hand };
+      return players;
+    };
+    const snapshots = (before: number[], after: number[]) => ({
+      preEventState: buildGameState({ players: handOf(before) }),
+      postEventState: buildGameState({
+        objects: buildObjectMap(...after.map((id) => buildGameObject({ id, owner: 0, zone: "Hand" }))),
+        players: handOf(after),
+      }),
+    });
+    const counted: GameEvent = { type: "CardsDrawn", data: { player_id: 0, count: 1 } };
+    const flights = (events: GameEvent[], options: ReturnType<typeof snapshots> | undefined) =>
+      normalizeEvents(events, options).flatMap(({ effects }) => effects).filter(({ drawFlight }) => drawFlight);
+
+    it("flies one card per count into the drawer's hand, the cards the hand gained (Divination)", () => {
+      // The spell goes to the graveyard last (CR 608.2n), after both counts.
+      const divination: GameEvent[] = [
+        counted,
+        counted,
+        { type: "ZoneChanged", data: { object_id: 90, from: "Stack", to: "Graveyard" } },
+      ];
+      const drawn = flights(divination, snapshots([], [301, 302]));
+      expect(drawn.map(({ event }) => event.type === "ZoneChanged" && event.data.object_id)).toEqual([301, 302]);
+      expect(drawn.map(({ drawFlight }) => [drawFlight!.ownerId, drawFlight!.slotIndex, drawFlight!.drawCount]))
+        .toEqual([[0, 0, 2], [0, 1, 2]]);
+      expect(drawn.every(({ drawSound }) => drawSound)).toBe(true);
+    });
+
+    it("flies a card drawn again after it was shuffled away, from the slot the engine names (Timetwister)", () => {
+      // An opponent with two cards in hand (301, 302) shuffles them into the library and
+      // draws seven. Two of the seven are those same cards, so comparing hands finds only five new
+      // ids; the count's `hand_slot` says which of the seven positions each draw filled.
+      const post = [305, 301, 306, 302, 307, 303, 304];
+      const wheel: GameEvent[] = post.map((_, hand_slot): GameEvent => ({
+        type: "CardsDrawn",
+        data: { player_id: 0, count: 1, hand_slot },
+      }));
+      const drawn = flights(wheel, snapshots([301, 302], post));
+      expect(drawn.map(({ event }) => event.type === "ZoneChanged" && event.data.object_id)).toEqual(post);
+      expect(drawn.map(({ drawFlight }) => drawFlight!.slotIndex)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+      // Without the slots (an older server) only the five cards the hand gained can be placed.
+      const unslotted = post.map((): GameEvent => counted);
+      expect(flights(unslotted, snapshots([301, 302], post))).toHaveLength(5);
+    });
+
+    it("flies none for a search: the hidden move and no count leave nothing to fly (Demonic Tutor)", () => {
+      const tutor: GameEvent[] = [{ type: "ZoneChanged", data: { object_id: 91, from: "Stack", to: "Graveyard" } }];
+      expect(flights(tutor, snapshots([], [303]))).toHaveLength(0);
+    });
+
+    it("skips a card another move put in the hand and flies the one the count adds", () => {
+      // Season of Weaving's order (CR 608.2c): draw a card, then return each
+      // nonland permanent. The returned card (501) lands last in the hand, so
+      // only the exclusion of visible moves picks the drawn one (502).
+      const drawThenBounce: GameEvent[] = [
+        counted,
+        { type: "ZoneChanged", data: { object_id: 501, from: "Battlefield", to: "Hand" } },
+      ];
+      const drawn = flights(drawThenBounce, snapshots([], [502, 501]));
+      expect(drawn.map(({ event }) => event.type === "ZoneChanged" && event.data.object_id)).toEqual([502]);
+    });
+
+    it("places no card for a count that moves already reported (a local game)", () => {
+      const reported: GameEvent[] = [
+        { type: "ZoneChanged", data: { object_id: 601, from: "Library", to: "Hand" } },
+        { type: "CardDrawn", data: { object_id: 601, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } },
+        counted,
+      ];
+      // 602 is in the hand with no reported move: it is not a draw the count adds.
+      const drawn = flights(reported, snapshots([], [601, 602]));
+      expect(drawn.map(({ event }) => event.type === "ZoneChanged" && event.data.object_id)).toEqual([601]);
+    });
+
+    it("flies nothing it cannot place: no snapshots, or a hand that gained no card", () => {
+      expect(flights([counted], undefined)).toHaveLength(0);
+      expect(flights([counted], snapshots([301], [301]))).toHaveLength(0);
+    });
   });
 
   it("AttackersDeclared is non-visual and produces no steps", () => {

@@ -723,6 +723,43 @@ fn benthic_biomancer_stale_census_row_is_retired() {
     assert_eq!(restored, raw);
 }
 
+/// Showdown of the Skalds: "II, III — Whenever you cast a spell this turn, put
+/// a +1/+1 counter on target creature you control." Each chapter creates a
+/// delayed spell-cast trigger that lasts until the end of that turn. Runtime
+/// evidence (every spell that turn, none on a later turn, the watcher outliving
+/// the sacrificed Saga, an opponent's spell, and chapter I's play window) lives
+/// in `showdown_of_the_skalds_chapter_spell_watch.rs`.
+#[test]
+fn showdown_of_the_skalds_stale_census_row_is_retired() {
+    const KEY: &str = "showdown of the skalds";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name(KEY)
+        .expect("Showdown of the Skalds fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::WrongDuration);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:wrong_duration"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
 fn eligible_schemes(db: &CardDatabase) -> usize {
     db.face_iter()
         .filter(|(_, face)| {
