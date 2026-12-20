@@ -3362,15 +3362,14 @@
       "AutoPass": "Pasa hasta que empiece tu próximo turno; después vuelve tu modo anterior."
     }
   },
-  "phaseStep": {
-    "mainNumbered": "Principal {{number}}",
-    "combatNumbered": "Combate {{number}}",
-    "combat": "Pasos de combate"
-  },
   "playerBar": {
     "manaTotal": "{{total}} de maná",
     "detailsTitle": "Detalles de la barra",
-    "moreAria": "Mostrar más detalles de la barra"
+    "moreAria": "Mostrar más detalles de la barra",
+    "phaseGroupBeginning": "Inicio",
+    "phaseGroupCombat": "Combate",
+    "phaseGroupEnding": "Final",
+    "phaseGroupSteps": "Pasos"
   },
   "stateDisplay": {
     "turn": {

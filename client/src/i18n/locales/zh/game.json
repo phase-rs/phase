@@ -3362,15 +3362,14 @@
       "AutoPass": "一直让过，直到你的下一个回合开始，之后恢复你先前的模式。"
     }
   },
-  "phaseStep": {
-    "mainNumbered": "第{{number}}主阶段",
-    "combatNumbered": "战斗{{number}}",
-    "combat": "战斗步骤"
-  },
   "playerBar": {
     "manaTotal": "{{total}}点法术力",
     "detailsTitle": "栏详情",
-    "moreAria": "显示更多栏详情"
+    "moreAria": "显示更多栏详情",
+    "phaseGroupBeginning": "开始",
+    "phaseGroupCombat": "战斗",
+    "phaseGroupEnding": "结束",
+    "phaseGroupSteps": "步骤"
   },
   "stateDisplay": {
     "turn": {

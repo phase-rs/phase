@@ -216,7 +216,7 @@ test.describe("touch-tablet reach", () => {
           expect(seen.size, "the eleven steps, once each").toBe(11);
         } else {
         await expectReach44(tiles);
-        const overflow = bar.getByRole("button", { name: /Open phase stop settings\.$|^Show more bar details$/ }).filter({ visible: true });
+        const overflow = bar.getByRole("button", { name: /Open phase stop settings\.$|^Steps(?:: \d+)?$/ }).filter({ visible: true });
         if (await overflow.count()) {
           await overflow.first().click();
           const stops = page.getByTestId("bar-phase-stops").getByRole("button");

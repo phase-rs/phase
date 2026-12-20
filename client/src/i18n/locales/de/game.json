@@ -3362,15 +3362,14 @@
       "AutoPass": "Passt, bis dein nächster Zug beginnt; danach gilt wieder dein vorheriger Modus."
     }
   },
-  "phaseStep": {
-    "mainNumbered": "Haupt {{number}}",
-    "combatNumbered": "Kampf {{number}}",
-    "combat": "Kampfsegmente"
-  },
   "playerBar": {
     "manaTotal": "{{total}} Mana",
     "detailsTitle": "Details zur Leiste",
-    "moreAria": "Weitere Details zur Leiste anzeigen"
+    "moreAria": "Weitere Details zur Leiste anzeigen",
+    "phaseGroupBeginning": "Beginn",
+    "phaseGroupCombat": "Kampf",
+    "phaseGroupEnding": "Ende",
+    "phaseGroupSteps": "Schritte"
   },
   "stateDisplay": {
     "turn": {
