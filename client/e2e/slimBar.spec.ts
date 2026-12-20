@@ -1179,7 +1179,8 @@ test("the row glides, never jumps, as the turn changes its width", async ({ page
     else if (run.length) { runs.push(run); run = []; }
   });
   const moves = runs.filter((steps) => Math.abs(steps.reduce((sum, step) => sum + step, 0)) > 4);
-  expect(moves.length, "the turn changed the row's width at least once").toBeGreaterThan(0);
+  // The step's name sits in a fixed label slot now, so a turn no longer changes the row's width: most turns move nothing. Any
+  // move that does happen (the mana chip or a badge coming or going) must still glide.
   for (const steps of moves) {
     const total = Math.abs(steps.reduce((sum, step) => sum + step, 0));
     // A gentle ease-in-out moves under 40% of the way in any one frame (the row now moves only 8 to 16px, so one slow frame is a large share); a jump is all of it.
@@ -1197,7 +1198,7 @@ test("tiles keep their size and spacing as the step changes", async ({ page }) =
   const action = page.getByTestId("action-column").locator("> :last-child");
   const read = () => page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>("[data-two-mains] .two-mains-step[data-phase]")).map((step) => {
     const box = step.getBoundingClientRect();
-    return { phase: step.dataset.phase ?? "", current: step.dataset.phaseCurrent === "true", left: box.left, width: box.width };
+    return { phase: step.dataset.phase ?? "", current: step.dataset.phaseNow === "true", left: box.left, width: box.width };
   }));
   const seen: { phase: string; current: boolean; left: number; width: number }[][] = [];
   await expect(async () => {
@@ -1260,9 +1261,13 @@ for (const [width, height] of [[1920, 1080], [1366, 1024]] as const) {
         const bandBox = band.getBoundingClientRect();
         const paint = getComputedStyle(band);
         if (bandBox.bottom < window.innerHeight - 1) problems.add(`band ends ${(window.innerHeight - bandBox.bottom).toFixed(1)}px above the screen's bottom`);
-        if (!/^rgb\(/.test(paint.backgroundColor) || paint.backgroundImage !== "none") problems.add(`band is not solid: ${paint.backgroundColor} ${paint.backgroundImage}`);
-        if (paint.maskImage !== "none" && paint.maskImage !== "") problems.add("band is masked");
-        if (parseFloat(paint.borderTopLeftRadius) < 8 || parseFloat(paint.borderTopRightRadius) < 8) problems.add("band's top ends are not rounded");
+        // The band is the blur layer over the hand cards that run on behind the bar: see-through by design, it paints nothing of
+        // its own (`backdrop-filter` only). The strip's colour is its slot's surface, a translucent tinted glass with a rim along its
+        // top, not a solid rounded box: check that the surface is painted and flat-topped.
+        const surface = getComputedStyle(document.querySelector("[data-player-bar-slot]")!, "::before");
+        if (surface.backgroundImage === "none" && surface.backgroundColor === "rgba(0, 0, 0, 0)") problems.add("the strip's surface is not painted");
+        if (parseFloat(surface.borderTopWidth) < 1) problems.add("the strip has no rim along its top");
+        if (!/blur\(/.test(paint.backdropFilter || paint.getPropertyValue("-webkit-backdrop-filter"))) problems.add("the band does not blur what runs on behind the bar");
         // The band is drawn wide and clipped to what it shows right now: that clip is the bar's visible extent.
         // inset(top right bottom left round ...): one to four values, as in CSS shorthands.
         const values = (paint.clipPath.match(/inset\(([^)]*?)(?: round|\))/)?.[1] ?? "").trim().split(/\s+/).map(parseFloat);
