@@ -233,8 +233,8 @@ pub(crate) fn replacement_condition_reads_battlefield(condition: &ReplacementCon
         | ReplacementCondition::UnlessQuantity { .. }
         | ReplacementCondition::OnlyIfQuantity { .. }
         | ReplacementCondition::OnlyIfStatic { .. } => true,
-        // Player state, the event, the source itself, or game history: nothing
-        // here reads which permanents are on the battlefield.
+        // These variants do not opt into the entry-population view. Some read
+        // a battlefield source or a continuous permission.
         ReplacementCondition::UnlessPlayerLifeAtMost { .. }
         | ReplacementCondition::UnlessMultipleOpponents
         | ReplacementCondition::UnlessYourTurn

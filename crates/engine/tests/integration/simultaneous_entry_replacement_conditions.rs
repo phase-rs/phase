@@ -512,9 +512,8 @@ fn check_land_kept_by_a_dig_sees_a_forest_already_on_the_battlefield() {
     assert!(!runner.state().objects[&harbor].tapped);
 }
 
-/// CR 614.12 + CR 110.1: the quantity-gated form on the Dig path — five Dryad
-/// Arbors kept ahead of Dust Animus are not yet untapped lands its controller
-/// controls.
+/// CR 614.12 + CR 110.1: Dust Animus sees the resident Plains, while the four
+/// Dryad Arbors kept ahead of it do not contribute to its entry condition.
 #[test]
 fn dust_animus_ignores_co_arriving_lands_kept_by_a_dig() {
     let mut scenario = GameScenario::new();
