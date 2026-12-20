@@ -31,7 +31,8 @@ export const presentBoardFlight = (
   const spec = context.boardFlight;
   if (!spec) return false;
   const { route, objectId, snapshotSeq, startFace, endFace, startBack, endBack } = spec;
-  const release = takeRelease(objectId);
+  // Taken first, so a release origin is consumed even when no flight is shown; a cancelled cast has none.
+  const release = effect.event.type === "SpellCastCancelled" ? null : takeRelease(objectId);
   const mode = boardFlightMode(route);
   if (!mode || !(spec.pace > 0)) return false;
   // No travel where motion is reduced or quality is minimal; an arriving permanent still gets a cue.
@@ -39,15 +40,19 @@ export const presentBoardFlight = (
   if (still && (mode !== "resolve-permanent" || effect.event.type !== "ZoneChanged")) return false;
   const state = useGameStore.getState();
   const event = effect.event;
-  if (event.type !== "SpellCast" && event.type !== "StackPushed" && event.type !== "ZoneChanged") return false;
+  if (event.type !== "SpellCast" && event.type !== "StackPushed" && event.type !== "ZoneChanged"
+    && event.type !== "SpellCastCancelled") return false;
+  // CR 733.1: a cancelled cast leaves from the copy held in the stack slot (the
+  // pending cast hold), else from the stack entry/tab pose, when the stack is shown.
+  const cancelling = event.type === "SpellCastCancelled";
   const post = useAnimationStore.getState().animationNewState;
   const pending = event.type === "StackPushed";
   const incarnation = event.type === "ZoneChanged" ? event.data.record?.entered_incarnation
     : event.type === "SpellCast" ? event.data.cast_incarnation : undefined;
-  const held = route.to === "Stack"
+  const held = route.to === "Stack" || cancelling
     ? viewportCardPose(document.querySelector<HTMLElement>(`[data-pending-cast-hold="${objectId}"]`)) : null;
-  const source = sourceElement(route, objectId);
-  const measured = viewportCardPose(source);
+  const source = cancelling ? null : sourceElement(route, objectId);
+  const measured = cancelling ? null : viewportCardPose(source);
   // A cast that starts in the drawer keeps its layer: the source card is gone
   // by the commit that launches the flight. A return instead resolves its
   // landing layer at launch, from where it will land.
@@ -63,9 +68,12 @@ export const presentBoardFlight = (
     placement = { layer, ...(opponentRow && { opponentRow: true }) };
     return placement;
   };
-  const point = !measured && !held && !release && route.from !== "Stack" ? context.classic.snapshotRect(objectId) : undefined;
-  const from = held ?? release?.pose ?? (route.from === "Stack" ? stackCardPose(objectId) : measured)
-    ?? (point ? { x: point.left + point.width / 2, y: point.top + point.height / 2, w: point.width, h: point.height, angleDeg: 0 } : null);
+  const point = !cancelling && !measured && !held && !release && route.from !== "Stack"
+    ? context.classic.snapshotRect(objectId) : undefined;
+  const from = cancelling
+    ? held ?? stackCardPose(objectId)
+    : held ?? release?.pose ?? (route.from === "Stack" ? stackCardPose(objectId) : measured)
+      ?? (point ? { x: point.left + point.width / 2, y: point.top + point.height / 2, w: point.width, h: point.height, angleDeg: 0 } : null);
   // The flight owns the release pose from here until it settles: veil the
   // object at once, before its zone commit starts the hand card's exit fade,
   // and keep it veiled until the flight lands.
@@ -82,6 +90,7 @@ export const presentBoardFlight = (
   }
   const stillThere: BoardArcRequest["stillThere"] = (game) => {
     if (pending) return pendingCastObjectId(game) === objectId;
+    if (cancelling) return pendingCastObjectId(game) !== objectId && game?.objects[objectId]?.zone === route.to;
     const object = game?.objects[objectId];
     return object?.zone === route.to && (incarnation == null || (object.incarnation ?? 0) === incarnation);
   };
@@ -90,11 +99,13 @@ export const presentBoardFlight = (
   const waitForAim = route.to === "Hand"
     ? () => placementAtLaunch().layer === "drawer" && handReturnAwaitingDrawer(route.ownerId, objectId)
     : undefined;
-  const launch = (aim: () => CardPose | null) => {
+  const launch = (aim: () => CardPose | null): boolean => {
     if (!from || context.presentationLifetime?.aborted) {
       releaseVeil?.();
-      return;
+      return false;
     }
+    let spawning = true;
+    let declined = false;
     context.classic.spawnCastArc(startFace, mode, spec.pace, {
       objectId, ownerId: route.ownerId, snapshotSeq, signal: context.presentationLifetime, from, aim, startBack, endBack, endFace,
       flight: spec,
@@ -103,8 +114,15 @@ export const presentBoardFlight = (
       ...(waitForAim && { waitForAim }),
       accepts,
       stillThere,
-      onSettled: releaseVeil,
+      onSettled: () => {
+        // A host that refuses the flight (hidden tab, motion off, speed 0,
+        // aborted snapshot) settles it synchronously inside spawnCastArc.
+        if (spawning) declined = true;
+        releaseVeil?.();
+      },
     });
+    spawning = false;
+    return !declined;
   };
   if (mode === "resolve-permanent" && effect.event.type === "ZoneChanged") {
     const registered = rememberCardLanding(objectId, effect.event.data.record?.entered_incarnation, state.gameSessionGeneration, snapshotSeq, (surface) => {
@@ -119,19 +137,20 @@ export const presentBoardFlight = (
       else launch(() => viewportCardPose(surface));
     }, releaseVeil);
     if (!registered) releaseVeil?.();
-    return registered && !still && stackSurfaceShown();
+    // The arrival flight starts only when the commit hands the surface over (or
+    // drops at the 160 ms landing timeout): no flight is shown yet, so the
+    // step must not reserve a fallback wait for it here.
+    return false;
   }
-  if (!from) {
+  if (!from || (cancelling && !stackSurfaceShown())) {
     releaseVeil?.();
     return false;
   }
-  if (route.to === "Stack") {
+  const started = route.to === "Stack"
     // A pending announcement aims at whichever copy is drawn: the held copy
     // when one exists, else the stack entry/tab (pendingCastHoldPose falls
     // back to stackCardPose when the stack UI cannot fit the held copy).
-    launch(() => pending ? pendingCastHoldPose(objectId) : stackCardPose(objectId));
-  } else {
-    launch(() => boardFlightEndpoint(route, objectId, route.to === "Hand" ? placementAtLaunch().layer : undefined));
-  }
-  return !still && stackSurfaceShown();
+    ? launch(() => pending ? pendingCastHoldPose(objectId) : stackCardPose(objectId))
+    : launch(() => boardFlightEndpoint(route, objectId, route.to === "Hand" ? placementAtLaunch().layer : undefined));
+  return started && !still && stackSurfaceShown();
 };

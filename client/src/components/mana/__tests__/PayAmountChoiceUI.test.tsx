@@ -10,6 +10,12 @@ import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { PayAmountChoiceUI } from "../PayAmountChoiceUI.tsx";
 
+const cancelDispatch = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../hooks/useGameDispatch.ts", () => ({
+  useGameDispatch: () => cancelDispatch,
+}));
+
 function countersWaitingFor(): WaitingFor {
   return buildPayAmountChoiceWaitingFor({
     data: {
@@ -48,6 +54,7 @@ function type(value: string) {
 describe("PayAmountChoiceUI — sanitized amount entry", () => {
   beforeEach(() => {
     useGameStore.getState().reset();
+    cancelDispatch.mockClear();
   });
 
   afterEach(() => {
@@ -76,7 +83,8 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm X = 0" }));
     expect(dispatch).toHaveBeenLastCalledWith({ type: "SubmitPayAmount", data: { amount: 0 } });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(dispatch).toHaveBeenLastCalledWith({ type: "CancelCast" });
+    expect(cancelDispatch).toHaveBeenLastCalledWith({ type: "CancelCast" });
+    expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("announces X within the engine's tap count bound", () => {

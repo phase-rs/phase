@@ -120,6 +120,125 @@ describe("cardFlightSpecFor", () => {
     expect(cardFlightSpecFor(zoneChanged("Stack", "Graveyard"), context(pre, stateWith()))).toBeNull();
   });
 
+  it("a cancelled Lightning Bolt returns from the stack to its owner's hand", () => {
+    // Lightning Bolt — “Lightning Bolt deals 3 damage to any target.”
+    // CR 733.1: the undone cast returns the card to its origin zone.
+    const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").instant();
+    const pre = buildGameState({
+      objects: buildObjectMap(visible(bolt.inHand().build())),
+      stack: [buildStackEntry({ id: X, source_id: X })],
+      waiting_for: buildManaPaymentWaitingFor(),
+      has_pending_cast: true,
+      pending_cast: buildPendingCast({ object_id: X }),
+    });
+    const post = stateWith(visible(bolt.inHand().build()));
+    const cancelled: AnimationEvent = {
+      type: "SpellCastCancelled",
+      data: { player_id: 0, object_id: X, returned_to: "Hand" },
+    };
+
+    const spec = cardFlightSpecFor(cancelled, context(pre, post));
+    expect(spec).toMatchObject({
+      objectId: X,
+      sourceId: X,
+      route: { from: "Stack", to: "Hand", ownerId: 0 },
+      pace: 1,
+      delayMs: 0,
+    });
+    expect(spec?.startFace).toMatchObject({ cardName: "Lightning Bolt" });
+    expect(spec?.endFace).toMatchObject({ cardName: "Lightning Bolt" });
+  });
+
+  it("an opponent's cancelled Lightning Bolt shows only that owner's sleeve back", () => {
+    const coral = { seat: 0, sleeve: { type: "Pattern", pattern: "Slash", color: "#763137" } } as const;
+    const slate = { seat: 1, sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } } as const;
+    const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").instant().ownedBy(1);
+    const players = buildPlayers([{ id: 0, sleeve: coral.sleeve }, { id: 1, sleeve: slate.sleeve }]);
+    const back = { players, card_back_seats: { [X]: 1 } };
+    // CR 400.2: the viewer sees the opponent's hand card hidden; the engine's
+    // SpellCastCancelled carries the spell's public ids and origin zone only.
+    const pre = buildGameState({
+      objects: buildObjectMap(hidden(bolt.inHand().build())),
+      stack: [buildStackEntry({ id: X, source_id: X, controller: 1 })],
+      waiting_for: buildManaPaymentWaitingFor(),
+      has_pending_cast: true,
+      pending_cast: buildPendingCast({ object_id: X }),
+      ...back,
+    });
+    const post = buildGameState({
+      objects: buildObjectMap(hidden(bolt.inHand().build())),
+      ...back,
+    });
+    const cancelled: AnimationEvent = {
+      type: "SpellCastCancelled",
+      data: { player_id: 1, object_id: X, returned_to: "Hand" },
+    };
+
+    const spec = cardFlightSpecFor(cancelled, context(pre, post));
+    expect(spec).toMatchObject({
+      route: { from: "Stack", to: "Hand", ownerId: 1 },
+      startFace: null,
+      endFace: null,
+      endColors: null,
+    });
+    expect(spec?.startBack).toEqual(slate);
+    expect(spec?.endBack).toEqual(slate);
+    expect(JSON.stringify(spec)).not.toContain("Lightning Bolt");
+  });
+
+  it("a face-down cancelled cast shows only the owner's sleeve back", () => {
+    const coral = { seat: 0, sleeve: { type: "Pattern", pattern: "Slash", color: "#763137" } } as const;
+    const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").instant();
+    const players = buildPlayers([{ id: 0, sleeve: coral.sleeve }, 1]);
+    const back = { players, card_back_seats: { [X]: 0 } };
+    const pre = buildGameState({
+      objects: buildObjectMap(visible(bolt.inHand().params({ face_down: true }).build())),
+      stack: [buildStackEntry({ id: X, source_id: X })],
+      waiting_for: buildManaPaymentWaitingFor(),
+      has_pending_cast: true,
+      pending_cast: buildPendingCast({ object_id: X }),
+      ...back,
+    });
+    const post = buildGameState({
+      objects: buildObjectMap(visible(bolt.inHand().params({ face_down: true }).build())),
+      ...back,
+    });
+    const cancelled: AnimationEvent = {
+      type: "SpellCastCancelled",
+      data: { player_id: 0, object_id: X, returned_to: "Hand" },
+    };
+
+    const spec = cardFlightSpecFor(cancelled, context(pre, post));
+    expect(spec).toMatchObject({
+      route: { from: "Stack", to: "Hand", ownerId: 0 },
+      startFace: null,
+      endFace: null,
+      endColors: null,
+    });
+    expect(spec?.startBack).toEqual(coral);
+    expect(spec?.endBack).toEqual(coral);
+    expect(JSON.stringify(spec)).not.toContain("Lightning Bolt");
+  });
+
+  it("a cancelled cast with no zone to return to has no flight", () => {
+    // CR 707.13 + CR 400.11: a copy created outside the game has no zone to return to.
+    const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").instant();
+    const pre = buildGameState({
+      objects: buildObjectMap(visible(bolt.inHand().build())),
+      stack: [buildStackEntry({ id: X, source_id: X })],
+      waiting_for: buildManaPaymentWaitingFor(),
+      has_pending_cast: true,
+      pending_cast: buildPendingCast({ object_id: X }),
+    });
+    const post = stateWith(visible(bolt.inHand().build()));
+    const cancelled: AnimationEvent = {
+      type: "SpellCastCancelled",
+      data: { player_id: 0, object_id: X, returned_to: null },
+    };
+
+    expect(cardFlightSpecFor(cancelled, context(pre, post))).toBeNull();
+  });
+
   it("V3-4d: a hidden face yields no snapshot, and nothing is derived from its name", () => {
     const pre = stateWith(hidden(card.inHand().named("Secret Hand Card").build()));
     const post = stateWith(visible(card.params({ zone: "Stack" }).build()));

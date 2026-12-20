@@ -379,6 +379,28 @@ describe("normalizeEvents", () => {
     expect(steps[0].duration).toBe(340);
   });
 
+  it("queues one board-flight step for a cancelled cast", () => {
+    // Lightning Bolt — “Lightning Bolt deals 3 damage to any target.”
+    // CR 733.1: an undone cast returns its card to its origin zone.
+    const cancelled: GameEvent = {
+      type: "SpellCastCancelled",
+      data: { player_id: 0, object_id: 20, returned_to: "Hand" },
+    };
+
+    const steps = normalizeEvents([cancelled]);
+    expect(steps).toHaveLength(1);
+    expect(steps[0].effects).toHaveLength(1);
+    expect(steps[0].effects[0].event).toBe(cancelled);
+    // Presentation-only after the commit: the pacing drives the flight, never a wait.
+    expect(steps[0].effects[0].boardFlightPacing).toBe(1);
+    expect(steps[0].duration).toBe(0);
+    expect(steps[0].effects[0].duration).toBe(0);
+    expect(normalizeEvents([cancelled], { skipBoardMotion: true })).toEqual([{
+      effects: [{ event: cancelled, duration: 0, boardFlightPacing: 0 }],
+      duration: 0,
+    }]);
+  });
+
   it("DamageDealt: attacker and its blockers fight simultaneously (engagement grouping)", () => {
     // Attacker 1 hits blocker 2; blocker 2 hits attacker 1 back
     const events: GameEvent[] = [

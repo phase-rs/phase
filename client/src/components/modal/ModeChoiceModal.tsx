@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 
 import type { ModalChoice } from "../../adapter/types.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { DialogShell } from "./DialogShell.tsx";
 import { PEEK_OPTION_CLEARANCE } from "./peekTabGeometry.ts";
@@ -13,6 +14,7 @@ export function ModeChoiceModal() {
   const canActForWaitingState = useCanActForWaitingState();
   const waitingFor = useGameStore((s) => s.waitingFor);
   const dispatch = useGameStore((s) => s.dispatch);
+  const cancelDispatch = useGameDispatch();
   const [selected, setSelected] = useState<number[]>([]);
 
   const isModeChoice = waitingFor?.type === "ModeChoice" || waitingFor?.type === "AbilityModeChoice";
@@ -94,9 +96,9 @@ export function ModeChoiceModal() {
   }, [modal, selected, dispatch, isBudget, pawprints]);
 
   const handleCancel = useCallback(() => {
-    dispatch({ type: "CancelCast" });
+    void cancelDispatch({ type: "CancelCast" });
     setSelected([]);
-  }, [dispatch]);
+  }, [cancelDispatch]);
 
   const isOpen = isModeChoice && isMyChoice && modal != null;
   let dialog: ReactElement | null = null;

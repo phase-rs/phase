@@ -330,7 +330,7 @@ describe("ArchenemyPanel scheme viewer", () => {
   });
 
   it("Escape closes the viewer and leaves a pending target pick in place", async () => {
-    const dispatch = seed(buildTargetSelectionWaitingFor());
+    seed(buildTargetSelectionWaitingFor());
     mountPage();
     await userEvent.click(historyButton());
     expect(screen.getByRole("dialog")).toBeInTheDocument();
@@ -344,14 +344,14 @@ describe("ArchenemyPanel scheme viewer", () => {
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", repeat: true, cancelable: true }));
     });
-    expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatchAction).not.toHaveBeenCalledWith({ type: "CancelCast" });
 
     // Reach guard: with the viewer closed, a fresh Escape cancels the same cast.
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", cancelable: true }));
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     });
-    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("does not render while closed", () => {

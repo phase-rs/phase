@@ -7,6 +7,11 @@ import { buildGameState, buildPendingCast } from "../../../test/factories/gameSt
 import { ModeChoiceModal } from "../ModeChoiceModal.tsx";
 
 const dispatchMock = vi.fn();
+const cancelDispatchMock = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../hooks/useGameDispatch.ts", () => ({
+  useGameDispatch: () => cancelDispatchMock,
+}));
 
 function singleChoiceModal(): ModalChoice {
   return {
@@ -36,6 +41,8 @@ describe("ModeChoiceModal", () => {
   beforeEach(() => {
     dispatchMock.mockReset();
     dispatchMock.mockResolvedValue(undefined);
+    cancelDispatchMock.mockReset();
+    cancelDispatchMock.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -60,7 +67,8 @@ describe("ModeChoiceModal", () => {
     expect(screen.getByText("You gain 2 life.")).toBeInTheDocument();
     const cancel = screen.getByRole("button", { name: "Cancel" });
     fireEvent.click(cancel);
-    expect(dispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(cancelDispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatchMock).not.toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("hides the Cancel affordance for a triggered modal ability (CR 603.3c)", () => {
@@ -95,7 +103,8 @@ describe("ModeChoiceModal", () => {
 
     const cancel = screen.getByRole("button", { name: "Cancel" });
     fireEvent.click(cancel);
-    expect(dispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(cancelDispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatchMock).not.toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("keeps the dialog mounted through its exit animation when the prompt closes", async () => {

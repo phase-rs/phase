@@ -281,9 +281,9 @@ export function useKeyboardShortcuts({
           if (canCancelAutoPass) {
             dispatchAction({ type: "CancelAutoPass" });
           } else if (waitingFor?.type === "ManaPayment" && gameState?.allows_cancel_cast !== false) {
-            dispatch({ type: "CancelCast" });
+            dispatchAction({ type: "CancelCast" });
           } else if (waitingFor?.type === "TargetSelection") {
-            dispatch({ type: "CancelCast" });
+            dispatchAction({ type: "CancelCast" });
           } else if (waitingFor?.type === "TriggerTargetSelection") {
             const activeSlot =
               waitingFor.data.target_slots[waitingFor.data.selection.current_slot];

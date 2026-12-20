@@ -15,6 +15,12 @@ import {
 } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 
+const cancelDispatch = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../hooks/useGameDispatch.ts", () => ({
+  useGameDispatch: () => cancelDispatch,
+}));
+
 function createGameState(overrides: Partial<GameState> = {}): GameState {
   return buildGameState({
     objects: buildObjectMap(
@@ -54,6 +60,7 @@ function chooseXWaitingFor(max: number, min?: number): WaitingFor {
 describe("ChooseXValueUI", () => {
   beforeEach(() => {
     useGameStore.getState().reset();
+    cancelDispatch.mockClear();
   });
 
   afterEach(() => {
@@ -273,7 +280,8 @@ describe("ChooseXValueUI", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(cancelDispatch).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
+    expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("honors min value and resets to a valid value when ChooseXValue state re-enters", () => {

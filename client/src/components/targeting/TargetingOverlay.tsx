@@ -7,6 +7,7 @@ import type { TFunction } from "i18next";
 import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { useTargetingPromptStore } from "../../stores/targetingPromptStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -282,6 +283,9 @@ export function TargetingOverlay({
   const localPlayerId = usePlayerId();
   const waitingFor = useGameStore((s) => s.waitingFor);
   const dispatch = useGameStore((s) => s.dispatch);
+  // CR 733.1: a cancelled cast carries SpellCastCancelled, which the animation
+  // pipeline normalizes into the stack-withdrawal / return-flight step.
+  const cancelDispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
   const stack = useGameStore((s) => s.gameState?.stack);
   const seatOrder = useGameStore((s) => s.gameState?.seat_order);
@@ -551,8 +555,8 @@ export function TargetingOverlay({
   }, [measurePromptEdges, setPromptEdges]);
 
   const handleCancel = useCallback(() => {
-    dispatch({ type: "CancelCast" });
-  }, [dispatch]);
+    void cancelDispatch({ type: "CancelCast" });
+  }, [cancelDispatch]);
 
   const handlePlayerTarget = useCallback(
     (targetPlayerId: number) => {
@@ -581,8 +585,8 @@ export function TargetingOverlay({
 
   const handleCancelBoardChoice = useCallback(() => {
     if (!boardChoice?.cancelAction) return;
-    dispatch(boardChoice.cancelAction);
-  }, [boardChoice, dispatch]);
+    void cancelDispatch(boardChoice.cancelAction);
+  }, [boardChoice, cancelDispatch]);
 
   const titleId = useId();
 

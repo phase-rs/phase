@@ -1,11 +1,17 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject } from "../../../adapter/types.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { ModalFaceModal } from "../ModalFaceModal.tsx";
+
+const cancelDispatch = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../hooks/useGameDispatch.ts", () => ({
+  useGameDispatch: () => cancelDispatch,
+}));
 
 const frontAction = {
   type: "ChooseModalFace" as const,
@@ -49,7 +55,10 @@ function modalFaceState(player = 0) {
 }
 
 describe("ModalFaceModal", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    cancelDispatch.mockClear();
+  });
 
   it("renders and dispatches only the engine-issued back-face action", () => {
     const { dispatch } = setGameStoreForTest({
@@ -78,6 +87,7 @@ describe("ModalFaceModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(dispatch).toHaveBeenNthCalledWith(1, frontAction);
     expect(dispatch).toHaveBeenNthCalledWith(2, backAction);
-    expect(dispatch).toHaveBeenNthCalledWith(3, cancelAction);
+    expect(dispatch).not.toHaveBeenCalledWith(cancelAction);
+    expect(cancelDispatch).toHaveBeenCalledExactlyOnceWith(cancelAction);
   });
 });

@@ -300,6 +300,39 @@ describe("StackDisplay real grouped surfaces", () => {
     }
   });
 
+  it("records no stack-slide wait for a cancelled cast return", () => {
+    const state = seed({ printings: [printingA], grouped: false, holdCatalog: true });
+    const next = buildGameState({ ...state, stack: [] });
+    const cancelled: GameEvent = {
+      type: "SpellCastCancelled",
+      data: { player_id: 0, object_id: 10, returned_to: "Hand" },
+    };
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.getAttribute("data-testid") === "stack-panel"
+        ? new DOMRect(200, 100, 240, 400)
+        : originalRect.call(this);
+    };
+    const { unmount } = render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    try {
+      act(() => {
+        useGameStore.setState({ lastCommittedSeq: 0 });
+        const animation = useAnimationStore.getState();
+        animation.clearQueue();
+        animation.setAnimationNewState(next);
+        animation.enqueueSteps([
+          { effects: [{ event: cancelled, duration: 0, boardFlightPacing: 1 }], duration: 0 },
+        ], 1);
+      });
+      const step = useAnimationStore.getState().activeStep!;
+      expect(stackSlideWaitMs(step)).toBe(0);
+    } finally {
+      unmount();
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      act(() => useAnimationStore.getState().clearQueue());
+    }
+  });
+
   it("reports the stack-slide wait only while its slide is shown", () => {
     const state = seed({ printings: [printingA], grouped: false, holdCatalog: true });
     const next = buildGameState({
