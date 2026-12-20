@@ -3558,6 +3558,16 @@ pub(crate) struct DepartureCombatSnapshot {
     pub block_pairs: Vec<BlockHistoryPair>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) departure_copy: Option<DepartureCopyObservation>,
+    /// CR 603.10a + CR 603.6e: the member's Aura/Equipment attachments
+    /// immediately before the batch's first member moved. A member delivered
+    /// later in the same event would otherwise read a host whose attachment
+    /// an earlier member's departure already severed (CR 701.3d).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) attachments: Vec<AttachmentSnapshot>,
+    /// CR 603.10a + CR 301.5a + CR 303.4b: what the member was attached to
+    /// immediately before the batch's first member moved, for the same reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) attached_to: Option<AttachTarget>,
 }
 
 /// CR 506.4 / CR 508.1k / CR 509.1g / CR 509.1h: Combat role snapshot for an

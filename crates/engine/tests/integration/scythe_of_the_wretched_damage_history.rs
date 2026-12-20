@@ -36,6 +36,7 @@ const MURDER: &str = "Destroy target creature.";
 const WAVE_OF_RECKONING: &str = "Each creature deals damage to itself equal to its power.";
 const RAISE_THE_ALARM: &str = "Create two 1/1 white Soldier creature tokens.";
 const HAWKEYE: &str = "Reach\nWhenever a creature an opponent controls dies, if Hawkeye dealt damage to it this turn, draw a card.\n{T}: Hawkeye deals 1 damage to any target.";
+const AKROMAS_VENGEANCE: &str = "Destroy all artifacts, creatures, and enchantments.\nCycling {3} ({3}, Discard this card: Draw a card.)";
 
 fn colorless_mana(count: usize) -> Vec<ManaUnit> {
     (0..count)
@@ -751,9 +752,250 @@ fn vampiric_embrace_stays_unsupported_in_coverage_and_runtime() {
         obj.keywords,
         obj.card_types.subtypes
     );
-    runner.cast(prey).target_objects(&[bear, hawk]).resolve();
+    // Resolve ONLY Prey Upon (no further priority passes), so a trigger the
+    // fight put on the stack would still be sitting there to be observed.
+    runner.cast(prey).target_objects(&[bear, hawk]).commit();
+    runner.pass_both_players();
+    assert_eq!(
+        runner.state().objects[&hawk].zone,
+        Zone::Graveyard,
+        "the fight must kill Suntail Hawk, the creature the trigger would watch"
+    );
+    assert_eq!(
+        runner.state().objects[&bear].zone,
+        Zone::Battlefield,
+        "the enchanted Grizzly Bears survive the fight"
+    );
     assert!(
         runner.state().stack.is_empty(),
-        "Vampiric Embrace must stay fenced and put no trigger on the stack"
+        "Vampiric Embrace must stay fenced and put no trigger on the stack, got {:?}",
+        runner.state().stack
     );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "no trigger prompt may be pending, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// Activate Hawkeye's "{T}: Hawkeye deals 1 damage to any target." at `target`
+/// and resolve it (and anything it triggers).
+fn activate_hawkeye_ping(runner: &mut GameRunner, hawkeye: ObjectId, target: ObjectId) {
+    let ping_idx = runner.state().objects[&hawkeye]
+        .abilities
+        .iter()
+        .position(|a| matches!(a.effect.as_ref(), Effect::DealDamage { .. }))
+        .expect("Hawkeye must have its {T} ping ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: hawkeye,
+            ability_index: ping_idx,
+            payment_mode: Default::default(),
+        })
+        .expect("activate Hawkeye's {T} ping");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::SelectTargets {
+                targets: vec![engine::types::ability::TargetRef::Object(target)],
+            })
+            .expect("target Hawkeye's ping");
+    }
+    runner.advance_until_stack_empty();
+}
+
+/// Who Hawkeye's ping hits before the wipe.
+#[derive(Clone, Copy, Debug)]
+enum PingVictim {
+    /// Hawkeye pings himself: the dying creature is its own damage source.
+    Hawkeye,
+    /// Hawkeye pings Wall of Omens (0/4), which survives the ping: the dying
+    /// creature is another member of the wipe.
+    WallOfOmens,
+}
+
+/// Battlefield order, which is the order a board wipe moves its permanents.
+#[derive(Clone, Copy, Debug)]
+enum CastOrder {
+    EquipmentFirst,
+    HostFirst,
+}
+
+/// CR 603.10a + CR 603.6e: Akroma's Vengeance destroys Scythe, the creature
+/// it equips, and the creature that creature damaged in one event. Every
+/// leaves-the-battlefield record of that event must describe the battlefield
+/// immediately before it, whichever member the wipe moves first: Scythe still
+/// equipped Hawkeye then, so Scythe's look-back trigger fires for the victim,
+/// which returns under P0's control while Scythe stays in the graveyard.
+fn wipe_with_scythe_and_equipped_host(order: CastOrder, victim: PingVictim) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let add_scythe = |s: &mut GameScenario| {
+        s.add_artifact_from_oracle(P0, "Scythe of the Wretched", SCYTHE)
+            .with_subtypes(vec!["Equipment"])
+            .id()
+    };
+    let add_hawkeye = |s: &mut GameScenario| {
+        s.add_creature_from_oracle(P0, "Hawkeye, Avenging Archer", 3, 4, HAWKEYE)
+            .id()
+    };
+    let (scythe, hawkeye) = match order {
+        CastOrder::EquipmentFirst => {
+            let scythe = add_scythe(&mut s);
+            (scythe, add_hawkeye(&mut s))
+        }
+        CastOrder::HostFirst => {
+            let hawkeye = add_hawkeye(&mut s);
+            (add_scythe(&mut s), hawkeye)
+        }
+    };
+    let wall = s.add_creature(P1, "Wall of Omens", 0, 4).id();
+    let vengeance = s
+        .add_spell_to_hand_from_oracle(P0, "Akroma's Vengeance", false, AKROMAS_VENGEANCE)
+        .id();
+    s.with_library_top(P0, &["Forest", "Forest"]);
+    let mut runner = s.build();
+
+    activate_equip(&mut runner, scythe, hawkeye, 4);
+    let returner = match victim {
+        PingVictim::Hawkeye => hawkeye,
+        PingVictim::WallOfOmens => wall,
+    };
+    activate_hawkeye_ping(&mut runner, hawkeye, returner);
+    assert_eq!(
+        runner.state().objects[&returner].zone,
+        Zone::Battlefield,
+        "{order:?}/{victim:?}: the ping must not kill its target"
+    );
+
+    runner.cast(vengeance).resolve();
+    runner.advance_until_stack_empty();
+
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&scythe].zone,
+        Zone::Graveyard,
+        "{order:?}/{victim:?}: Akroma's Vengeance destroys Scythe and it stays there"
+    );
+    let returned = &state.objects[&returner];
+    assert_eq!(
+        (returned.zone, returned.controller),
+        (Zone::Battlefield, P0),
+        "{order:?}/{victim:?}: the creature dealt damage by the equipped creature returns \
+         under the Scythe controller's control"
+    );
+    if let PingVictim::WallOfOmens = victim {
+        assert_eq!(
+            state.objects[&hawkeye].zone,
+            Zone::Graveyard,
+            "{order:?}/{victim:?}: Hawkeye dealt no damage to himself and stays dead"
+        );
+    }
+}
+
+/// Review F1 (CR 603.10a): the equipped creature damaged itself; the wipe
+/// moves Scythe first, then Hawkeye.
+#[test]
+fn wipe_moving_scythe_first_still_returns_self_damaged_host() {
+    wipe_with_scythe_and_equipped_host(CastOrder::EquipmentFirst, PingVictim::Hawkeye);
+}
+
+/// Review F1 control: the same game with Hawkeye moved first.
+#[test]
+fn wipe_moving_host_first_returns_self_damaged_host() {
+    wipe_with_scythe_and_equipped_host(CastOrder::HostFirst, PingVictim::Hawkeye);
+}
+
+/// Review F1 (CR 603.10a): the equipped creature damaged another creature that
+/// dies in the same wipe; the wipe moves Scythe first, then Hawkeye.
+#[test]
+fn wipe_moving_scythe_first_still_returns_co_destroyed_victim() {
+    wipe_with_scythe_and_equipped_host(CastOrder::EquipmentFirst, PingVictim::WallOfOmens);
+}
+
+/// Review F1 control: the same game with Hawkeye moved first.
+#[test]
+fn wipe_moving_host_first_returns_co_destroyed_victim() {
+    wipe_with_scythe_and_equipped_host(CastOrder::HostFirst, PingVictim::WallOfOmens);
+}
+
+const BONESPLITTER: &str = "Equipped creature gets +2/+0.\nEquip {1}";
+
+/// The building block behind review F1 (CR 603.10a + CR 603.6e): every
+/// battlefield-departure record of one simultaneous event describes the
+/// battlefield immediately before that event. When a wipe destroys an
+/// Equipment and the creature it equips, the creature's record lists the
+/// Equipment and the Equipment's record names the creature, whichever of the
+/// two the wipe moves first.
+fn wipe_records_keep_the_equipment_edge(order: CastOrder) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let add_equipment = |s: &mut GameScenario| {
+        s.add_artifact_from_oracle(P0, "Bonesplitter", BONESPLITTER)
+            .with_subtypes(vec!["Equipment"])
+            .id()
+    };
+    let (equipment, bear) = match order {
+        CastOrder::EquipmentFirst => {
+            let equipment = add_equipment(&mut s);
+            (equipment, s.add_creature(P0, "Grizzly Bears", 2, 2).id())
+        }
+        CastOrder::HostFirst => {
+            let bear = s.add_creature(P0, "Grizzly Bears", 2, 2).id();
+            (add_equipment(&mut s), bear)
+        }
+    };
+    let vengeance = s
+        .add_spell_to_hand_from_oracle(P0, "Akroma's Vengeance", false, AKROMAS_VENGEANCE)
+        .id();
+    let mut runner = s.build();
+
+    activate_equip(&mut runner, equipment, bear, 1);
+    let equipment_incarnation = runner.state().objects[&equipment].incarnation;
+    runner.cast(vengeance).resolve();
+    runner.advance_until_stack_empty();
+
+    let state = runner.state();
+    let departure = |id: ObjectId| {
+        state
+            .zone_changes_this_turn
+            .iter()
+            .rev()
+            .find(|row| row.object_id == id && row.from_zone == Some(Zone::Battlefield))
+            .unwrap_or_else(|| panic!("{order:?}: the wipe must record {id:?}'s departure"))
+    };
+    let bear_row = departure(bear);
+    let equipment_row = departure(equipment);
+    assert_eq!(
+        (state.objects[&bear].zone, state.objects[&equipment].zone),
+        (Zone::Graveyard, Zone::Graveyard),
+        "{order:?}: the one wipe destroys both"
+    );
+    assert!(
+        bear_row.attachments.iter().any(|attachment| {
+            attachment.object_id == equipment
+                && attachment
+                    .identity
+                    .is_some_and(|identity| identity.incarnation == equipment_incarnation)
+        }),
+        "{order:?}: the creature's record must still list its Equipment, got {:?}",
+        bear_row.attachments
+    );
+    assert_eq!(
+        equipment_row.attached_to,
+        Some(AttachTarget::Object(bear)),
+        "{order:?}: the Equipment's record must still name the creature it equipped"
+    );
+}
+
+#[test]
+fn wipe_records_keep_the_equipment_edge_when_the_equipment_moves_first() {
+    wipe_records_keep_the_equipment_edge(CastOrder::EquipmentFirst);
+}
+
+#[test]
+fn wipe_records_keep_the_equipment_edge_when_the_host_moves_first() {
+    wipe_records_keep_the_equipment_edge(CastOrder::HostFirst);
 }

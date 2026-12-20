@@ -2003,7 +2003,7 @@ pub(crate) fn move_to_zone_with_entry_flags(
         snapshot_object.snapshot_for_zone_change(object_id, Some(from), to);
     // CR 603.10a + CR 603.6e: Capture attachment snapshot before the departure
     // sever (CR 701.3d) clears it.
-    zone_change_record.attachments = capture_attachment_snapshot(state, obj);
+    capture_departure_attachments(state, obj, &mut zone_change_record);
     record_departure_copy(state, obj, &mut zone_change_record);
     // CR 603.10a + CR 607.2a: Leaves-the-battlefield triggers look back to the
     // object as it existed immediately before the move. Snapshot linked "exiled
@@ -3443,6 +3443,31 @@ fn snapshot_departure_member(
         status: capture_combat_status(state, object.id),
         block_pairs: super::combat::live_block_pairs_of(state, object.id),
         departure_copy,
+        attachments: capture_attachment_snapshot(state, object),
+        attached_to: object.attached_to,
+    }
+}
+
+/// CR 603.10a + CR 603.6e: write the attachment edges a battlefield departure
+/// looks back to. A member of a simultaneous batch reads the battlefield as it
+/// was before the batch's first member moved, so a host and its Equipment or
+/// Aura leaving in one event keep their edge in both records whichever moves
+/// first; a lone move reads the live object. Must run before the departure
+/// sever (CR 701.3d) clears the live edges.
+fn capture_departure_attachments(
+    state: &GameState,
+    object: &GameObject,
+    record: &mut ZoneChangeRecord,
+) {
+    let batch_snapshot = (object.zone == Zone::Battlefield)
+        .then(|| ObjectIncarnationRef::from_object(object))
+        .and_then(|identity| simultaneous_departure_combat(state, identity));
+    match batch_snapshot {
+        Some(snapshot) => {
+            record.attachments.clone_from(&snapshot.attachments);
+            record.attached_to = snapshot.attached_to;
+        }
+        None => record.attachments = capture_attachment_snapshot(state, object),
     }
 }
 
@@ -3953,7 +3978,7 @@ pub fn move_to_library_at_index(
     let mut zone_change_record = obj.snapshot_for_zone_change(object_id, Some(from), Zone::Library);
     // CR 603.10a + CR 603.6e: Capture attachment snapshot before the departure
     // sever (CR 701.3d) clears it.
-    zone_change_record.attachments = capture_attachment_snapshot(state, obj);
+    capture_departure_attachments(state, obj, &mut zone_change_record);
     record_departure_copy(state, obj, &mut zone_change_record);
     zone_change_record.combat_status =
         capture_zone_change_combat(state, obj, &mut zone_change_record);
