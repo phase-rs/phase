@@ -5491,7 +5491,8 @@ pub(crate) fn parse_trigger_line_with_index(
 }
 
 /// Explicit restriction on this paragraph, before the event grammar selects a ledger.
-/// CR 603.2 + CR 602.5c: quoted abilities carry their own restrictions.
+/// CR 113.2c + CR 603.1: parse the outer trigger’s instructions separately.
+/// Mask granted abilities such as Q, Stacking the Deck’s “Activate only during your turn” clause (CR 602.5c).
 pub fn explicit_trigger_constraint(lower: &str) -> Option<TriggerConstraint> {
     parse_trigger_constraint(&nom_primitives::strip_double_quoted_spans(lower))
 }
