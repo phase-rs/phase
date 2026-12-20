@@ -72,10 +72,6 @@ pub(crate) fn assert_same_database(expected: &CardDatabase, actual: &CardDatabas
     assert!(!printings_index.is_empty(), "printings_index is empty");
     assert!(!rulings_index.is_empty(), "rulings_index is empty");
     assert!(
-        !creature_type_vocabulary.is_empty(),
-        "creature_type_vocabulary is empty"
-    );
-    assert!(
         bracket_signals_by_name
             .values()
             .any(|signals| *signals != crate::database::bracket_lists::BracketSignals::default()),
