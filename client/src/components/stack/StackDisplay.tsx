@@ -84,6 +84,23 @@ const MIN_PANEL_HEIGHT = PANEL_HEADER_HEIGHT + PANEL_BORDER_HEIGHT;
 // this file and GamePage give their DraggableWidgets.
 const STACK_PANEL_ZONE = "stackPanel";
 const ACTION_RAIL_SELECTOR = '[data-flex-zone="actionRail"]';
+/** The rail parts the stack keeps clear of: the status line and buttons, and Undo (its host is
+ *  zero-width, so Undo counts by itself). Not the commander's home: as on main, where the
+ *  commander is a board card, an open stack floats over the commander. */
+const ACTION_RAIL_PARTS = "[data-player-hud-side-host] > *, [data-mobile-action-left], [data-mobile-action-right]";
+
+/** The top of those rail parts the stack panel would cover (they overlap it across), in the
+ *  board's coordinates; null when none does. */
+function railTopUnder(rail: HTMLElement | null, panelRect: DOMRect, originTop: number): number | null {
+  if (!rail) return null;
+  const parts = Array.from(rail.querySelectorAll<HTMLElement>(ACTION_RAIL_PARTS), (part) => part.getBoundingClientRect())
+    .filter((part) => part.width > 0 && part.height > 0);
+  // A rail drawn without these parts counts as one box.
+  const tops = (parts.length ? parts : [rail.getBoundingClientRect()])
+    .filter((part) => part.left < panelRect.right && part.right > panelRect.left)
+    .map((part) => part.top);
+  return tops.length ? Math.min(...tops) - originTop : null;
+}
 
 function getViewportSize() {
   if (typeof window === "undefined") {
@@ -130,7 +147,6 @@ function useStackBoardBounds(panel: HTMLElement | null, onChange?: () => void): 
     const style = getComputedStyle(panel);
     const safe = (edge: string) => Number.parseFloat(style.getPropertyValue(`--stack-safe-${edge}`)) || 0;
     const rail = document.querySelector<HTMLElement>(ACTION_RAIL_SELECTOR);
-    const railRect = rail?.getBoundingClientRect();
     const menuRect = board?.querySelector<HTMLElement>("[data-game-menu-anchor]")?.getBoundingClientRect();
     const panelRect = panel.getBoundingClientRect();
     const left = Number.parseFloat(style.left);
@@ -152,8 +168,7 @@ function useStackBoardBounds(panel: HTMLElement | null, onChange?: () => void): 
       anchorLeft: Number.isFinite(left) ? left
         : Number.isFinite(right) ? width - right - panelRect.width : panel.offsetLeft,
       anchorWidth: panelRect.width,
-      railTop: railRect && railRect.left < panelRect.right && railRect.right > panelRect.left
-        ? railRect.top - originTop : null,
+      railTop: railTopUnder(rail, panelRect, originTop),
     };
     setBounds((current) => current && (Object.keys(next) as Array<keyof StackBoardBounds>).every((key) => {
       const a = current[key];

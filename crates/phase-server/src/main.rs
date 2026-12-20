@@ -55210,6 +55210,330 @@ mod auto_pass_refusal_wire_tests {
         (wire, derived)
     }
 
+    #[tokio::test]
+    async fn kicker_transport() {
+        use engine::game::derived_views::ClientGameStateRef;
+        use engine::game::object_reads::Reader;
+        use engine::types::ability::KickerVariant::{First, Second};
+        use engine::types::ability::TargetRef;
+        use engine::types::action_rejection::ActionRejectionCode;
+        use engine::types::counter::CounterType;
+        use engine::types::game_state::StackEntryKind;
+        use engine::types::interaction::InteractionSessionId;
+        use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+        use engine::types::phase::Phase;
+        use engine::types::zones::Zone;
+
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        for (name, mana, controller, casualty) in [
+            ("Pouncing Kavu", ManaColor::Red, P0, false),
+            ("Burst Lightning", ManaColor::Red, P0, false),
+            ("Burst Lightning", ManaColor::Red, P0, true),
+            ("Burst Lightning", ManaColor::Red, P1, false),
+            ("Blood Beckoning", ManaColor::Black, P0, false),
+            ("Archangel of Wrath", ManaColor::White, P0, false),
+            ("Everflowing Chalice", ManaColor::Blue, P0, false),
+            ("Pouncing Kavu", ManaColor::Red, P1, false),
+        ] {
+            let mut scenario = if controller == P0 {
+                GameScenario::new()
+            } else {
+                GameScenario::new_n_player(3, 42)
+            };
+            scenario.at_phase(Phase::PreCombatMain);
+            let object_id = scenario.add_real_card(P0, name, Zone::Hand, &db);
+            for color in [mana, mana, mana, mana, ManaColor::Red, ManaColor::Black] {
+                scenario.add_basic_land(P0, color);
+            }
+            let sacrifice = casualty.then(|| {
+                scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, &db);
+                scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db)
+            });
+            let targets = ["Silvercoat Lion", "Grizzly Bears"]
+                .map(|n| scenario.add_real_card(P0, n, Zone::Graveyard, &db));
+            let slaver = (controller == P1).then(|| {
+                for seat in [P0, P1, PlayerId(2)] {
+                    scenario.with_library_top(seat, &["Forest"; 3]);
+                }
+                scenario.with_mana_pool(
+                    P1,
+                    (0..4)
+                        .map(|_| {
+                            ManaUnit::new(
+                                ManaType::Colorless,
+                                engine::types::identifiers::ObjectId(0),
+                                false,
+                                vec![],
+                            )
+                        })
+                        .collect(),
+                );
+                scenario.add_real_card(P1, "Mindslaver", Zone::Battlefield, &db)
+            });
+            let mut runner = scenario.build();
+            engine::game::rehydrate_game_from_card_db(runner.state_mut(), &db);
+            engine::game::interaction::bind_interaction_authority(
+                runner.state_mut(),
+                InteractionSessionId("wire".into()),
+            )
+            .unwrap();
+            if let Some(slaver) = slaver {
+                runner.act(GameAction::PassPriority).unwrap();
+                runner
+                    .activate(slaver, 0)
+                    .target_player(P0)
+                    .pay_with(&[slaver])
+                    .resolve();
+                for _ in 0..3 {
+                    runner.advance_to_end_step();
+                    if matches!(
+                        runner.state().waiting_for,
+                        WaitingFor::DeclareAttackers { .. }
+                    ) {
+                        runner.declare_attackers(&[]).unwrap();
+                        runner.advance_to_end_step();
+                    }
+                    runner.advance_to_phase(Phase::PreCombatMain);
+                }
+                assert_eq!(runner.state().active_player, P0);
+                assert_eq!(runner.state().turn_decision_controller, Some(P1));
+            }
+            let card_id = runner.state().objects[&object_id].card_id;
+            let mut manager = SessionManager::new();
+            let (code, host) = manager
+                .create_game_n_players(
+                    Default::default(),
+                    None,
+                    "Host".into(),
+                    None,
+                    runner.state().players.len().try_into().unwrap(),
+                    Default::default(),
+                    None,
+                )
+                .unwrap();
+            let handle = manager.session(&code).unwrap();
+            let mut session = handle.lock().await;
+            let mut tokens = vec![host];
+            for player in runner.state().players.iter().skip(1) {
+                tokens.push(
+                    session
+                        .join_with_reservation(
+                            Default::default(),
+                            None,
+                            format!("Seat {}", player.id.0),
+                            None,
+                        )
+                        .unwrap()
+                        .0,
+                );
+            }
+            session.state = runner.state().clone();
+            let submit = |session: &mut GameSession, actor: PlayerId, action| {
+                let message = serde_json::to_string(&ClientMessage::Action { action }).unwrap();
+                let ClientMessage::Action { action } = serde_json::from_str(&message).unwrap()
+                else {
+                    unreachable!()
+                };
+                match session.handle_action_with_card_db_outcome_at(
+                    &tokens[usize::from(actor.0)],
+                    action,
+                    Some(&db),
+                    1,
+                ) {
+                    Ok(_) => Ok(()),
+                    Err(SessionActionError::Rejected(reason)) => Err(reason.code),
+                    Err(error) => panic!("session failure: {error:?}"),
+                }
+            };
+            submit(
+                &mut session,
+                controller,
+                GameAction::CastSpell {
+                    object_id,
+                    card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            )
+            .unwrap();
+            if let Some(bears) = sacrifice {
+                submit(
+                    &mut session,
+                    controller,
+                    GameAction::DecideOptionalCost { index: 0 },
+                )
+                .unwrap();
+                let waiting = &session.state.waiting_for;
+                if let WaitingFor::PayCost { choices, .. } = waiting {
+                    assert!(choices.contains(&bears));
+                    submit(
+                        &mut session,
+                        controller,
+                        GameAction::SelectCards { cards: vec![bears] },
+                    )
+                    .unwrap();
+                }
+            } else if name == "Burst Lightning" {
+                submit(
+                    &mut session,
+                    controller,
+                    GameAction::SelectTargets {
+                        targets: vec![TargetRef::Player(P1)],
+                    },
+                )
+                .unwrap();
+            }
+            let multikicker = name == "Everflowing Chalice";
+            if name == "Archangel of Wrath" || multikicker {
+                submit(
+                    &mut session,
+                    controller,
+                    GameAction::DecideOptionalCost { index: 0 },
+                )
+                .unwrap();
+            }
+            let state = &session.state.clone();
+            for player in &state.players {
+                let seat = player.id;
+                let reference =
+                    serde_json::to_value(ClientGameStateRef::wrap(state, Some(seat))).unwrap();
+                let expected = &reference["derived"]["choice_presentation"];
+                assert_eq!(expected.is_object(), seat == controller);
+                if seat == controller {
+                    for (i, amount) in [4, 2].into_iter().enumerate() {
+                        let label = &expected["outcomes"][i]["label"];
+                        if name == "Burst Lightning" && !casualty {
+                            assert_eq!(label["damage_instruction"]["amount"], amount);
+                        } else {
+                            assert!(label.get("damage_instruction").is_none());
+                        }
+                        let decoded: engine::game::derived_views::ChoiceOutcomeLabel =
+                            serde_json::from_value(label.clone()).unwrap();
+                        assert_eq!(&serde_json::to_value(decoded).unwrap(), label);
+                    }
+                    assert_eq!(expected["question"]["type"], "PayKicker");
+                    assert!(expected["interaction_id"].is_string());
+                    assert_eq!(expected["outcomes"][1]["label"]["type"], "DeclineKicker");
+                }
+                let (wire, decoded) = sent_frame(state, seat);
+                if multikicker {
+                    let prompt = &wire["data"]["derived"]["choice_presentation"];
+                    if seat == controller {
+                        // CR 702.33c + CR 702.33d: another payment would be the second kick.
+                        assert_eq!(
+                            prompt["question"]["family"],
+                            serde_json::json!({"type": "Repeatable", "declared": 1, "next_total": 2})
+                        );
+                    } else {
+                        assert!(prompt.is_null());
+                    }
+                }
+                assert_eq!(&wire["data"]["derived"]["choice_presentation"], expected);
+                assert_eq!(
+                    serde_json::to_value(decoded.choice_presentation).unwrap(),
+                    *expected
+                );
+            }
+            if casualty {
+                assert!(
+                    matches!(&state.waiting_for, WaitingFor::OptionalCostChoice {pending_cast,..} if pending_cast.ability.context.additional_cost_paid)
+                );
+                continue;
+            }
+            if multikicker {
+                submit(
+                    &mut session,
+                    controller,
+                    GameAction::DecideOptionalCost { index: 1 },
+                )
+                .unwrap();
+                for seat in [P0, P1] {
+                    submit(&mut session, seat, GameAction::PassPriority).unwrap();
+                }
+                let resolved = &session.state;
+                assert!(resolved.pending_cast.is_none());
+                assert!(resolved.stack.is_empty());
+                assert_eq!(resolved.waiting_for, WaitingFor::Priority { player: P0 });
+                let chalice = &resolved.objects[&object_id];
+                assert_eq!(chalice.zone, Zone::Battlefield);
+                // CR 702.33d: Chalice counts the one declared kick on entry.
+                assert_eq!(
+                    chalice
+                        .counters(Reader::Outside)
+                        .get(&CounterType::Generic("charge".into())),
+                    Some(&1)
+                );
+                continue;
+            }
+            for action in [
+                GameAction::DecideOptionalCost { index: 0 },
+                GameAction::DecideOptionalCost { index: 1 },
+                GameAction::CancelCast,
+            ] {
+                session.state = state.clone();
+                let other = if controller == P0 { P1 } else { P0 };
+                assert_eq!(
+                    submit(&mut session, other, action.clone()),
+                    Err(ActionRejectionCode::WrongPlayer)
+                );
+                assert_eq!(session.state.waiting_for, state.waiting_for);
+                submit(&mut session, controller, action.clone()).unwrap();
+                let accepted = matches!(action, GameAction::DecideOptionalCost { index: 0 });
+                let bound =
+                    if name == "Blood Beckoning" && !matches!(action, GameAction::CancelCast) {
+                        let selected: Vec<_> = targets[..=usize::from(accepted)]
+                            .iter()
+                            .copied()
+                            .map(TargetRef::Object)
+                            .collect();
+                        submit(
+                            &mut session,
+                            controller,
+                            GameAction::SelectTargets {
+                                targets: selected.clone(),
+                            },
+                        )
+                        .unwrap();
+                        selected
+                    } else if name == "Burst Lightning" {
+                        vec![TargetRef::Player(P1)]
+                    } else {
+                        vec![]
+                    };
+                let fork = &session.state;
+                assert_eq!(fork.waiting_for, WaitingFor::Priority { player: P0 });
+                assert!(fork.pending_cast.is_none());
+                let spell = &fork.objects[&object_id];
+                if matches!(action, GameAction::CancelCast) {
+                    assert_eq!(spell.zone, Zone::Hand);
+                    assert!(spell.kickers_paid.is_empty());
+                    assert!(fork.stack.is_empty());
+                    continue;
+                }
+                let expected: &[_] = match (name == "Archangel of Wrath", accepted) {
+                    (true, true) => &[First, Second],
+                    (true, false) | (false, true) => &[First],
+                    (false, false) => &[],
+                };
+                assert_eq!(spell.zone, Zone::Stack);
+                assert_eq!(spell.kickers_paid, expected);
+                assert_eq!(fork.stack.len(), 1);
+                let entry = &fork.stack[0];
+                assert_eq!(entry.source_id, object_id);
+                let StackEntryKind::Spell { ability, .. } = &entry.kind else {
+                    panic!("expected spell")
+                };
+                if let Some(ability) = ability {
+                    assert_eq!(ability.context.kickers_paid, expected);
+                }
+                assert_eq!(
+                    ability.as_ref().map_or(&[][..], |a| a.targets.as_slice()),
+                    bound
+                );
+            }
+        }
+    }
+
     #[test]
     fn entry_payment_survives_only_the_choosers_state_update() {
         let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();

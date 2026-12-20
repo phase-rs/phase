@@ -220,6 +220,27 @@ describe("cardFlightSpecFor", () => {
     expect(cardFlightSpecFor(zoneChanged("Stack", "Battlefield"), ctx)).not.toBeNull();
   });
 
+  it("flies only uncovered battlefield-to-graveyard moves, using the actual owner and viewer visibility", () => {
+    // Llanowar Elves — “{T}: Add {G}.”
+    const move = zoneChanged("Battlefield", "Graveyard");
+    const elves = card.onBattlefield().ownedBy(4).controlledBy(2);
+    const pre = stateWith(hidden(elves.build()));
+    const post = stateWith(hidden(elves.inGraveyard().build()));
+    const ctx = { ...context(pre, post, 2, [move]), quietRemovalPacing: 1.5 };
+    expect(cardFlightSpecFor(move, ctx)).toMatchObject({
+      route: { from: "Battlefield", to: "Graveyard", ownerId: 4 },
+      startFace: null, endFace: null, endColors: null, delayMs: 420,
+      drain: { delayMs: 0, durationMs: 510 },
+    });
+    expect(cardFlightSpecFor(move, { ...ctx, quietRemovalPacing: 0 })).toBeNull();
+    for (const report of [
+      { type: "CreatureDestroyed", data: { object_id: X, source_id: null } },
+      { type: "PermanentSacrificed", data: { object_id: X, player_id: 2 } },
+    ] satisfies AnimationEvent[]) {
+      expect(cardFlightSpecFor(move, { ...ctx, stepEvents: [move, report] })).toBeNull();
+    }
+  });
+
   it("V7-1: a land played from the hand lands on the battlefield face up", () => {
     const pre = stateWith(visible(card.inHand().build()));
     const post = stateWith(visible(card.onBattlefield().build()));

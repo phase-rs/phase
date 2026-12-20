@@ -1668,6 +1668,7 @@ fn damage_counter_placement(
             object_id,
             counter_type: CounterType::Minus1Minus1,
             cause,
+            ability_tag: None,
         },
         count,
         applied: HashSet::new(),

@@ -938,7 +938,7 @@ for (const { height, rootFont, top } of [{ height: 200, rootFont: 16, top: 0 }, 
 function fixtureCard(key: string) {
   return (JSON.parse(readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
   .split("\n").find((line) => line.startsWith(`{"key":${JSON.stringify(key)},`))!) as {
-    card: { card_type: object; mana_cost: object; abilities: unknown[]; triggers: unknown[]; modal: { mode_descriptions: string[] }; additional_cost?: object };
+    card: { name: string; scryfall_oracle_id: string; card_type: object; mana_cost: object; abilities: unknown[]; triggers: unknown[]; modal: { mode_descriptions: string[] }; additional_cost?: object };
   }).card;
 }
 
@@ -948,8 +948,11 @@ const modeStart = (description: string) => description.replace(/^~ /, "").slice(
 /** A modal spell cast with basic lands, Grizzly Bears across the table, so the engine raises its own mode prompt. */
 function modalCast(key: string, name: string, color: string[], lands: Array<"Plains" | "Mountain" | "Wastes">) {
   const card = fixtureCard(key);
+  // Restore looks up the printed face by the identity stamped during deck loading.
+  const printedRef = { oracle_id: card.scryfall_oracle_id, face_name: card.name };
   const spell = {
     ...gameObjectFactory.instant().inHand().ownedBy(0).named(name).withId(301).build(),
+    printed_ref: printedRef, base_printed_ref: printedRef,
     card_id: 301, base_name: name, card_types: card.card_type, base_card_types: card.card_type,
     mana_cost: card.mana_cost, base_mana_cost: card.mana_cost, color, base_color: color,
     abilities: card.abilities, base_abilities: card.abilities, modal: card.modal, additional_cost: card.additional_cost,
@@ -994,7 +997,7 @@ function modalCast(key: string, name: string, color: string[], lands: Array<"Pla
       }).toPass({ timeout: 30_000 });
       if (!card.modal) {
         await mode.click();
-        await expect(page.getByRole("button", { name: /kick it/i })).toBeVisible();
+        await expect(page.getByRole("button", { name: "Kick this spell", exact: true })).toBeVisible();
       }
       await page.setViewportSize(size);
     },
@@ -1005,9 +1008,14 @@ const abradeModes = modalCast("abrade", "Abrade", ["Red"], ["Mountain", "Mountai
 
 test.describe("coarse Peek beside a stacked choice", () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
-  test("the right edge of Kick it pays the kicker instead of peeking", async ({ page }) => {
+  test("tapping the right edge of Kick this spell removes the button and leaves Peek inactive", async ({ page }) => {
     const panics = await load(page, modalCast("burst lightning", "Burst Lightning", ["Red"], Array(5).fill("Mountain")));
-    const kick = page.getByRole("button", { name: /kick it/i });
+    const kick = page.getByRole("button", { name: "Kick this spell", exact: true });
+    const decline = page.getByRole("button", { name: "Continue without kicking", exact: true });
+    await expect(kick).toHaveAccessibleName("Kick this spell");
+    await expect(kick).toHaveAccessibleDescription("Deal 4 damage if it resolves");
+    await expect(decline).toHaveAccessibleName("Continue without kicking");
+    await expect(decline).toHaveAccessibleDescription("Deal 2 damage if it resolves");
     const box = (await kick.boundingBox())!;
     const peek = await probe(page, PEEK);
     expect(peek.reach.w).toBeGreaterThanOrEqual(43);

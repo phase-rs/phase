@@ -10,8 +10,13 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { useReducedMotion } from "framer-motion";
+import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
+import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { attackSlidePx, attackStepPx, useAttackRoom } from "../../animation/attackSlide.ts";
 
 import type { AttackerInfo, GameObject, ObjectId, WaitingFor } from "../../adapter/types.ts";
+import { ATTACK_MARK, ATTACK_RING, BLOCK_MARK, BLOCK_RING, TARGET_MARK } from "../../viewmodel/boardAffordance.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { canPickBlocker, canToggleBlock, replaceBlockGroup, useBlockDraft } from "../../game/choiceDraft.ts";
@@ -34,7 +39,6 @@ import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { MeldedCardFrame } from "./MeldedCardFrame.tsx";
 import { permanentTapAngle, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
 import { TapRoomContext, useTiltHold } from "./useTiltHold.ts";
-import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { PermanentCard } from "./PermanentCard.tsx";
 import { type GroupRenderMode, groupStaggerPx, type BattlefieldRowType } from "./groupRenderMode.ts";
 import { KEEP_SCALED_TAP_SIZE, KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
@@ -43,6 +47,14 @@ interface GroupedPermanentProps {
   group: GroupedPermanentType;
   rowType: BattlefieldRowType;
   renderMode: GroupRenderMode;
+  /** A fitted lane can show a participating copy without losing the group's coverage. */
+  representativeId?: ObjectId;
+  /** A mixed fallback front represents the group without advancing its members. */
+  pileAttack?: "advancing" | "stationary";
+  /** This row is the viewer's lowest battlefield row, the one against the hand strip. */
+  viewerBottomRow?: boolean;
+  /** The player's own expansion is open and may be collapsed right now. */
+  canCollapse?: boolean;
   onExpand: () => void;
 }
 
@@ -102,6 +114,10 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   group,
   rowType,
   renderMode,
+  representativeId = group.ids[0],
+  pileAttack = "advancing",
+  viewerBottomRow = false,
+  canCollapse = true,
   onExpand,
 }: GroupedPermanentProps) {
   const { t } = useTranslation("game");
@@ -128,9 +144,34 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   const {
     boardChoiceObjectIds,
     committedAttackerIds,
+    committedBlockerIds,
     validAttackerIds,
     validTargetObjectIds,
   } = useBoardInteractionState();
+  const perspectivePlayerId = usePerspectivePlayerId();
+  const compact = isCompactHeight;
+  const reduced = useReducedMotion() === true;
+  const animationSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
+  const pileStill = reduced || !(animationSpeed > 0);
+  const pileObject = gameObjects?.[representativeId];
+  // The viewer's own bottom row sits against the hand strip: draw main's overhanging badge above the card there,
+  // and keep the on-art badge everywhere else (opponents' rows, the viewer's higher rows, creature piles).
+  const drawOverhangCountBadge = viewerBottomRow && pileObject?.controller === perspectivePlayerId;
+  // Only a counted pile moves as one object. Expanded/staggered members use
+  // PermanentCard's own clearance-limited attack step.
+  const pileAttacking = pileAttack === "advancing" && renderMode === "collapsed" && group.ids.every(id => committedAttackerIds.has(id)
+    || (combatMode === "attackers" && selectedAttackers.includes(id)));
+  // What is measured is the pile's card, which turns inside the pile; the wrapper around it is what steps.
+  const pileCardRef = useRef<HTMLElement | null>(null);
+  const setPileVisual = useCallback((visual: HTMLDivElement | null) => {
+    pileCardRef.current = visual?.querySelector<HTMLElement>("[data-permanent-card]") ?? null;
+  }, []);
+  const pileDirection = pileObject?.controller === perspectivePlayerId ? -1 : 1;
+  const pileAngle = permanentTapAngle(compact, tapRotation);
+  // Measured as a single card is: already turned when a small tilt arrives with the declaration.
+  const { room: pileRoom } = useAttackRoom(pileCardRef, pileAttacking, pileDirection, pileObject?.tapped || pileAngle <= 45 ? pileAngle : 0);
+  const pileStep = attackStepPx(pileRoom, attackSlidePx(compact));
+  const pileTransform = pileAttacking ? `translateY(${pileDirection * pileStep}px)` : undefined;
 
   const pickerContext = useMemo<PickerContext | null>(() => {
     if (renderMode !== "collapsed") return null;
@@ -231,13 +272,22 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   const canOpenPicker = pickerContext != null;
   const countTouchClass = `touch-hit touch-group-count${battlefieldCardDisplay === "art_crop" ? " touch-group-count-art" : ""}`;
 
+  const committedBlockerCount = group.ids.filter((id) => committedBlockerIds.has(id)).length;
+  const hasPendingBlocker = combatMode === "blockers"
+    && pendingBlocker !== null && group.ids.includes(pendingBlocker);
   const aggregateRingClass =
-    selectedAttackerCount > 0 || assignedBlockerCount > 0 || committedAttackerCount > 0
-      ? "ring-2 ring-orange-500 shadow-[0_0_12px_3px_rgba(249,115,22,0.7)]"
+    selectedAttackerCount > 0 || committedAttackerCount > 0
+      ? ATTACK_RING
+      : assignedBlockerCount > 0 || committedBlockerCount > 0 || hasPendingBlocker
+        ? BLOCK_RING
       : selectedTapCount > 0
         ? "ring-2 ring-emerald-400 shadow-[0_0_14px_4px_rgba(52,211,153,0.55)]"
+        : pickerContext?.mode === "attackers"
+          ? ATTACK_MARK
+          : pickerContext?.mode === "blockers"
+            ? BLOCK_MARK
         : canOpenPicker
-          ? "outline outline-2 outline-black/80 ring-4 ring-lime-300 shadow-[0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]"
+          ? TARGET_MARK
           : "";
 
   if (renderMode === "single") {
@@ -248,7 +298,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
     if (group.isUnboundedPile) {
       return (
         <div className="relative" data-board-surface="">
-          <PermanentCard objectId={group.ids[0]} />
+          <PermanentCard objectId={representativeId} />
           <span className="game-scaled-chrome absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white ring-1 ring-gray-500">
             ∞
           </span>
@@ -258,11 +308,11 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
     if (group.representative?.isMelded) {
       return (
         <MeldedCardFrame>
-          <PermanentCard objectId={group.ids[0]} />
+          <PermanentCard objectId={representativeId} />
         </MeldedCardFrame>
       );
     }
-    return <PermanentCard objectId={group.ids[0]} />;
+    return <PermanentCard objectId={representativeId} />;
   }
 
   if (renderMode === "expanded") {
@@ -280,49 +330,81 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
         ))}
         {/* Collapse affordance anchored to the same screen position the
             expand badge occupied before expansion, so users return to a
-            stacked group via the spot they clicked to expand it. */}
-        <button
-          type="button"
-          onClick={onExpand}
-          style={KEEP_SCALED_TAP_SIZE}
-          className={`${countTouchClass} game-scaled-chrome absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white ring-1 ring-gray-500 transition-colors hover:bg-black`}
-          aria-label={t("permanent.collapseGroup", { name: group.name })}
-          title={t("permanent.collapseGroup", { name: group.name })}
-        >
-          {group.isUnboundedPile ? "∞" : group.count}
-        </button>
+            stacked group via the spot they clicked to expand it. Combat can
+            force a group open; then there is no manual expansion to close. */}
+        {canCollapse && (
+          <button
+            type="button"
+            onClick={onExpand}
+            style={KEEP_SCALED_TAP_SIZE}
+            className={`${countTouchClass} game-scaled-chrome absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white ring-1 ring-gray-500 transition-colors hover:bg-black`}
+            aria-label={t("permanent.collapseGroup", { name: group.name })}
+            title={t("permanent.collapseGroup", { name: group.name })}
+          >
+            {group.isUnboundedPile ? "∞" : group.count}
+          </button>
+        )}
       </div>
     );
   }
 
   if (renderMode === "collapsed") {
+    // The count is drawn on the card, at the top-left of its art just below the name bar: clear of the name, mana cost, power and
+    // toughness and counters, and never past the row it sits in (the rows of lands and artifacts scroll, and cut off what reaches
+    // outside a card). It is sized with the card and keeps a 44px target under a finger. The viewer's own bottom row instead draws
+    // main's overhanging badge above the card, clear of the hand strip, as a sibling of the card rather than through pileCount.
+    const countSize = `clamp(14px, calc(${battlefieldCardDisplay === "art_crop" ? "var(--art-crop-h) * 0.3" : "var(--card-h) * 0.13"}), 28px)`;
+    const countBadge = (
+      <button
+        type="button"
+        data-pile-count-button=""
+        // The card's long-press handler captures the pointer on pointerdown, which would send the
+        // press's pointerup and click to the card instead of this button. Keep the press on the button.
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation();
+          onExpand();
+        }}
+        className="relative z-40 flex items-center justify-center rounded-full bg-black font-extrabold leading-none text-white ring-[1.5px] ring-white/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105 [@media(pointer:coarse)]:before:absolute [@media(pointer:coarse)]:before:left-1/2 [@media(pointer:coarse)]:before:top-1/2 [@media(pointer:coarse)]:before:h-[calc(44px/(var(--seat-zoom,1)*var(--row-zoom,1)))] [@media(pointer:coarse)]:before:w-[calc(44px/(var(--seat-zoom,1)*var(--row-zoom,1)))] [@media(pointer:coarse)]:before:-translate-x-1/2 [@media(pointer:coarse)]:before:-translate-y-1/2 [@media(pointer:coarse)]:before:content-['']"
+        style={{ height: countSize, minWidth: countSize, paddingInline: `calc(${countSize} * 0.18)`, fontSize: `calc(${countSize} * 0.5)` }}
+        aria-label={t("permanent.expandGroup", { name: group.name })}
+      >
+        {group.isUnboundedPile ? "∞" : `×${group.count}`}
+      </button>
+    );
     return (
-      <div ref={collapsedAnchorRef} className={`relative ${canOpenPicker ? "z-40" : ""}`} data-board-surface="">
-        <div className={`relative rounded-lg ${aggregateRingClass}`}>
+      <div ref={collapsedAnchorRef} data-group-shell="" className={`relative ${canOpenPicker ? "z-40" : ""}`} data-board-surface="">
+        <div ref={setPileVisual} data-group-visual="" className="relative flex"
+          style={{ transform: pileTransform, transition: pileStill ? "none" : "transform 220ms cubic-bezier(.3,.8,.3,1)" }}>
           <PermanentCard
-            objectId={group.ids[0]}
+            objectId={representativeId}
             coveredIds={group.ids}
+            movesWithPile
+            pileRingClass={aggregateRingClass}
+            pileCount={drawOverhangCountBadge ? undefined : countBadge}
+            pileAttack={pileAttacking ? "advancing" : "stationary"}
             onPrimaryClickOverride={canOpenPicker ? () => setPickerOpen(true) : undefined}
           />
-          {aggregateRingClass && (
-            <div
-              aria-hidden
-              className={`pointer-events-none absolute inset-[-3px] z-30 rounded-xl ${aggregateRingClass}`}
-            />
+          {drawOverhangCountBadge && (
+            <button
+              type="button"
+              data-pile-count-button=""
+              data-pile-count-overhang=""
+              // The card's long-press handler captures the pointer on pointerdown, which would send the
+              // press's pointerup and click to the card instead of this button. Keep the press on the button.
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onExpand();
+              }}
+              className="absolute -left-3 -top-3 z-40 flex h-8 min-w-8 items-center justify-center rounded-full bg-black px-1.5 text-sm font-extrabold text-white ring-2 ring-white/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105"
+              style={KEEP_TAP_SIZE}
+              aria-label={t("permanent.expandGroup", { name: group.name })}
+            >
+              {group.isUnboundedPile ? "∞" : `×${group.count}`}
+            </button>
           )}
         </div>
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            onExpand();
-          }}
-          className="absolute -left-3 -top-3 z-40 flex h-8 min-w-8 items-center justify-center rounded-full bg-black px-1.5 text-sm font-extrabold text-white ring-2 ring-white/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105"
-          style={KEEP_TAP_SIZE}
-          aria-label={t("permanent.expandGroup", { name: group.name })}
-        >
-          {group.isUnboundedPile ? "∞" : `×${group.count}`}
-        </button>
         {canOpenPicker && (
           <button
             type="button"
@@ -331,7 +413,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
               setPickerOpen((open) => !open);
             }}
           style={KEEP_SCALED_TAP_SIZE}
-            className="game-scaled-chrome absolute -bottom-2 left-1/2 z-40 -translate-x-1/2 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold uppercase leading-none text-black ring-1 ring-black/40 shadow-[0_2px_8px_rgba(0,0,0,0.55)] transition-transform hover:scale-105 hover:bg-amber-300"
+            className="game-scaled-chrome absolute -bottom-2 left-1/2 z-40 -translate-x-1/2 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold uppercase leading-none text-black ring-1 ring-black/40 shadow-[0_2px_8px_rgba(0,0,0,0.55)] transition-transform hover:scale-105 hover:bg-amber-300 [@media(pointer:coarse)]:before:absolute [@media(pointer:coarse)]:before:left-1/2 [@media(pointer:coarse)]:before:top-1/2 [@media(pointer:coarse)]:before:h-[44px] [@media(pointer:coarse)]:before:w-full [@media(pointer:coarse)]:before:min-w-[44px] [@media(pointer:coarse)]:before:-translate-x-1/2 [@media(pointer:coarse)]:before:-translate-y-1/2 [@media(pointer:coarse)]:before:content-['']"
             aria-label={t("permanent.chooseToken", { name: group.name })}
             aria-expanded={pickerOpen}
           >
@@ -373,6 +455,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
     <div
       className="relative"
       data-board-surface=""
+      data-staggered-group=""
       style={{
         // Reserve width for staggered cards beyond the first. A tapped pile (its members share the tapped state) also reserves the
         // tilt overhang of its first and last card: each card is inset by one overhang (PermanentCard) and paints one past that.
@@ -416,7 +499,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
         onClick={onExpand}
         className={`${countTouchClass} game-scaled-chrome absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white transition-colors hover:bg-black ${
           combatMode === "blockers"
-            ? "ring-2 ring-orange-500 shadow-[0_0_8px_2px_rgba(249,115,22,0.6)]"
+            ? "ring-2 ring-sky-400 shadow-[0_0_8px_2px_rgba(56,189,248,0.6)]"
             : "ring-1 ring-gray-500"
         }`}
         style={KEEP_SCALED_TAP_SIZE}

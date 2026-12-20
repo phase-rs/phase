@@ -4,7 +4,7 @@
 // card VFX offer goes through here, so the same body runs above the Classic
 // DOM presentation and above the card VFX layer.
 
-import type { ObjectId, PlayerId, TargetRef } from "../../adapter/types.ts";
+import type { ObjectId, PlayerId, TargetRef, Zone } from "../../adapter/types.ts";
 import type { MeldForgePiece } from "../../components/animation/MeldForgeAnimation.tsx";
 import type { MillCard } from "../../components/animation/MillRevealAnimation.tsx";
 import type { BatchTiming } from "../batchTiming.ts";
@@ -13,6 +13,9 @@ import type { AnimationImageSnapshot } from "../../components/animation/Resolved
 import type { CardPose, DrawAnchors } from "../../components/animation/cardVfx/cardAnchors.ts";
 import type { BackPresentation } from "../../services/sleeves.ts";
 import type { CardDrawFlight } from "../cardDrawFlights.ts";
+import type { QuietRemovalLook } from "../quietRemoval.ts";
+import type { PresentingBounds } from "../../utils/visibleRect.ts";
+import type { QuietRemovalVeilOptions } from "./quietRemovalVeil.ts";
 import type {
   CardVfxSpec,
   DamageBlowSpec,
@@ -29,6 +32,31 @@ export interface Point {
 export interface CardRect extends Point {
   width: number;
   height: number;
+}
+
+/** The box a quiet removal paints, and the surface layer it must paint above. */
+export interface QuietRemovalPosition extends CardRect {
+  angleDeg?: number;
+  layer?: "drawer";
+}
+
+export interface QuietRemovalRequest extends QuietRemovalVeilOptions {
+  objectId: ObjectId;
+  look: QuietRemovalLook;
+  position: CardRect & { angleDeg?: number };
+  /** A drawer hand card paints above the mobile drawer. */
+  layer?: "drawer";
+  cardName: string | null;
+  timeScale: number;
+  delayMs: number;
+  snapshotSeq: number;
+  onLanded: () => void;
+}
+
+export interface QuietRemoval extends QuietRemovalRequest {
+  id: number;
+  start: () => void;
+  complete: () => void;
 }
 
 export interface Size {
@@ -208,6 +236,13 @@ export interface ClassicPresenter {
   spawnDeathClone(position: CardRect, cardName: string | null): void;
   spawnReveal(position: Point, colors: string[]): void;
   spawnHandDraw(draw: HandDrawRequest): void;
+  spawnQuietRemoval(request: QuietRemovalRequest): void;
+  quietRemovalPosition(
+    objectId: ObjectId, from: Zone, look: QuietRemovalLook, ownerId: PlayerId, libraryPileSeat?: PlayerId,
+  ): QuietRemovalPosition | null;
+  /** The board column's viewport box, shared with effects that test whether
+   *  a source card is unclipped. */
+  presentingBounds(): PresentingBounds;
   measureDrawHand(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose>;
   spawnCastArc(
     from: Point,
@@ -276,6 +311,11 @@ export interface ChoreographyContext {
   readonly elapsedMs?: number;
   readonly snapshotSeq: number;
   readonly draw?: DrawPresentation;
+  readonly quietRemoval?: { look: QuietRemovalLook; staggerMs: number; pace: number };
+  readonly onQuietRemovalLanded?: () => void;
+  /** Per-effect quiet departure hook: returns the once-only callback its
+   *  presenter calls when the cue ends. */
+  readonly trackQuiet?: (effect: StepEffect) => () => void;
   readonly pace: number;
   readonly vfxQuality: VfxQuality;
   /** `null` while the reduced-motion query has no answer yet. */

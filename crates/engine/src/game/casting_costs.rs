@@ -935,6 +935,14 @@ fn declaration_offerable_reserving(
     declaration_offerable_with_payment_root(state, player, pending, cost, reserved_life)
 }
 
+/// CR 107.3a: whether the cast announces an X in its printed cost, its current
+/// cost, or a declared additional mana cost (Kicker {X}).
+fn pending_announces_x(pending: &PendingCast) -> bool {
+    pending.base_cost.as_ref().is_some_and(cost_has_x)
+        || cost_has_x(&pending.cost)
+        || pending.declared_mana_additions.iter().any(cost_has_x)
+}
+
 fn declaration_offerable_with_payment_root(
     state: &GameState,
     player: PlayerId,
@@ -973,6 +981,16 @@ fn declaration_offerable_with_payment_root(
     }
     let mut pending = pending.clone();
     pending.declared_mana_additions.extend(split.declared);
+    // CR 601.2h + CR 107.3a: an unannounced X with a floor can be announced only
+    // at or above it, and the total is non-decreasing in X (CR 601.2f), so the
+    // declaration is payable for some legal X iff it is payable at the floor.
+    // `pending` is this preview's own clone; the live cast is untouched.
+    if pending.ability.chosen_x.is_none() && pending_announces_x(&pending) {
+        let floor = super::casting::announced_x_floor(state, &pending);
+        if floor > 0 {
+            pending.ability.chosen_x = Some(floor);
+        }
+    }
     // CR 601.2f + CR 702.119a + CR 702.48c: preview against the total the cast
     // will lock in, including the reduction an Emerge or Offering sacrifice
     // already earned, so an optional cost the pool pays beside the reduced
@@ -3229,17 +3247,10 @@ fn handle_decide_kicker_cost(
         return finish_pending_cost_or_cast(state, player, pending, events);
     };
 
+    record_kicker_answer(&mut pending, variant, repeatability, pay);
     if !pay {
-        if repeatability.is_repeatable() {
-            pending.additional_cost_flow = None;
-        } else if !pending.declined_kickers.contains(&variant) {
-            pending.declined_kickers.push(variant);
-        }
         return finish_pending_cost_or_cast(state, player, pending, events);
     }
-
-    pending.ability.context.additional_cost_paid = true;
-    pending.ability.context.kickers_paid.push(variant);
     // CR 702.33d: once the controller declares the intention to pay a kicker
     // cost, the spell has been "kicked". Stamp it on the spell object now
     // (before cost payment, when `state.pending_cast` is withheld) so the
@@ -3265,6 +3276,434 @@ fn handle_decide_kicker_cost(
         pending,
         events,
     )
+}
+
+/// CR 702.33d + CR 601.2b: declining one addition never clears another payment.
+fn record_kicker_answer(
+    pending: &mut PendingCast,
+    variant: KickerVariant,
+    repeatability: crate::types::ability::AdditionalCostRepeatability,
+    pay: bool,
+) {
+    if pay {
+        pending.ability.context.additional_cost_paid = true;
+        pending.ability.context.kickers_paid.push(variant);
+    } else if repeatability.is_repeatable() {
+        pending.additional_cost_flow = None;
+    } else if !pending.declined_kickers.contains(&variant) {
+        pending.declined_kickers.push(variant);
+    }
+}
+
+/// CR 601.2b + CR 601.2f: the aggregate payment bit can identify the kicker
+/// only on an ordinary transaction with no other additions or retained work.
+/// Called after kicker_declaration has established prompt ownership and history.
+/// An effective keyword additional cost suppresses the preview even after its
+/// offer has been declined.
+fn ordinary_kicker_route(state: &GameState, p: &PendingCast) -> bool {
+    use crate::types::game_state::SpellAlternativeCostElection::{Declined, Undecided};
+    let spell = &state.objects[&p.object_id];
+    let x = &p.ability.context;
+    let player = p.ability.controller;
+    p.origin_zone == Zone::Hand
+        && p.casting_variant == CastingVariant::Normal
+        && p.casting_permission_index.is_none()
+        && p.cast_timing_permission.is_none()
+        && p.restore_face_down_in_origin_zone.is_none()
+        && matches!(p.alternative_cost_election, Undecided | Declined)
+        && p.alternative_cost_keyword.is_none()
+        && p.alt_cost_grant_source.is_none()
+        && !x.alternative_mana_cost_paid
+        && x.alt_cost_grant_source.is_none()
+        && x.graveyard_permission_authority.is_none()
+        && x.graveyard_permission_latch.is_none()
+        && x.top_of_library_cast_latch.is_none()
+        && p.linked_exile.is_empty()
+        && p.base_cost.as_ref() == Some(&spell.base_mana_cost)
+        && spell.mana_cost == spell.base_mana_cost
+        && spell.additional_cost == p.additional_cost_flow
+        && spell.modal.is_none()
+        && spell.base_trigger_definitions.is_empty()
+        && spell.base_replacement_definitions.is_empty()
+        && spell.base_static_definitions.is_empty()
+        && spell.trigger_definitions.is_empty()
+        && spell.replacement_definitions.is_empty()
+        && spell.static_definitions.is_empty()
+        && p.declared_mana_additions.is_empty()
+        && p.accepted_cost_reductions.is_empty()
+        && p.cost_reduction_election.is_none()
+        && p.deferred_tapped_permanents.is_empty()
+        && p.deferred_sacrificed_permanents.is_empty()
+        && p.unpaid_replicate_energy == 0
+        && p.chosen_modes.is_empty()
+        && x.chosen_modes.is_empty()
+        && p.deferred_modal_choice.is_none()
+        && p.distribute.is_none()
+        && p.target_constraints.is_empty()
+        && p.declared_kickers_to_pay.is_empty()
+        && !p.deferred_target_selection
+        && !p.keyword_queue_before_targets
+        && p.additional_cost_payment_mode.is_none()
+        && p.prepaid_actual_mana_spent.is_none()
+        && p.deferred_required_additional_cost.is_none()
+        && p.deferred_hand_discard_cost.is_none()
+        && p.deferred_life_gain_cost.is_none()
+        // CR 701.68a: a pending counter placement leaves the Blight cost unfinished.
+        && p.blight_in_flight.is_none()
+        && p.prepaid_finalization.is_none()
+        && p.convoked_creatures.is_empty()
+        && p.delved_cards.is_empty()
+        && matches!(p.assist_state, AssistState::NotOffered)
+        && p.pinned_pool_units.is_empty()
+        && p.cancel_restore_prepared_source.is_none()
+        && !x.additional_cost_paid
+        && x.additional_cost_payment_count == 0
+        && x.additional_cost_payments.is_empty()
+        // CR 702.174a: choosing a Gift recipient is itself an additional cost.
+        && x.gift_recipient.is_none()
+        && spell.gift_recipient.is_none()
+        && spell.kickers_paid.is_empty()
+        && spell.additional_cost_payment_count == 0
+        && spell.additional_cost_payments.is_empty()
+        && spell.cast_cost_paid_object.is_none()
+        && build_effective_additional_cost_queue(state, player, p.object_id).is_empty()
+        && committed_required_cast_cost(
+            state,
+            player,
+            p.object_id,
+            &p.ability,
+            p.casting_variant,
+            p.casting_permission_index,
+        )
+        .is_none()
+}
+
+fn fixed_damage(effect: &Effect) -> Option<(u32, &TargetFilter)> {
+    let Effect::DealDamage {
+        amount: QuantityExpr::Fixed { value },
+        target,
+        damage_source: None,
+        excess: None,
+    } = effect
+    else {
+        return None;
+    };
+    Some((u32::try_from(*value).ok().filter(|n| *n > 0)?, target))
+}
+
+// Only the description and printed-clause metadata may vary on the two
+// definitions. Compare resolved semantics separately from runtime bindings.
+fn plain_damage_node(a: &ResolvedAbility, def: &AbilityDefinition) -> bool {
+    let mut expected = AbilityDefinition::new(AbilityKind::Spell, a.effect.clone());
+    expected.description = def.description.clone();
+    expected.printed_clause = def.printed_clause.clone();
+    expected.condition = a.condition.clone();
+    expected.sub_link = a.sub_link;
+    expected.sub_ability = def.sub_ability.clone();
+    def == &expected
+        && a.kind == def.kind
+        && a.cost_paid_object.is_none()
+        && a.cost_paid_objects.is_empty()
+        && a.noted_mana_payment.is_none()
+        && a.instruction_card_type.is_none()
+        && a.linked_exile_role.is_none()
+        && a.activation_cost_reduction.is_none()
+        && a.illegal_target_slots.is_empty()
+        && a.illegal_local_target_slots.is_empty()
+        && a.unjudged_target_slots.is_empty()
+        && a.legacy_selected_target_incarnations.is_empty()
+        && a.accepted_counter_placement.is_none()
+        && a.modal_instruction_ordinal.is_none()
+        && !a.cant_be_copied
+        && a.chosen_players.is_empty()
+        && a.parent_target_missing_reason.is_none()
+        && a.else_ability.is_none()
+        && a.coin_branches.is_none()
+        && a.duration.is_none()
+        && a.player_scope.is_none()
+        && a.starting_with.is_none()
+        && a.scoped_player.is_none()
+        && !a.optional
+        && !a.optional_targeting
+        && a.optional_for.is_none()
+        && a.optional_player.is_none()
+        && a.multi_target.is_none()
+        && a.target_constraints.is_empty()
+        && a.target_choice_timing == def.target_choice_timing
+        && a.target_selection_mode == def.target_selection_mode
+        && a.target_chooser.is_none()
+        && a.repeat_for.is_none()
+        && a.repeat_until.is_none()
+        && a.repeat_timing == def.repeat_timing
+        && a.min_x_value == 0
+        && a.announced_x.is_none()
+        && a.chosen_x.is_none()
+        && !a.forward_result
+        && a.unless_pay.is_none()
+        && a.distribution.is_none()
+        && a.distribute.is_none()
+        && a.modal.is_none()
+        && a.mode_abilities.is_empty()
+        && a.selected_mode_labels.is_empty()
+        && a.declares_chosen_group.is_none()
+        && a.reads_chosen_group.is_none()
+        && a.declares_return_result.is_none()
+        && a.reads_return_result.is_none()
+        && a.target_reads == def.target_reads
+        && a.entry_onset == def.entry_onset
+        && a.sibling_condition == def.sibling_condition
+        && a.instruction_join == Some(def.instruction_join)
+        && a.illegal_targets_disposition == def.illegal_targets_disposition
+}
+
+/// CR 601.2c: one announced recipient, inherited by the terminal override.
+fn bound_damage_swap(state: &GameState, p: &PendingCast) -> Option<()> {
+    use crate::types::ability::SubAbilityLink;
+    let spell = &state.objects[&p.object_id];
+    let [def] = spell.base_abilities.as_slice() else {
+        return None;
+    };
+    let a = &p.ability;
+    let sub = a.sub_ability.as_deref()?;
+    super::target_occurrences::validate_target_pin_alignment(a).ok()?;
+    let (_, filter) = fixed_damage(&a.effect)?;
+    let (_, inherited) = fixed_damage(&sub.effect)?;
+    let [target] = a.targets.as_slice() else {
+        return None;
+    };
+    (spell.abilities == spell.base_abilities
+        && a.condition.is_none()
+        && a.sub_link == SubAbilityLink::ContinuationStep
+        && matches!(
+            sub.condition,
+            Some(AbilityCondition::AdditionalCostPaidInstead)
+        )
+        && sub.sub_link == SubAbilityLink::SequentialSibling
+        && sub.sub_ability.is_none()
+        && sub.targets.is_empty()
+        && sub.source_id == a.source_id
+        && sub.controller == a.controller
+        && plain_damage_node(a, def)
+        && plain_damage_node(sub, def.sub_ability.as_deref()?)
+        && def.sub_ability.as_ref()?.sub_ability.is_none()
+        && (*filter == TargetFilter::Any
+            || *filter == TargetFilter::Typed(TypedFilter::creature()))
+        && *inherited == TargetFilter::ParentTarget
+        && (!matches!(target, TargetRef::Object(_))
+            || (matches!(a.target_pins.as_slice(), [Some(_)])
+                && a.target_occurrence_is_current(0, state)))
+        && super::targeting::validate_targets_for_ability(state, &a.targets, filter, a)
+            == a.targets)
+        .then_some(())
+}
+
+/// CR 601.2f + CR 608.2c: publish each answer privately for modifiers and
+/// floors. Ask resolution which instruction survives, without dealing damage.
+fn kicker_damage_branch(
+    state: &GameState,
+    p: &PendingCast,
+    cost: &ManaCost,
+    pay: bool,
+) -> Option<(u32, ManaCost)> {
+    let mut branch = state.clone();
+    let mut pending = p.clone();
+    record_kicker_answer(
+        &mut pending,
+        KickerVariant::First,
+        crate::types::ability::AdditionalCostRepeatability::Once,
+        pay,
+    );
+    if pay {
+        pending.declared_mana_additions.push(cost.clone());
+    }
+    let player = p.ability.controller;
+    let id = p.object_id;
+    branch.pending_cast = Some(Box::new(pending));
+    let total = super::casting::recompute_pending_cast_cost(&branch, player, id)?;
+    if available_tap_payment(&branch, player, id, p.casting_variant).is_some()
+        || assist_offer_params(&branch, player, id, &total, false).is_some()
+    {
+        return None;
+    }
+    let a = &branch.pending_cast.as_ref()?.ability;
+    let sub = a.sub_ability.as_deref()?;
+    let swap = super::effects::instead_swap_applies(&branch, a, sub);
+    if swap != pay {
+        return None;
+    }
+    let swapped;
+    let instruction = if swap {
+        swapped = super::ability_utils::apply_instead_swap(a, sub);
+        &swapped
+    } else {
+        a.as_ref()
+    };
+    if instruction.targets != p.ability.targets {
+        return None;
+    }
+    Some((fixed_damage(&instruction.effect)?.0, total))
+}
+
+pub(super) fn kicker_damage_instructions(
+    state: &GameState,
+    p: &PendingCast,
+    cost: &ManaCost,
+) -> Option<[u32; 2]> {
+    bound_damage_swap(state, p)?;
+    if !ordinary_kicker_route(state, p) {
+        return None;
+    }
+    let (base, total) = kicker_damage_branch(state, p, cost, false)?;
+    if total != p.cost {
+        return None;
+    }
+    let (kicked, _) = kicker_damage_branch(state, p, cost, true)?;
+    Some([kicked, base])
+}
+
+/// CR 702.33a + CR 601.2b: describe only the current declaration. Feasibility
+/// has already been established by the producer, before the player answers.
+pub(super) fn kicker_declaration(
+    state: &GameState,
+) -> Option<(ManaCost, super::derived_views::KickerFamily)> {
+    use super::derived_views::KickerFamily;
+    use crate::types::ability::{
+        AdditionalCostRepeatability::{Once, Repeatable},
+        KickerVariant::{First, Second},
+    };
+    use crate::types::game_state::SpellAlternativeCostElection::{Legacy, Offered};
+    let WaitingFor::OptionalCostChoice {
+        player,
+        cost,
+        times_kicked,
+        pending_cast: pending,
+        origin: AdditionalCostOrigin::Other,
+        gift_kind: None,
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    let AdditionalCost::Kicker {
+        costs: offered,
+        repeatability,
+    } = cost
+    else {
+        return None;
+    };
+    let Some(AdditionalCost::Kicker { costs, .. }) = &pending.additional_cost_flow else {
+        return None;
+    };
+    let spell = state.objects.get(&pending.object_id)?;
+    // CR 601.2a: proposing the spell moves its card to the stack. This entry
+    // represents it there; the engine keeps `obj.zone` at the origin until
+    // the cast is finalized.
+    let announcement = state
+        .stack
+        .iter()
+        .find(|entry| entry.id == pending.object_id)?;
+    if !matches!(announcement.kind, StackEntryKind::Spell { card_id, .. } if card_id == pending.card_id)
+        || announcement.controller != *player
+        || announcement.source_id != spell.id
+        || pending.activation_ability_index.is_some()
+        || spell.zone != pending.origin_zone
+        || spell.id != pending.object_id
+        || spell.card_id != pending.card_id
+        || pending.ability.controller != *player
+        || pending.ability.source_id != spell.id
+        || pending.additional_cost_prompt.is_some()
+        || pending.paying_additional_cost.is_some()
+        || !pending.additional_cost_queue.is_empty()
+        || matches!(pending.alternative_cost_election, Offered | Legacy)
+    {
+        return None;
+    }
+    let (position, current, mode) = next_kicker_option(state, *player, pending)?;
+    let paid = &pending.ability.context.kickers_paid;
+    let declared = u32::try_from(paid.len()).ok()?;
+    if declared != *times_kicked
+        || mode != *repeatability
+        || offered.as_slice() != std::slice::from_ref(&current)
+        || !matches!(optional_cost_options(cost).as_slice(), [OptionalCostOption::Pay(pay), OptionalCostOption::Decline] if *pay == current)
+    {
+        return None;
+    }
+    fn fixed(cost: &AbilityCost) -> Option<&ManaCost> {
+        match cost {
+            AbilityCost::Mana { cost } => match cost {
+                ManaCost::Cost { .. } => (!cost_has_x(cost)).then_some(cost),
+                ManaCost::NoCost
+                | ManaCost::SelfManaCost
+                | ManaCost::SelfManaValue
+                | ManaCost::SelfManaCostReduced { .. } => None,
+            },
+            AbilityCost::ManaDynamic { .. }
+            | AbilityCost::Tap
+            | AbilityCost::Untap
+            | AbilityCost::Loyalty { .. }
+            | AbilityCost::SayPhrase { .. }
+            | AbilityCost::Sacrifice(_)
+            | AbilityCost::PayLife { .. }
+            | AbilityCost::Discard { .. }
+            | AbilityCost::Exile { .. }
+            | AbilityCost::ExileMaterials { .. }
+            | AbilityCost::CollectEvidence { .. }
+            | AbilityCost::ExileWithAggregate { .. }
+            | AbilityCost::TapCreatures { .. }
+            | AbilityCost::RemoveCounter { .. }
+            | AbilityCost::PayEnergy { .. }
+            | AbilityCost::PaySpeed { .. }
+            | AbilityCost::ReturnToHand { .. }
+            | AbilityCost::Unattach
+            | AbilityCost::UnattachFrom { .. }
+            | AbilityCost::Mill { .. }
+            | AbilityCost::Exert
+            | AbilityCost::Blight { .. }
+            | AbilityCost::Reveal { .. }
+            | AbilityCost::Behold { .. }
+            | AbilityCost::Composite { .. }
+            | AbilityCost::OneOf { .. }
+            | AbilityCost::Waterbend { .. }
+            | AbilityCost::NinjutsuFamily { .. }
+            | AbilityCost::EffectCost { .. }
+            | AbilityCost::PerCounter { .. }
+            | AbilityCost::KeywordCostOfCastSpell { .. }
+            | AbilityCost::GetPlayerCounters { .. }
+            | AbilityCost::Unimplemented { .. } => None,
+        }
+    }
+    // CR 702.33b + CR 702.33c + CR 702.33d: two separate costs retain
+    // their positions. Only multikicker can repeat the first declaration.
+    let family = match (
+        mode,
+        costs.as_slice(),
+        position,
+        paid.as_slice(),
+        pending.declined_kickers.as_slice(),
+    ) {
+        (Once, [_], First, [], []) => KickerFamily::Single,
+        (Once, [first, second], _, _, _) => {
+            let first = fixed(first)?;
+            fixed(second)?;
+            let retained = match (
+                position,
+                paid.as_slice(),
+                pending.declined_kickers.as_slice(),
+            ) {
+                (First, [], []) | (Second, [], [First]) => None,
+                (Second, [First], []) => Some(first.clone()),
+                _ => return None,
+            };
+            KickerFamily::Independent { position, retained }
+        }
+        (Repeatable, [_], First, prior, []) if prior.iter().all(|v| *v == First) => {
+            KickerFamily::Repeatable {
+                declared,
+                next_total: declared.checked_add(1)?,
+            }
+        }
+        _ => return None,
+    };
+    Some((fixed(&current)?.clone(), family))
 }
 
 fn next_kicker_option(
@@ -3925,6 +4364,49 @@ pub(crate) fn restore_additional_cost_prompt_key(state: &mut GameState) {
             }
         }
     });
+}
+
+/// CR 601.2b + CR 601.2h + CR 107.3a: whether a restored kicker prompt still
+/// offers the kicker the live offer authority (`next_offerable_kicker_option`)
+/// offers on the same board. An earlier writer decided the offer with the
+/// cast's unannounced X priced at 0; the live declaration preview prices it at
+/// the announced floor (`casting::announced_x_floor`), which needs the printed
+/// floor the host rehydrates (`CastingRestriction::MinimumX`). Only a prompt
+/// whose X is unannounced and has a floor is re-read: on any other the two
+/// previews agree. The prompt raised for the same board is judged in the same
+/// context the live raise uses; a preview error means the live path could not
+/// have raised the prompt either.
+pub(crate) fn restored_kicker_offer_stands(state: &mut GameState) -> bool {
+    let WaitingFor::OptionalCostChoice {
+        player,
+        cost: AdditionalCost::Kicker {
+            costs,
+            repeatability,
+        },
+        pending_cast,
+        ..
+    } = &state.waiting_for
+    else {
+        return true;
+    };
+    if pending_cast.ability.chosen_x.is_some()
+        || super::casting::announced_x_floor(state, pending_cast) == 0
+    {
+        return true;
+    }
+    let player = *player;
+    let offered = (costs.first().cloned(), *repeatability);
+    let mut pending = (**pending_cast).clone();
+    let context = if pending.deferred_target_selection {
+        KickerOfferContext::Announcement
+    } else {
+        KickerOfferContext::TargetsDeclared
+    };
+    matches!(
+        next_offerable_kicker_option(state, player, &mut pending, context),
+        Ok(Some((_, ref cost, live_repeatability)))
+            if (Some(cost), live_repeatability) == (offered.0.as_ref(), offered.1)
+    )
 }
 
 pub(crate) fn validate_restored_replicate_payment(state: &GameState) -> Result<(), String> {
@@ -15372,7 +15854,8 @@ fn pay_additional_cost_with_source(
             } else {
                 cost_max
             };
-            let min = pending.ability.min_x_value;
+            // CR 601.2b: the announced X's floor has one authority (ability and object floors).
+            let min = super::casting::announced_x_floor(state, &pending);
             if min > max {
                 super::casting::handle_cancel_cast(state, &pending, events);
                 return Err(EngineError::ActionNotAllowed(format!(
@@ -18021,19 +18504,16 @@ pub(super) fn pay_and_push_with_lock(
     )
 }
 
-/// CR 601.2g-h: The payment route `pay_and_push_adventure` takes for a locked
-/// `cost`: the tap-payment mode (convoke, waterbend, improvise, delve) and
-/// whether the payment step opens. A read-only decision, run under
-/// `with_payment_root`.
-fn classify_payment_route(
+/// Classifies the payment mode from effective keywords and eligible resources.
+/// A mode can be present even when the total has no mana those resources can pay.
+fn available_tap_payment(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
-    cost: &ManaCost,
     casting_variant: CastingVariant,
-    payment_mode: CastPaymentMode,
-) -> PaymentPreparation {
-    // CR 702.51a: Convoke lets players tap creatures to reduce mana cost.
+) -> Option<ConvokeMode> {
+    // CR 702.51a: Convoke lets players tap untapped creatures to pay matching
+    // colored or generic mana in the spell's total cost.
     // CR 702.126a: Improvise lets players tap artifacts to pay generic mana.
     // Check for Convoke, Waterbend, or Improvise keyword on the spell.
     // CR 702.102b: derive the pre-payment fused hint from the casting variant so a
@@ -18059,7 +18539,7 @@ fn classify_payment_route(
             .keys()
             .any(|&id| state.is_delve_fuel_for(player, object_id, id))
     };
-    let convoke_mode = convoke_mode.filter(|mode| {
+    convoke_mode.filter(|mode| {
         (match mode {
             ConvokeMode::Convoke | ConvokeMode::Waterbend | ConvokeMode::Improvise => state
                 .objects
@@ -18067,8 +18547,22 @@ fn classify_payment_route(
                 .any(|o| super::casting::tap_payment_eligible(state, o, player, *mode)),
             ConvokeMode::Delve => has_delve_fuel(),
         }) || (has_delve && has_delve_fuel())
-    });
+    })
+}
 
+/// CR 601.2g-h: The payment route `pay_and_push_adventure` takes for a locked
+/// `cost`: the tap-payment mode (convoke, waterbend, improvise, delve) and
+/// whether the payment step opens. A read-only decision, run under
+/// `with_payment_root`.
+fn classify_payment_route(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    cost: &ManaCost,
+    casting_variant: CastingVariant,
+    payment_mode: CastPaymentMode,
+) -> PaymentPreparation {
+    let convoke_mode = available_tap_payment(state, player, object_id, casting_variant);
     // Enter the payment step if cost needs player input (X), convoke/waterbend is active,
     // or auto-tap cannot pay the locked cost without additional mana-ability choices.
     // `enter_payment_step` diverts to `ChooseXValue` when the cost has an unchosen X,
@@ -23690,17 +24184,23 @@ pub(super) fn max_x_value_excluding(
     // order is safe. The explicit `!probe(0)` early return below reproduces the
     // old linear loop's `saturating_sub(1)` floor exactly: when even X=0
     // overshoots, the cap is 0 (not an underflow).
-    // CR 601.2b: the announced X can also live only in an ADDITIONAL cost
-    // (kicker {X}: Thieving Skydiver, Toxic Deluge, Hatred, …). The recompute
-    // above reads `pending.base_cost`, so its predicate does not depend on X
-    // when the printed cost has none. In that shape `formula_max`, calculated
-    // from the complete pending cost, is the finite authority; use the existing
-    // bounded search instead of an unbounded exponential probe.
+    // CR 601.2b + CR 107.3a + CR 601.2f: the concrete total depends on X when X
+    // is in the printed cost OR in a declared additional mana cost (Kicker {X}:
+    // Thieving Skydiver, Verdeloth the Ancient): the recompute concretizes both.
+    // Each point of X adds at least one generic while reductions subtract an
+    // X-independent amount and floors are maxima, so the predicate is a monotone
+    // gate that turns false: the exponential probe finds a finite ceiling above
+    // the symbolic estimate, which clips excess reductions (Urza's Incubator)
+    // while X is still a shard. X found only in a non-mana additional cost
+    // (Toxic Deluge's and Hatred's life) leaves the predicate constant in X, so
+    // `formula_max`, calculated from the complete pending cost, stays the finite
+    // bound and the bounded search is used instead of an unbounded probe.
     let predicate = |x| {
         super::casting::recompute_pending_mana_total(state, player, pending, Some(x)).mana_value()
             <= available
     };
-    if cost_has_x(base_cost) {
+    let x_in_mana = cost_has_x(base_cost) || pending.declared_mana_additions.iter().any(cost_has_x);
+    if x_in_mana {
         largest_x_satisfying(formula_max, predicate)
     } else {
         largest_x_satisfying_at_most(formula_max, predicate)
@@ -23975,7 +24475,8 @@ pub fn enter_payment_step(
                 pending.activation_ability_index.is_some() || pending.base_cost.is_some(),
                 "spell-cast PendingCast reached X announcement without a captured base_cost",
             );
-            let min = pending.ability.min_x_value;
+            // CR 601.2b: the announced X's floor has one authority (ability and object floors).
+            let min = super::casting::announced_x_floor(state, pending);
             let excluded_sources = pending
                 .activation_cost
                 .as_ref()
@@ -25985,6 +26486,137 @@ mod tests {
     use super::*;
     use crate::game::scenario::P0;
     use crate::types::ability::ContinuousModification;
+
+    #[test]
+    fn kicker_damage_payment_authorities() {
+        use crate::game::scenario::{GameScenario, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::actions::GameAction;
+        use crate::types::mana::parse_mtgjson_mana_cost as price;
+        use crate::types::phase::Phase;
+        let db = crate::test_support::shared_card_db();
+        for (name, owner) in [
+            ("Vine Gecko", P0),
+            ("Vine Gecko", P1),
+            ("Anhelo, the Painter", P0),
+            ("Inspiring Statuary", P0),
+            ("Inspiring Statuary", P1),
+            ("Terror of the Peaks", P1),
+        ] {
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain);
+            for player in [P0, P1] {
+                s.add_real_card(player, "Forest", Zone::Library, db);
+            }
+            let id = s.add_real_card(P0, "Burst Lightning", Zone::Hand, db);
+            let source = s.add_real_card(owner, name, Zone::Battlefield, db);
+            s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+            s.add_real_card(P0, "Everflowing Chalice", Zone::Battlefield, db);
+            s.with_mana_pool(
+                P0,
+                (0..5)
+                    .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+                    .collect(),
+            );
+            let mut r = s.build();
+            crate::game::rehydrate_game_from_card_db(r.state_mut(), db);
+            r.act(GameAction::CastSpell {
+                object_id: id,
+                card_id: r.state().objects[&id].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+            if name == "Anhelo, the Painter" {
+                r.act(GameAction::DecideOptionalCost { index: 1 }).unwrap();
+            }
+            r.act(GameAction::SelectTargets {
+                targets: vec![if name == "Terror of the Peaks" {
+                    TargetRef::Object(source)
+                } else {
+                    TargetRef::Player(P1)
+                }],
+            })
+            .unwrap();
+            let state = r.state();
+            let WaitingFor::OptionalCostChoice {
+                pending_cast: p, ..
+            } = &state.waiting_for
+            else {
+                panic!("missing offer")
+            };
+            assert!(p.additional_cost_queue.is_empty());
+            let queue = build_effective_additional_cost_queue(state, P0, id);
+            if name == "Anhelo, the Painter" {
+                assert_eq!(queue.len(), 1);
+                assert_eq!(queue[0].key().grant_source, Some(source));
+                assert_eq!(queue[0].key().origin, AdditionalCostOrigin::Casualty);
+            } else {
+                assert!(queue.is_empty());
+            }
+            assert_eq!(
+                committed_required_cast_cost(state, P0, id, &p.ability, p.casting_variant, None)
+                    .is_some(),
+                name == "Terror of the Peaks"
+            );
+            assert_eq!(
+                super::super::casting::spell_tap_payment_mode(state, P0, id),
+                (name == "Inspiring Statuary" && owner == P0).then_some(ConvokeMode::Improvise)
+            );
+            if name == "Anhelo, the Painter" {
+                assert!(
+                    super::super::casting::effective_spell_keyword_instances(state, P0, id)
+                        .contains(&Keyword::Casualty(2))
+                );
+                let mut fork = state.clone();
+                r.act(GameAction::DecideOptionalCost { index: 1 }).unwrap();
+                fork.spells_cast_this_turn_by_player =
+                    r.state().spells_cast_this_turn_by_player.clone();
+                assert!(build_effective_additional_cost_queue(&fork, P0, id).is_empty());
+                continue;
+            }
+            if name == "Inspiring Statuary" && owner == P1 {
+                // Synthetic Assist check. This models the grant in Yume, Chronicler of
+                // Valor while the current card data applies Assist to Yume itself.
+                let mut fork = state.clone();
+                fork.objects
+                    .get_mut(&id)
+                    .unwrap()
+                    .keywords
+                    .push(Keyword::Assist);
+                assert_eq!(p.assist_state, AssistState::NotOffered);
+                assert_eq!(assist_offer_params(&fork, P0, id, &p.cost, false), None);
+                assert_eq!(
+                    assist_offer_params(&fork, P0, id, &price("{4}{R}"), false),
+                    Some((4, vec![P1]))
+                );
+                assert_eq!(
+                    kicker_damage_branch(&fork, p, &price("{4}"), false),
+                    Some((2, price("{R}")))
+                );
+                assert_eq!(kicker_damage_branch(&fork, p, &price("{4}"), true), None);
+            }
+            if name == "Vine Gecko" {
+                let before = state.clone();
+                for pay in [true, false, false, true] {
+                    let (amount, total) =
+                        kicker_damage_branch(state, p, &price("{4}"), pay).unwrap();
+                    assert_eq!(amount, if pay { 4 } else { 2 });
+                    assert_eq!(
+                        total,
+                        price(if !pay {
+                            "{R}"
+                        } else if owner == P0 {
+                            "{3}{R}"
+                        } else {
+                            "{4}{R}"
+                        })
+                    );
+                    assert_eq!(state, &before);
+                }
+            }
+        }
+    }
 
     fn payment_root(object_id: u64, held: &[u64]) -> PendingCast {
         let ability = ResolvedAbility::new(
