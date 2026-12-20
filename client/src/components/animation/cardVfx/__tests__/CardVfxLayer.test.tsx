@@ -1212,6 +1212,19 @@ describe("CardVfxLayer present contract", () => {
     expect(ownClassic).not.toHaveBeenCalled();
   });
 
+  it("hands a board flight into an opponent's row to Classic, which passes it under their life plate", async () => {
+    const { present } = await readyLayer();
+    // Lightning Bolt, returned to its owner's hand by Remand.
+    const { flight } = committedBoard(spec(X, { from: "Stack", to: "Hand", ownerId: 1 }), "stack-transfer");
+    commitEngine();
+
+    const classic = present({ ...flight, board: { ...flight.board, opponentRow: true } });
+
+    // New cannot cut under the plate; Classic mounts the same clip and turn as a draw.
+    expect(classic).toHaveBeenCalledTimes(1);
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+  });
+
   it("F1: a cancelled draw whose face times out runs no Classic fallback", async () => {
     const { present } = await readyLayer();
     anchor({ "data-library-pile": "0" }, 40, 700);

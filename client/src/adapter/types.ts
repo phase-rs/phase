@@ -2725,6 +2725,10 @@ export interface StackDisplayGroup {
 export interface StackTargetDisplay {
   target: TargetRef;
   label: string;
+  /** Engine-authored (CR 400.7 + CR 608.2b): false when the announced object is
+   *  no longer the same object (it left and re-entered with a new incarnation).
+   *  Omitted on the wire when true. */
+  current?: boolean;
 }
 
 export type StackPaidFactView =

@@ -104,8 +104,18 @@ export interface ActiveShatter {
 
 export type CastArcMode = BoardFlightMode;
 
+/** The layer and row treatment a flight resolves when it actually starts, from
+ *  the live layout. A return's destination can open or close during the stack wait. */
+export interface BoardLaunchPlacement {
+  layer: BoardFlightLayer;
+  /** The card lands in an opponent's hand row on the board. */
+  opponentRow?: boolean;
+}
+
 export interface BoardArcRequest {
   objectId: ObjectId;
+  /** The card's owner: the seat whose hand row's plate and strip clip the flight. */
+  ownerId?: PlayerId;
   snapshotSeq: number;
   signal?: AbortSignal;
   from: CardPose;
@@ -117,6 +127,12 @@ export interface BoardArcRequest {
   timing?: BoardFlightTiming;
   /** The closing mobile drawer covers the board layer; drawer flights paint above it. */
   layer?: BoardFlightLayer;
+  /** The card lands in an opponent's hand row: Classic passes it under their life
+   *  plate and turns it as their resting cards are. */
+  opponentRow?: boolean;
+  /** Evaluated at launch (after the stack-slide wait) for a flight whose layer
+   *  depends on where it will land; overrides `layer` and `opponentRow`. */
+  launchPlacement?: () => BoardLaunchPlacement;
   /** Read after commit; live slots may move during a layout or tap transition. */
   aim: () => CardPose | null;
   /** The face each endpoint is allowed to show. `null` is a card back. */

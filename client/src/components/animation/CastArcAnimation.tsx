@@ -7,7 +7,9 @@ import {
 import type { BoardArcRequest } from "../../animation/presenters/types.ts";
 import type { BackPresentation } from "../../services/sleeves.ts";
 import { GAME_Z } from "../../constants/ui.ts";
+import type { BoardFlightLayer } from "../../animation/boardMotion.ts";
 import { CardBackFallback } from "../card/CardBackFallback.tsx";
+import { opponentRowStripProgress, useOpponentRowFlight } from "./opponentRowFlight.ts";
 
 import {
   ResolvedAnimationImage,
@@ -46,6 +48,12 @@ function CardTileFallback({ cardName }: { cardName: string | null }) {
 
 const fill = { width: "100%", height: "100%", objectFit: "cover" } as const;
 
+function boardFlightZIndex(layer: BoardFlightLayer | undefined): number {
+  if (layer === "drawer") return GAME_Z.mobileHandDrawer + 1;
+  if (layer === "review") return GAME_Z.modal + 1;
+  return 46;
+}
+
 export function CastCardImage({ snapshot, sleeve }: { snapshot: AnimationImageSnapshot | null; sleeve?: BackPresentation }) {
   if (!snapshot) return <CardBackFallback sleeve={sleeve} style={fill} />;
   return (
@@ -69,6 +77,8 @@ export function CastArcAnimation({
   const nodeRef = useRef<HTMLDivElement>(null);
   const arrivalRef = useRef<HTMLDivElement>(null);
   const departureRef = useRef<HTMLDivElement>(null);
+  const rowOwnerId = board.opponentRow === true ? board.ownerId ?? board.flight?.route.ownerId : undefined;
+  const { stripRef, clipRef, paint: paintOpponentRow, turn } = useOpponentRowFlight(board.opponentRow === true, rowOwnerId);
   useLayoutEffect(() => {
     const node = nodeRef.current;
     if (!node) return;
@@ -96,6 +106,7 @@ export function CastArcAnimation({
       node.style.transform = `translate(${x - w / 2}px, ${y - h / 2}px) rotate(${angleDeg}deg) scale(${scaleX}, ${scaleY})`;
       node.style.visibility = "visible";
       node.style.opacity = String(alpha);
+      paintOpponentRow(opponentRowStripProgress(t));
       const wash = board.timing?.wash;
       if (wash) {
         const amount = boardFlightWashAmount(now, wash);
@@ -109,20 +120,26 @@ export function CastArcAnimation({
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [board, mode, onComplete, timeScale]);
+  }, [board, mode, onComplete, paintOpponentRow, timeScale]);
 
+  const zIndex = boardFlightZIndex(board.layer);
   return createPortal(
+    <div ref={stripRef} style={{ position: "fixed", inset: 0, pointerEvents: "none", zIndex }}>
+    <div ref={clipRef} style={{ position: "fixed", inset: 0, pointerEvents: "none", zIndex }}>
     <div ref={nodeRef} data-board-card-flight={mode} aria-hidden="true" style={{
-      position: "fixed", left: 0, top: 0, pointerEvents: "none",
-      zIndex: board.layer === "drawer" ? GAME_Z.mobileHandDrawer + 1 : 46,
+      position: "fixed", left: 0, top: 0, pointerEvents: "none", zIndex,
       visibility: "hidden", borderRadius: 8, overflow: "hidden",
     }}>
+      <div style={{ ...fill, transform: turn }}>
       <div ref={arrivalRef} style={{ position: "absolute", inset: 0, visibility: "hidden" }}>
         <CastCardImage snapshot={board.endFace} sleeve={board.endBack} />
       </div>
       <div ref={departureRef} style={{ position: "absolute", inset: 0 }}>
         <CastCardImage snapshot={snapshot} sleeve={board.startBack} />
       </div>
+      </div>
+    </div>
+    </div>
     </div>, document.body,
   );
 }
@@ -139,7 +156,7 @@ export function BoardFlightStill({
   return createPortal(
     <div data-board-card-flight={mode} data-board-card-still={mode} aria-hidden="true" style={{
       position: "fixed", left: 0, top: 0, width: pose.w, height: pose.h,
-      pointerEvents: "none", zIndex: board.layer === "drawer" ? GAME_Z.mobileHandDrawer + 1 : 46,
+      pointerEvents: "none", zIndex: boardFlightZIndex(board.layer),
       borderRadius: 8, overflow: "hidden",
       transform: `translate(${pose.x - pose.w / 2}px, ${pose.y - pose.h / 2}px) rotate(${pose.angleDeg}deg)`,
     }}>

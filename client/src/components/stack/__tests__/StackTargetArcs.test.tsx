@@ -47,11 +47,11 @@ function anchor(attribute: string, value: string, x: number): HTMLElement {
   return el;
 }
 
-function arcs(leaving: boolean) {
+function arcs(leaving: boolean, detailsByEntry: Record<string, StackEntryDisplay> = details) {
   return (
     <StackPanelLeavingContext.Provider value={leaving}>
       <StackTargetArcs stack={stack} activeEntryId={7} isCollapsed={false}
-        detailsByEntry={details} stackEntryRepresentatives={representatives} />
+        detailsByEntry={detailsByEntry} stackEntryRepresentatives={representatives} />
     </StackPanelLeavingContext.Provider>
   );
 }
@@ -69,6 +69,40 @@ describe("StackTargetArcs", () => {
     useGameStore.getState().reset();
     useMultiplayerStore.setState({ activePlayerId: null, playerNames: new Map() });
     useAnimationStore.setState({ flightVeiledObjectIds: new Set(), flightVeilScopes: new Map() });
+  });
+
+  it("draws no arrow for a target the engine marked no longer current", () => {
+    anchor("data-stack-entry", "7", 500);
+    anchor("data-object-id", "42", 100);
+    const stale: Record<string, StackEntryDisplay> = {
+      "7": {
+        source_name: "Lightning Bolt",
+        kind_label: "Spell",
+        targets: [{ target: { Object: 42 }, label: "Grizzly Bears", current: false }],
+      },
+    };
+    render(arcs(false, stale));
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(path()).toBeUndefined();
+  });
+
+  it.each([undefined, true])("draws the arrow for a target whose engine current flag is %s", (current) => {
+    anchor("data-stack-entry", "7", 500);
+    anchor("data-object-id", "42", 100);
+    const currentDetails: Record<string, StackEntryDisplay> = {
+      "7": {
+        source_name: "Lightning Bolt",
+        kind_label: "Spell",
+        targets: [{
+          target: { Object: 42 },
+          label: "Grizzly Bears",
+          ...(current !== undefined && { current }),
+        }],
+      },
+    };
+    render(arcs(false, currentDetails));
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(path()).toBeTruthy();
   });
 
   it("suppresses the arrow while its stack source is veiled and restores it on reveal", () => {

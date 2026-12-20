@@ -269,12 +269,21 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     };
     const finish = trackFlight(board.snapshotSeq, complete);
     let fellBack = false;
+    let launchedBoard: CastArc["board"] | undefined;
+    const boardAtLaunch = (): CastArc["board"] => {
+      if (launchedBoard) return launchedBoard;
+      const placement = board.launchPlacement?.();
+      launchedBoard = placement
+        ? { ...board, layer: placement.layer, opponentRow: placement.opponentRow === true }
+        : board;
+      return launchedBoard;
+    };
     const classic = () => {
       if (settled || fellBack) return;
       fellBack = true;
       setActiveCastArcs((previous) => [
         ...previous.filter((item) => item.id !== arc.id),
-        { ...arc, board: { ...arc.board, timing: launchedTiming }, complete, renderer: "classic" },
+        { ...arc, board: { ...boardAtLaunch(), timing: launchedTiming }, complete, renderer: "classic" },
       ]);
     };
     const onCommit = (game: typeof initial) => {
@@ -298,19 +307,21 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
           // The flight holds the object-wide veil until its landing releases it;
           // a card arriving where the player can act is usable from that landing.
           release = holdFlightVeil(board.objectId);
+          const currentBoard = boardAtLaunch();
           const layer = cardVfxRef.current;
-          if (!layer || !board.flight || board.layer === "drawer") {
+          if (!layer || !board.flight || (currentBoard.layer ?? "board") !== "board" || currentBoard.opponentRow) {
             classic();
             return;
           }
           setActiveCastArcs((previous) => [...previous, {
-            ...arc, board: { ...arc.board, timing: launchedTiming }, complete, renderer: "webgl",
+            ...arc, board: { ...currentBoard, timing: launchedTiming }, complete, renderer: "webgl",
           }]);
           layer.present({
             ...board.flight,
             board: {
-              from: board.from, aim: board.aim, mode: arc.mode, timing: launchedTiming,
+              from: currentBoard.from, aim: currentBoard.aim, mode: arc.mode, timing: launchedTiming,
               signal: lifetime.signal, complete,
+              ...(currentBoard.opponentRow && { opponentRow: true }),
               onFirstFrame: () => {
                 flushSync(() => {
                   setActiveCastArcs((previous) => previous.map((item) => (

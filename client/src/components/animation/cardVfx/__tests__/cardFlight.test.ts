@@ -16,7 +16,7 @@ import {
   CAST_FLIGHT_MS,
   createCardFlight,
   type CardFlightParams,
-  type CardFlightTier,
+  type CardVfxTier,
   flightPose,
   type FlightCurve,
   type FlightBackImage,
@@ -99,7 +99,7 @@ function fly(
     draw?: CardFlightParams["draw"];
     drain?: CardFlightParams["drain"];
     board?: CardFlightParams["board"];
-    tier?: CardFlightTier;
+    tier?: CardVfxTier;
     onRelease?: (reason: FlightRelease) => void;
   },
 ): Harness {
@@ -200,7 +200,7 @@ it("releases a committed board flight at landing, before dispose and any later a
   expect(complete).toHaveBeenCalledTimes(1);
 });
 
-it.each<CardFlightTier>(["full", "reduced"])(
+it.each<CardVfxTier>(["full", "reduced"])(
   "calls board.onFirstFrame once on the first drawn frame at %s quality",
   (tier) => {
     const onFirstFrame = vi.fn();

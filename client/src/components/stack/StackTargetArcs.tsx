@@ -115,6 +115,10 @@ export function StackTargetArcs({
       const targets = detailsByEntry[String(entry.id)]?.targets ?? [];
       const held = heldEntries.has(entry.id);
       for (let i = 0; i < targets.length; i++) {
+        // The engine owns whether the announced target is still that object
+        // (CR 400.7): a slot it marked stale never draws an arrow, even on a
+        // client that mounted after the object changed zones and came back.
+        if (targets[i].current === false) continue;
         const target = targets[i].target;
         let targetSelector: string;
         let targetMark: ArcTargetMark | undefined;

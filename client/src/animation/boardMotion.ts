@@ -35,7 +35,7 @@ export function boardFlightTimingAtLaunch(
   };
 }
 
-export type BoardFlightLayer = "board" | "drawer";
+export type BoardFlightLayer = "board" | "drawer" | "review";
 
 export function boardFlightWashAmount(now: number, wash: BoardFlightWash): number {
   const t = Math.min(1, Math.max(0, (now - wash.startMs) / wash.durationMs));

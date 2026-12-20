@@ -771,6 +771,115 @@ describe("commit-owned cast and arrival", () => {
     }
   });
 
+  it("resolves a return's drawer layer at launch, after the drawer opens during the stack wait", () => {
+    layer.supported = true;
+    const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").instant();
+    const exit = { type: "ZoneChanged", data: { object_id: X, from: "Stack", to: "Hand" } } as const;
+    const { container } = render(<div />);
+    mountAnchor(container, "data-stack-entry", X, 40, 270);
+    seed(exit, bolt.params({ zone: "Stack" }).build(), bolt.params({ zone: "Hand" }).build());
+    renderOverlay();
+    expect(castArcs()).toEqual([]);
+    const drawer = document.createElement("div");
+    drawer.setAttribute("data-draw-drawer-hand", "0");
+    Object.defineProperty(drawer, "offsetWidth", { value: 400 });
+    Object.defineProperty(drawer, "offsetHeight", { value: 300 });
+    drawer.getBoundingClientRect = () => new DOMRect(0, 400, 400, 300);
+    const slot = document.createElement("div");
+    slot.setAttribute("data-draw-hand-card", String(X));
+    Object.defineProperty(slot, "offsetWidth", { value: 63 });
+    Object.defineProperty(slot, "offsetHeight", { value: 88 });
+    slot.getBoundingClientRect = () => new DOMRect(200, 400, 63, 88);
+    drawer.append(slot);
+    document.body.append(drawer);
+    useUiStore.setState({ mobileHandOpen: true });
+    try {
+      commitPresentedState([exit]);
+      expect(layer.present).not.toHaveBeenCalled();
+      const request = castArcs()[0]?.board;
+      expect(request?.layer).toBe("drawer");
+      expect(request?.aim()).toMatchObject({ x: 231.5, y: 444, w: 63, h: 88 });
+      act(() => castArcs()[0]?.onComplete());
+    } finally {
+      drawer.remove();
+      useUiStore.setState({ mobileHandOpen: false });
+    }
+  });
+
+  it("keeps a return above the open drawer with no board-hand or HUD fallback when its slot is absent", () => {
+    layer.supported = true;
+    const drawer = document.createElement("div");
+    drawer.setAttribute("data-draw-drawer-hand", "0");
+    Object.defineProperty(drawer, "offsetWidth", { value: 400 });
+    Object.defineProperty(drawer, "offsetHeight", { value: 300 });
+    drawer.getBoundingClientRect = () => new DOMRect(0, 400, 400, 300);
+    const boardHand = document.createElement("div");
+    boardHand.setAttribute("data-hand-card", "");
+    boardHand.setAttribute("data-object-id", String(X));
+    Object.defineProperty(boardHand, "offsetWidth", { value: 63 });
+    Object.defineProperty(boardHand, "offsetHeight", { value: 88 });
+    boardHand.getBoundingClientRect = () => new DOMRect(300, 600, 63, 88);
+    const hud = document.createElement("div");
+    hud.setAttribute("data-player-hud", "0");
+    Object.defineProperty(hud, "offsetWidth", { value: 200 });
+    Object.defineProperty(hud, "offsetHeight", { value: 60 });
+    hud.getBoundingClientRect = () => new DOMRect(100, 650, 200, 60);
+    document.body.append(drawer, boardHand, hud);
+    useUiStore.setState({ mobileHandOpen: true });
+    const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").instant();
+    const exit = { type: "ZoneChanged", data: { object_id: X, from: "Stack", to: "Hand" } } as const;
+    const { container } = render(<div />);
+    mountAnchor(container, "data-stack-entry", X, 40, 270);
+    seed(exit, bolt.params({ zone: "Stack" }).build(), bolt.params({ zone: "Hand" }).build());
+    try {
+      renderOverlay();
+      commitPresentedState([exit]);
+      expect(layer.present).not.toHaveBeenCalled();
+      const request = castArcs()[0]?.board;
+      expect(request?.layer).toBe("drawer");
+      expect(request?.aim()).toBeNull();
+      act(() => castArcs()[0]?.onComplete());
+    } finally {
+      drawer.remove();
+      boardHand.remove();
+      hud.remove();
+      useUiStore.setState({ mobileHandOpen: false });
+    }
+  });
+
+  it("hands a spell returned to an opponent's hand row to Classic with the row's clip and turn", () => {
+    layer.supported = true;
+    // Lightning Bolt controlled by seat 0, returned to its owner seat 1 by Remand.
+    const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").ownedBy(1).controlledBy(0).instant();
+    const exit = { type: "ZoneChanged", data: { object_id: X, from: "Stack", to: "Hand" } } as const;
+    const row = document.createElement("div");
+    row.setAttribute("data-opponent-hand", "1");
+    Object.defineProperty(row, "offsetWidth", { value: 600 });
+    row.getBoundingClientRect = () => new DOMRect(0, 0, 600, 120);
+    const card = document.createElement("div");
+    card.setAttribute("data-opponent-hand-card", String(X));
+    Object.defineProperty(card, "offsetWidth", { value: 63 });
+    Object.defineProperty(card, "offsetHeight", { value: 88 });
+    card.getBoundingClientRect = () => new DOMRect(250, 20, 63, 88);
+    row.append(card);
+    document.body.append(row);
+    const { container } = render(<div />);
+    mountAnchor(container, "data-stack-entry", X, 40, 270);
+    seed(exit, bolt.params({ zone: "Stack" }).build(), bolt.params({ zone: "Hand" }).build());
+    try {
+      renderOverlay();
+      commitPresentedState([exit]);
+      expect(layer.present).not.toHaveBeenCalled();
+      const request = castArcs()[0]?.board;
+      expect(request?.layer).toBe("board");
+      expect(request?.opponentRow).toBe(true);
+      expect(request?.aim()).toMatchObject({ x: 281.5, y: 64, w: 63, h: 88 });
+      act(() => castArcs()[0]?.onComplete());
+    } finally {
+      row.remove();
+    }
+  });
+
   it("draws drawer-layer flights above the closing drawer and keeps board flights on their layer", async () => {
     const { CastArcAnimation: ClassicArc } = await vi.importActual<{ CastArcAnimation: typeof CastArcAnimation }>("../CastArcAnimation.tsx");
     const from = { x: 100, y: 100, w: 80, h: 112, angleDeg: 0 };

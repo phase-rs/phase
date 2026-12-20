@@ -458,16 +458,33 @@ export function viewportCardPose(el: HTMLElement | null): CardPose | null {
   return pose && pose.w > 0 && pose.h > 0 ? pose : null;
 }
 
-/** A seat-local pile, hand, or HUD—not the viewer's endpoint for a hidden seat. */
-export function boardFlightEndpoint(route: CardFlightRoute, id: ObjectId): CardPose | null {
-  const own = route.to === "Hand" ? drawHandSurface(id, route.ownerId) ?? ownNode(route, id) : ownNode(route, id);
-  const target = viewportCardPose(own) ?? viewportCardPose(provisionalNode(route));
-  if (target) return target;
-  const hand = route.to === "Hand" ? firstRendered(`[data-draw-hand="${route.ownerId}"]`) : null;
-  const seat = viewportCardPose(hand) ?? viewportCardPose(playerHudSurface(route.ownerId));
+function seatFallbackPose(ownerId: PlayerId): CardPose | null {
+  const hand = firstRendered(`[data-draw-hand="${ownerId}"]`);
+  const seat = viewportCardPose(hand) ?? viewportCardPose(playerHudSurface(ownerId));
   if (!seat) return null;
   const w = Math.min(80, seat.w);
   return { x: seat.x, y: seat.y, w, h: w * 1.4, angleDeg: 0 };
+}
+
+/** A seat-local pile, hand, or HUD—not the viewer's endpoint for a hidden seat.
+ *  A hand return lands only inside the layer chosen at launch: above the open
+ *  drawer or the review panel it lands in that layer's own card, never on the
+ *  board hand or HUD hidden behind it. */
+export function boardFlightEndpoint(route: CardFlightRoute, id: ObjectId, layer?: DrawHandLayer): CardPose | null {
+  if (route.to === "Hand" && layer !== undefined) {
+    const ownerId = route.ownerId;
+    if (layer === "review") return viewportCardPose(reviewHandCard(id, ownerId));
+    if (layer === "drawer") return viewportCardPose(drawerHandCard(id, ownerId));
+    const own = boardHandSurface(id, ownerId);
+    if (own) return viewportCardPose(own);
+    const node = ownNode(route, id);
+    if (node && !isDrawerHandCard(node)) return viewportCardPose(node);
+    return seatFallbackPose(ownerId);
+  }
+  const own = route.to === "Hand" ? drawHandSurface(id, route.ownerId) ?? ownNode(route, id) : ownNode(route, id);
+  const target = viewportCardPose(own) ?? viewportCardPose(provisionalNode(route));
+  if (target) return target;
+  return seatFallbackPose(route.ownerId);
 }
 
 const reviewHandSelector = (ownerId: PlayerId) =>
@@ -512,16 +529,27 @@ function inDrawerViewport(card: HTMLElement, grid: HTMLElement): boolean {
   return box.bottom > clip.top && box.top < clip.bottom && box.right > clip.left && box.left < clip.right;
 }
 
-export function drawHandSurface(id: ObjectId, ownerId: PlayerId): HTMLElement | null {
-  const selector = `[data-draw-hand-card="${id}"]`;
-  const review = firstRendered(`${reviewHandSelector(ownerId)} ${selector}`);
-  if (review && onScreen(review)) return review;
-  if (drawerHand(ownerId)) return drawerHandCard(id, ownerId);
-  const fan = firstRendered(`[data-draw-hand="${ownerId}"] ${selector}`);
+export type DrawHandLayer = "board" | "review" | "drawer";
+
+function reviewHandCard(id: ObjectId, ownerId: PlayerId): HTMLElement | null {
+  const card = firstRendered(`${reviewHandSelector(ownerId)} [data-draw-hand-card="${id}"]`);
+  return card && onScreen(card) ? card : null;
+}
+
+/** The card on the board: the bottom hand's fan card, or an opponent row's card back. */
+function boardHandSurface(id: ObjectId, ownerId: PlayerId): HTMLElement | null {
+  const fan = firstRendered(`[data-draw-hand="${ownerId}"] [data-draw-hand-card="${id}"]`);
   if (fan) return onScreen(fan) && !fan.closest("[data-hand-held-source]") ? fan : null;
-  // An opponent's hand is a row of card backs, not the local fan.
   const opponent = firstRendered(`[data-opponent-hand="${ownerId}"] [data-opponent-hand-card="${id}"]`);
   return opponent && onScreen(opponent) ? opponent : null;
+}
+
+export function drawHandSurface(id: ObjectId, ownerId: PlayerId): HTMLElement | null {
+  const review = reviewHandCard(id, ownerId);
+  if (review) return review;
+  if (drawerHand(ownerId)) return drawerHandCard(id, ownerId);
+  // An opponent's hand is a row of card backs, not the local fan.
+  return boardHandSurface(id, ownerId);
 }
 
 export function measureDrawHandCard(el: HTMLElement, origin = viewportOrigin) {
@@ -776,22 +804,33 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
 export interface DrawAnchors {
   from: CardPose | null;
   to: CardPose;
-  layer: "board" | "review" | "drawer";
+  layer: DrawHandLayer;
   /** The card lands in an opponent's row on the board: it passes under their life plate and turns as
    *  their resting cards do, which only the Classic flight does. */
   opponentRow?: boolean;
+}
+
+/** Which hand surface a card arriving in `ownerId`'s hand lands on: the review
+ *  row, the open mobile drawer, or the board. Live layout, read when a flight launches. */
+export function handLandingLayer(ownerId: PlayerId): DrawHandLayer {
+  const review = firstRendered(reviewHandSelector(ownerId));
+  const reviewBound = awaitsMulliganReview(useAnimationStore.getState().animationNewState, ownerId);
+  return (review && onScreen(review)) || reviewBound ? "review" : drawerHand(ownerId) ? "drawer" : "board";
+}
+
+/** Whether `ownerId`'s hand is on screen as an opponent row. */
+export function opponentHandRow(ownerId: PlayerId): boolean {
+  return firstRendered(`[data-opponent-hand="${ownerId}"]`) !== null;
 }
 
 /** Use the actual library pile (including the engine's shared pile seat).
  * A missing pile can still show a local cue; a missing hand has no flight. */
 export function drawAnchors(route: CardFlightRoute, id: ObjectId, to: CardPose): DrawAnchors {
   const source = sourceElement(route, id);
-  const review = firstRendered(reviewHandSelector(route.ownerId));
-  const reviewBound = awaitsMulliganReview(useAnimationStore.getState().animationNewState, route.ownerId);
-  const layer = (review && onScreen(review)) || reviewBound ? "review" : drawerHand(route.ownerId) ? "drawer" : "board";
+  const layer = handLandingLayer(route.ownerId);
   // Whose row the card lands in comes from the board, not from the viewer's seat: a spectator or a
   // controlled turn puts another seat's hand at the bottom.
-  const opponentRow = layer === "board" && firstRendered(`[data-opponent-hand="${route.ownerId}"]`) !== null;
+  const opponentRow = layer === "board" && opponentHandRow(route.ownerId);
   return {
     from: source && onScreen(source) ? measureCardPose(source, viewportOrigin) : null,
     to,

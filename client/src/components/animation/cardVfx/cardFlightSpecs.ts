@@ -153,6 +153,9 @@ export interface CommittedBoardFlight {
   aim: () => CardPose | null;
   signal: AbortSignal;
   complete: () => void;
+  /** The card lands in an opponent's hand row: only Classic clips under their
+   *  life plate and turns it as their resting cards are. */
+  opponentRow?: boolean;
   /** Called once when the renderer draws the flight's first frame. */
   onFirstFrame?: () => void;
 }
