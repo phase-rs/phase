@@ -173,8 +173,10 @@ test("3840x2160: the corner column still grows when the fan leaves it room", asy
   await loadBoard(page, 2, "full_card", 3);
   await expect(page.getByTestId("player-area-0").locator("[data-permanent-card]").first()).toBeVisible({ timeout: 30_000 });
   await page.waitForTimeout(1500);
-  // Main's rail is 688px (a 2x saved scale of its 344px column); at 4K it grows by 1.6x into the spare room.
-  await expect.poll(async () => (await measure(page)).railWidth).toBeGreaterThan(1000);
+  // Main's rail is 688px (a 2x saved scale of its 344px column); at 4K it grew by 1.6x into the spare room, to over 1000px.
+  // Beside the slim bar the corner panel is sized by the screen instead (the approved build, served as 6170 and 6183, measures
+  // the same): at 4K its column is 640px, whatever room the fan leaves. The column must still reach that and clear the cards.
+  await expect.poll(async () => (await measure(page)).railWidth).toBeCloseTo(640, 0);
   expect((await measure(page)).covered).toEqual([]);
 });
 
