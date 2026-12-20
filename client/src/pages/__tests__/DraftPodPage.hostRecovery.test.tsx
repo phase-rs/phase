@@ -281,7 +281,7 @@ describe("DraftPodPage host recovery on the saved pod storage", () => {
 
     await waitFor(() => expect(useMultiplayerDraftStore.getState().role).toBe("host"));
     expect(mocks.hostRoom).toHaveBeenCalledOnce();
-    expect(mocks.hostRoom).toHaveBeenLastCalledWith(expect.anything(), { preferredRoomCode: savedPod.roomCode });
+    expect(mocks.hostRoom).toHaveBeenLastCalledWith(expect.anything(), { preferredRoomCode: savedPod.roomCode, bufferGuestFirstFrame: true });
     expect(useMultiplayerDraftStore.getState().hostPersistenceId).toBe(savedPod.persistenceId);
     expect(mocks.hosts).toHaveLength(1);
     const stored = inspectActiveDraftPod();
@@ -319,7 +319,7 @@ describe("DraftPodPage host recovery on the saved pod storage", () => {
 
     await waitFor(() => expect(useMultiplayerDraftStore.getState().role).toBe("host"));
     expect(mocks.hostRoom).toHaveBeenCalledTimes(2);
-    expect(mocks.hostRoom).toHaveBeenLastCalledWith(expect.anything(), { preferredRoomCode: savedPod.roomCode });
+    expect(mocks.hostRoom).toHaveBeenLastCalledWith(expect.anything(), { preferredRoomCode: savedPod.roomCode, bufferGuestFirstFrame: true });
     expect(useMultiplayerDraftStore.getState().hostPersistenceId).toBe(savedPod.persistenceId);
     const stored = inspectActiveDraftPod();
     expect(stored).toMatchObject({ type: "present", capture: { id: savedPod.persistenceId, roomCode: savedPod.roomCode } });
@@ -347,7 +347,7 @@ describe("DraftPodPage host recovery on the saved pod storage", () => {
 
     await waitFor(() => expect(useMultiplayerDraftStore.getState().role).toBe("host"));
     expect(mocks.hostRoom).toHaveBeenCalledTimes(2);
-    expect(mocks.hostRoom).toHaveBeenLastCalledWith(expect.anything(), { preferredRoomCode: savedPod.roomCode });
+    expect(mocks.hostRoom).toHaveBeenLastCalledWith(expect.anything(), { preferredRoomCode: savedPod.roomCode, bufferGuestFirstFrame: true });
     expect(useMultiplayerDraftStore.getState().hostPersistenceId).toBe(savedPod.persistenceId);
     expect(mocks.hosts).toHaveLength(1);
     const stored = inspectActiveDraftPod();
@@ -367,7 +367,7 @@ describe("DraftPodPage host recovery on the saved pod storage", () => {
 
     await waitFor(() => expect(useMultiplayerDraftStore.getState().role).toBe("host"));
     expect(mocks.hostRoom).toHaveBeenCalledOnce();
-    expect(mocks.hostRoom).toHaveBeenLastCalledWith(expect.anything(), { preferredRoomCode: savedPod.roomCode });
+    expect(mocks.hostRoom).toHaveBeenLastCalledWith(expect.anything(), { preferredRoomCode: savedPod.roomCode, bufferGuestFirstFrame: true });
     expect(useMultiplayerDraftStore.getState().hostPersistenceId).toBe(savedPod.persistenceId);
     expect(mocks.hosts).toHaveLength(1);
     const stored = inspectActiveDraftPod();
@@ -389,7 +389,7 @@ describe("DraftPodPage host recovery on the saved pod storage", () => {
 
     await waitFor(() => expect(useMultiplayerDraftStore.getState().role).toBe("host"));
     expect(mocks.hostRoom).toHaveBeenCalledOnce();
-    expect(mocks.hostRoom).toHaveBeenLastCalledWith(expect.anything(), { preferredRoomCode: savedPod.roomCode });
+    expect(mocks.hostRoom).toHaveBeenLastCalledWith(expect.anything(), { preferredRoomCode: savedPod.roomCode, bufferGuestFirstFrame: true });
     expect(useMultiplayerDraftStore.getState().hostPersistenceId).toBe(savedPod.persistenceId);
     const stored = inspectActiveDraftPod();
     expect(stored).toMatchObject({ type: "present", capture: { id: savedPod.persistenceId, roomCode: savedPod.roomCode } });
@@ -417,7 +417,7 @@ describe("DraftPodPage host recovery on the saved pod storage", () => {
     }));
     renderAt("/draft-pod?entry=host");
     await waitFor(() => expect(mocks.hostRoom).toHaveBeenCalledOnce());
-    expect(mocks.hostRoom).toHaveBeenLastCalledWith(expect.anything(), { preferredRoomCode: savedPod.roomCode });
+    expect(mocks.hostRoom).toHaveBeenLastCalledWith(expect.anything(), { preferredRoomCode: savedPod.roomCode, bufferGuestFirstFrame: true });
     expect(isHostedPodRecoveryInFlight()).toBe(true);
     const replacement = savedRecord({ ...overrides, updatedAt: Date.now() });
     saveActiveDraftPod(replacement);

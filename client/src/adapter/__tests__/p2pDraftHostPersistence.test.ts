@@ -2663,20 +2663,20 @@ describe("P2PDraftHost persistence disposal", () => {
       {
         const { host: hostA, priv: privA } = makeCompetitiveHost();
         await hostA.quiesceInstallation();
-        const connRetire = { close: vi.fn() };
+        const connRetire = new FakeDraftDataConnection();
         privA.handleNewConnection(connRetire);
-        expect(connRetire.close).not.toHaveBeenCalled();
+        expect(connRetire.open).toBe(true);
         hostA.retireInstallation();
-        expect(connRetire.close).toHaveBeenCalledOnce();
+        expect(connRetire.open).toBe(false);
         await hostA.dispose();
 
         const { host: hostB, priv: privB } = makeCompetitiveHost();
         await hostB.quiesceInstallation();
-        const connDispose = { close: vi.fn() };
+        const connDispose = new FakeDraftDataConnection();
         privB.handleNewConnection(connDispose);
-        expect(connDispose.close).not.toHaveBeenCalled();
+        expect(connDispose.open).toBe(true);
         await hostB.dispose();
-        expect(connDispose.close).toHaveBeenCalledOnce();
+        expect(connDispose.open).toBe(false);
       }
     } finally {
       vi.useRealTimers();

@@ -446,6 +446,7 @@ export class DraftPodHostAdapter {
       abortIfRequested();
       const hostResult = await hostRoom(config.signal, {
         preferredRoomCode: config.preferredRoomCode,
+        bufferGuestFirstFrame: true,
       });
       pendingHostResult = hostResult;
       // `hostRoom` is only cancellation-aware while it is pending. Once it

@@ -340,3 +340,29 @@ describe("DraftPeerSession receive ordering", () => {
     expect(disconnected).toHaveBeenCalledExactlyOnceWith(end === "local close" ? "retired" : "connection failed");
   });
 });
+
+describe("DraftPeerSession initial frame", () => {
+  it("dispatches a frame the connection received before the session, ahead of later frames", async () => {
+    const conn = new FakeDraftDataConnection();
+    const session = createDraftPeerSession(conn as never, {}, {
+      data: await protocol.encodeDraftWireMessage(firstMessage),
+      receivedAtMonotonic: 0,
+    });
+    const observed: DraftP2PMessage[] = [];
+    // Attached right after creation, as the host does, before any decode settles.
+    session.onMessage((message) => { observed.push(message); });
+    await conn.receiveRaw(await protocol.encodeDraftWireMessage(secondMessage));
+    expect(observed).toEqual([firstMessage, secondMessage]);
+    session.close();
+  });
+
+  it("ignores an initial frame that is not binary, as it ignores a live one", async () => {
+    const conn = new FakeDraftDataConnection();
+    const session = createDraftPeerSession(conn as never, {}, { data: "not bytes", receivedAtMonotonic: 0 });
+    const observed = vi.fn();
+    session.onMessage(observed);
+    await conn.receiveRaw(await protocol.encodeDraftWireMessage(secondMessage));
+    expect(observed).toHaveBeenCalledExactlyOnceWith(secondMessage);
+    session.close();
+  });
+});

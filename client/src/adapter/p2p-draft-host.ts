@@ -19,7 +19,7 @@ import {
   type DraftPeerSession,
 } from "../network/draftPeerSession";
 import { submitDeckList } from "../services/deckSubmission";
-import { parseRoomCode } from "../network/connection";
+import { parseRoomCode, type BufferedGuestFrame } from "../network/connection";
 import type { TransportConnection, TransportPeer } from "../network/transport";
 import {
   deckPayloadFingerprint,
@@ -796,6 +796,16 @@ type DraftHostLifecycle =
   | "blocked"
   | "closed";
 
+/** A first-contact join or reconnect frame is a few hundred bytes; anything larger is not one. */
+const MAX_HELD_FIRST_FRAME_BYTES = 16 * 1024;
+
+interface HeldGuestConnection {
+  readonly conn: TransportConnection;
+  frame: BufferedGuestFrame | undefined;
+  /** Stop listening on the connection; the entry keeps no listener afterwards. */
+  readonly detach: () => void;
+}
+
 type HostStorageBinding =
   | { type: "owned"; owner: DraftHostSessionOwner }
   | { type: "transfer"; transfer: DraftHostSessionTransfer }
@@ -850,7 +860,7 @@ export class P2PDraftHost {
   private engineEpoch = 0;
   private timerGeneration = 0;
   private preparedEvents: DraftHostEvent[] = [];
-  private preparedConnections: TransportConnection[] = [];
+  private preparedConnections: HeldGuestConnection[] = [];
   private activeReads = new Set<Promise<unknown>>();
   private detachedContinuations = new Set<Promise<void>>();
   private deferredDisconnects = new Map<
@@ -986,7 +996,7 @@ export class P2PDraftHost {
   constructor(
     private readonly hostPeer: TransportPeer,
     private readonly onGuestConnected: (
-      handler: (conn: TransportConnection) => void,
+      handler: (conn: TransportConnection, firstFrame?: BufferedGuestFrame) => void,
     ) => () => void,
     private readonly poolInput: PoolInput,
     private readonly kind: Exclude<DraftKind, "Quick">,
@@ -1586,19 +1596,68 @@ export class P2PDraftHost {
       }
     }
     this.requestOwedDrain();
-    const connections = this.preparedConnections.splice(0);
-    for (const conn of connections) {
-      this.handleNewConnection(conn);
+    this.admitPreparedConnections();
+  }
+
+  private admitPreparedConnections(): void {
+    const held = this.preparedConnections.splice(0);
+    for (const entry of held) {
+      entry.detach();
+      if (entry.conn.open) this.handleNewConnection(entry.conn, entry.frame);
     }
   }
 
   private closePreparedConnections(): void {
-    const connections = this.preparedConnections.splice(0);
-    for (const conn of connections) {
+    const held = this.preparedConnections.splice(0);
+    for (const entry of held) {
+      entry.detach();
+      try {
+        entry.conn.close();
+      } catch { /* best-effort */ }
+    }
+  }
+
+  /**
+   * Hold a connection that arrived while no session may start (provisional,
+   * quiescing, quiesced) together with its first frame, so the frame is
+   * answered once the host is active. At most one binary frame within the
+   * byte bound is kept; a second frame, a non-binary or oversized one closes
+   * the connection, and a connection that closes while held is dropped.
+   */
+  private holdConnection(conn: TransportConnection, delivered?: BufferedGuestFrame): void {
+    const held: HeldGuestConnection = {
+      conn,
+      frame: undefined,
+      detach: () => {
+        conn.off("data", onData);
+        conn.off("close", onClose);
+      },
+    };
+    const refuse = () => {
+      held.detach();
+      this.preparedConnections = this.preparedConnections.filter((entry) => entry !== held);
       try {
         conn.close();
       } catch { /* best-effort */ }
-    }
+    };
+    const accept = (data: unknown, receivedAtMonotonic: number): void => {
+      const holdable = (data instanceof ArrayBuffer || data instanceof Uint8Array)
+        && data.byteLength <= MAX_HELD_FIRST_FRAME_BYTES;
+      if (held.frame !== undefined || !holdable) {
+        refuse();
+        return;
+      }
+      held.frame = { data, receivedAtMonotonic };
+    };
+    const onData = (data: unknown): void => accept(data, performance.now());
+    const onClose = (): void => {
+      held.detach();
+      this.preparedConnections = this.preparedConnections.filter((entry) => entry !== held);
+    };
+    conn.on("data", onData);
+    conn.on("close", onClose);
+    this.preparedConnections.push(held);
+    if (delivered) accept(delivered.data, delivered.receivedAtMonotonic);
   }
 
   retireInstallation(): void {
@@ -1635,15 +1694,12 @@ export class P2PDraftHost {
 
   private subscribeGuests(): void {
     if (!this.hostConnectionUnsub && !this.persistenceClosed) {
-      this.hostConnectionUnsub = this.onGuestConnected((conn) => {
-        this.handleNewConnection(conn);
+      this.hostConnectionUnsub = this.onGuestConnected((conn, firstFrame) => {
+        this.handleNewConnection(conn, firstFrame);
       });
     }
     if (this.lifecycle === "standalone" || this.lifecycle === "installed") {
-      const connections = this.preparedConnections.splice(0);
-      for (const conn of connections) {
-        this.handleNewConnection(conn);
-      }
+      this.admitPreparedConnections();
     }
   }
 
@@ -1732,7 +1788,7 @@ export class P2PDraftHost {
 
   // ── Connection handling ────────────────────────────────────────────
 
-  private handleNewConnection(conn: TransportConnection): void {
+  private handleNewConnection(conn: TransportConnection, firstFrame?: BufferedGuestFrame): void {
     if (
       this.persistenceClosed
       || this.lifecycle === "retired"
@@ -1749,7 +1805,7 @@ export class P2PDraftHost {
       || this.lifecycle === "quiescing"
       || this.lifecycle === "quiesced"
     ) {
-      this.preparedConnections.push(conn);
+      this.holdConnection(conn, firstFrame);
       return;
     }
     const session = createDraftPeerSession(conn, {
@@ -1761,7 +1817,7 @@ export class P2PDraftHost {
           }
         }
       },
-    });
+    }, firstFrame);
 
     let identified = false;
     const unsub = session.onMessage((msg) => {

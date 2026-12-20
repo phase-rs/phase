@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const idbState = vi.hoisted(() => {
@@ -238,6 +239,8 @@ const roomState = vi.hoisted(() => ({
   nextRoomSeq: 0,
   destroyHook: null as ((roomCode: string) => void) | null,
   guestHandlers: new Map<string, (conn: { close: () => void }) => void>(),
+  /** When set, `hostRoom` runs for real over this transport instead of the stand-in below. */
+  transportFactory: null as unknown,
   results: new Map<string, { destroy: ReturnType<typeof vi.fn>; peerDestroy: ReturnType<typeof vi.fn> }>(),
 }));
 
@@ -245,7 +248,13 @@ vi.mock("../../network/connection", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../network/connection")>();
   return {
     ...actual,
-    hostRoom: vi.fn(async (_signal?: AbortSignal, options?: { preferredRoomCode?: string }) => {
+    hostRoom: vi.fn(async (
+      signal?: AbortSignal,
+      options?: { preferredRoomCode?: string; bufferGuestFirstFrame?: boolean },
+    ) => {
+      if (roomState.transportFactory) {
+        return actual.hostRoom(signal, { ...options, transportFactory: roomState.transportFactory as never });
+      }
       const seq = ++roomState.nextRoomSeq;
       const roomCode = options?.preferredRoomCode ?? `RM${String(seq).padStart(3, "0")}`;
       const peerDestroy = vi.fn();
@@ -291,6 +300,8 @@ import {
 import { ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
 import type { DraftPeerSession } from "../../network/draftPeerSession";
 import { P2PDraftHost } from "../p2p-draft-host";
+import { FakeDraftDataConnection } from "../../network/__tests__/fakeDraftDataConnection";
+import { decodeDraftWireMessage, encodeDraftWireMessage, DRAFT_PROTOCOL_VERSION } from "../../network/draftProtocol";
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -458,6 +469,7 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
     roomState.destroyHook = null;
     roomState.guestHandlers.clear();
     roomState.results.clear();
+    roomState.transportFactory = null;
     localStorage.clear();
     vi.clearAllMocks();
   });
@@ -630,28 +642,32 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       }
     });
 
-    const bufferedConn = {
-      open: true,
-      peer: "guest-buffered",
-      send: vi.fn(),
-      close: vi.fn(),
-      on: vi.fn(function (this: unknown) { return this; }),
-      once: vi.fn(function (this: unknown) { return this; }),
-      off: vi.fn(function (this: unknown) { return this; }),
-    };
+    const bufferedConn = new FakeDraftDataConnection();
+    const joinBytes = await encodeDraftWireMessage({
+      type: "draft_join", displayName: "Late guest", draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
+    });
+    // Production swallows what `notify()` throws, so the observations are
+    // recorded where they are made and asserted after the installation settles.
+    const observed: {
+      heldListeners?: string[];
+      notifyListeners?: string[];
+      notifySent?: number;
+    } = {};
     const instB = makeInstallation({
       predecessor: adapterA,
       persistenceId: "pod-key-1",
       orderLog: order,
       isPublishedCurrent() {
-        // Queue a guest connection while B is still provisional to verify post-commit flush
+        // Queue a guest connection and its first frame while B is still provisional.
         roomState.guestHandlers.get("BBBBB")?.(bufferedConn);
-        expect(bufferedConn.on).not.toHaveBeenCalled();
+        void bufferedConn.receiveRaw(joinBytes);
+        observed.heldListeners = [...bufferedConn.listenerLog];
         return true;
       },
       onNotify() {
-        // Listener & notify run before publishInstallation
-        expect(bufferedConn.on).not.toHaveBeenCalled();
+        // Notify runs after commit and before the host publishes.
+        observed.notifyListeners = [...bufferedConn.listenerLog];
+        observed.notifySent = bufferedConn.sentRaw.length;
       },
     });
     // Spy publishInstallation on P2PDraftHost prototype once to record "publishHost"
@@ -704,7 +720,16 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       revision: 3,
       submissionId: "sub-0",
     });
-    expect(bufferedConn.on).toHaveBeenCalled();
+    // Held with its frame (one data and one close listener) from arrival until
+    // publication, with nothing sent in between ...
+    expect(observed.heldListeners).toEqual(["on:data", "on:close"]);
+    expect(observed.notifyListeners).toEqual(["on:data", "on:close"]);
+    expect(observed.notifySent).toBe(0);
+    // ... and answered after publication: the hold's listeners are released and
+    // the session answers the held frame.
+    expect(bufferedConn.listenerLog.slice(0, 4)).toEqual(["on:data", "on:close", "off:data", "off:close"]);
+    await vi.waitFor(() => expect(bufferedConn.sentRaw.length).toBeGreaterThan(0));
+    await expect(decodeDraftWireMessage(bufferedConn.sentRaw[0]!)).resolves.toMatchObject({ type: expect.any(String) });
     // Exact locator stored for B
     expect(JSON.parse(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)!)).toMatchObject({
       id: "pod-key-1",
@@ -795,6 +820,66 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
     releaseDraftHostSession(probeRes);
 
     await adapterB.dispose({ preserveSession: true });
+  });
+
+  it("answers a join that reached the room before the host subscribed, through the room's own pending path", async () => {
+    const signaling = Object.assign(new EventEmitter(), {
+      id: "", destroyed: false, disconnected: false,
+      destroy: vi.fn(() => { signaling.destroyed = true; signaling.emit("close"); }),
+    });
+    roomState.transportFactory = {
+      create(id: string) {
+        signaling.id = id;
+        queueMicrotask(() => signaling.emit("open"));
+        return signaling;
+      },
+    };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => { throw new Error("offline"); }) as typeof fetch;
+    const preparing = deferred();
+    const gate = deferred();
+    try {
+      let held = false;
+      idbState.getHook = async (key, fallback) => {
+        // The host registers no handler until after its first reads of the saved
+        // record, so a connection that arrives while that read is held reaches
+        // the room before any handler exists.
+        if (key === "phase-draft-host:pod-key-1" && !held) {
+          held = true;
+          preparing.resolve();
+          await gate.promise;
+        }
+        return fallback();
+      };
+      const conn = new FakeDraftDataConnection();
+      const joinBytes = await encodeDraftWireMessage({
+        type: "draft_join", displayName: "Early guest", draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
+      });
+      const inst = makeInstallation({ persistenceId: "pod-key-1" });
+      const adapter = new DraftPodHostAdapter();
+      const initializing = adapter.initialize(
+        makeConfig({ persistenceId: "pod-key-1", preferredRoomCode: "PREPB" }),
+        inst.installation,
+      );
+      await preparing.promise;
+
+      // The room is registered and the host has not subscribed: the connection
+      // and its frame sit in the room's own pending path.
+      signaling.emit("connection", conn);
+      conn.simulateOpen();
+      await conn.receiveRaw(joinBytes);
+      expect(conn.sentRaw).toHaveLength(0);
+      expect(conn.open).toBe(true);
+
+      gate.resolve();
+      await initializing;
+      await vi.waitFor(() => expect(conn.sentRaw.length).toBeGreaterThan(0));
+      await expect(decodeDraftWireMessage(conn.sentRaw[0]!)).resolves.toMatchObject({ type: "draft_welcome" });
+      await adapter.dispose();
+    } finally {
+      gate.resolve();
+      globalThis.fetch = realFetch;
+    }
   });
 
   it("compensates and restores the quiesced predecessor on pre-entry, transfer-read, mid-restore, write, locator, supersession, and abort failures without deadlocking", async () => {
@@ -944,7 +1029,7 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       expect(captureDraftHostLocator()).toBe(priorLocator);
       expect(wasmState.sessionJson).toBe(priorEngine);
       // Buffered connection arriving on a failing installation after subscribeGuests() is closed on cleanup
-      const bufferedConn = { close: vi.fn() };
+      const bufferedConn = new FakeDraftDataConnection();
       const instCBuffered = makeInstallation({
         predecessor: adapterA,
         persistenceId: "comp-c",
@@ -959,7 +1044,8 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
           instCBuffered.installation,
         ),
       ).rejects.toThrow("Draft host installation publication superseded");
-      expect(bufferedConn.close).toHaveBeenCalledOnce();
+      expect(bufferedConn.open).toBe(false);
+      expect(bufferedConn.listenerLog).toContain("off:data");
       // Engine tail is not deadlocked and A still runs picks & owned saves
       await adapterA.submitPick(["card-after-mid-restore"]);
       expect(wasmState.pickNumber).toBe(2);
