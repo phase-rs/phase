@@ -119,7 +119,8 @@ function PhaseStep({ phase, showName = false }: { phase: Phase; showName?: boole
 /** Scratch strip mock-ups, the densest fit step: a group of steps as one tile. A click opens
  *  its member tiles, where each step is the same stop button as everywhere else (so main's
  *  click cycle is unchanged, one click further). The current group names the current step. */
-function PhaseGroupTile({ steps, name }: { steps: Phase[]; name: string }) {
+function PhaseGroupTile({ steps, name, gathered = false }: { steps: Phase[]; name: string; gathered?: boolean }) {
+  const { t } = useTranslation("game");
   const currentPhase = useGameStore((s) => s.gameState?.phase);
   const phaseStops = usePreferencesStore((s) => s.phaseStops);
   const begun = useGameStore((s) => steps.some((p) => (s.gameState?.steps_started_this_turn?.[p] ?? 0) > 0));
@@ -131,7 +132,7 @@ function PhaseGroupTile({ steps, name }: { steps: Phase[]; name: string }) {
     <PopoverMenu
       ariaLabel={name}
       variant="dialog"
-      menuWidthPx={steps.length * 72 + 28}
+      menuWidthPx={gathered ? 4 * 72 + 28 : steps.length * 72 + 28}
       ownsActivationKeys
       matchTriggerScale
       renderTrigger={({ ref, toggle }) => (
@@ -143,7 +144,7 @@ function PhaseGroupTile({ steps, name }: { steps: Phase[]; name: string }) {
           data-phase-now={current ? "true" : undefined}
           data-phase-done={!current && begun ? "true" : undefined}
           data-phase-stop={scope}
-          aria-label={`${name}${stops.length ? `: ${stops.length}` : ""}`}
+          aria-label={gathered ? t("playerBar.moreAria") : `${name}${stops.length ? `: ${stops.length}` : ""}`}
           aria-haspopup="dialog"
           className="two-mains-step group"
           onClick={(event) => { event.stopPropagation(); toggle(event); }}
@@ -156,7 +157,7 @@ function PhaseGroupTile({ steps, name }: { steps: Phase[]; name: string }) {
       )}
     >
       {() => (
-        <div data-testid="two-mains-group-members" className="two-mains-group-members">
+        <div data-testid={gathered ? "bar-phase-stops" : "two-mains-group-members"} className="two-mains-group-members" data-gathered={gathered ? "" : undefined}>
           {steps.map((step) => <PhaseStep key={step} phase={step} showName />)}
         </div>
       )}
@@ -169,7 +170,16 @@ function PhaseGroupTile({ steps, name }: { steps: Phase[]; name: string }) {
  *  scope's colour. Every step is its own button at every size the bar has room for. With
  *  `grouped` (the densest fit step) the steps fold into five group tiles; no step is hidden
  *  and none loses its stop control. */
-export function TwoMainsTrack({ grouped = false }: { grouped?: boolean } = {}) {
+export function TwoMainsTrack({ grouped = false, gathered = false }: { grouped?: boolean; gathered?: boolean } = {}) {
+  if (gathered) {
+    // Past the five groups: all eleven steps behind one tile, for a strip too narrow even for those.
+    return (
+      <div data-testid="bar-phase-tiles" data-grouped="" data-gathered="" className="two-mains-track">
+        <PhaseGroupTile steps={[...BEGINNING, "PreCombatMain", ...COMBAT_STEPS, "PostCombatMain", ...ENDING]} name="Steps" gathered />
+        <StepHighlight />
+      </div>
+    );
+  }
   if (grouped) {
     return (
       <div data-testid="bar-phase-tiles" data-grouped="" className="two-mains-track">

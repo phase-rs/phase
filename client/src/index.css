@@ -2981,6 +2981,8 @@ select.select-dark option {
   html:root .two-mains-group-members .two-mains-step { flex-direction: column; height: auto; min-height: 52px; min-width: 64px; padding: 6px 4px; gap: 3px; }
   html:root .two-mains-group-members .two-mains-step-name { display: block; font-size: 11px; white-space: nowrap; }
   html:root .two-mains-group-members .two-mains-step svg { width: 20px; height: 20px; }
+  /* All eleven steps behind one tile (the strip too narrow for five): they wrap into rows in the one menu. */
+  html:root .two-mains-group-members[data-gathered] { flex-wrap: wrap; justify-content: center; }
 }
 @media (min-width: 64rem) and (pointer: coarse) {
   html:root { --k: clamp(1, calc(100dvh / 1000px), 1.3); }

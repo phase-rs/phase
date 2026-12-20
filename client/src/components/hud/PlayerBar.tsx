@@ -242,6 +242,8 @@ export function PlayerBar({
   // Scratch strip mock-ups: the bar never folds into a popover. Overflow steps density 0..4
   // (names to a dot, smaller pips and tiles, a compact step row, five groups) first.
   const [density, setDensity] = useState(0);
+  // Past the tightest level, all the steps behind one tile (the strip had less room than five tiles at 44px need).
+  const [gathered, setGathered] = useState(false);
   const manaTotal = useGameStore((s) => s.gameState?.players[playerId]?.mana_pool.mana.length ?? 0);
   // How many pips the pool shows (units of one kind share a pip).
   const pipGroups = useGameStore((s) => groupManaPoolUnits(s.gameState?.players[playerId]?.mana_pool.mana ?? NO_MANA).length);
@@ -253,7 +255,7 @@ export function PlayerBar({
   // unchanged arrangement; re-entering `full` then finds the widest fit again.
   // The arrangement includes what is folded: folding narrows the row too, and
   // reading that as a shrink would unfold and fold it for ever.
-  const arrangement = `${layout}:${capStep}:${fold}:${density}:${stripCountChip ? 1 : 0}`;
+  const arrangement = `${layout}:${capStep}:${fold}:${density}:${stripCountChip ? 1 : 0}:${gathered ? 1 : 0}`;
   const prevArrangementRef = useRef(arrangement);
   // The closed steps the player opened in place.
   // A render counter, not a value the layout reads: the slot-resize handler
@@ -271,6 +273,7 @@ export function PlayerBar({
     setCapStep(0);
     setFold(0);
     setDensity(0);
+    setGathered(false);
     setLayout((current) => nextBarLayout(current, false, true));
     bumpMeasureRevision((revision) => revision + 1);
   }, []);
@@ -344,6 +347,11 @@ export function PlayerBar({
     // one count chip (a tap opens them), so the row keeps its spacing and its 44px targets.
     if (overflowing && density >= STRIP_MAX_DENSITY && fold === 0 && manaTotal > 0) {
       setFold(1);
+      return;
+    }
+    // The step tiles, 44px each, are the one thing left to give: all the steps go behind one tile.
+    if (overflowing && density >= STRIP_MAX_DENSITY && (fold > 0 || manaTotal === 0) && !gathered) {
+      setGathered(true);
       return;
     }
     if (refocusMoreRef.current) {
@@ -650,7 +658,7 @@ export function PlayerBar({
         ) : (
           <div ref={tilesRef} className="two-mains-steps flex shrink-0 items-center gap-1.5">
             {stepChip}
-            <TwoMainsTrack grouped={density >= STRIP_GROUPED_DENSITY} />
+            <TwoMainsTrack grouped={density >= STRIP_GROUPED_DENSITY} gathered={gathered} />
           </div>
         )}
         <div className="two-mains-right">
