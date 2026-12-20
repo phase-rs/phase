@@ -21,7 +21,6 @@ export const COMBAT_STEPS: Phase[] = [
   "EndCombat",
 ];
 const ENDING: Phase[] = ["End", "Cleanup"];
-const STRIP = typeof document !== "undefined" && document.documentElement.dataset.strip === "1";
 
 /** The strip's one highlight: it slides to the current step's tile with a transform only, once per change
  *  (a jump from Main 1 to Attackers is one slide, not a hop per step). Nothing else in the track moves. */
@@ -93,7 +92,7 @@ function PhaseStep({ phase, showName = false }: { phase: Phase; showName?: boole
   const tooltip = getPhaseTooltip(t, phase, stop?.scope, isActive);
   // On the docked strip a tile never changes size: the current step is marked by the one sliding highlight
   // (`StepHighlight`) and named in the fixed label slot, so it carries `data-phase-now`, which no size rule reads.
-  const now = STRIP && !showName;
+  const now = !showName;
 
   return (
     <button
@@ -141,7 +140,7 @@ function PhaseGroupTile({ steps, name }: { steps: Phase[]; name: string }) {
           type="button"
           data-phase-group={steps.join(",")}
           data-glide={`group-${steps[0]}`}
-          {...(STRIP ? { "data-phase-now": current ? "true" : undefined } : { "data-phase-current": current ? "true" : undefined })}
+          data-phase-now={current ? "true" : undefined}
           data-phase-done={!current && begun ? "true" : undefined}
           data-phase-stop={scope}
           aria-label={`${name}${stops.length ? `: ${stops.length}` : ""}`}
@@ -179,7 +178,7 @@ export function TwoMainsTrack({ grouped = false }: { grouped?: boolean } = {}) {
         <PhaseGroupTile steps={COMBAT_STEPS} name="Combat" />
         <PhaseStep phase="PostCombatMain" />
         <PhaseGroupTile steps={ENDING} name="Ending" />
-        {STRIP && <StepHighlight />}
+        <StepHighlight />
       </div>
     );
   }
@@ -192,7 +191,7 @@ export function TwoMainsTrack({ grouped = false }: { grouped?: boolean } = {}) {
       </div>
       <PhaseStep phase="PostCombatMain" />
       <div className="two-mains-group">{ENDING.map((step) => <PhaseStep key={step} phase={step} />)}</div>
-      {STRIP && <StepHighlight />}
+      <StepHighlight />
     </div>
   );
 }

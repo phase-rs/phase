@@ -231,9 +231,12 @@ export function PopoverMenu({
     }
     if (!wasOpen.current) return;
     wasOpen.current = false;
-    if (document.documentElement.dataset.strip !== "1" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    // The fade-out is the stylesheet's (`--menu-exit-ms`, 150 in the app, unset in a test DOM): with none, or with reduced
+    // motion, the menu leaves at once, in the same pass as before.
+    const exitMs = Number.parseFloat(window.getComputedStyle(document.documentElement).getPropertyValue("--menu-exit-ms"));
+    if (!(exitMs > 0) || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     setClosing(true);
-    const timer = window.setTimeout(() => setClosing(false), 150);
+    const timer = window.setTimeout(() => setClosing(false), exitMs);
     return () => window.clearTimeout(timer);
   }, [open]);
 

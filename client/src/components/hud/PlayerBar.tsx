@@ -1,4 +1,3 @@
-import { StripDock } from "./StripDock";
 import {
   useCallback,
   useEffect,
@@ -11,19 +10,19 @@ import {
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 
-import type { Phase, PlayerId } from "../../adapter/types.ts";
+import type { ManaUnit, Phase, PlayerId } from "../../adapter/types.ts";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { usePlayerAvatarImage } from "../../hooks/usePlayerAvatarImage.ts";
 import type { PlayerAvatarIdentity } from "../../services/playerAvatars.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
+import { groupManaPoolUnits } from "../../viewmodel/manaPoolGroups.ts";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import { PhaseBarTiles, PhaseCurrentTile, PHASE_TILE_ORDER } from "../controls/PhaseStopBar.tsx";
 import { TwoMainsTrack, useStepLabel } from "../controls/TwoMainsTrack.tsx";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
-import { UnderAttackOverlay } from "./UnderAttackOverlay.tsx";
 import {
   type HudTone,
 } from "./HudPlate.tsx";
@@ -35,6 +34,7 @@ const BADGE_CAPS = [Infinity, 3, 2, 1, 0] as const;
 
 /** Scratch strip mock-ups: the densest step of the fit ladder (five step groups). */
 const STRIP_MAX_DENSITY = 5;
+const NO_MANA: ManaUnit[] = [];
 /** From this level the steps are five group tiles; level 5 only shrinks the mana pips and badges further. */
 const STRIP_GROUPED_DENSITY = 4;
 
@@ -145,6 +145,19 @@ function StepNameSlot({ phase }: { phase: Phase }) {
     }
     shown.current = label;
   }, [label, pace]);
+  // A name that does not fit its fixed slot on one line breaks onto two small lines instead of being cut (index.css, [data-wrap]).
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const fit = () => {
+      node.removeAttribute("data-wrap");
+      if (/\s/.test(node.textContent ?? "") && node.scrollWidth > node.clientWidth) node.setAttribute("data-wrap", "");
+    };
+    fit();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
+    observer?.observe(node);
+    return () => observer?.disconnect();
+  }, [label]);
   return <span ref={ref} data-testid="bar-step-name-slot" className="two-mains-step-slot">{label}</span>;
 }
 
@@ -228,15 +241,19 @@ export function PlayerBar({
   const [fold, setFold] = useState(0);
   // Scratch strip mock-ups: the bar never folds into a popover. Overflow steps density 0..4
   // (names to a dot, smaller pips and tiles, a compact step row, five groups) first.
-  const stripMode = typeof document !== "undefined" && document.documentElement.dataset.strip === "1";
   const [density, setDensity] = useState(0);
   const manaTotal = useGameStore((s) => s.gameState?.players[playerId]?.mana_pool.mana.length ?? 0);
+  // How many pips the pool shows (units of one kind share a pip).
+  const pipGroups = useGameStore((s) => groupManaPoolUnits(s.gameState?.players[playerId]?.mana_pool.mana ?? NO_MANA).length);
+  // At the tightest level the pips stack in rows; two or more would wrap onto a second row, so they sit behind one count chip
+  // (a tap opens them). A single pip stays a pip.
+  const stripCountChip = density >= STRIP_MAX_DENSITY && pipGroups >= 2;
   // The previous commit's arrangement and inline trailing-content width. A
   // content shrink (mana spent, a badge lost) is a width decrease at an
   // unchanged arrangement; re-entering `full` then finds the widest fit again.
   // The arrangement includes what is folded: folding narrows the row too, and
   // reading that as a shrink would unfold and fold it for ever.
-  const arrangement = `${layout}:${capStep}:${fold}:${density}`;
+  const arrangement = `${layout}:${capStep}:${fold}:${density}:${stripCountChip ? 1 : 0}`;
   const prevArrangementRef = useRef(arrangement);
   // The closed steps the player opened in place.
   // A render counter, not a value the layout reads: the slot-resize handler
@@ -314,7 +331,7 @@ export function PlayerBar({
     const overflowing = rowOverflows(content);
     const count = badgesRef.current?.children.length ?? badgeCount;
     if (count !== badgeCount) setBadgeCount(count);
-    if (stripMode && overflowing && density < STRIP_MAX_DENSITY) {
+    if (overflowing && density < STRIP_MAX_DENSITY) {
       setDensity(density + 1);
       return;
     }
@@ -323,28 +340,20 @@ export function PlayerBar({
       setCapStep(capStep + 1);
       return;
     }
-    // The strip never folds mana or the turn owner into a popover: its fit levels are the only answer to overflow.
-    if (overflowing && layout === "compact" && !stripMode && fold < 2) {
-      setFold(fold === 0 && manaTotal > 0 ? 1 : 2);
+    // The fit levels answer overflow first. Only when the tightest level still overflows, the pips give way to
+    // one count chip (a tap opens them), so the row keeps its spacing and its 44px targets.
+    if (overflowing && density >= STRIP_MAX_DENSITY && fold === 0 && manaTotal > 0) {
+      setFold(1);
       return;
     }
-    const next = stripMode ? layout : nextBarLayout(layout, overflowing);
-    if (next === layout) {
-      if (refocusMoreRef.current) {
-        refocusMoreRef.current = false;
-        if (document.activeElement === document.body) {
-          const more = Array.from(content.querySelectorAll<HTMLElement>("button"))
-            .find((button) => button.getAttribute("aria-label") === t("playerBar.moreAria"));
-          (more ?? shownPhaseControl())?.focus();
-        }
+    if (refocusMoreRef.current) {
+      refocusMoreRef.current = false;
+      if (document.activeElement === document.body) {
+        const more = Array.from(content.querySelectorAll<HTMLElement>("button"))
+          .find((button) => button.getAttribute("aria-label") === t("playerBar.moreAria"));
+        (more ?? shownPhaseControl())?.focus();
       }
-      return;
     }
-    // Entering or leaving `collapsed` swaps the trailing row for the popover.
-    // That DOM change reaches the mutation observer, which must not read it as
-    // new content and reset the ladder — otherwise the two would oscillate.
-    if (layout === "collapsed" || next === "collapsed") selfSwapRef.current = true;
-    setLayout(next);
   });
 
   // A new step changes what the row holds: start again from the widest form.
@@ -362,13 +371,13 @@ export function PlayerBar({
   useLayoutEffect(() => {
     const frame = frameRef.current;
     const slot = frame ? findBarSlot(frame) : null;
-    if (!frame || !slot || !stripMode || typeof ResizeObserver === "undefined") return;
+    if (!frame || !slot || typeof ResizeObserver === "undefined") return;
     const publish = () => slot.style.setProperty("--strip-hug", `${Math.ceil(frame.getBoundingClientRect().width)}px`);
     publish();
     const observer = new ResizeObserver(publish);
     observer.observe(frame);
     return () => { observer.disconnect(); slot.style.removeProperty("--strip-hug"); };
-  }, [stripMode]);
+  }, []);
 
   // Leaving `collapsed` unmounts the open popover with no close to report.
   useLayoutEffect(() => {
@@ -471,7 +480,7 @@ export function PlayerBar({
       ref={frameRef}
       data-two-mains=""
       data-turn-mine={turnActive ? "" : undefined}
-      data-density={stripMode ? density : undefined}
+      data-density={density}
       className="relative inline-flex w-max min-w-0 max-w-full justify-center"
       style={{ "--turn": seatColor ?? "#2dd4bf" } as CSSProperties}
     >
@@ -484,8 +493,7 @@ export function PlayerBar({
         {underAttack && (
           <>
             {/* The docked strip already carries the rose tint and edge line; a ring and glow round its faded ends read as a stray circle. */}
-            {!stripMode && <UnderAttackOverlay />}
-            <span className="sr-only">{t("avatar.underAttack", { name: label })}</span>
+                        <span className="sr-only">{t("avatar.underAttack", { name: label })}</span>
           </>
         )}
         {isDebugHighlighted && (
@@ -500,7 +508,7 @@ export function PlayerBar({
           data-hud-bar-content=""
           className={`relative flex h-full min-w-0 flex-1 items-center overflow-x-clip whitespace-nowrap pl-4 ${tight ? "gap-1" : "gap-6 max-[1499px]:gap-3"}`}
         >
-        <StripDock slot="life" seatColor={seatColor}><div className="two-mains-left">
+        <div className="two-mains-left">
         {/* Life. While the seat is a legal target it is the button that answers
             the prompt. */}
         <TargetCluster
@@ -513,7 +521,7 @@ export function PlayerBar({
           title={`${label} - ${step.turn}`}
           className={`relative flex min-w-9 shrink-0 items-center justify-center rounded-md px-0.5 ${tone === "lime" ? "cursor-pointer ring-2 ring-lime-300" : ""}`}
         >
-          {stripMode && <StripAvatar label={label} seatColor={seatColor} avatarIdentity={avatarIdentity} />}
+          {<StripAvatar label={label} seatColor={seatColor} avatarIdentity={avatarIdentity} />}
           <div data-glide="life" data-testid="bar-life" className="two-mains-life flex leading-none [&_span]:!py-0">
             <LifeTotal playerId={playerId} size="lg" hideLabel pop />
           </div>
@@ -558,7 +566,7 @@ export function PlayerBar({
             className={`flex shrink-0 items-center gap-1.5 empty:hidden ${onClick ? "cursor-pointer" : ""}`}
           >
             <span aria-hidden className="two-mains-div" />
-            {fold > 0 && manaTotal > 0 ? (
+            {(fold > 0 || stripCountChip) && manaTotal > 0 ? (
               <PopoverMenu
                 ariaLabel={t("playerBar.detailsTitle")}
                 variant="dialog"
@@ -624,16 +632,16 @@ export function PlayerBar({
         )}
         {/* Whose turn, in words, only when it is not yours; always read out. */}
         <span
-          data-glide={(turnActive && !stripMode) || fold > 1 ? undefined : `who-${step.turn}`}
+          data-glide={fold > 1 ? undefined : `who-${step.turn}`}
           data-testid="bar-turn-owner"
           title={step.turn}
-          className={(turnActive && !stripMode) || fold > 1 ? "sr-only" : "two-mains-who"}
+          className={fold > 1 ? "sr-only" : "two-mains-who"}
         >
           {step.turn}
         </span>
-        {stripMode && step.phase != null && hasTile ? <span aria-hidden className="two-mains-div" /> : null}
-        {stripMode && step.phase != null && hasTile ? <StepNameSlot phase={step.phase} /> : null}
-        </div></StripDock>
+        {step.phase != null && hasTile ? <span aria-hidden className="two-mains-div" /> : null}
+        {step.phase != null && hasTile ? <StepNameSlot phase={step.phase} /> : null}
+        </div>
         {layout === "collapsed" ? (
           <div className="flex min-w-0 shrink items-center gap-1.5 touch-tablet:mx-5">
             {stepChip}
@@ -642,15 +650,15 @@ export function PlayerBar({
         ) : (
           <div ref={tilesRef} className="two-mains-steps flex shrink-0 items-center gap-1.5">
             {stepChip}
-            <TwoMainsTrack grouped={stripMode && density >= STRIP_GROUPED_DENSITY} />
+            <TwoMainsTrack grouped={density >= STRIP_GROUPED_DENSITY} />
           </div>
         )}
-        <StripDock slot="modes" seatColor={seatColor}><div className="two-mains-right">
+        <div className="two-mains-right">
         <span className="flex shrink-0 items-center empty:hidden">{nextUp}</span>
         <div data-glide="modes" className="two-mains-modes flex shrink-0 items-center">
           <PriorityModeChip />
         </div>
-        </div></StripDock>
+        </div>
         </div>
       </div>
     </div>
