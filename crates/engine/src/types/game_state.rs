@@ -14032,6 +14032,18 @@ impl From<EntryEventReplay> for bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyEntryPendingCounters {
     pub exceptions: Option<Vec<ContinuousModification>>,
+    /// CR 614.1c + CR 122.6 + CR 707.5: the entry counters a card's
+    /// battlefield delivery had already collected when the copied linked
+    /// choice paused it: other permanents' "enters with" replacements (Renata,
+    /// Called to the Hunt), additional-counter statics, pending ETB counters,
+    /// and the copy's intrinsic loyalty, defense or lore (CR 306.5b,
+    /// CR 310.4b, CR 714.3a). They are placed with the copy's own
+    /// choice-dependent counters in one placement once the choice is answered.
+    /// `None` when delivery collected none (liminal and token copies, and
+    /// saves from wire version 26 or earlier); the counter step then derives
+    /// the intrinsic counters itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_counters: Option<Vec<(CounterType, u32)>>,
     pub replay_entry_events: EntryEventReplay,
 }
 

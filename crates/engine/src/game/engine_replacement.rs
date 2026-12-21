@@ -5689,6 +5689,7 @@ fn complete_token_entry_after_copy(
         },
         None => CopyEntryCounters::Merged {
             exceptions: held_exceptions,
+            delivered_counters: None,
         },
     };
     if let Some(waiting_for) = finish_copy_target_choice_entry(
@@ -6186,6 +6187,7 @@ fn apply_copy_target_choice(
         EntryEventReplay::Required,
         CopyEntryCounters::Merged {
             exceptions: held_exceptions,
+            delivered_counters: None,
         },
     )? {
         return Ok(waiting_for);
@@ -6209,6 +6211,9 @@ enum CopyEntryCounters<'a> {
     /// pause mints `FinishCopyTargetChoiceEntry` to complete the entry.
     Merged {
         exceptions: &'a [crate::types::ability::ContinuousModification],
+        /// Counters card delivery collected before the copied choice paused
+        /// it (`CopyEntryPendingCounters::delivered_counters`).
+        delivered_counters: Option<Vec<(crate::types::counter::CounterType, u32)>>,
     },
     /// Liminal token: its replacements already ran on the entry proposal.
     Settled {
@@ -6284,12 +6289,17 @@ fn finish_copy_target_choice_entry(
             .get(&source_id)
             .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
             .ok_or_else(|| EngineError::InvalidAction("Missing entering copy".to_string()))?;
+        let (exceptions, delivered_counters) = match entry_counters {
+            CopyEntryCounters::ReplacementsOnly => (None, None),
+            CopyEntryCounters::Merged {
+                exceptions,
+                ref delivered_counters,
+            } => (Some(exceptions.to_vec()), delivered_counters.clone()),
+            CopyEntryCounters::Settled { .. } => unreachable!("already settled above"),
+        };
         let pending_counters = crate::types::game_state::CopyEntryPendingCounters {
-            exceptions: match entry_counters {
-                CopyEntryCounters::ReplacementsOnly => None,
-                CopyEntryCounters::Merged { exceptions } => Some(exceptions.to_vec()),
-                CopyEntryCounters::Settled { .. } => unreachable!("already settled above"),
-            },
+            exceptions,
+            delivered_counters,
             replay_entry_events,
         };
         let mut choice_post_actions = vec![PendingCounterPostAction::FinishCopyTargetChoiceEntry {
@@ -6331,6 +6341,93 @@ fn finish_copy_target_choice_entry(
     )
 }
 
+/// CR 714.3a + CR 614.12: fold a copy's own entry counters into the counters
+/// delivery collected for it. `retarget_intrinsic_entry_counters_to_copy` seeds
+/// one Lore counter for a copied Saga that lacks a synthesized
+/// `parse_saga_chapters` replacement (e.g. `OutsideGameCardEntry`); when the
+/// copied Saga's own replacement already provides Lore counters, the seeded one
+/// is dropped so the Saga enters with one Lore counter, not two.
+pub(crate) fn fold_copied_entry_counters(
+    delivered: &mut Vec<(crate::types::counter::CounterType, u32)>,
+    copied: Vec<(crate::types::counter::CounterType, u32)>,
+) {
+    if copied
+        .iter()
+        .any(|(ct, _)| *ct == crate::types::counter::CounterType::Lore)
+    {
+        delivered.retain(|(ct, _)| *ct != crate::types::counter::CounterType::Lore);
+    }
+    delivered.extend(copied);
+}
+
+fn witness_for_entering_copy(
+    state: &GameState,
+    source_id: ObjectId,
+) -> Result<crate::types::identifiers::ObjectIncarnationRef, EngineError> {
+    state
+        .objects
+        .get(&source_id)
+        .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
+        .ok_or_else(|| EngineError::InvalidAction("Missing entering copy".to_string()))
+}
+
+/// CR 614.1c + CR 122.6 + CR 614.5 + CR 707.5: one coalesced placement of a
+/// copy's own entry counters, the counters delivery collected before its copied
+/// choice paused it, its intrinsic loyalty (CR 306.5b) when delivery did not
+/// seed it, and its copy-exception counters (CR 707.9b).
+fn merge_copy_entry_counters(
+    state: &GameState,
+    source_id: ObjectId,
+    own: Vec<(crate::types::counter::CounterType, u32)>,
+    delivered_counters: Option<Vec<(crate::types::counter::CounterType, u32)>>,
+    exceptions: &[crate::types::ability::ContinuousModification],
+) -> Result<Vec<(crate::types::counter::CounterType, u32)>, EngineError> {
+    let entrant = state
+        .objects
+        .get(&source_id)
+        .ok_or_else(|| EngineError::InvalidAction("Missing entering copy".to_string()))?;
+    let controller = entrant.controller;
+    let independent = match delivered_counters {
+        // Card delivery already seeded the copied intrinsic counters
+        // (`retarget_intrinsic_entry_counters_to_copy`).
+        Some(mut delivered) => {
+            fold_copied_entry_counters(&mut delivered, own);
+            delivered
+        }
+        None if entrant
+            .card_types
+            .core_types
+            .contains(&crate::types::card_type::CoreType::Planeswalker) =>
+        {
+            let values = crate::game::layers::compute_current_copiable_values(state, source_id)
+                .ok_or_else(|| {
+                    EngineError::InvalidAction(
+                        "Missing copiable values for entering copy".to_string(),
+                    )
+                })?;
+            // CR 306.5b: read copiable printed loyalty, not donor counters.
+            // Deferred CR 107.3m gap: an X copier (Mockingbird / Altered Ego)
+            // copying printed-X loyalty must bind its spell's X in a follow-up.
+            own.into_iter()
+                .chain(crate::game::printed_cards::intrinsic_face_entry_counters(
+                    values.printed_loyalty,
+                    values.loyalty,
+                    None,
+                    None,
+                ))
+                .collect()
+        }
+        None => own,
+    };
+    Ok(effects::counters::coalesce_entry_counters(
+        independent
+            .into_iter()
+            .chain(effects::become_copy::entry_exception_counters(
+                state, source_id, controller, source_id, exceptions,
+            )),
+    ))
+}
+
 fn finish_copy_target_choice_entry_counters(
     state: &mut GameState,
     source_id: ObjectId,
@@ -6365,46 +6462,17 @@ fn finish_copy_target_choice_entry_counters(
     };
     let (counters, completion_witness) = match entry_counters {
         CopyEntryCounters::ReplacementsOnly => (counters, None),
-        CopyEntryCounters::Merged { exceptions }
-        | CopyEntryCounters::Settled { exceptions, .. } => {
-            let entrant = state
-                .objects
-                .get(&source_id)
-                .ok_or_else(|| EngineError::InvalidAction("Missing entering copy".to_string()))?;
-            let controller = entrant.controller;
-            let witness = crate::types::identifiers::ObjectIncarnationRef::from_object(entrant);
-            let intrinsic = if entrant
-                .card_types
-                .core_types
-                .contains(&crate::types::card_type::CoreType::Planeswalker)
-            {
-                let values = crate::game::layers::compute_current_copiable_values(state, source_id)
-                    .ok_or_else(|| {
-                        EngineError::InvalidAction(
-                            "Missing copiable values for entering copy".to_string(),
-                        )
-                    })?;
-                // CR 306.5b: read copiable printed loyalty, not donor counters.
-                // Deferred CR 107.3m gap: an X copier (Mockingbird / Altered Ego)
-                // copying printed-X loyalty must bind its spell's X in a follow-up.
-                crate::game::printed_cards::intrinsic_face_entry_counters(
-                    values.printed_loyalty,
-                    values.loyalty,
-                    None,
-                    None,
-                )
-            } else {
-                Vec::new()
-            };
-            let merged = effects::counters::coalesce_entry_counters(
-                counters.into_iter().chain(intrinsic).chain(
-                    effects::become_copy::entry_exception_counters(
-                        state, source_id, controller, source_id, exceptions,
-                    ),
-                ),
-            );
-            (merged, Some(witness))
-        }
+        CopyEntryCounters::Merged {
+            exceptions,
+            delivered_counters,
+        } => (
+            merge_copy_entry_counters(state, source_id, counters, delivered_counters, exceptions)?,
+            Some(witness_for_entering_copy(state, source_id)?),
+        ),
+        CopyEntryCounters::Settled { exceptions, .. } => (
+            merge_copy_entry_counters(state, source_id, counters, None, exceptions)?,
+            Some(witness_for_entering_copy(state, source_id)?),
+        ),
     };
     if !apply_etb_counters(state, source_id, &counters, events) {
         // Ordinary and liminal-token (Merged) callers carry a witness, placed first so the entry tail precedes their caller actions; Meld retains its structurally different completion.
@@ -6475,7 +6543,10 @@ pub(crate) fn resume_copy_target_choice_entry(
         CopyEntryResumeStage::BeforeCounters(plan) => {
             let counters = match &plan.exceptions {
                 None => CopyEntryCounters::ReplacementsOnly,
-                Some(exceptions) => CopyEntryCounters::Merged { exceptions },
+                Some(exceptions) => CopyEntryCounters::Merged {
+                    exceptions,
+                    delivered_counters: plan.delivered_counters,
+                },
             };
             finish_copy_target_choice_entry_counters(
                 state,
@@ -6684,6 +6755,7 @@ pub(crate) fn prepare_delivered_copy_entry_before_counters(
     state: &mut GameState,
     source_id: ObjectId,
     held_exceptions: &[crate::types::ability::ContinuousModification],
+    delivered_counters: &[(crate::types::counter::CounterType, u32)],
     delivery_start: usize,
     events: &mut Vec<GameEvent>,
 ) -> DeliveredCopyPreCounterOutcome {
@@ -6748,6 +6820,7 @@ pub(crate) fn prepare_delivered_copy_entry_before_counters(
         {
             let pending_counters = crate::types::game_state::CopyEntryPendingCounters {
                 exceptions: Some(held_exceptions.to_vec()),
+                delivered_counters: Some(delivered_counters.to_vec()),
                 replay_entry_events: EntryEventReplay::Required,
             };
             let post_actions = vec![PendingCounterPostAction::FinishCopyTargetChoiceEntry {

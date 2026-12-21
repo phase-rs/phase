@@ -11421,6 +11421,64 @@ fn captured_replacement_continuation(
         .map(|rider| PostReplacementContinuation::Resolved(Box::new(rider)))
 }
 
+/// CR 614.12a + CR 707.5 + CR 603.12 + CR 608.2c: build the resolved post-copy
+/// rider for a card `BecomeCopy` replacement whose copy target was chosen
+/// pre-delivery. Propagates the chosen donor into the rider through
+/// `effects::should_propagate_parent_targets` (matching
+/// `effects::resolve_rider_with_parent_context`), so "When you do, exile that
+/// card" (`TargetFilter::ParentTarget`, Superior Spider-Man) exiles the chosen
+/// donor rather than the entering permanent, while self-referential riders ("If
+/// you do, it gains haste", The Fourteenth Doctor) keep `SelfRef` bound to
+/// `source_id`.
+fn pre_delivery_copy_rider_continuation(
+    state: &GameState,
+    source_id: ObjectId,
+    repl_def: &ReplacementDefinition,
+    ability: Option<&AbilityDefinition>,
+    controller: PlayerId,
+    copy: &crate::types::proposed_event::CopyTokenSpec,
+) -> Option<PostReplacementContinuation> {
+    let donor_targets: Vec<TargetRef> = copy
+        .donor
+        .map(|donor| TargetRef::Object(donor.object_id))
+        .into_iter()
+        .collect();
+    let (parent, mut rider) = if let Some(runtime) = state.replacement_rider(repl_def) {
+        let rider = runtime.sub_ability.as_deref()?.clone();
+        let mut parent = runtime.clone();
+        parent.targets = donor_targets;
+        (parent, rider)
+    } else {
+        let def = ability?;
+        let copy_node = EventModifiers::first_non_modifier_ability(Some(def)).unwrap_or(def);
+        let rider_def = copy_node.sub_ability.as_deref()?;
+        let parent = crate::game::ability_utils::build_resolved_from_def_with_targets(
+            copy_node,
+            source_id,
+            controller,
+            donor_targets,
+        );
+        let rider = crate::game::ability_utils::build_resolved_from_def_with_targets(
+            rider_def,
+            source_id,
+            controller,
+            Vec::new(),
+        );
+        (parent, rider)
+    };
+    if crate::game::effects::should_propagate_parent_targets(&parent, &rider) {
+        rider.mirror_targets_from(&parent);
+    }
+    if rider
+        .condition
+        .as_ref()
+        .is_some_and(crate::types::ability::AbilityCondition::is_optional_effect_performed)
+    {
+        rider.condition = None;
+    }
+    Some(PostReplacementContinuation::Resolved(Box::new(rider)))
+}
+
 fn has_prevention_additional_effect(state: &GameState, definition: &ReplacementDefinition) -> bool {
     definition.execute.is_some() || state.replacement_rider(definition).is_some()
 }
@@ -17476,6 +17534,15 @@ fn apply_replacement_with(
                             amount: PreventionAmount::All
                         } | ShieldKind::PreventionOneShot
                     ) || consulted_prevention_rider(state, &proposed, rid).is_some());
+                let pre_delivery_card_copy = as_enters_copy_shape(repl_def)
+                    && matches!(
+                        &proposed,
+                        ProposedEvent::ZoneChange {
+                            object_id,
+                            to: Zone::Battlefield,
+                            ..
+                        } if *object_id == rid.source && proposed.already_applied(&rid)
+                    );
                 let post_effect = match (branch, &repl_def.mode) {
                     // CR 614.6 + CR 611.2b: SearchFound binds its exact
                     // ChangeZone-plus-permission tree into the modified event.
@@ -17487,26 +17554,36 @@ fn apply_replacement_with(
                     {
                         None
                     }
+                    // CR 614.12a + CR 707.5 + CR 603.12: a card enter-as-copy
+                    // replacement already resolved its copy pre-delivery. Bind
+                    // only its post-copy rider (`sub_ability`) with the chosen
+                    // donor as parent target; if the donor vanished before
+                    // answering (`enter_as_copy: None`, CR 609.3), neither
+                    // `BecomeCopy` nor its rider runs.
+                    (ReplacementBranch::Execute, _) if pre_delivery_card_copy => {
+                        if let ProposedEvent::ZoneChange {
+                            enter_as_copy: Some(copy),
+                            ..
+                        } = &proposed
+                        {
+                            pre_delivery_copy_rider_continuation(
+                                state,
+                                rid.source,
+                                repl_def,
+                                ability,
+                                replacement_controller,
+                                copy,
+                            )
+                        } else {
+                            None
+                        }
+                    }
                     // CR 615.5 + CR 615.10: the batch binds an accepted
                     // optional rider here, once the joint amount is known.
-                    // CR 614.12a + CR 707.5: an accepted optional enter-as-copy
-                    // replacement that paused pre-delivery likewise binds its
-                    // post-copy rider ("If you do, it gains haste") here once
-                    // the copy choice has been answered.
                     (ReplacementBranch::Execute, mode)
                         if !batched_combat_shield
                             && (matches!(mode, ReplacementMode::Mandatory)
-                                || grouped_prevention
-                                || (as_enters_copy_shape(repl_def)
-                                    && matches!(
-                                        &proposed,
-                                        ProposedEvent::ZoneChange {
-                                            object_id,
-                                            to: Zone::Battlefield,
-                                            ..
-                                        } if *object_id == rid.source
-                                            && proposed.already_applied(&rid)
-                                    ))) =>
+                                || grouped_prevention) =>
                     {
                         // CR 615.5: Damage prevention follow-ups (e.g. Phyrexian
                         // Hydra's "Put a -1/-1 counter on ~ for each 1 damage
@@ -17789,63 +17866,15 @@ fn apply_replacement_with(
                                 if *entry_ref == rid.source
                             )))
                 });
-                let post_effect = if as_enters_copy_shape(repl_def)
-                    && matches!(
-                        &proposed,
-                        ProposedEvent::ZoneChange {
-                            object_id,
-                            to: Zone::Battlefield,
-                            ..
-                        } if *object_id == rid.source && proposed.already_applied(&rid)
-                    ) {
-                    // CR 614.12a + CR 707.5: the copy step itself was already
-                    // resolved pre-delivery. Retain only its post-copy rider
-                    // (`sub_ability`, e.g. The Fourteenth Doctor's "If you do,
-                    // it gains haste") when a copy actually applied; if the
-                    // donor vanished before answering (`enter_as_copy: None`),
-                    // neither `BecomeCopy` nor its "if you do" rider runs.
-                    if matches!(
-                        &proposed,
-                        ProposedEvent::ZoneChange {
-                            enter_as_copy: Some(_),
-                            ..
-                        }
-                    ) {
-                        post_effect.and_then(|cont| match cont {
-                            PostReplacementContinuation::Template(def) => {
-                                let copy_node = EventModifiers::first_non_modifier_ability(Some(&def))
-                                    .unwrap_or(&def);
-                                let mut rider = copy_node.sub_ability.as_deref()?.clone();
-                                if rider.condition.as_ref().is_some_and(
-                                    crate::types::ability::AbilityCondition::is_optional_effect_performed,
-                                ) {
-                                    rider.condition = None;
-                                }
-                                Some(PostReplacementContinuation::Template(Box::new(rider)))
-                            }
-                            PostReplacementContinuation::Resolved(resolved) => {
-                                let mut rider = resolved.sub_ability.as_deref()?.clone();
-                                if rider.condition.as_ref().is_some_and(
-                                    crate::types::ability::AbilityCondition::is_optional_effect_performed,
-                                ) {
-                                    rider.condition = None;
-                                }
-                                Some(PostReplacementContinuation::Resolved(Box::new(rider)))
-                            }
-                        })
-                    } else {
-                        None
-                    }
-                } else {
-                    post_effect.filter(|_| {
-                        !(matches!(
+                let post_effect = post_effect.filter(|_| {
+                    pre_delivery_card_copy
+                        || !(matches!(
                             proposed,
                             ProposedEvent::CreateToken { .. }
                                 | ProposedEvent::ZoneChange { .. }
                                 | ProposedEvent::OutsideGameCardEntry { .. }
                         ) && entry_copy.is_some())
-                    })
-                };
+                });
                 let mut modifiers = event_modifiers_for_ability(
                     ability,
                     state,

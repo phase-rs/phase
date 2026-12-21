@@ -13095,69 +13095,24 @@ fn deliver_replaced_batch_member(
                     }
                 }
             }
-            let mut counters_to_apply = enter_with_counters;
-            let mut copied_has_post_counter_work = false;
-            if enter_as_copy.is_some() && !state.liminal_entries.contains_key(&object_id) {
+            let delivered_card_copy =
+                enter_as_copy.is_some() && !state.liminal_entries.contains_key(&object_id);
+            if delivered_card_copy {
                 crate::game::engine_replacement::retire_spell_resolution_for_delivered_copy(
                     state, object_id, events,
                 );
-                if entrant_abilities.own_abilities_apply() {
-                    match crate::game::engine_replacement::prepare_delivered_copy_entry_before_counters(
-                        state,
-                        object_id,
-                        &held_copy_counter_exceptions,
-                        delivery_start,
-                        events,
-                    ) {
-                        crate::game::engine_replacement::DeliveredCopyPreCounterOutcome::Continue {
-                            copied_counters,
-                            has_post_counter_work,
-                        } => {
-                            // CR 714.3a + CR 614.12: `retarget_intrinsic_entry_counters_to_copy`
-                            // seeds one Lore counter for copied Sagas that lack a
-                            // synthesized `parse_saga_chapters` replacement (e.g.
-                            // OutsideGameCardEntry). When the copied Saga's own
-                            // replacement already provides Lore counters here, drop
-                            // the duplicate seeded Lore counter so the Saga enters
-                            // with one Lore counter, not two.
-                            if copied_counters
-                                .iter()
-                                .any(|(ct, _)| *ct == crate::types::counter::CounterType::Lore)
-                            {
-                                counters_to_apply
-                                    .retain(|(ct, _)| *ct != crate::types::counter::CounterType::Lore);
-                            }
-                            counters_to_apply.extend(copied_counters);
-                            copied_has_post_counter_work = has_post_counter_work;
-                        }
-                        crate::game::engine_replacement::DeliveredCopyPreCounterOutcome::Paused(
-                            player,
-                        ) => {
-                            return ZoneDeliveryResult::NeedsChoice(player);
-                        }
-                    }
-                }
-                if !held_copy_counter_exceptions.is_empty() {
-                    if let Some(controller) = state.objects.get(&object_id).map(|o| o.controller) {
-                        counters_to_apply.extend(
-                            crate::game::effects::become_copy::entry_exception_counters(
-                                state,
-                                object_id,
-                                controller,
-                                object_id,
-                                &held_copy_counter_exceptions,
-                            ),
-                        );
-                    }
-                }
             }
+            let mut counters_to_apply = enter_with_counters;
             // CR 614.1c + CR 122.1: Apply additional counters from continuous
             // "[scope] creatures you control enter with an additional [counter]
             // counter on them" statics (Kalain, Bard Class, Gorma the Gullet,
             // Master Chef). These are replacement effects whose affected filter
             // matches the entering object; folded through the shared resolver so
             // counter-doubling replacements (Doubling Season, Hardened Scales)
-            // see them too.
+            // see them too. Collected BEFORE any copied linked as-enters choice
+            // can pause so independent counters (Renata, Kalain, pending ETB
+            // counters) ride through the pause and coalesce with the copy's own
+            // choice-dependent counters (CR 707.5 + CR 122.6).
             let additional = enters_with_additional_counters_for_entry(
                 state,
                 object_id,
@@ -13179,6 +13134,55 @@ fn deliver_replaced_batch_member(
                 Some(object_id)
             };
             counters_to_apply.extend(pending);
+            let mut copied_has_post_counter_work = false;
+            if delivered_card_copy {
+                if entrant_abilities.own_abilities_apply() {
+                    match crate::game::engine_replacement::prepare_delivered_copy_entry_before_counters(
+                        state,
+                        object_id,
+                        &held_copy_counter_exceptions,
+                        &counters_to_apply,
+                        delivery_start,
+                        events,
+                    ) {
+                        crate::game::engine_replacement::DeliveredCopyPreCounterOutcome::Continue {
+                            copied_counters,
+                            has_post_counter_work,
+                        } => {
+                            crate::game::engine_replacement::fold_copied_entry_counters(
+                                &mut counters_to_apply,
+                                copied_counters,
+                            );
+                            copied_has_post_counter_work = has_post_counter_work;
+                        }
+                        crate::game::engine_replacement::DeliveredCopyPreCounterOutcome::Paused(
+                            player,
+                        ) => {
+                            // CR 614.1c: the pending ETB counters now ride in the
+                            // paused copy's counter plan, placed once on answer.
+                            if pending_etb_cleanup.is_some() {
+                                state
+                                    .pending_etb_counters
+                                    .retain(|(oid, _, _)| *oid != object_id);
+                            }
+                            return ZoneDeliveryResult::NeedsChoice(player);
+                        }
+                    }
+                }
+                if !held_copy_counter_exceptions.is_empty() {
+                    if let Some(controller) = state.objects.get(&object_id).map(|o| o.controller) {
+                        counters_to_apply.extend(
+                            crate::game::effects::become_copy::entry_exception_counters(
+                                state,
+                                object_id,
+                                controller,
+                                object_id,
+                                &held_copy_counter_exceptions,
+                            ),
+                        );
+                    }
+                }
+            }
             // CR 614.1c + CR 122.6 + CR 614.5: all entry contributions of one
             // kind form ONE placement, so a counter replacement gets one
             // opportunity — not one per contributing row. Dual-kicker
@@ -13254,10 +13258,7 @@ fn deliver_replaced_batch_member(
                     .pending_etb_counters
                     .retain(|(oid, _, _)| *oid != object_id);
             }
-            if enter_as_copy.is_some()
-                && entrant_abilities.own_abilities_apply()
-                && !state.liminal_entries.contains_key(&object_id)
-            {
+            if delivered_card_copy && entrant_abilities.own_abilities_apply() {
                 if let Some(player) =
                     crate::game::engine_replacement::surface_delivered_copy_post_counter_choices(
                         state,

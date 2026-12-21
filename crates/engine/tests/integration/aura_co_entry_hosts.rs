@@ -12,16 +12,19 @@
 //! The engine moves the members of one event one at a time, in a deterministic
 //! order, so every test asserts the order it observed.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{ChosenAttribute, TargetRef};
+use engine::types::ability::{ChoiceType, ChosenAttribute, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, ProtectionTarget};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const REPLENISH: &str = "Return all enchantment cards from your graveyard to the battlefield. (Auras with nothing to enchant remain in your graveyard.)";
@@ -2891,4 +2894,672 @@ fn a_copied_white_aura_is_not_offered_a_protected_host() {
             "lattice_first_added={lattice_first_added}: Gray Ogre is the sole legal host"
         );
     }
+}
+
+const CLONE_ORACLE: &str =
+    "You may have this creature enter as a copy of any creature on the battlefield.";
+const SPARK_DOUBLE_ORACLE: &str = "You may have this creature enter as a copy of a creature or planeswalker you control, except it enters with an additional +1/+1 counter on it if it's a creature, it enters with an additional loyalty counter on it if it's a planeswalker, and it isn't legendary.";
+const RENATA_ORACLE: &str = "Renata's power is equal to your devotion to green. (Each {G} in the mana costs of permanents you control counts toward your devotion to green.)\nEach other creature you control enters with an additional +1/+1 counter on it.";
+const DEANNA_TROI_ORACLE: &str =
+    "Other creatures you control enter with an additional +1/+1 counter on them.";
+const CANKER_ABOMINATION_ORACLE: &str = "As this creature enters, choose an opponent. This creature enters with a -1/-1 counter on it for each creature that player controls.";
+const SUPERIOR_SPIDER_MAN_ORACLE: &str = "Mind Swap — You may have Superior Spider-Man enter as a copy of any creature card in a graveyard, except his name is Superior Spider-Man and he's a 4/4 Spider Human Hero in addition to his other types. When you do, exile that card.";
+const PAINTERS_SERVANT_ORACLE: &str = "As this creature enters, choose a color.\nAll cards that aren't on the battlefield, spells, and permanents are the chosen color in addition to their other colors.";
+const ZOMBIFY_ORACLE: &str = "Return target creature card from your graveyard to the battlefield.";
+const FOURTEENTH_DOCTOR_ORACLE: &str = "When you cast this spell, reveal the top fourteen cards of your library. Put all Doctor cards revealed this way into your graveyard and the rest on the bottom of your library in a random order.\nYou may have The Fourteenth Doctor enter as a copy of a Doctor card in your graveyard that was put there from your library this turn. If you do, it gains haste until end of turn.";
+
+fn pass_all_players_until_prompt_or_settled(runner: &mut GameRunner) {
+    for _ in 0..64 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority to resolve stack");
+            }
+            _ => return,
+        }
+    }
+    panic!(
+        "stack did not settle or pause: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// How a test carries a paused copied entry choice to its answer.
+#[derive(Clone, Copy)]
+enum ChoiceCarry {
+    Live,
+    /// Through the engine's persisted-state encode/decode, as a save or P2P
+    /// restore taken at the prompt would.
+    SaveAndRestore,
+}
+
+fn carry_choice(runner: &mut GameRunner, carry: ChoiceCarry) {
+    if let ChoiceCarry::SaveAndRestore = carry {
+        let saved = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+            .expect("the paused choice saves");
+        let restored = serde_json::from_str::<PersistedGameState>(&saved)
+            .expect("the paused choice decodes")
+            .into_game_state()
+            .expect("the paused choice restores");
+        *runner = GameRunner::from_state(restored);
+    }
+}
+
+/// CR 614.1c + CR 614.12a + CR 707.5: when Clone copies Canker Abomination
+/// (which pauses for a linked "as this enters, choose an opponent" prompt)
+/// while Renata, Called to the Hunt is on the battlefield in a three-player
+/// game where neither opponent controls a creature, Clone keeps Renata's
+/// independent +1/+1 counter and gets 0 -1/-1 counters.
+#[test]
+fn clone_copying_canker_abomination_keeps_renata_counter_after_opponent_choice() {
+    clone_copies_canker_beside_renata(ChoiceCarry::Live, 0);
+}
+
+/// CR 614.1c: a pending "enters with an additional +1/+1 counter" owed to the
+/// entering Clone is collected before the copied choice pauses and placed with
+/// Renata's counter once it is answered, exactly once.
+#[test]
+fn clone_copying_canker_abomination_keeps_a_pending_etb_counter_after_opponent_choice() {
+    clone_copies_canker_beside_renata(ChoiceCarry::Live, 1);
+}
+
+/// CR 614.1c + CR 614.12a: the counters delivery collected before the copied
+/// choice paused survive a save taken at that choice.
+#[test]
+fn clone_copying_canker_abomination_keeps_renata_counter_across_save_and_restore() {
+    clone_copies_canker_beside_renata(ChoiceCarry::SaveAndRestore, 1);
+}
+
+fn clone_copies_canker_beside_renata(carry: ChoiceCarry, pending_plus_counters: u32) {
+    let mut scenario = GameScenario::new_n_player(3, 1);
+    scenario.at_phase(Phase::PreCombatMain);
+
+    scenario
+        .add_creature_from_oracle(P0, "Renata, Called to the Hunt", 0, 3, RENATA_ORACLE)
+        .as_enchantment()
+        .as_legendary();
+    let canker = scenario
+        .add_creature_from_oracle(P0, "Canker Abomination", 6, 6, CANKER_ABOMINATION_ORACLE)
+        .id();
+    let clone = scenario
+        .add_creature_to_hand_from_oracle(P0, "Clone", 0, 0, CLONE_ORACLE)
+        .id();
+
+    let mut runner = scenario.build();
+    if pending_plus_counters > 0 {
+        runner.state_mut().pending_etb_counters.push((
+            clone,
+            CounterType::Plus1Plus1,
+            pending_plus_counters,
+        ));
+    }
+    runner
+        .act(GameAction::CastSpell {
+            object_id: clone,
+            card_id: runner.state().objects[&clone].card_id,
+            targets: vec![],
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("cast Clone");
+    pass_all_players_until_prompt_or_settled(&mut runner);
+
+    // Accept Clone's optional copy replacement (Renata's mandatory +1/+1 counter
+    // and Clone's optional copy may present an ordering choice or direct optional).
+    let mut saw_copy_choice = false;
+    let mut saw_opponent_choice = false;
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ReplacementChoice { candidates, .. } => {
+                // Accept Clone's copy replacement (or pick the first candidate if ordering).
+                let idx = candidates
+                    .iter()
+                    .position(|c| c.description.contains("copy") || c.source_name == "Clone")
+                    .unwrap_or(0);
+                runner
+                    .act(GameAction::ChooseReplacement { index: idx })
+                    .expect("choose replacement");
+            }
+            WaitingFor::CopyTargetChoice {
+                source_id,
+                valid_targets,
+                ..
+            } => {
+                assert_eq!(source_id, clone);
+                assert!(valid_targets.contains(&canker));
+                saw_copy_choice = true;
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(canker)),
+                    })
+                    .expect("choose Canker Abomination as copy target");
+            }
+            WaitingFor::NamedChoice {
+                player,
+                choice_type: ChoiceType::Opponent { .. },
+                options,
+                ..
+            } => {
+                assert_eq!(player, P0);
+                assert_eq!(options.len(), 2, "three-player game offers both opponents");
+                saw_opponent_choice = true;
+                carry_choice(&mut runner, carry);
+                runner
+                    .act(GameAction::ChooseOption {
+                        choice: P1.0.to_string(),
+                    })
+                    .expect("choose opponent P1");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt while resolving Clone: {other:?}"),
+        }
+    }
+
+    assert!(saw_copy_choice, "Clone must prompt for copy target");
+    assert!(
+        saw_opponent_choice,
+        "copied Canker Abomination must prompt for opponent choice"
+    );
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, clone), Zone::Battlefield);
+    let obj = &runner.state().objects[&clone];
+    assert_eq!(obj.name, "Canker Abomination");
+    assert_eq!(
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        1 + pending_plus_counters,
+        "Clone must keep Renata's and any pending +1/+1 counter after the copied opponent choice"
+    );
+    assert!(
+        runner.state().pending_etb_counters.is_empty(),
+        "the pending counter is consumed by the entry"
+    );
+    assert_eq!(
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Minus1Minus1)
+            .copied()
+            .unwrap_or(0),
+        0,
+        "neither opponent controls a creature, so Clone gets 0 -1/-1 counters"
+    );
+}
+
+/// CR 614.1c + CR 122.6 + CR 707.5: independent counters from both replacement
+/// effects (Renata) and continuous `EntersWithAdditionalCounters` statics
+/// (Deanna Troi), plus copy-exception counters (Spark Double), all coalesce
+/// with the copied linked-choice counters (Canker Abomination reading P1's
+/// single creature -> 1 -1/-1 counter cancels 1 of the 3 +1/+1 counters).
+#[test]
+fn spark_double_copying_canker_abomination_merges_renata_static_and_copied_counters() {
+    let mut scenario = GameScenario::new_n_player(3, 2);
+    scenario.at_phase(Phase::PreCombatMain);
+
+    scenario
+        .add_creature_from_oracle(P0, "Renata, Called to the Hunt", 0, 3, RENATA_ORACLE)
+        .as_enchantment()
+        .as_legendary();
+    scenario
+        .add_creature_from_oracle(P0, "Deanna Troi, Psychic Counsel", 2, 3, DEANNA_TROI_ORACLE)
+        .as_legendary();
+    let canker = scenario
+        .add_creature_from_oracle(P0, "Canker Abomination", 6, 6, CANKER_ABOMINATION_ORACLE)
+        .id();
+    // P1 controls 1 creature; P2 controls 0 creatures.
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    let spark_double = scenario
+        .add_creature_to_hand_from_oracle(P0, "Spark Double", 0, 0, SPARK_DOUBLE_ORACLE)
+        .id();
+
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spark_double,
+            card_id: runner.state().objects[&spark_double].card_id,
+            targets: vec![],
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("cast Spark Double");
+    pass_all_players_until_prompt_or_settled(&mut runner);
+
+    let mut saw_copy_choice = false;
+    let mut saw_opponent_choice = false;
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ReplacementChoice { candidates, .. } => {
+                let idx = candidates
+                    .iter()
+                    .position(|c| {
+                        c.description.contains("copy")
+                            || c.source_name == "Spark Double"
+                            || c.source_name == "Superior Spider-Man"
+                    })
+                    .unwrap_or(0);
+                runner
+                    .act(GameAction::ChooseReplacement { index: idx })
+                    .expect("choose replacement");
+            }
+            WaitingFor::CopyTargetChoice { source_id, .. } => {
+                assert_eq!(source_id, spark_double);
+                saw_copy_choice = true;
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(canker)),
+                    })
+                    .expect("choose Canker Abomination");
+            }
+            WaitingFor::NamedChoice {
+                choice_type: ChoiceType::Opponent { .. },
+                ..
+            } => {
+                saw_opponent_choice = true;
+                runner
+                    .act(GameAction::ChooseOption {
+                        choice: P1.0.to_string(),
+                    })
+                    .expect("choose P1 (controls 1 creature)");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt while resolving Spark Double: {other:?}"),
+        }
+    }
+
+    assert!(saw_copy_choice);
+    assert!(saw_opponent_choice);
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, spark_double), Zone::Battlefield);
+    let obj = &runner.state().objects[&spark_double];
+    // 1 (Renata) + 1 (Deanna Troi static) + 1 (Spark Double exception) - 1 (P1's bear) = 2 +1/+1
+    assert_eq!(
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        2,
+        "Renata + Deanna Troi + Spark Double (3 +1/+1) minus 1 -1/-1 from P1 leaves 2 +1/+1"
+    );
+    assert_eq!(
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Minus1Minus1)
+            .copied()
+            .unwrap_or(0),
+        0,
+        "CR 704.5q: the -1/-1 counter cancels against one +1/+1 counter"
+    );
+}
+
+/// CR 603.12 + CR 614.12a + CR 707.5: Superior Spider-Man copying Canker
+/// Abomination from a graveyard while Renata is on the battlefield keeps
+/// Renata's +1/+1 counter across the copied opponent choice AND runs its
+/// "When you do, exile that card" rider against the graveyard donor (never
+/// against Superior Spider-Man itself).
+#[test]
+fn superior_spider_man_copying_canker_abomination_keeps_renata_counter_and_exiles_donor() {
+    let mut scenario = GameScenario::new_n_player(3, 3);
+    scenario.at_phase(Phase::PreCombatMain);
+
+    scenario
+        .add_creature_from_oracle(P0, "Renata, Called to the Hunt", 0, 3, RENATA_ORACLE)
+        .as_enchantment()
+        .as_legendary();
+    let canker_in_gy = {
+        let mut b = scenario.add_creature_to_graveyard(P1, "Canker Abomination", 6, 6);
+        b.from_oracle_text(CANKER_ABOMINATION_ORACLE);
+        b.id()
+    };
+    let spidey = scenario
+        .add_creature_to_hand_from_oracle(
+            P0,
+            "Superior Spider-Man",
+            0,
+            0,
+            SUPERIOR_SPIDER_MAN_ORACLE,
+        )
+        .id();
+
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spidey,
+            card_id: runner.state().objects[&spidey].card_id,
+            targets: vec![],
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("cast Superior Spider-Man");
+    pass_all_players_until_prompt_or_settled(&mut runner);
+
+    let mut saw_copy_choice = false;
+    let mut saw_opponent_choice = false;
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ReplacementChoice { candidates, .. } => {
+                let idx = candidates
+                    .iter()
+                    .position(|c| {
+                        c.description.contains("copy")
+                            || c.source_name == "Spark Double"
+                            || c.source_name == "Superior Spider-Man"
+                    })
+                    .unwrap_or(0);
+                runner
+                    .act(GameAction::ChooseReplacement { index: idx })
+                    .expect("choose replacement");
+            }
+            WaitingFor::CopyTargetChoice { source_id, .. } => {
+                assert_eq!(source_id, spidey);
+                saw_copy_choice = true;
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(canker_in_gy)),
+                    })
+                    .expect("choose Canker Abomination in graveyard");
+            }
+            WaitingFor::NamedChoice {
+                choice_type: ChoiceType::Opponent { .. },
+                ..
+            } => {
+                saw_opponent_choice = true;
+                runner
+                    .act(GameAction::ChooseOption {
+                        choice: PlayerId(2).0.to_string(),
+                    })
+                    .expect("choose opponent P2");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt while resolving Superior Spider-Man: {other:?}"),
+        }
+    }
+
+    assert!(saw_copy_choice);
+    assert!(saw_opponent_choice);
+    assert_settled(&runner);
+    assert_eq!(
+        zone(&runner, spidey),
+        Zone::Battlefield,
+        "Superior Spider-Man stays on the battlefield"
+    );
+    assert_eq!(
+        zone(&runner, canker_in_gy),
+        Zone::Exile,
+        "Mind Swap's 'When you do, exile that card' rider must exile the graveyard donor"
+    );
+    let obj = &runner.state().objects[&spidey];
+    assert_eq!(
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        1,
+        "Superior Spider-Man keeps Renata's +1/+1 counter"
+    );
+    assert_eq!(
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Minus1Minus1)
+            .copied()
+            .unwrap_or(0),
+        0
+    );
+}
+
+/// CR 603.12 + CR 614.12a + CR 707.5: Superior Spider-Man returned by Zombify
+/// (an effect's zone move, not a resolving permanent spell) and copying
+/// Painter's Servant still exiles Painter's Servant with Mind Swap's rider
+/// after the copied "choose a color" (which reads no counters) is answered.
+#[test]
+fn zombify_superior_spider_man_copying_painters_servant_exiles_donor_after_color_choice() {
+    let mut scenario = scenario();
+    let spidey = {
+        let mut b = scenario.add_creature_to_graveyard(P0, "Superior Spider-Man", 4, 4);
+        b.from_oracle_text(SUPERIOR_SPIDER_MAN_ORACLE);
+        b.id()
+    };
+    let servant_in_gy = {
+        let mut b = scenario.add_creature_to_graveyard(P1, "Painter's Servant", 1, 3);
+        b.from_oracle_text(PAINTERS_SERVANT_ORACLE);
+        b.id()
+    };
+    let zombify = scenario
+        .add_spell_to_hand_from_oracle(P0, "Zombify", false, ZOMBIFY_ORACLE)
+        .id();
+
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::CastSpell {
+            object_id: zombify,
+            card_id: runner.state().objects[&zombify].card_id,
+            targets: vec![spidey],
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("cast Zombify targeting Superior Spider-Man");
+    pass_all_players_until_prompt_or_settled(&mut runner);
+
+    let mut saw_copy_choice = false;
+    let mut saw_color_choice = false;
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ReplacementChoice { .. } => {
+                runner
+                    .act(GameAction::ChooseReplacement { index: 0 })
+                    .expect("accept Mind Swap");
+            }
+            WaitingFor::CopyTargetChoice { source_id, .. } => {
+                assert_eq!(source_id, spidey);
+                saw_copy_choice = true;
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(servant_in_gy)),
+                    })
+                    .expect("copy Painter's Servant");
+            }
+            WaitingFor::NamedChoice {
+                choice_type: ChoiceType::Color { .. },
+                ..
+            } => {
+                saw_color_choice = true;
+                runner
+                    .act(GameAction::ChooseOption {
+                        choice: "Blue".to_string(),
+                    })
+                    .expect("choose Blue for Painter's Servant");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt while resolving Zombify: {other:?}"),
+        }
+    }
+
+    assert!(saw_copy_choice);
+    assert!(saw_color_choice);
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, spidey), Zone::Battlefield);
+    assert_eq!(
+        zone(&runner, servant_in_gy),
+        Zone::Exile,
+        "DeliveryTail must survive Painter's Servant's post-counter color choice and exile the donor"
+    );
+    assert_eq!(
+        runner.state().objects[&spidey].chosen_color(),
+        Some(ManaColor::Blue),
+        "Painter's Servant's chosen color must be recorded on Superior Spider-Man"
+    );
+}
+
+/// CR 603.12 + CR 614.1c + CR 707.5: Superior Spider-Man returned by Zombify
+/// and copying Canker Abomination pauses for the copied opponent choice before
+/// its counters; once answered it keeps Renata's +1/+1 counter and Mind Swap's
+/// "When you do, exile that card" exiles the graveyard donor.
+#[test]
+fn zombify_superior_spider_man_copying_canker_keeps_renata_counter_and_exiles_donor() {
+    let mut scenario = GameScenario::new_n_player(3, 4);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_creature_from_oracle(P0, "Renata, Called to the Hunt", 0, 3, RENATA_ORACLE)
+        .as_enchantment()
+        .as_legendary();
+    let spidey = {
+        let mut b = scenario.add_creature_to_graveyard(P0, "Superior Spider-Man", 4, 4);
+        b.from_oracle_text(SUPERIOR_SPIDER_MAN_ORACLE);
+        b.id()
+    };
+    let canker_in_gy = {
+        let mut b = scenario.add_creature_to_graveyard(P1, "Canker Abomination", 6, 6);
+        b.from_oracle_text(CANKER_ABOMINATION_ORACLE);
+        b.id()
+    };
+    let zombify = scenario
+        .add_spell_to_hand_from_oracle(P0, "Zombify", false, ZOMBIFY_ORACLE)
+        .id();
+
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::CastSpell {
+            object_id: zombify,
+            card_id: runner.state().objects[&zombify].card_id,
+            targets: vec![spidey],
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("cast Zombify targeting Superior Spider-Man");
+    pass_all_players_until_prompt_or_settled(&mut runner);
+
+    let mut prompts = Vec::new();
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ReplacementChoice { candidates, .. } => {
+                prompts.push("Replacement");
+                let idx = candidates
+                    .iter()
+                    .position(|c| c.source_name == "Superior Spider-Man")
+                    .unwrap_or(0);
+                runner
+                    .act(GameAction::ChooseReplacement { index: idx })
+                    .expect("accept Mind Swap");
+            }
+            WaitingFor::CopyTargetChoice { source_id, .. } => {
+                prompts.push("CopyTarget");
+                assert_eq!(source_id, spidey);
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(canker_in_gy)),
+                    })
+                    .expect("copy Canker Abomination");
+            }
+            WaitingFor::NamedChoice {
+                choice_type: ChoiceType::Opponent { .. },
+                ..
+            } => {
+                prompts.push("Opponent");
+                runner
+                    .act(GameAction::ChooseOption {
+                        choice: PlayerId(2).0.to_string(),
+                    })
+                    .expect("choose opponent P2");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt while resolving Zombify: {other:?}"),
+        }
+    }
+
+    assert!(prompts.contains(&"CopyTarget"), "prompts: {prompts:?}");
+    assert!(prompts.contains(&"Opponent"), "prompts: {prompts:?}");
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, spidey), Zone::Battlefield);
+    assert_eq!(
+        zone(&runner, canker_in_gy),
+        Zone::Exile,
+        "Mind Swap's rider exiles the graveyard donor after the copied choice"
+    );
+    let counters = runner.state().objects[&spidey].counters(Reader::Outside);
+    assert_eq!(counters.get(&CounterType::Plus1Plus1).copied(), Some(1));
+    assert_eq!(counters.get(&CounterType::Minus1Minus1).copied(), None);
+}
+
+/// CR 614.12a + CR 707.5 + CR 608.2c: The Fourteenth Doctor's self-referential
+/// post-copy rider ("If you do, it gains haste until end of turn") binds
+/// `SelfRef` to the entering Doctor rather than to the copied graveyard card.
+#[test]
+fn the_fourteenth_doctor_copying_graveyard_doctor_gains_haste() {
+    let mut scenario = scenario();
+    let tenth_doctor = {
+        let mut b = scenario.add_creature_to_library_top(P0, "The Tenth Doctor", 3, 5);
+        b.as_legendary().with_subtypes(vec!["Time Lord", "Doctor"]);
+        b.id()
+    };
+    let fourteenth = scenario
+        .add_creature_to_hand_from_oracle(
+            P0,
+            "The Fourteenth Doctor",
+            3,
+            4,
+            FOURTEENTH_DOCTOR_ORACLE,
+        )
+        .as_legendary()
+        .with_subtypes(vec!["Time Lord", "Doctor"])
+        .id();
+
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::CastSpell {
+            object_id: fourteenth,
+            card_id: runner.state().objects[&fourteenth].card_id,
+            targets: vec![],
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("cast The Fourteenth Doctor");
+    pass_all_players_until_prompt_or_settled(&mut runner);
+
+    let mut saw_copy_choice = false;
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ReplacementChoice { .. } => {
+                runner
+                    .act(GameAction::ChooseReplacement { index: 0 })
+                    .expect("accept Fourteenth Doctor copy replacement");
+            }
+            WaitingFor::CopyTargetChoice {
+                source_id,
+                valid_targets,
+                ..
+            } => {
+                assert_eq!(source_id, fourteenth);
+                assert_eq!(valid_targets, vec![tenth_doctor]);
+                saw_copy_choice = true;
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(tenth_doctor)),
+                    })
+                    .expect("copy The Tenth Doctor");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt while resolving The Fourteenth Doctor: {other:?}"),
+        }
+    }
+
+    assert!(saw_copy_choice);
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, tenth_doctor), Zone::Graveyard);
+    assert_eq!(zone(&runner, fourteenth), Zone::Battlefield);
+    let obj = &runner.state().objects[&fourteenth];
+    assert_eq!(obj.name, "The Tenth Doctor");
+    assert!(
+        obj.has_keyword(&Keyword::Haste),
+        "The Fourteenth Doctor's 'If you do, it gains haste' rider must grant haste to itself"
+    );
 }

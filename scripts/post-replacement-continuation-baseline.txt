@@ -53,6 +53,7 @@ crates/engine/src/game/replacement.rs	drain_damage_rider	consumer	1
 crates/engine/src/game/replacement.rs	hold_damage_rider	template	1
 crates/engine/src/game/replacement.rs	liminal_entry_awaits_own_entry_settlement	resolved	1
 crates/engine/src/game/replacement.rs	liminal_entry_awaits_own_entry_settlement	template	1
+crates/engine/src/game/replacement.rs	pre_delivery_copy_rider_continuation	resolved	1
 crates/engine/src/game/replacement.rs	stash_damage_substitute	stash	2
 crates/engine/src/game/replacement.rs	stash_ready_damage_rider	stash	1
 crates/engine/src/game/stack.rs	finish_stack_resolution	consumer	1
