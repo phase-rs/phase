@@ -9,10 +9,11 @@
 //! CR 608.2g: an effect that lets a player cast a spell during resolution casts
 //! it as the effect resolves; no later priority window exists, so no lingering
 //! permission may remain. CR 608.2d: the player cannot choose an illegal or
-//! impossible option, so an exiled land or a spell with no legal target is not
-//! offered and the "If you don't" decline branch runs. CR 608.2c + CR 601.2i:
-//! once the cast commits, the optional-effect-performed gate flips and the
-//! decline branch does not run. CR 305.1: a land is never a spell.
+//! impossible option, so an exiled land, a spell with no legal target, or a
+//! spell whose required additional cost cannot be paid (CR 601.2b + CR 601.2h)
+//! is not offered and the "If you don't" decline branch runs. CR 608.2c +
+//! CR 601.2i: once the cast commits, the optional-effect-performed gate flips
+//! and the decline branch does not run. CR 305.1: a land is never a spell.
 //!
 //! Every printed card under test is built from its verbatim Oracle text (or
 //! `add_real_card` from the committed integration fixture for Chandra, Torch of
@@ -24,6 +25,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, Effect, TargetRef};
 use engine::types::actions::{CastChoice, GameAction};
+use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastOfferKind, CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -47,6 +49,10 @@ const LIGHTNING_BOLT_ORACLE: &str = "Lightning Bolt deals 3 damage to any target
 
 /// Murder — verbatim Oracle text.
 const MURDER_ORACLE: &str = "Destroy target creature.";
+
+/// Village Rites — verbatim Oracle text.
+const VILLAGE_RITES_ORACLE: &str =
+    "As an additional cost to cast this spell, sacrifice a creature.\nDraw two cards.";
 
 fn db() -> &'static engine::database::card_db::CardDatabase {
     shared_card_db().expect("the committed integration card fixture is present")
@@ -707,6 +713,256 @@ fn chandra_first_ability_uncastable_targeted_spell_deals_two_without_offer() {
         20,
         "no damage before the offer is answered"
     );
+}
+
+/// CR 601.2b + CR 601.2h + CR 608.2d: an exiled spell whose required
+/// additional cost cannot be paid opens no offer. Village Rites requires
+/// sacrificing a creature: with no creature on the battlefield Chandra deals 2
+/// damage to P1 right away; with a creature the same setup opens the offer and
+/// completes the cast.
+#[test]
+fn chandra_first_ability_unpayable_required_additional_cost_deals_two_without_offer() {
+    // No creatures on the battlefield: Village Rites' required sacrifice
+    // cannot be paid, so no paid offer may open.
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let chandra = scenario.add_real_card(P0, "Chandra, Torch of Defiance", Zone::Battlefield, db());
+    let swamp = scenario.add_basic_land(P0, ManaColor::Black);
+    let rites = scenario
+        .add_spell_to_library_top(P0, "Village Rites", true)
+        .from_oracle_text(VILLAGE_RITES_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 0,
+        })
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db());
+    assert_eq!(
+        runner.state().objects[&rites].zone,
+        Zone::Library,
+        "reach guard: Village Rites starts on top of P0's library"
+    );
+    assert_eq!(
+        runner.state().objects[&swamp].zone,
+        Zone::Battlefield,
+        "reach guard: P0's Swamp is on the battlefield"
+    );
+    assert!(
+        !runner.state().objects[&swamp].tapped,
+        "reach guard: the Swamp is untapped"
+    );
+    assert!(
+        runner.state().battlefield.iter().all(|id| {
+            runner
+                .state()
+                .objects
+                .get(id)
+                .is_some_and(|object| !object.card_types.core_types.contains(&CoreType::Creature))
+        }),
+        "reach guard: no creature is on the battlefield to sacrifice"
+    );
+
+    activate_exile_top_loyalty(&mut runner, chandra);
+    resolve_without_any_offer(&mut runner, "Chandra Village Rites unpayable");
+    assert_eq!(
+        runner.life(P1),
+        18,
+        "the impossible cast is not offered, so Chandra deals 2 damage to P1 right away"
+    );
+    assert_eq!(runner.life(P0), 20, "P0 takes no damage");
+    assert_eq!(
+        runner.state().objects[&rites].zone,
+        Zone::Exile,
+        "Village Rites is exiled and not cast"
+    );
+    assert_no_casting_permissions(&runner, rites, "Chandra Village Rites unpayable");
+    assert_priority_with_empty_stack(&runner, "Chandra Village Rites unpayable");
+
+    // Paired positive: a fresh game with the same setup plus a P0-controlled
+    // creature opens the offer, accepts it, sacrifices the creature, pays {B},
+    // and resolves the draw. CR 606.3 allows only one loyalty ability of
+    // Chandra per turn, and the first game already exiled Village Rites, so
+    // this is a separate scenario.
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let chandra = scenario.add_real_card(P0, "Chandra, Torch of Defiance", Zone::Battlefield, db());
+    let swamp = scenario.add_basic_land(P0, ManaColor::Black);
+    let fodder = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    // Pad P0's library below Village Rites so its draw of two does not empty
+    // the library.
+    scenario.add_card_to_library_top(P0, "Plains");
+    scenario.add_card_to_library_top(P0, "Plains");
+    let rites = scenario
+        .add_spell_to_library_top(P0, "Village Rites", true)
+        .from_oracle_text(VILLAGE_RITES_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 0,
+        })
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db());
+    let hands_before = hand_counts(&runner);
+    assert_eq!(
+        runner.state().objects[&rites].zone,
+        Zone::Library,
+        "reach guard: Village Rites starts on top of P0's library"
+    );
+    assert!(
+        runner.state().objects[&fodder].zone == Zone::Battlefield
+            && runner.state().objects[&fodder].controller == P0
+            && runner.state().objects[&fodder]
+                .card_types
+                .core_types
+                .contains(&CoreType::Creature),
+        "reach guard: P0 controls a creature that can be sacrificed"
+    );
+    assert!(
+        !runner.state().objects[&swamp].tapped,
+        "reach guard: the Swamp is untapped"
+    );
+
+    activate_exile_top_loyalty(&mut runner, chandra);
+    let offered = drive_chandra_to_paid_cast_offer(&mut runner, "Chandra Village Rites cast");
+    assert_eq!(
+        offered, rites,
+        "with a creature to sacrifice Village Rites must open the paid cast offer"
+    );
+    assert_eq!(
+        runner.life(P1),
+        20,
+        "no damage before the offer is answered"
+    );
+    assert_eq!(
+        runner.state().objects[&rites].zone,
+        Zone::Exile,
+        "Village Rites is exiled before the answer"
+    );
+
+    runner
+        .act(GameAction::GraveyardPaidCastChoice {
+            choice: CastChoice::Cast,
+        })
+        .expect("accept the paid cast offer");
+    let mut paid_additional_cost = false;
+    let mut paid_mana = false;
+    let mut committed = false;
+    for _ in 0..32 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::PayCost {
+                choices, count, ..
+            } => {
+                assert!(
+                    !paid_additional_cost,
+                    "Village Rites asks for its sacrifice cost exactly once"
+                );
+                assert!(
+                    choices.contains(&fodder) && count == 1,
+                    "the Grizzly Bears must be the eligible sacrifice, got choices {choices:?} count {count}"
+                );
+                runner
+                    .act(GameAction::SelectCards {
+                        cards: vec![fodder],
+                    })
+                    .expect("sacrifice the Grizzly Bears to pay Village Rites' additional cost");
+                paid_additional_cost = true;
+            }
+            WaitingFor::ManaPayment { .. } => {
+                if !paid_mana {
+                    // CR 601.2g: the player gets a chance to activate mana
+                    // abilities during the mana payment window before paying.
+                    runner
+                        .act(GameAction::ActivateAbility {
+                            source_id: swamp,
+                            ability_index: 0,
+                            payment_mode: CastPaymentMode::Auto,
+                        })
+                        .expect("tap the Swamp for {B} during the mana payment window");
+                    paid_mana = true;
+                } else {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("confirm the {B} mana payment");
+                }
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order = (0..triggers.len()).collect();
+                runner
+                    .act(GameAction::OrderTriggers { order })
+                    .expect("order triggers");
+            }
+            WaitingFor::Priority { .. } => {
+                committed = true;
+                break;
+            }
+            other => panic!(
+                "Chandra Village Rites cast: unexpected waiting state after accepting the offer: {other:?}"
+            ),
+        }
+    }
+    assert!(
+        committed,
+        "Chandra Village Rites cast: payment did not settle into priority"
+    );
+    assert!(
+        paid_additional_cost,
+        "Chandra Village Rites cast: the required sacrifice cost was paid"
+    );
+    assert!(
+        paid_mana,
+        "Chandra Village Rites cast: the mana payment step completed"
+    );
+    assert_eq!(
+        runner.state().objects[&fodder].zone,
+        Zone::Graveyard,
+        "the sacrifice additional cost was paid"
+    );
+    assert_eq!(
+        runner.state().objects[&rites].zone,
+        Zone::Stack,
+        "the cast Village Rites is on the stack, not exiled"
+    );
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == rites && entry.controller == P0),
+        "Village Rites must be on the stack controlled by P0, got {:?}",
+        runner.state().stack
+    );
+    assert!(
+        runner.state().objects[&swamp].tapped,
+        "the printed {{B}} cost was paid from the Swamp"
+    );
+    assert_eq!(
+        (runner.life(P0), runner.life(P1)),
+        (20, 20),
+        "CR 608.2c: the committed cast suppresses the \"If you don't\" branch — no Chandra damage before Village Rites resolves"
+    );
+    assert_no_casting_permissions(&runner, rites, "Chandra Village Rites cast commit");
+
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&rites].zone,
+        Zone::Graveyard,
+        "Village Rites resolves to its owner's graveyard"
+    );
+    let hands_after = hand_counts(&runner);
+    assert_eq!(
+        hands_after[0],
+        hands_before[0] + 2,
+        "Village Rites draws two cards for P0"
+    );
+    assert_eq!(hands_after[1], hands_before[1], "P1's hand is unchanged");
+    assert_eq!(
+        (runner.life(P0), runner.life(P1)),
+        (20, 20),
+        "no Chandra damage after the cast completed"
+    );
+    assert_no_casting_permissions(&runner, rites, "Chandra Village Rites cast resolved");
+    assert_priority_with_empty_stack(&runner, "Chandra Village Rites cast resolved");
 }
 
 /// CR 608.2g + CR 608.2d + CR 608.2c: Vaan, Street Thief's combat-damage

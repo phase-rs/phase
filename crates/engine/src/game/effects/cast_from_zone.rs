@@ -688,23 +688,30 @@ fn private_zone_pick_stash(
     (stash, stored_filter)
 }
 
-/// CR 608.2d: whether `card` could be cast right now by the immediate
-/// resolution cast `ability` describes, previewed on an isolated clone of the
-/// projection's flushed baseline. Shared by every resolution-time pick so a
-/// card the caster could not cast is never offered.
+/// CR 608.2d + CR 601.2b + CR 601.2h: whether `card` could be cast right now
+/// by the immediate resolution cast `ability` describes, previewed on an
+/// isolated clone of the projection's flushed baseline. Shared by every
+/// resolution-time pick so a card the caster could not cast is never offered.
+/// A required additional cost with no payable non-mana part cannot be paid, so
+/// the cast is impossible and the card is not offered; mana affordability is
+/// left to payment.
 fn resolution_cast_is_possible(
     projection: &crate::game::casting::ResolutionCastProjection,
     ability: &ResolvedAbility,
     card: ObjectId,
 ) -> bool {
-    projection
-        .with_flushed_baseline(|baseline| private_resolution_cast_request(baseline, ability, card))
-        .is_some_and(|request| {
+    projection.with_flushed_baseline(|baseline| {
+        crate::game::casting_costs::resolution_required_residual_passes_before_targets(
+            baseline,
+            ability.controller,
+            card,
+        ) && private_resolution_cast_request(baseline, ability, card).is_some_and(|request| {
             projection
                 .spell_face_legality(ability.controller, card, &request)
                 .count()
                 != 0
         })
+    })
 }
 
 /// CR 608.2d: whether the immediate resolution cast `ability` describes could
@@ -6608,6 +6615,7 @@ mod tests {
             triggers: parsed.triggers,
             static_abilities: parsed.statics,
             replacements: parsed.replacements,
+            additional_cost: parsed.additional_cost,
             ..Default::default()
         }
     }
@@ -6857,6 +6865,106 @@ mod tests {
                 } if *player == PlayerId(0) && *hit_card == murder
             ),
             "reach guard: with a legal creature target Murder opens the paid offer, got {:?}",
+            state.waiting_for
+        );
+    }
+
+    /// CR 608.2d + CR 601.2b + CR 601.2h: a required additional cost with no
+    /// payable non-mana part is impossible to pay, so printed Village Rites
+    /// (sacrifice a creature) is not offered with no creature to sacrifice;
+    /// adding a P0-owned printed Grizzly Bears opens the paid offer.
+    /// Reverting the required-cost screen makes the empty-board case open
+    /// `CastOffer`.
+    #[test]
+    fn paid_during_resolution_offer_is_not_opened_for_unpayable_required_additional_cost() {
+        let village_rites_face = printed_spell_face(
+            "Village Rites",
+            true,
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Black],
+                generic: 0,
+            },
+            "As an additional cost to cast this spell, sacrifice a creature.\nDraw two cards.",
+        );
+
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_120),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let rites = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_121),
+            &village_rites_face,
+            Zone::Graveyard,
+        );
+        let grant = paid_during_resolution_grant(source, rites);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::CastOffer { .. }),
+            "CR 601.2h + CR 608.2d: a spell whose required sacrifice has no legal creature must not open the offer, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            state.objects[&rites].zone,
+            Zone::Graveyard,
+            "the unoffered Village Rites stays in the graveyard"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::CastFromZone,
+                    source_id,
+                    ..
+                } if *source_id == source
+            )),
+            "reach guard: the resolver entered the paid branch and emitted EffectResolved"
+        );
+
+        // Paired positive: the only change is a P0-owned printed Grizzly Bears
+        // on the battlefield, which the caster can sacrifice.
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_122),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let rites = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_123),
+            &village_rites_face,
+            Zone::Graveyard,
+        );
+        let bears_face = printed_grizzly_bears_face();
+        let _bears = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_124),
+            &bears_face,
+            Zone::Battlefield,
+        );
+        let grant = paid_during_resolution_grant(source, rites);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+        assert!(
+            matches!(
+                &state.waiting_for,
+                WaitingFor::CastOffer {
+                    player,
+                    kind: crate::types::game_state::CastOfferKind::GraveyardPaidCast { hit_card, .. },
+                } if *player == PlayerId(0) && *hit_card == rites
+            ),
+            "reach guard: with a creature to sacrifice Village Rites opens the paid offer, got {:?}",
             state.waiting_for
         );
     }
