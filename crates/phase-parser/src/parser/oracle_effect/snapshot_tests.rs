@@ -1795,12 +1795,10 @@ fn search_result_guard_does_not_cross_a_mode_boundary() {
     assert!(chain_effects(&modes[0])
         .iter()
         .any(|effect| matches!(effect, Effect::SearchLibrary { .. })));
-    assert!(
-        chain_effects(&modes[1])
-            .iter()
-            .any(|effect| matches!(effect, Effect::ChangeZone { .. })),
-        "positive reach of the existing unrelated-State body policy"
-    );
+    assert!(matches!(
+        chain_effects(&modes[1]).as_slice(),
+        [Effect::Unimplemented { name, .. }] if name == "reveal_outcome_unbound"
+    ));
     assert!(!chain_effects(&modes[1]).iter().any(|effect| matches!(effect, Effect::Unimplemented { name, .. } if name == "search_result_condition")));
 
     let text = format!("Choose one —\n• {REFUSED_ART_SEARCH}\n• If you control a creature, you gain 1 life. Otherwise, draw a card.");
