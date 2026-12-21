@@ -1039,12 +1039,13 @@ describe("WasmAdapter", () => {
     });
   });
 
-  it.each(["worker", "main thread"])("retains kicker answers and viewer filtering on %s", async (path) => {
-    const { kickerActions, kickerCases, kickerProjection } = await import("./kickerFixture");
+  it.each(["worker", "main thread"])("retains optional cost answers and viewer filtering on %s", async (path) => {
+    const { kickerActions } = await import("./kickerFixture");
+    const { declarationCases, declarationProjection } = await import("./buybackFixture");
     if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
     await adapter.initialize();
-    for (const name of kickerCases) {
-      const { deriveChoice, expectChoice, chooser } = kickerProjection(name);
+    for (const name of declarationCases) {
+      const { deriveChoice, expectChoice, chooser } = declarationProjection(name);
       const envelope = { state: buildGameState(), derived: deriveChoice(0) };
       const transition = { state: { state: buildGameState(), derived: deriveChoice(1) },
         actions: [], autoPassRecommended: false, events: [] };
