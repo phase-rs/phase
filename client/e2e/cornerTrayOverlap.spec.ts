@@ -1376,11 +1376,16 @@ for (const [width, hasTouch] of [[1366, false], [1024, true]] as const) {
             return button.getClientRects().length > 0 && style.visibility === "visible" && style.pointerEvents !== "none";
           });
           const problems: string[] = [];
-          const inside = (node: Element) => {
+          const inside = (node: Element, peeks = false) => {
             const box = node.getBoundingClientRect();
+            const bottom = Math.min(bounds.bottom, innerHeight);
+            // The resting hand peeks below the column on purpose, so only its top edge must be on screen.
+            const fitsVertically = peeks
+              ? box.top >= bounds.top - 0.5 && box.top < bottom
+              : box.top >= Math.max(bounds.top, 0) - 0.5 && box.bottom <= bottom + 0.5;
             return box.width > 0 && box.height > 0 &&
               box.left >= Math.max(bounds.left, 0) - 0.5 && box.right <= Math.min(bounds.right, innerWidth) + 0.5 &&
-              box.top >= Math.max(bounds.top, 0) - 0.5 && box.bottom <= Math.min(bounds.bottom, innerHeight) + 0.5;
+              fitsVertically;
           };
           const takesPointer = (node: Element | undefined) => {
             if (!node) return false;
@@ -1396,7 +1401,7 @@ for (const [width, hasTouch] of [[1366, false], [1024, true]] as const) {
           }
           if (cards.length !== 6) problems.push(`Expected six hand cards, found ${cards.length}`);
           cards.forEach((card, index) => {
-            if (!inside(card)) problems.push(`Hand card ${index + 1} outside board or viewport`);
+            if (!inside(card, true)) problems.push(`Hand card ${index + 1} outside board or viewport`);
           });
           if (!strip || !inside(strip)) problems.push("Bar strip missing or outside board or viewport");
           if (!takesPointer(cards[Math.floor(cards.length / 2)])) problems.push("Middle hand card misses the pointer");

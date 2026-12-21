@@ -6,10 +6,10 @@ import { screenScale } from "../utils/screenScale.ts";
 const MIN_GAP_PX = 12;
 
 /**
- * Centres the hand's fan and the bar's strip together with equal gaps in the free room. The piles and action
- * rail bound the room on the side of the column they stand on, so a rail on the left bounds the left end.
- * Widgets outside the band's height leave the room unchanged. When the room is too narrow for the band, the
- * slot's padded centre takes over. `--band-centre-shift` moves the band from that padded centre and is clamped
+ * Centres the hand's fan and the bar's strip together with equal gaps in the free room. Piles on the left
+ * always bound that room. Piles on the right and the action rail only bound it when they overlap the band's
+ * height. Use the widest pocket beside the rail, choosing the left one on a tie. If the free room is too
+ * narrow for the band, use the slot's padded centre. `--band-centre-shift` moves the band from that centre and is clamped
  * to keep it inside the board column. If the column is too narrow for the band, the band centres on the column.
  */
 export function useBandCentring(active: boolean): void {
@@ -98,12 +98,22 @@ export function useBandCentring(active: boolean): void {
       // Reserve the docked space for widgets that have yet to mount.
       let freeLeft = hasPiles ? boardLeft : roomLeft + padLeft;
       let freeRight = hasRail ? boardRight : roomLeft + roomWidth - padRight;
-      for (const box of [hasPiles ? pilesBox : undefined, hasRail ? railBox : undefined]) {
-        if (!box || box.top >= bandBottom || box.bottom <= bandTop) continue;
-        if (box.left + box.width / 2 < boardCentre) {
-          freeLeft = Math.max(freeLeft, box.right);
+      if (hasPiles) {
+        if (pilesBox.left + pilesBox.width / 2 < boardCentre) {
+          freeLeft = Math.max(freeLeft, pilesBox.right);
+        } else if (pilesBox.top < bandBottom && pilesBox.bottom > bandTop) {
+          freeRight = Math.min(freeRight, pilesBox.left);
+        }
+      }
+      if (hasRail && railBox.top < bandBottom && railBox.bottom > bandTop) {
+        const leftPocketEnd = Math.min(freeRight, railBox.left);
+        const rightPocketStart = Math.max(freeLeft, railBox.right);
+        const leftPocketWidth = leftPocketEnd - freeLeft;
+        const rightPocketWidth = freeRight - rightPocketStart;
+        if (leftPocketWidth >= rightPocketWidth) {
+          freeRight = leftPocketEnd;
         } else {
-          freeRight = Math.min(freeRight, box.left);
+          freeLeft = rightPocketStart;
         }
       }
       const minGap = MIN_GAP_PX * screenScale();
