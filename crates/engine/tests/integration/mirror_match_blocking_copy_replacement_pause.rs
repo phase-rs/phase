@@ -2335,3 +2335,361 @@ fn mirror_match_two_attackers_with_jinnie_fay_before_chatterfang_keep_each_attac
         );
     }
 }
+
+/// Pass priority (and order any pending triggers) until Mirror Match has
+/// finished and priority is open with both stacks empty. A replacement prompt
+/// here is a failure: the caller expected none.
+fn settle_without_replacement_prompt(runner: &mut GameRunner, context: &str) {
+    for _ in 0..128 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. }
+                if runner.state().stack.is_empty()
+                    && runner.state().resolution_stack.is_empty() =>
+            {
+                return;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority while Mirror Match finishes");
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                runner
+                    .act(GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    })
+                    .expect("order trigger(s)");
+            }
+            other => {
+                panic!("{context}: unexpected prompt while Mirror Match finishes: {other:?}")
+            }
+        }
+    }
+    panic!("{context}: Mirror Match did not settle to Priority with empty stacks");
+}
+
+/// CR 616.1 + CR 616.1e + CR 616.1f + CR 509.4 + CR 614.1a + CR 614.6:
+/// Halving Season (P1) and Chatterfang plus Jinnie Fay (P0) all apply to
+/// Mirror Match's one creation event while two identical Yoked Oxen attack.
+/// Chatterfang splits one Squirrel batch per attacker, so after P0 applies
+/// Chatterfang first the remaining order (Halving Season vs Jinnie Fay)
+/// decides who blocks whom: with Halving Season next, one Yoked Ox copy and one
+/// Squirrel survive (the engine's per-kind remainder carry keeps the second
+/// batch of each kind, both B's), and Jinnie Fay's accepted Cats keep both
+/// blocking B; with Jinnie Fay's Cats next, all four tokens become one kind and
+/// Halving Season then leaves one Cat for A and one Cat for B. P0 must be asked
+/// for that second order rather than have it applied silently.
+#[test]
+fn mirror_match_halving_season_chatterfang_jinnie_fay_order_stays_a_choice() {
+    for next in [HALVING_SEASON, JINNIE_FAY] {
+        let db = shared_card_db().expect("integration card fixture must load");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let attacker_a = scenario.add_real_card(P1, ATTACKER_NAME, Zone::Battlefield, db);
+        let attacker_b = scenario.add_real_card(P1, ATTACKER_NAME, Zone::Battlefield, db);
+        let _chatterfang = scenario.add_real_card(P0, CHATTERFANG, Zone::Battlefield, db);
+        let jinnie = scenario.add_real_card(P0, JINNIE_FAY, Zone::Battlefield, db);
+        let _halving_season = scenario.add_real_card(P1, HALVING_SEASON, Zone::Battlefield, db);
+        let mirror = scenario.add_real_card(P0, MIRROR_MATCH, Zone::Hand, db);
+        let islands: Vec<ObjectId> = (0..6)
+            .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+            .collect();
+
+        let mut runner = scenario.build();
+        runner.state_mut().active_player = P1;
+        runner.state_mut().priority_player = P1;
+        runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+
+        reach_caster_priority_in_declare_blockers(
+            &mut runner,
+            &[
+                (attacker_a, AttackTarget::Player(P0)),
+                (attacker_b, AttackTarget::Player(P0)),
+            ],
+        );
+        activate_islands_and_cast_mirror_match(&mut runner, mirror, &islands);
+        let context = format!("next {next}");
+
+        let WaitingFor::ReplacementChoice {
+            player,
+            candidates,
+            kind,
+            ..
+        } = runner.state().waiting_for.clone()
+        else {
+            panic!(
+                "{context}: expected the initial ordering prompt, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(player, P0, "{context}: P0 orders its own token creation");
+        assert_eq!(
+            kind,
+            ReplacementChoiceKind::Order,
+            "{context}: all three replacements are ordered"
+        );
+        let mut offered: Vec<String> = candidates
+            .iter()
+            .map(|candidate| candidate.source_name.clone())
+            .collect();
+        offered.sort();
+        let mut expected = vec![
+            CHATTERFANG.to_string(),
+            HALVING_SEASON.to_string(),
+            JINNIE_FAY.to_string(),
+        ];
+        expected.sort();
+        assert_eq!(
+            offered, expected,
+            "{context}: the initial prompt offers all three replacements"
+        );
+        let chatterfang_index = candidates
+            .iter()
+            .position(|candidate| candidate.source_name == CHATTERFANG)
+            .expect("Chatterfang is offered");
+        runner
+            .act(GameAction::ChooseReplacement {
+                index: chatterfang_index,
+            })
+            .expect("apply Chatterfang first");
+
+        // With one Squirrel batch per attacker, the remaining two replacements
+        // differ only in who blocks whom, so the player must still choose.
+        let WaitingFor::ReplacementChoice {
+            player,
+            candidates,
+            kind,
+            ..
+        } = runner.state().waiting_for.clone()
+        else {
+            panic!(
+                "{context}: after Chatterfang first, the remaining order must be offered, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(player, P0, "{context}: P0 chooses the remaining order");
+        assert_eq!(
+            kind,
+            ReplacementChoiceKind::Order,
+            "{context}: remaining candidates are an order choice: {candidates:?}"
+        );
+        let mut remaining_names: Vec<String> = candidates
+            .iter()
+            .map(|candidate| candidate.source_name.clone())
+            .collect();
+        remaining_names.sort();
+        let mut expected_remaining = vec![HALVING_SEASON.to_string(), JINNIE_FAY.to_string()];
+        expected_remaining.sort();
+        assert_eq!(
+            remaining_names, expected_remaining,
+            "{context}: Halving Season and Jinnie Fay are both offered"
+        );
+        let next_index = candidates
+            .iter()
+            .position(|candidate| candidate.source_name == next)
+            .expect("the chosen remaining replacement is offered");
+        runner
+            .act(GameAction::ChooseReplacement { index: next_index })
+            .expect("apply the chosen remaining replacement");
+
+        // Jinnie Fay still has her accept/decline branch either way; accept Cat.
+        answer_jinnie_prompt(&mut runner, jinnie, Answer::AcceptCat);
+        settle_without_replacement_prompt(&mut runner, &context);
+        assert_mirror_match_finished_without_parked_state(&runner, mirror, &context);
+
+        let tokens = has_token_controlled_by(&runner, P0);
+        let cats = token_ids_with_subtype(&runner, P0, "Cat");
+        assert_eq!(
+            cats.len(),
+            2,
+            "{context}: accepting Cats creates two Cat tokens, got {tokens:?}"
+        );
+        assert_sorted_sets_equal(
+            &cats,
+            &tokens,
+            &format!("{context}: every created token is a Cat"),
+        );
+        for cat in &cats {
+            assert_jinnie_substitute(&runner, *cat, Answer::AcceptCat, &context);
+        }
+
+        if next == HALVING_SEASON {
+            // Halving Season creates half of each kind (one Yoked Ox copy, one
+            // Squirrel). The engine's per-kind remainder carry keeps the second
+            // batch of each kind, B's copy and B's Squirrel; both inherit B's
+            // blocking rider (CR 509.4 + CR 614.6), and Jinnie Fay's accepted
+            // Cats replace them one for one still blocking B. (Declining Jinnie
+            // Fay leaves the Ox B copy and Squirrel B, still both blocking B.)
+            assert!(
+                blockers_of(&runner, attacker_a).is_empty(),
+                "{context}: Halving Season leaves no blocker for A"
+            );
+            let b_blockers = blockers_of(&runner, attacker_b);
+            assert_eq!(
+                b_blockers.len(),
+                2,
+                "{context}: B keeps the Ox copy and the Squirrel, turned into two Cats, got {b_blockers:?}"
+            );
+            assert_sorted_sets_equal(&b_blockers, &cats, &format!("{context}: both Cats block B"));
+            for blocker in &b_blockers {
+                assert_eq!(
+                    blocking_attackers_of(&runner, *blocker),
+                    vec![attacker_b],
+                    "{context}: each Cat blocks only B"
+                );
+            }
+            assert_attacker_blocked(&runner, attacker_b, &context);
+        } else {
+            // Jinnie Fay's Cats come first: all four tokens (two Ox copies and
+            // two Squirrels) become one Cat kind. Halving Season then halves
+            // that one kind from four to two, which leaves one blocker for A
+            // and one blocker for B.
+            let a_blockers = blockers_of(&runner, attacker_a);
+            let b_blockers = blockers_of(&runner, attacker_b);
+            assert_eq!(
+                a_blockers.len(),
+                1,
+                "{context}: Halving Season leaves one Cat for A, got {a_blockers:?}"
+            );
+            assert_eq!(
+                b_blockers.len(),
+                1,
+                "{context}: Halving Season leaves one Cat for B, got {b_blockers:?}"
+            );
+            assert_ne!(
+                a_blockers[0], b_blockers[0],
+                "{context}: the two survivors block different attackers"
+            );
+            assert_eq!(
+                blocking_attackers_of(&runner, a_blockers[0]),
+                vec![attacker_a],
+                "{context}: A's Cat blocks only A"
+            );
+            assert_eq!(
+                blocking_attackers_of(&runner, b_blockers[0]),
+                vec![attacker_b],
+                "{context}: B's Cat blocks only B"
+            );
+            assert_attacker_blocked(&runner, attacker_a, &context);
+            assert_attacker_blocked(&runner, attacker_b, &context);
+        }
+    }
+}
+
+/// CR 616.1 + CR 616.1e + CR 616.1f + CR 509.4 + CR 614.1a + CR 614.6:
+/// Chatterfang and Parallel Lives both modify Mirror Match's creation event
+/// for two attackers. The two orders give the same result — Parallel Lives
+/// doubles each copy batch and Chatterfang's Squirrels double with it, every
+/// batch keeping its own attacker's blocking rider — so no ordering prompt
+/// appears. `luck_bobblehead_die_results.rs::token_replacements` records that
+/// this pair commutes ("two alone commute: Chatterfang and Parallel Lives");
+/// `appended_token_batch_replacement_order.rs::chatterfang_squirrel_with_parallel_lives_first`
+/// exercises the same pairing with Halving Season third, choosing Parallel
+/// Lives first and expecting no further prompt because Chatterfang and Halving
+/// Season then commute. Positive reach guard:
+/// `mirror_match_halving_season_chatterfang_jinnie_fay_order_stays_a_choice`
+/// above has the same two-attacker Mirror Match shape with orders that differ
+/// and does prompt.
+#[test]
+fn mirror_match_orders_with_equal_outcomes_still_do_not_prompt_for_two_attackers() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let attacker_a = scenario.add_real_card(P1, ATTACKER_NAME, Zone::Battlefield, db);
+    let attacker_b = scenario.add_real_card(P1, SECOND_ATTACKER_NAME, Zone::Battlefield, db);
+    let _chatterfang = scenario.add_real_card(P0, CHATTERFANG, Zone::Battlefield, db);
+    let _parallel_lives = scenario.add_real_card(P0, "Parallel Lives", Zone::Battlefield, db);
+    let mirror = scenario.add_real_card(P0, MIRROR_MATCH, Zone::Hand, db);
+    let islands: Vec<ObjectId> = (0..6)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+        .collect();
+
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+
+    reach_caster_priority_in_declare_blockers(
+        &mut runner,
+        &[
+            (attacker_a, AttackTarget::Player(P0)),
+            (attacker_b, AttackTarget::Player(P0)),
+        ],
+    );
+    activate_islands_and_cast_mirror_match(&mut runner, mirror, &islands);
+    assert_mirror_match_finished_without_parked_state(
+        &runner,
+        mirror,
+        "Chatterfang and Parallel Lives commute for two attackers",
+    );
+
+    let tokens = has_token_controlled_by(&runner, P0);
+    assert_eq!(
+        tokens.len(),
+        8,
+        "Parallel Lives doubles each attacker's copy and its Squirrel, got {tokens:?}"
+    );
+    let squirrels = token_ids_with_subtype(&runner, P0, "Squirrel");
+    assert_eq!(
+        squirrels.len(),
+        4,
+        "two Squirrels per attacker, got {squirrels:?}"
+    );
+    assert_eq!(
+        token_ids_with_name(&runner, P0, ATTACKER_NAME).len(),
+        2,
+        "Parallel Lives doubles the Yoked Ox copy"
+    );
+    assert_eq!(
+        token_ids_with_name(&runner, P0, SECOND_ATTACKER_NAME).len(),
+        2,
+        "Parallel Lives doubles the Phyrexian Walker copy"
+    );
+
+    let mut all_blockers = Vec::new();
+    for (attacker, name) in [
+        (attacker_a, ATTACKER_NAME),
+        (attacker_b, SECOND_ATTACKER_NAME),
+    ] {
+        let assigned = blockers_of(&runner, attacker);
+        assert_eq!(
+            assigned.len(),
+            4,
+            "{name}: its two copies and two Squirrels block it, got {assigned:?}"
+        );
+        let copy_blockers: Vec<ObjectId> = assigned
+            .iter()
+            .copied()
+            .filter(|blocker| runner.state().objects[blocker].name == name)
+            .collect();
+        assert_eq!(
+            copy_blockers.len(),
+            2,
+            "{name}: two copies of {name} block it, got {copy_blockers:?}"
+        );
+        let squirrel_blockers: Vec<ObjectId> = assigned
+            .iter()
+            .copied()
+            .filter(|blocker| squirrels.contains(blocker))
+            .collect();
+        assert_eq!(
+            squirrel_blockers.len(),
+            2,
+            "{name}: two Squirrels block it, got {squirrel_blockers:?}"
+        );
+        for blocker in &assigned {
+            assert_eq!(
+                blocking_attackers_of(&runner, *blocker),
+                vec![attacker],
+                "{name}: blocker {blocker:?} blocks only its own attacker"
+            );
+        }
+        assert_attacker_blocked(&runner, attacker, name);
+        all_blockers.extend(assigned);
+    }
+    assert_sorted_sets_equal(
+        &all_blockers,
+        &tokens,
+        "every token blocks one of the two attackers",
+    );
+}

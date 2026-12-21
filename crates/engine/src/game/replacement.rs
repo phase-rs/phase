@@ -19664,6 +19664,12 @@ fn copy_token_entry_counters(
         })
 }
 
+/// CR 509.4: the attacker a copy batch is put onto the battlefield blocking,
+/// pinned as id + incarnation (CR 400.7).
+fn copy_blocking_attacker(copy: Option<&CopyTokenSpec>) -> Option<ObjectIncarnationRef> {
+    copy.and_then(|copy| copy.blocking_attacker)
+}
+
 fn token_batch_outcomes_equal(
     state: &GameState,
     left: &[crate::types::proposed_event::TokenBatch],
@@ -19683,6 +19689,18 @@ fn token_batch_outcomes_equal(
                 || batch.spec.enter_with_counters != other.spec.enter_with_counters
                 || !copy_token_entry_counters(batch.copy.as_deref())
                     .eq(copy_token_entry_counters(other.copy.as_deref()))
+                // CR 616.1 + CR 509.4: who blocks whom decides combat, so two
+                // replacement orders that leave the same token kinds blocking
+                // different attackers are different outcomes and the affected
+                // player must choose the order. `same_token_kind` compares
+                // copiable values only, so the pinned blocking attacker (id +
+                // incarnation, CR 400.7) is compared here on the probe spec
+                // and on a copy batch's payload alike.
+                || batch.spec.blocking_attacker != other.spec.blocking_attacker
+                || batch.spec.blocking_attacker_incarnation
+                    != other.spec.blocking_attacker_incarnation
+                || copy_blocking_attacker(batch.copy.as_deref())
+                    != copy_blocking_attacker(other.copy.as_deref())
                 || batch.spec.enters_attacking != other.spec.enters_attacking
                 || batch.spec.attack_request != other.spec.attack_request
                 || batch.spec.attach_to != other.spec.attach_to
