@@ -271,6 +271,35 @@ describe("PermanentStatuses", () => {
     expect(within(screen.getByRole("dialog")).getByText("Ring-bearer", { exact: true })).toBeVisible();
   });
 
+  it.each([
+    { language: "en", names: ["Alex", "Alex"], goaders: [[1], [2]], shown: ["Goaded by Alex (Seat 2)", "Goaded by Alex (Seat 3)"] },
+    { language: "de", names: ["Alex", "Alex"], goaders: [[1], [2]], shown: ["Angestachelt von Alex (Platz 2)", "Angestachelt von Alex (Platz 3)"] },
+    { language: "en", names: ["Alex", "Sam"], goaders: [[1], [2]], shown: ["Goaded by Alex", "Goaded by Sam"] },
+    { language: "en", names: ["Alex", "Alex"], goaders: [[1, 2], [1, 2]], shown: ["Goaded by Alex (Seat 2) and Alex (Seat 3)"] },
+    // One goader for both: still not clear which Alex without the seat.
+    { language: "en", names: ["Alex", "Alex"], goaders: [[2], [2]], shown: ["Goaded by Alex (Seat 3)"] },
+  ])("tells $names apart in a group's list ($language, $goaders)", async ({ language, names, goaders, shown }) => {
+    const previousNames = useMultiplayerStore.getState().playerNames;
+    await act(async () => { usePreferencesStore.getState().setLanguage(language as "en" | "de"); });
+    useMultiplayerStore.setState({ playerNames: new Map(names.map((name, i) => [i + 1, name])) });
+    try {
+      const first = gameObjectFactory.creature().onBattlefield().named("Grizzly Bears").withId(1).build();
+      const second = { ...first, id: 2 };
+      useGameStore.setState({ gameState: statusView(
+        Object.fromEntries(goaders.map((players, i) => [i + 1, [{ kind: "goaded", players } as PermanentStatusView]])),
+        first, second,
+      ) });
+      render(<PermanentStatuses object={first} memberIds={[1, 2]} />);
+      fireEvent.click(screen.getByRole("button"));
+      const rows = within(screen.getByRole("dialog")).getAllByRole("listitem");
+      expect(rows).toHaveLength(1);
+      const lines = shown.length === 1 ? shown : shown.map((line, i) => `Grizzly Bears ${language === "de" ? "Nr. " : "#"}${i + 1} — ${line}`);
+      expect(rows[0]).toHaveTextContent(new RegExp(`${lines.map((line) => line.replace(/[()]/g, "\\$&")).join("")}$`));
+    } finally {
+      act(() => useMultiplayerStore.setState({ playerNames: previousNames }));
+    }
+  });
+
   it("describes the affected copy and goader on focus without losing the count in the name", () => {
     const first = gameObjectFactory.creature().onBattlefield().named("Grizzly Bears").withId(1).build();
     const second = { ...first, id: 2 };

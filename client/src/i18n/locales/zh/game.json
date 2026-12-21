@@ -2457,6 +2457,7 @@
     "granted": "获得的异能",
     "goaded": "已煽惑",
     "goadedBy": "被{{players}}煽惑",
+    "playerAtSeat": "{{name}}（座位 {{seat}}）",
     "suspected": "已遭疑",
     "solved": "案件已侦破",
     "unsolved": "案件未侦破",

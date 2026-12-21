@@ -383,6 +383,7 @@
     "granted": "Granted",
     "goaded": "Goaded",
     "goadedBy": "Goaded by {{players}}",
+    "playerAtSeat": "{{name}} (Seat {{seat}})",
     "suspected": "Suspected",
     "solved": "Case solved",
     "unsolved": "Case unsolved",

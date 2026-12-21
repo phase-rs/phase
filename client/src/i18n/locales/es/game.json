@@ -383,6 +383,7 @@
     "granted": "Otorgada",
     "goaded": "Incitada",
     "goadedBy": "Incitada por {{players}}",
+    "playerAtSeat": "{{name}} (Asiento {{seat}})",
     "suspected": "Sospechosa",
     "solved": "Caso resuelto",
     "unsolved": "Caso sin resolver",

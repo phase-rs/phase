@@ -10,7 +10,7 @@ import { getPlayerDisplayName, useMultiplayerStore } from "../../stores/multipla
 import type { BattlefieldCardDisplay } from "../../stores/preferencesStore";
 import { MARKER_ART, type MarkerArt } from "../icons/markerArt";
 import { toRoman } from "../../viewmodel/cardProps";
-import { joinSeatNames } from "../../viewmodel/seatList";
+import { distinctSeatNames, joinSeatNames } from "../../viewmodel/seatList";
 import { MarkerDetails } from "./MarkerDetails";
 import { KEYWORD_STRIP_GEOMETRY } from "./tapGeometry";
 import { watchStatusLane } from "./statusLaneLayout";
@@ -67,6 +67,11 @@ interface StatusMember {
   rows: readonly PermanentStatusView[];
 }
 
+/** The engine's own data, not its wording: two seats can share a display name. */
+function sameStatus(a: PermanentStatusView, b: PermanentStatusView) {
+  return a.kind === "goaded" && b.kind === "goaded" ? shallow(a.players, b.players) : shallow(a, b);
+}
+
 function selectStatusMembers(objectId: ObjectId, name: string | null, memberIds?: readonly ObjectId[]) {
   const ids = memberIds ?? [objectId];
   let lastState: GameState | null | undefined;
@@ -91,12 +96,7 @@ function selectStatusMembers(objectId: ObjectId, name: string | null, memberIds?
       const before = lastMembers[i];
       return member.id !== before.id || member.name !== before.name || member.position !== before.position
         || member.rows.length !== before.rows.length
-        || member.rows.some((row, j) => {
-          const oldRow = before.rows[j];
-          return row.kind === "goaded" && oldRow.kind === "goaded"
-            ? !shallow(row.players, oldRow.players)
-            : !shallow(row, oldRow);
-        });
+        || member.rows.some((row, j) => !sameStatus(row, before.rows[j]));
     })) lastMembers = next;
     return lastMembers;
   };
@@ -107,7 +107,7 @@ export const PermanentStatuses = memo(function PermanentStatuses({ object, membe
   const viewerId = usePlayerId();
   const spectator = useSpectatorMode();
   // The store helper owns name fallback; subscribe for name-only updates.
-  useMultiplayerStore((s) => s.playerNames);
+  const playerNames = useMultiplayerStore((s) => s.playerNames);
   const name = object.face_down ? null : object.name;
   const selectMembers = useMemo(() => selectStatusMembers(object.id, name, memberIds), [object.id, name, memberIds]);
   const members = useGameStore(selectMembers);
@@ -244,8 +244,10 @@ export const PermanentStatuses = memo(function PermanentStatuses({ object, membe
   const memberDetail = (row: PermanentStatusView) => {
     switch (row.kind) {
       case "goaded": {
-        const names = row.players.map((seat) =>
-          getPlayerDisplayName(seat, spectator ? undefined : viewerId, spectator ? "seat" : "opponent"));
+        const table = new Map([...playerNames.keys(), ...row.players].map((seat) => [seat,
+          getPlayerDisplayName(seat, spectator ? undefined : viewerId, spectator ? "seat" : "opponent")]));
+        const names = distinctSeatNames(row.players, table,
+          (name, seat) => t("markers.playerAtSeat", { name, seat: seat + 1 }));
         return t("markers.goadedBy", { players: joinSeatNames(names, i18n.language) });
       }
       case "cant_be_blocked":
@@ -270,7 +272,7 @@ export const PermanentStatuses = memo(function PermanentStatuses({ object, membe
     const affected = mixed ? t("markers.affectedMembers", { count: members.length, total }) : undefined;
     // If the same status and attribution apply to everyone, show it like a
     // single card. Otherwise identify affected copies in stable fan order.
-    const shared = members.length === total && details.every((detail) => detail === details[0]);
+    const shared = members.length === total && members.every(({ row }) => sameStatus(row, members[0].row));
     return [{ key, name: names[key], count: mixed ? members.length : undefined, affected,
       details: shared ? details[0] : members.map(({ member: { id, name, position } }, index) => (
         <span className="block" key={id}>

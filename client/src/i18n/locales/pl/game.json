@@ -383,6 +383,7 @@
     "granted": "Przyznane",
     "goaded": "Podjudzony",
     "goadedBy": "Podjudzony przez {{players}}",
+    "playerAtSeat": "{{name}} (Miejsce {{seat}})",
     "suspected": "Podejrzany",
     "solved": "Sprawa rozwiązana",
     "unsolved": "Sprawa nierozwiązana",

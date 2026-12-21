@@ -383,6 +383,7 @@
     "granted": "付与された能力",
     "goaded": "使嗾されている",
     "goadedBy": "{{players}}に使嗾されている",
+    "playerAtSeat": "{{name}}（席 {{seat}}）",
     "suspected": "容疑をかけられている",
     "solved": "解明済みの事件",
     "unsolved": "未解明の事件",
