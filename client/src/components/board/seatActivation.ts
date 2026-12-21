@@ -84,6 +84,59 @@ interface LivePress {
   current: ReturnType<typeof seatAuthority>;
   capture: Element | null;
   owner: PressIdentity | null;
+  path: Element[];
+  pointerType: string;
+  isPrimary: boolean;
+  button: number;
+}
+
+/** The element that received the down and its ancestors, nearest first. */
+export function pressPath(target: Element): Element[] {
+  const path: Element[] = [];
+  for (let node: Element | null = target; node; node = node.parentElement) path.push(node);
+  return path;
+}
+
+const pressCancels = new WeakSet<Event>();
+
+/** Whether a synthetic cancellation came from the shared press-cancel builder. */
+export function isPressCancel(event: Event): boolean {
+  return pressCancels.has(event);
+}
+
+export interface PressCancelSource {
+  pointerId: number;
+  pointerType: string;
+  isPrimary: boolean;
+  button: number;
+}
+
+/**
+ * Builds and sends a press's synthetic pointercancel: to the element that
+ * received the down, and when that element has left the page, a second event
+ * to the first recorded path element still connected so whoever heard the
+ * down hears this too. A connected element's event already bubbles through
+ * its ancestors; when only the innermost was detached, the first event reaches
+ * it and the second reaches the control and everything above it.
+ */
+export function sendPressCancel(
+  path: readonly Element[],
+  { pointerId, pointerType, isPrimary, button }: PressCancelSource,
+  beforeDispatch?: (event: PointerEvent) => void,
+): void {
+  const target = path[0];
+  if (!target) return;
+  const send = (element: Element) => {
+    const cancel = new PointerEvent("pointercancel", { bubbles: true, pointerId, pointerType, isPrimary, button });
+    pressCancels.add(cancel);
+    beforeDispatch?.(cancel);
+    element.dispatchEvent(cancel);
+  };
+  send(target);
+  if (!target.isConnected) {
+    const connected = path.find((element) => element.isConnected);
+    if (connected) send(connected);
+  }
 }
 
 /** Whether an event lands where the press may end: its source, or a containing owner that captured it. */
@@ -155,10 +208,16 @@ function reject(press: Activation) {
   if (live.owner) clicks.delete(live.owner.control);
   const capture = live.capture ?? live.origin.control;
   if (capture.hasPointerCapture?.(press.id)) capture.releasePointerCapture(press.id);
-  const cancel = new PointerEvent("pointercancel", { bubbles: true, pointerId: press.id });
-  cancelling = cancel;
-  live.origin.control.dispatchEvent(cancel);
-  cancelling = undefined;
+  try {
+    sendPressCancel(live.path, {
+      pointerId: press.id,
+      pointerType: live.pointerType,
+      isPrimary: live.isPrimary,
+      button: live.button,
+    }, (event) => { cancelling = event; });
+  } finally {
+    cancelling = undefined;
+  }
 }
 
 function endPress(press: Activation, event: MouseEvent, target: Element | null) {
@@ -274,8 +333,9 @@ export interface SeatActivationTracker {
 export function trackSeatActivations(content: HTMLElement): SeatActivationTracker {
   const down = (event: PointerEvent) => {
     const seat = content.parentElement;
-    const control = event.target instanceof Element && event.target.closest(PRESS_TARGET);
-    if (!seat || !control || !content.contains(control)) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const control = target?.closest(PRESS_TARGET);
+    if (!seat || !target || !control || !content.contains(control)) return;
     const id = event.pointerId ?? 0;
     // Window capture retired the previous owner. If another down arrived
     // during this event's propagation, the nested (newer) press wins.
@@ -288,7 +348,10 @@ export function trackSeatActivations(content: HTMLElement): SeatActivationTracke
     watchWindow();
     active.set(id, {
       id, seatId: seat.dataset.playSurface, destination: destinationOf(control), released: false,
-      live: { content, origin: pressIdentity(control), current: seatAuthority(content, seat), capture: null, owner: null },
+      live: {
+        content, origin: pressIdentity(control), current: seatAuthority(content, seat), capture: null, owner: null,
+        path: pressPath(target), pointerType: event.pointerType, isPrimary: event.isPrimary, button: event.button,
+      },
     });
   };
   const doubleClick = (event: MouseEvent) => {

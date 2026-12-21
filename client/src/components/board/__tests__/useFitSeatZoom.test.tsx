@@ -318,6 +318,44 @@ describe("useFitSeatZoom", () => {
     expect(container.querySelector("[data-seat-hold]")).toBeNull();
   });
 
+  it.each(["normal", "refused"] as const)(
+    "gives an inner element of a replayed picture press one down and one end on a %s lift",
+    async (outcome) => {
+      const originalWaitingFor = useGameStore.getState().waitingFor;
+      try {
+        const { container, getByTestId } = render(<Seat strayLand />);
+        await pass(5000);
+        const content = getByTestId("content");
+        const button = content.querySelector("button")!;
+        const inner = document.createElement("span");
+        button.append(inner);
+        const seen: string[] = [];
+        for (const type of ["pointerdown", "pointerup", "pointercancel"]) {
+          inner.addEventListener(type, () => seen.push(type));
+        }
+        container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+        await pass(910);
+        const hold = container.querySelector<HTMLElement>("[data-seat-hold]")!;
+        const pictureInner = hold.querySelector("button span")!;
+        vi.spyOn(document, "elementFromPoint").mockImplementation(() => (hold.style.display === "none" ? inner : pictureInner));
+        const pointer = (type: string) => new PointerEvent(type, {
+          bubbles: true, cancelable: true, pointerId: 51, pointerType: "mouse", isPrimary: true, button: 0,
+          buttons: 1, clientX: 5, clientY: 5,
+        });
+        pictureInner.dispatchEvent(pointer("pointerdown"));
+        await pass(60);
+        if (outcome === "refused") {
+          useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 1 } } });
+        }
+        pictureInner.dispatchEvent(pointer("pointerup"));
+        await pass(200);
+        expect(seen).toEqual(outcome === "normal" ? ["pointerdown", "pointerup"] : ["pointerdown", "pointercancel"]);
+      } finally {
+        useGameStore.setState({ waitingFor: originalWaitingFor });
+      }
+    },
+  );
+
   it.each(["seat", "object", "incarnation", "interaction", "control"] as const)(
     "drops the entire queued click if the %s changes before replay", async (change) => {
       const { container, getByTestId } = render(<Seat strayLand />);
@@ -412,9 +450,13 @@ describe("useFitSeatZoom", () => {
   describe("with a second finger on the picture", () => {
     class Touch extends MouseEvent {
       pointerId: number;
-      constructor(type: string, init: MouseEventInit & { pointerId?: number } = {}) {
+      pointerType: string;
+      isPrimary: boolean;
+      constructor(type: string, init: MouseEventInit & { pointerId?: number; pointerType?: string; isPrimary?: boolean } = {}) {
         super(type, init);
         this.pointerId = init.pointerId ?? 0;
+        this.pointerType = init.pointerType ?? "";
+        this.isPrimary = init.isPrimary ?? false;
       }
     }
     const clearPresses = () => {
@@ -859,6 +901,19 @@ describe("useFitSeatZoom", () => {
       window.dispatchEvent(new Touch("pointercancel", { pointerId: 1 }));
       await pass(300);
       expect(hold()).toBeNull();
+    });
+
+    it("sends one pointercancel to a removed pressed control's row when the press is cancelled at the window", async () => {
+      const { live, seen, touch } = await setup();
+      const row = live.closest("[data-battlefield-row]")!;
+      const rowCancels = vi.fn();
+      row.addEventListener("pointercancel", rowCancels);
+      touch("pointerdown", 12);
+      await pass(60);
+      expect(seen).toContain("pointerdown:12");
+      live.remove();
+      window.dispatchEvent(new Touch("pointercancel", { pointerId: 12 }));
+      expect(rowCancels).toHaveBeenCalledTimes(1);
     });
 
     it("lets go of a finger whose lift was lost once the other has lifted", async () => {
@@ -1378,9 +1433,20 @@ describe("useFitSeatZoom", () => {
         expect(pictureA).not.toBeNull();
         if (place === "another seat's picture") expect(pictureB).not.toBeNull();
         const id = 62;
+        const cardSeen: PointerEvent[] = [];
+        const documentSeen: PointerEvent[] = [];
+        const documentAbort = new AbortController();
+        liveA.closest("[data-permanent-card]")!.addEventListener("pointercancel", (event) => {
+          cardSeen.push(event as PointerEvent);
+        });
+        document.addEventListener("pointercancel", (event) => {
+          documentSeen.push(event as PointerEvent);
+        }, { signal: documentAbort.signal });
         try {
           const signalsBeforeDown = signals().length;
-          pictureA.dispatchEvent(new Touch("pointerdown", { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+          pictureA.dispatchEvent(new Touch("pointerdown", {
+            pointerId: id, pointerType: "touch", isPrimary: true, bubbles: true, cancelable: true, clientX: 5, clientY: 5,
+          }));
           let guardSignals: AbortSignal[] = [];
           if (when === "after the replay") {
             await pass(60);
@@ -1398,7 +1464,7 @@ describe("useFitSeatZoom", () => {
             : place === "own live control" ? (controlChange === "removed" ? contentA : swap.under()!)
             : place === "live area" ? liveB
             : document.documentElement;
-          const endEvent = new Touch(endType, { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+          const endEvent = new Touch(endType, { pointerId: id, pointerType: "touch", isPrimary: true, bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
           const pointerupsBefore = pointerups.mock.calls.length;
           target.dispatchEvent(endEvent);
           if (when === "after the replay") {
@@ -1423,11 +1489,25 @@ describe("useFitSeatZoom", () => {
             for (const signal of guardSignals) expect(signal.aborted, "a guard listener stayed registered").toBe(true);
           }
           const otherCancels = () => seen.mock.calls.filter(([event]) => event !== endEvent).length;
-          expect(otherCancels()).toBe(expectedPictureCancels(endType, place, when, controlChange));
+          const expected = expectedPictureCancels(endType, place, when, controlChange);
+          expect(otherCancels()).toBe(expected);
+          const liveOther = seen.mock.calls.map(([event]) => event as PointerEvent).filter((event) => event !== endEvent);
+          // A detached control's own cancel cannot bubble, so the helper sends
+          // the nearest connected ancestor's cancel too; the card and document
+          // still hear exactly one either way.
+          const cardOther = cardSeen.filter((event) => event !== endEvent);
+          const documentOther = documentSeen.filter((event) => event !== endEvent);
+          expect(cardOther).toHaveLength(expected);
+          expect(documentOther).toHaveLength(expected);
+          for (const event of [...liveOther, ...cardOther, ...documentOther]) {
+            expect(event.pointerType).toBe("touch");
+            expect(event.isPrimary).toBe(true);
+          }
           const cancels = otherCancels();
           liveB.dispatchEvent(new Touch("pointerdown", { pointerId: id, bubbles: true, cancelable: true }));
           expect(otherCancels()).toBe(cancels);
         } finally {
+          documentAbort.abort();
           useGameStore.setState({ waitingFor: originalWaitingFor });
           window.dispatchEvent(new Touch("pointercancel", { pointerId: id }));
         }
@@ -1449,9 +1529,20 @@ describe("useFitSeatZoom", () => {
         const signals = trackWindowSignals();
         const originalWaitingFor = useGameStore.getState().waitingFor;
         const id = 63;
+        const cardSeen: PointerEvent[] = [];
+        const documentSeen: PointerEvent[] = [];
+        const documentAbort = new AbortController();
+        liveA.closest("[data-permanent-card]")!.addEventListener("pointercancel", (event) => {
+          cardSeen.push(event as PointerEvent);
+        });
+        document.addEventListener("pointercancel", (event) => {
+          documentSeen.push(event as PointerEvent);
+        }, { signal: documentAbort.signal });
         try {
           const signalsBeforeDown = signals().length;
-          liveA.dispatchEvent(new Touch("pointerdown", { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+          liveA.dispatchEvent(new Touch("pointerdown", {
+            pointerId: id, pointerType: "touch", isPrimary: true, bubbles: true, cancelable: true, clientX: 5, clientY: 5,
+          }));
           const guardSignals = signals().slice(signalsBeforeDown);
           expect(guardSignals.length, "no guard signal was collected").toBeGreaterThan(0);
           if (place === "own picture") {
@@ -1472,7 +1563,7 @@ describe("useFitSeatZoom", () => {
             : place === "another seat's picture" ? container.querySelector<HTMLElement>('[data-play-surface="1"] [data-seat-hold] button')!
             : place === "live area" ? liveB
             : document.documentElement;
-          const endEvent = new Touch(endType, { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+          const endEvent = new Touch(endType, { pointerId: id, pointerType: "touch", isPrimary: true, bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
           target.dispatchEvent(endEvent);
           if (endType === "pointercancel") {
             for (const signal of guardSignals) expect(signal.aborted, "a guard listener stayed registered after a cancel").toBe(true);
@@ -1482,11 +1573,25 @@ describe("useFitSeatZoom", () => {
           await pass(1010);
           for (const signal of guardSignals) expect(signal.aborted, "a guard listener stayed registered").toBe(true);
           const otherCancels = () => seen.mock.calls.filter(([event]) => event !== endEvent).length;
-          expect(otherCancels()).toBe(expectedLiveCancels(endType, controlChange));
+          const expected = expectedLiveCancels(endType, controlChange);
+          expect(otherCancels()).toBe(expected);
+          const liveOther = seen.mock.calls.map(([event]) => event as PointerEvent).filter((event) => event !== endEvent);
+          // A detached control's own cancel cannot bubble, so the helper sends
+          // the nearest connected ancestor's cancel too; the card and document
+          // still hear exactly one either way.
+          const cardOther = cardSeen.filter((event) => event !== endEvent);
+          const documentOther = documentSeen.filter((event) => event !== endEvent);
+          expect(cardOther).toHaveLength(expected);
+          expect(documentOther).toHaveLength(expected);
+          for (const event of [...liveOther, ...cardOther, ...documentOther]) {
+            expect(event.pointerType).toBe("touch");
+            expect(event.isPrimary).toBe(true);
+          }
           const cancels = otherCancels();
           liveB.dispatchEvent(new Touch("pointerdown", { pointerId: id, bubbles: true, cancelable: true }));
           expect(otherCancels()).toBe(cancels);
         } finally {
+          documentAbort.abort();
           useGameStore.setState({ waitingFor: originalWaitingFor });
           window.dispatchEvent(new Touch("pointercancel", { pointerId: id }));
         }
@@ -1821,5 +1926,58 @@ describe("useFitSeatZoom", () => {
     expect(shown).toEqual(held ? [7] : []);
     expect(selected).toBe(held ? null : 7);
     expect(reached.slice(3)).toEqual(held ? [] : ["pointerup", "click"]);
+  });
+
+  // framer-motion's drag listens on window and ignores events that are not primary.
+  // The browser test `a layout drag started on a card ends when the card goes stale`
+  // drives the real drag; this one pins the event it needs.
+  const refusedDragCancel = async (pointerType: "mouse" | "touch", button: number) => {
+    const originalGameState = useGameStore.getState().gameState;
+    const originalWaitingFor = useGameStore.getState().waitingFor;
+    const state = gameStateFactory.withPlayers(0, 1).withObjects(
+      gameObjectFactory.creature().onBattlefield().build(),
+    ).priority(0).build();
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    const cancels: PointerEvent[] = [];
+    const abort = new AbortController();
+    window.addEventListener("pointercancel", (event) => cancels.push(event as PointerEvent), { signal: abort.signal });
+    try {
+      const { getByTestId } = render(<Seat strayLand={false} />);
+      await pass(5000);
+      const target = getByTestId("content").querySelector("button")!;
+      expect(target.closest("[data-permanent-card]")).not.toBeNull();
+      const id = pointerType === "mouse" ? 91 : 92;
+      const pointer = (type: string, x: number, y: number) => new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: id, pointerType, isPrimary: true, button,
+        buttons: 1, clientX: x, clientY: y,
+      });
+      act(() => {
+        target.dispatchEvent(pointer("pointerdown", 5, 5));
+        target.dispatchEvent(pointer("pointermove", 60, 60));
+        useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 1 } } });
+        target.dispatchEvent(pointer("pointerup", 60, 60));
+      });
+      expect(cancels).toHaveLength(1);
+      return cancels[0];
+    } finally {
+      abort.abort();
+      useGameStore.setState({ gameState: originalGameState, waitingFor: originalWaitingFor });
+    }
+  };
+
+  it.each(["mouse", "touch"] as const)(
+    "sends a refused drag lift's synthetic pointercancel to window as a primary %s event",
+    async (pointerType) => {
+      const button = 0;
+      const cancel = await refusedDragCancel(pointerType, button);
+      expect(cancel.pointerType).toBe(pointerType);
+      expect(cancel.isPrimary).toBe(true);
+      expect(cancel.button).toBe(button);
+    },
+  );
+
+  it("sends a refused right press's synthetic pointercancel with button 2", async () => {
+    const cancel = await refusedDragCancel("mouse", 2);
+    expect(cancel.button).toBe(2);
   });
 });
