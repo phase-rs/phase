@@ -367,6 +367,8 @@ test.describe("the viewer's creatures on a short window", () => {
     // A saved bottom row of 40px and top row of 85px, as main lets a player drag them at this size; Medium full cards.
     await open(page, 4, 7, false, undefined, false, false, { top: { pct: 14.17, pxCap: 85 }, bottom: { pct: 6.67, pxCap: 40 } }, "full_card");
     await expect.poll(() => bandFloor(page)).toBeGreaterThan(40);
+    // Below 700px of window height nothing moves from the viewer to the opponent.
+    expect(await page.evaluate(() => document.documentElement.style.getPropertyValue("--hand-band-excess"))).toBe("0px");
     const creature = page.getByTestId("player-area-0").locator("[data-permanent-card]").filter({ hasText: /Grizzly Bears/i }).first();
     await expect(creature).toBeVisible();
     const id = await creature.getAttribute("data-permanent-card");
@@ -375,5 +377,20 @@ test.describe("the viewer's creatures on a short window", () => {
     // The card takes the hit itself near its top and near its bottom edge: nothing covers it and no row cuts it off.
     const hits = await page.evaluate(([x, top, bottom]) => [top + 3, (top + bottom) / 2, bottom - 3].map((y) => document.elementFromPoint(x, y)?.closest("[data-permanent-card]")?.getAttribute("data-permanent-card") ?? ""), [box.x + box.width / 2, box.y, box.y + box.height]);
     expect(hits).toEqual([id, id, id]);
+  });
+});
+
+test.describe("what the opponent takes from the viewer's area is limited", () => {
+  test.use({ viewport: { width: 1920, height: 1080 } });
+  test("a low saved bottom row gives the opponent no more than 8% of the battlefield", async ({ page }) => {
+    // 70% of the floor's growth over a 30px row is about 108px, more than 8% of the battlefield (about 66px).
+    await open(page, 4, 7, false, undefined, false, false, { top: { pct: 12, pxCap: 100 }, bottom: { pct: 2.8, pxCap: 30 } });
+    await expect.poll(() => bandFloor(page)).toBeGreaterThan(100);
+    const { given, battlefield } = await page.evaluate(() => ({
+      given: Number.parseFloat(document.documentElement.style.getPropertyValue("--hand-band-excess")),
+      battlefield: document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect().height,
+    }));
+    expect(given).toBeGreaterThan(0);
+    expect(given).toBeLessThanOrEqual(0.08 * battlefield + 1);
   });
 });
