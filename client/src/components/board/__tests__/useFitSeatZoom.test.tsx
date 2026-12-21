@@ -24,8 +24,8 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
  * The fit's scheduling, on a stand-in seat. The test DOM lays nothing out, so each element reports the rectangle in its
  * `data-rect` ("x,y,width,height"), and a card placed past its row's right edge is a seat that does not fit.
  */
-function Seat({ strayLand, enabled = true, mounted = true, surface = "0", children }: {
-  strayLand: boolean; enabled?: boolean; mounted?: boolean; surface?: string; children?: ReactNode;
+function Seat({ strayLand, enabled = true, mounted = true, surface = "0", children, landChildren }: {
+  strayLand: boolean; enabled?: boolean; mounted?: boolean; surface?: string; children?: ReactNode; landChildren?: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useFitSeatZoom(ref, enabled, "1,2");
@@ -40,7 +40,7 @@ function Seat({ strayLand, enabled = true, mounted = true, surface = "0", childr
           </div>
         </div>
         <div data-battlefield-row="lands" data-rect="0,100,200,100">
-          <div data-permanent-card="2" data-rect={strayLand ? "180,100,50,50" : "0,100,50,50"} />
+          <div data-permanent-card="2" data-rect={strayLand ? "180,100,50,50" : "0,100,50,50"}>{landChildren}</div>
         </div>
       </div>
     </div>
@@ -384,39 +384,88 @@ describe("useFitSeatZoom", () => {
   });
 
   it.each([
-    { target: "the same marker", selector: "button" },
+    { target: "the same marker", selector: '[data-battlefield-row="creatures"] button', staysOpen: true },
+    { target: "the same marker with the list opened after the copy", selector: '[data-battlefield-row="creatures"] button', staysOpen: true, openAfterCopy: true },
+    { target: "another card's marker with the same name", selector: '[data-battlefield-row="lands"] button' },
     { target: "outside the marker", selector: '[data-battlefield-row="lands"]' },
-  ])("closes the pinned list after replaying a still-copy press on $target", async ({ selector }) => {
+    { target: "outside the marker with replay refused", selector: '[data-battlefield-row="lands"]', refused: true },
+  ])("dismisses the pinned list at the right time for a still-copy press on $target", async ({ selector, staysOpen, refused, openAfterCopy }) => {
     const name = "Keywords of Feasting Hobbit";
+    const marker = <KeywordStrip cardName="Feasting Hobbit" badgeSize="16px" keywords={[
+      { keyword: { Devour: { n: 3, quality: { Subtype: "Food" } } }, origin: { kind: "printed" } },
+    ]} />;
     const { container, getByTestId } = render(
-      <Seat strayLand>
-        <KeywordStrip cardName="Feasting Hobbit" badgeSize="16px" keywords={[
-          { keyword: { Devour: { n: 3, quality: { Subtype: "Food" } } }, origin: { kind: "printed" } },
-        ]} />
-      </Seat>,
+      <Seat strayLand landChildren={marker}>{marker}</Seat>,
     );
     await pass(5000);
     const content = getByTestId("content");
-    fireEvent.click(screen.getByRole("button", { name }));
-    expect(screen.getByRole("dialog", { name })).toBeVisible();
-
+    const trigger = content.querySelector("button")!;
+    if (!openAfterCopy) fireEvent.click(trigger);
     content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
     await pass(910);
     const hold = container.querySelector<HTMLElement>("[data-seat-hold]")!;
+    if (openAfterCopy) fireEvent.click(trigger);
+    const list = screen.getByRole("dialog", { name });
+    expect(list).toBeVisible();
+
     const picture = hold.querySelector(selector)!;
-    const live = content.querySelector(selector)!;
+    const live = refused ? trigger : content.querySelector(selector)!;
     vi.spyOn(document, "elementFromPoint").mockImplementation(() => (hold.style.display === "none" ? live : picture));
+    const replayed = vi.fn();
+    content.addEventListener("pointerdown", replayed, { capture: true });
 
     const pointer = { pointerId: 61, pointerType: "mouse", isPrimary: true, button: 0, clientX: 5, clientY: 5 };
     fireEvent.pointerDown(picture, pointer);
-    expect(screen.getByRole("dialog", { name })).toBeVisible();
+    if (staysOpen) expect(list).toBeVisible();
+    else expect(list).not.toBeInTheDocument();
     fireEvent.pointerUp(picture, pointer);
     fireEvent.click(picture, { detail: 1, clientX: 5, clientY: 5 });
     await pass(60);
 
-    expect(screen.queryByRole("dialog", { name })).not.toBeInTheDocument();
+    expect(replayed).toHaveBeenCalledTimes(refused ? 0 : 1);
+    expect(list).not.toBeInTheDocument();
     expect(container.querySelector("[data-seat-hold]")).toBeNull();
   });
+
+  it.each([
+    { initial: "closed", pointerType: "touch" },
+    { initial: "mouse-hovered", pointerType: "touch" },
+    { initial: "keyboard-focused", pointerType: "touch" },
+    { initial: "pinned", pointerType: "touch" },
+    { initial: "closed", pointerType: "pen" },
+  ])(
+    "preserves a $initial marker list when a still-copy $pointerType press is cancelled",
+    async ({ initial, pointerType }) => {
+      const { container } = render(
+        <Seat strayLand>
+          <KeywordStrip cardName="Serra Angel" badgeSize="16px" keywords={[
+            { keyword: "Flying", origin: { kind: "printed" } },
+          ]} />
+        </Seat>,
+      );
+      await pass(5000);
+      const live = screen.getByRole("button", { name: "Keywords of Serra Angel" });
+      if (initial === "mouse-hovered") fireEvent.pointerEnter(live, { pointerType: "mouse" });
+      if (initial === "keyboard-focused") act(() => live.focus());
+      if (initial === "pinned") fireEvent.click(live);
+      const expanded = initial === "closed" ? "false" : "true";
+      expect(live).toHaveAttribute("aria-expanded", expanded);
+
+      container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      await pass(910);
+      const picture = container.querySelector("[data-seat-hold] button")!;
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(live);
+      const cancelled = vi.fn();
+      live.addEventListener("pointercancel", cancelled);
+      const pointer = { pointerId: 62, pointerType, isPrimary: true, button: 0, clientX: 5, clientY: 5 };
+      fireEvent.pointerDown(picture, pointer);
+      await pass(60);
+      expect(live).toHaveFocus();
+      fireEvent.pointerCancel(picture, pointer);
+      expect(cancelled).toHaveBeenCalledOnce();
+      expect(live).toHaveAttribute("aria-expanded", expanded);
+    },
+  );
 
   it.each(["normal", "refused"] as const)(
     "gives an inner element of a replayed picture press one down and one end on a %s lift",

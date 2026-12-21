@@ -67,6 +67,7 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const focusOrigin = useRef({ keyboard: false, restoring: false, mouseDown: false, windowBlurred: false });
+  const justOpenedByFocus = useRef(false);
   const closeTimer = useRef<number | undefined>(undefined);
   const activePress = useRef<number | null>(null);
   const [hover, setHover] = useState(false);
@@ -106,7 +107,13 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
     origin.windowBlurred = false;
     if (origin.restoring || activePress.current !== null || origin.mouseDown) return;
     if (!windowRefocus) origin.keyboard = true;
-    if (origin.keyboard) showHover();
+    if (!origin.keyboard) return;
+    if (!open) {
+      // A seat replay focuses the trigger and sends pointerdown in the same turn.
+      justOpenedByFocus.current = true;
+      queueMicrotask(() => { justOpenedByFocus.current = false; });
+    }
+    showHover();
   };
   const leaveFocus = (event: FocusEvent<HTMLElement>) => {
     const next = event.relatedTarget;
@@ -146,9 +153,13 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
     const outside = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Node)) return;
-      // The press on a still copy is replayed on the live control.
-      if (target instanceof Element && target.closest("[data-seat-hold]")) return;
-      if (!trigger.current?.contains(target) && !panel.current?.contains(target)) dismiss();
+      if (trigger.current?.contains(target) || panel.current?.contains(target)) return;
+      if (target instanceof Element && target.closest("[data-seat-hold]")) {
+        // The copy keeps the marker's identity even if the list was closed when it was taken.
+        const marker = target.closest("button");
+        if (marker?.getAttribute("data-state-marker-id") === id) return;
+      }
+      dismiss();
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -162,7 +173,7 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("keydown", escape, true);
     };
-  }, [open, pinned, dismiss, restoreTriggerFocus]);
+  }, [open, pinned, dismiss, restoreTriggerFocus, id]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -227,6 +238,7 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
         type="button"
         disabled={inputGated}
         data-owns-tap=""
+        data-state-marker-id={id}
         {...{ [kind === "keywords" ? KEYWORD_BADGE_ATTRIBUTE : STATUS_BADGE_ATTRIBUTE]: "" }}
         aria-label={triggerLabel ?? label}
         aria-expanded={open}
@@ -239,6 +251,8 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
         onPointerDown={(event) => {
           event.stopPropagation();
           if (!inputGated) {
+            if (event.pointerType !== "mouse" && justOpenedByFocus.current) setHover(false);
+            justOpenedByFocus.current = false;
             focusOrigin.current.keyboard = false;
             if (activePress.current === null || event.isPrimary) activePress.current = event.pointerId;
             handlers.onPointerDown(event);

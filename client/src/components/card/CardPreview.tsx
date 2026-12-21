@@ -2103,7 +2103,7 @@ function CardInfoPanel({
                 key={i}
                 tabIndex={reminder ? 0 : undefined}
                 aria-describedby={tooltipId}
-                className={`group relative cursor-default rounded-sm focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/60 ${origin.kind === "printed" ? "text-white" : "text-indigo-300"}`}
+                className={`group relative cursor-default rounded-sm focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/60 ${origin.kind === "printed" || origin.kind === "unknown" ? "text-white" : "text-indigo-300"}`}
               >
                 <RichLabel text={getKeywordDisplayText(kw)} size="xs" />
                 {originText && (

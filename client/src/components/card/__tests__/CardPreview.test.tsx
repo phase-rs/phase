@@ -606,7 +606,9 @@ describe("CardPreview chosen attributes", () => {
 
     const keywordLabel = screen.getByText(row.keyword === wardTwo ? "Ward" : label);
     expect(keywordLabel).toBeInTheDocument();
-    expect(keywordLabel.closest("[aria-describedby]")).toHaveClass(row.origin.kind === "printed" ? "text-white" : "text-indigo-300");
+    expect(keywordLabel.closest("[aria-describedby]")).toHaveClass(
+      row.origin.kind === "printed" || row.origin.kind === "unknown" ? "text-white" : "text-indigo-300",
+    );
     if (detail) expect(screen.getByText(detail)).toBeInTheDocument();
     else expect(container).not.toHaveTextContent(/\(from|Printed|Granted/);
   });
