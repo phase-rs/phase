@@ -4374,7 +4374,8 @@ fn decide_mandatory_span(
         .profile
         .clone()
         .with_option_proof(|| super::period_confirm::OptionProof::Continues);
-    // A period with no loss axis that the refusal below refuses needs no holder reading.
+    // Every return below refuses a period with neither a loss axis on the shared view nor an
+    // offer, so it needs no holder reading.
     if has_no_loss_axis(&game.loss) && !continuing.is_offered() {
         return MandatoryDecision::Keep(Witnessed::Refused);
     }
@@ -4387,7 +4388,7 @@ fn decide_mandatory_span(
     reading.profile = game.profile;
     // CR 704.5a + CR 732.2a: a loss period moves a player toward losing, so its holder may
     // shortcut it.
-    if !has_no_loss_axis(&reading.loss) {
+    if !has_no_loss_axis(&game.loss) {
         return MandatoryDecision::Keep(Witnessed::Breakable);
     }
     // CR 104.4b: a period forced even were every option to continue is the referee's alone to

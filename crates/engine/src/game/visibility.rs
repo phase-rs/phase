@@ -1285,9 +1285,9 @@ pub(crate) fn identity_projection_for_unseated_viewer(
 /// stops, a Shorten's verdict — reads only what this view, or its co-viewer form
 /// [`shared_hidden_view`], shows, since the live state holds cards its players cannot see
 /// (CR 401.2); whether a span is a draw or a win, whether a player can stop it, and whether it is
-/// offered read [`shared_hidden_view`] over every seat. This view blanks every card no seat may
-/// look at, such as a library's, and keeps every hand, and the engine rules nothing on a reading
-/// that shows a card it blanked (CR 104.4b, CR 401.2).
+/// offered read [`shared_hidden_view`] over every seat, which blanks every card no seat may look
+/// at, such as a library's, and keeps every hand; the engine rules nothing on a reading that shows
+/// a card it blanked (CR 104.4b, CR 401.2).
 pub(crate) fn proposer_hidden_view(state: &GameState, proposer: PlayerId) -> GameState {
     proposer_hidden_view_as_of(state, state, proposer)
 }
