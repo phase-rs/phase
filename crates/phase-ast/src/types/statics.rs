@@ -5410,7 +5410,7 @@ mod tests {
 
     /// Every current `TriggerCause` shape round-trips through the deserializer, the pre-0.131
     /// unit `ControlledCreatureDealtDamage` is refused, and the entering cause's pre-filter
-    /// `core_types` list decodes to the filter the parser now writes for the same text.
+    /// `core_types` list decodes to the meaning it had when it was saved.
     #[test]
     fn trigger_cause_round_trips_every_shape_and_refuses_the_pre_parameterization_tag() {
         assert_eq!(

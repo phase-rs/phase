@@ -13473,6 +13473,8 @@ mod tests {
 
     /// CR 603.2d + CR 603.6a: an entering cause's entrant filter is matched against the
     /// entering permanent, so an ability-triggered observer and a trigger doubler each read it.
+    /// SYNTHETIC: no printed card has a history-reading entrant filter like `EnteredThisTurn`;
+    /// nearest printed: Traveling Chocobo, whose entrant filter reads only type and controller.
     #[test]
     fn an_entering_cause_reads_its_entrant_filter() {
         use crate::types::statics::CausingObject;
