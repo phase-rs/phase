@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction } from "../../adapter/types.ts";
+import { pressPath, sendPressCancel } from "../../components/board/seatActivation.ts";
 import type { DispatchOutcome } from "../dispatch.ts";
 
 // A plain function, not `vi.fn`: the tests control the outcome promise directly.
@@ -324,5 +325,127 @@ describe("Un-card touch pointer boundary", () => {
     under = card;
     document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 5, buttons: 1, pointerType: "touch", clientX: 200, clientY: 250 }));
     expect(dispatched).toHaveLength(4);
+  });
+
+  describe("one contact is one touch", () => {
+    const added: Element[] = [];
+
+    afterEach(() => {
+      for (const node of added.splice(0)) node.remove();
+    });
+
+    function touchOver(target: Element, pointerId: number) {
+      target.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerId, pointerType: "touch" }));
+    }
+
+    function moveTo(target: Element | null, pointerId: number) {
+      Object.defineProperty(document, "elementFromPoint", { value: () => target, configurable: true });
+      document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId, buttons: 1, pointerType: "touch" }));
+    }
+
+    function cover() {
+      const hold = document.createElement("div");
+      hold.setAttribute("data-seat-hold", "");
+      const inside = document.createElement("div");
+      hold.append(inside);
+      added.push(hold);
+      document.body.append(hold);
+      return { hold, inside };
+    }
+
+    function guardCancel(pointerId: number) {
+      sendPressCancel(pressPath(card), { pointerId, pointerType: "touch", isPrimary: true, button: 0 });
+    }
+
+    it.each([
+      { name: "a finger move", kind: "move" as const },
+      { name: "a hovering mouse pointerover", kind: "over" as const },
+    ])("keeps one touch when $name hits a [data-seat-hold] cover", ({ kind }) => {
+      if (kind === "move") touchOver(card, 1);
+      else over(card, 1);
+      expect(dispatched).toEqual([touchAction]);
+
+      const held = cover();
+      if (kind === "move") moveTo(held.inside, 1);
+      else over(held.inside, 1);
+      expect(dispatched, "the still picture is not an exit from the card").toHaveLength(1);
+
+      held.hold.remove();
+      if (kind === "move") moveTo(card, 1);
+      else over(card, 1);
+      expect(dispatched, "one contact on one card is one touch").toEqual([touchAction]);
+    });
+
+    it("keeps one touch through the guard's synthetic pointercancel", () => {
+      touchOver(card, 1);
+      expect(dispatched).toEqual([touchAction]);
+
+      guardCancel(1);
+      moveTo(card, 1);
+      expect(dispatched, "the guard calling off its press does not lift the finger").toEqual([touchAction]);
+    });
+
+    it.each([
+      { name: "a new pointerId", first: 1, second: 2 },
+      { name: "the same pointerId reused", first: 1, second: 1 },
+    ])("keeps one touch through cover and the guard's cancel, then $name starts a second", ({ first, second }) => {
+      touchOver(card, first);
+      expect(dispatched).toEqual([touchAction]);
+
+      const held = cover();
+      moveTo(held.inside, first);
+      guardCancel(first);
+      held.hold.remove();
+      moveTo(card, first);
+      expect(dispatched, "one contact on one card is one touch").toHaveLength(1);
+
+      card.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: first, pointerType: "touch" }));
+      touchOver(card, second);
+      expect(dispatched, "a real lift ends the contact, and the next tap is one more touch").toHaveLength(2);
+    });
+
+    it.each(["pointerup", "pointercancel"] as const)("ends the contact on a real %s after the guard's cancel", (end) => {
+      touchOver(card, 1);
+      guardCancel(1);
+      expect(dispatched).toEqual([touchAction]);
+
+      card.dispatchEvent(new PointerEvent(end, { bubbles: true, pointerId: 1, pointerType: "touch" }));
+      touchOver(card, 1);
+      expect(dispatched, "a real lift ends the contact, and the next tap is one more touch").toHaveLength(2);
+    });
+
+    it("does not swallow a real entry onto another touchable card under the cover", () => {
+      const other = document.createElement("div");
+      other.setAttribute("data-permanent-card", "2");
+      other.setAttribute(UN_TOUCH_ATTRIBUTE, "2");
+      added.push(other);
+      document.body.append(other);
+
+      touchOver(card, 1);
+      expect(dispatched).toEqual([touchAction]);
+
+      const held = cover();
+      moveTo(held.inside, 1);
+      expect(dispatched).toHaveLength(1);
+
+      held.hold.remove();
+      moveTo(other, 1);
+      expect(dispatched, "the other card gets its touch when the cover goes").toHaveLength(2);
+      expect(dispatched[1]).toEqual({
+        type: "UnAction",
+        data: { action: { type: "TouchObject", data: { target: { object_id: 2, incarnation: 0 } } } },
+      });
+    });
+
+    it("sends nothing for a contact that starts on the cover, then one touch when it moves onto the card", () => {
+      const held = cover();
+      touchOver(held.inside, 1);
+      moveTo(held.inside, 1);
+      expect(dispatched).toHaveLength(0);
+
+      held.hold.remove();
+      moveTo(card, 1);
+      expect(dispatched, "the contact touches the card when the cover goes").toEqual([touchAction]);
+    });
   });
 });
