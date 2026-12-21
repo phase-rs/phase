@@ -1,6 +1,6 @@
 import type { GameAction, ObjectIncarnationRef } from "../adapter/types.ts";
 import { measureSurface } from "../components/animation/cardVfx/cardAnchors.ts";
-import { carryOwnTouch } from "../components/board/seatActivation.ts";
+import { carryOwnTouch, isPressCancel, onConsumedEnd } from "../components/board/seatActivation.ts";
 import { dispatchActionWithOutcome, reportActionError } from "./dispatch.ts";
 
 /**
@@ -150,14 +150,31 @@ function touchableAt(
 }
 
 /**
+ * Updates the pointer's entry for a hit at an element and its coordinates.
+ * A hit inside a seat's still picture has not left the card underneath, so
+ * the pointer keeps whatever entry it already had.
+ */
+function pointerOverHit(
+  pointerId: number,
+  element: Element | null | undefined,
+  clientX?: number,
+  clientY?: number,
+): void {
+  if (element?.closest("[data-seat-hold]")) return;
+  pointerOverTouchable(pointerId, touchableAt(element, clientX, clientY));
+}
+
+/**
  * Every pointer crossing into an element — a mouse moving, or a finger landing
  * — reports the card it is now on. Both routes below resolve that card through
- * `touchableAt`, so one entry is never counted twice.
+ * `pointerOverHit`, so one entry is never counted twice.
  */
 function onPointerOver(event: PointerEvent): void {
-  pointerOverTouchable(
+  pointerOverHit(
     event.pointerId,
-    touchableAt(event.target as Element | null, event.clientX, event.clientY),
+    event.target as Element | null,
+    event.clientX,
+    event.clientY,
   );
 }
 
@@ -175,10 +192,7 @@ function onPointerMove(event: PointerEvent): void {
   const element =
     document.elementFromPoint?.(event.clientX, event.clientY) ??
     (event.target as Element | null);
-  pointerOverTouchable(
-    event.pointerId,
-    touchableAt(element, event.clientX, event.clientY),
-  );
+  pointerOverHit(event.pointerId, element, event.clientX, event.clientY);
 }
 
 /** A pointer that left the window is over nothing; coming back is a new entry. */
@@ -188,7 +202,8 @@ function onPointerOut(event: PointerEvent): void {
 
 /** A lifted finger stops touching; its next contact is a new touch. */
 function onPointerEnd(event: PointerEvent): void {
-  if (event.pointerType === "touch") overByPointer.delete(event.pointerId);
+  if (event.pointerType !== "touch" || isPressCancel(event)) return;
+  overByPointer.delete(event.pointerId);
 }
 
 const listeners: [string, (event: PointerEvent) => void][] = [
@@ -200,6 +215,8 @@ const listeners: [string, (event: PointerEvent) => void][] = [
 ];
 
 let listenerHolders = 0;
+/** Stops hearing about finger ends the press guard consumes at window capture. */
+let consumedEnd: AbortController | undefined;
 
 /**
  * Track touches while at least one touchable card is mounted. Returns the
@@ -210,6 +227,11 @@ export function retainTouchTracking(): () => void {
     for (const [type, listener] of listeners) {
       document.addEventListener(type, listener as EventListener, { capture: true, passive: true });
     }
+    consumedEnd = new AbortController();
+    onConsumedEnd((event) => {
+      const pointer = event as PointerEvent;
+      if (pointer.pointerType === "touch" && !isPressCancel(event)) overByPointer.delete(pointer.pointerId);
+    }, consumedEnd.signal);
   }
   listenerHolders += 1;
   let released = false;
@@ -221,6 +243,8 @@ export function retainTouchTracking(): () => void {
     for (const [type, listener] of listeners) {
       document.removeEventListener(type, listener as EventListener, { capture: true });
     }
+    consumedEnd?.abort();
+    consumedEnd = undefined;
     overByPointer.clear();
   };
 }
