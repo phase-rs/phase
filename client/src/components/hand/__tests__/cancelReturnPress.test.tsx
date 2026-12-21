@@ -132,7 +132,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function startReturn(drawerOpen = false): HTMLElement {
+function startReturn(drawerOpen = false, slim = false): HTMLElement {
   const { pre, post } = states();
   const steps = normalizeEvents([CANCELLED], { preEventState: pre, postEventState: post });
   const panel = document.createElement("div");
@@ -152,7 +152,7 @@ function startReturn(drawerOpen = false): HTMLElement {
   animation.enqueueSteps(steps, 1);
   const { container } = render(<>
     <AnimationOverlay containerRef={containerRef} />
-    <PlayerHand />
+    <PlayerHand slimBar={slim} />
     <MobileHandDrawer />
   </>);
   expect(useAnimationStore.getState().activeStep?.duration).toBe(0);
@@ -224,19 +224,30 @@ describe("press on a card returning from a cancelled cast", () => {
     expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(CAST);
   });
 
-  it("keeps a held press on the returned fan card as a preview without casting", () => {
-    const card = startReturn();
-    const contact = { ...PRIMARY, pointerType: "touch" };
-    fireEvent.pointerDown(card, contact);
-    expectFlightEnded();
-    act(() => { vi.advanceTimersByTime(LONG_PRESS_DELAY_MS); });
-    expect(useUiStore.getState().inspectedObjectId).toBe(BOLT);
-    fireEvent.pointerUp(card, contact);
-    fireEvent.click(card, { detail: 1 });
-    // A touch hold's preview closes when the finger lifts (the docked hand's rule).
-    expect(useUiStore.getState().inspectedObjectId).toBeNull();
-    expect(dispatchAction).not.toHaveBeenCalled();
-  });
+  it.each([["classic", false], ["slim", true]] as const)(
+    "keeps a held press on the returned %s fan card as a preview without casting",
+    (_label, slim) => {
+      const card = startReturn(false, slim);
+      const slimFan = document.querySelector<HTMLElement>("[data-slim-player-hand]");
+      if (slim) {
+        expect(slimFan).not.toBeNull();
+        expect(slimFan).toContainElement(card);
+      } else {
+        expect(slimFan).toBeNull();
+      }
+      const contact = { ...PRIMARY, pointerType: "touch" };
+      fireEvent.pointerDown(card, contact);
+      expectFlightEnded();
+      act(() => { vi.advanceTimersByTime(LONG_PRESS_DELAY_MS); });
+      expect(useUiStore.getState().inspectedObjectId).toBe(BOLT);
+      fireEvent.pointerUp(card, contact);
+      // A touch hold's preview closes when the finger lifts (the docked hand's rule).
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      fireEvent.click(card, { detail: 1 });
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      expect(dispatchAction).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["mouse", "touch"])("ends the drawer return on the first %s press and casts once", (pointerType) => {
     const card = startReturn(true);
