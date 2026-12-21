@@ -27,6 +27,7 @@ use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 
@@ -38,6 +39,9 @@ const ANKH_OF_MISHRA: &str =
 const STORM_CROW: &str =
     "Flying (This creature can't be blocked except by creatures with flying or reach.)";
 const PRODIGAL_SORCERER: &str = "{T}: This creature deals 1 damage to any target.";
+const REANIMATE: &str = "Put target creature card from a graveyard onto the battlefield under your control. You lose life equal to that card's mana value.";
+const CHANGELING_OUTCAST: &str =
+    "Changeling (This card is every creature type.)\nThis creature can't block and can't be blocked.";
 
 /// Three players: the doubler's controller (P0) and two opponents.
 fn three_player_main() -> GameScenario {
@@ -252,5 +256,67 @@ fn naban_doubles_only_a_wizard_you_control_entering() {
         life(&runner, P0),
         start + 4,
         "an opponent's Wizard: 1 trigger"
+    );
+}
+
+/// CR 109.4 + CR 110.2a: "a Bird you control" names the entrant's controller,
+/// not its owner. Reanimate puts P1's Storm Crow onto the battlefield under
+/// P0's control, so Chocobo doubles Soul Warden: P0 loses 2 (Storm Crow's mana
+/// value) and gains 2. Reading the entrant's owner (P1) gains only 1.
+#[test]
+fn chocobo_doubles_an_opponents_bird_entering_under_your_control() {
+    let mut s = three_player_main();
+    add_chocobo(&mut s);
+    add_soul_warden(&mut s);
+    let crow = s
+        .add_creature_to_graveyard(P1, "Storm Crow", 1, 2)
+        .with_subtypes(vec!["Bird"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 1,
+        })
+        .id();
+    let reanimate = s
+        .add_spell_to_hand_from_oracle(P0, "Reanimate", false, REANIMATE)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = s.build();
+
+    let start = life(&runner, P0);
+    runner.cast(reanimate).target_object(crow).commit();
+    settle(&mut runner);
+    assert_eq!(runner.state().objects[&crow].controller, P0);
+    assert_eq!(runner.state().objects[&crow].owner, P1);
+    assert_eq!(
+        life(&runner, P0),
+        start - 2 + 2,
+        "an opponent's Bird entering under your control: 2 triggers"
+    );
+}
+
+/// CR 702.73a + CR 205.3m: a Changeling is every creature type, so a
+/// Changeling Outcast entering under its controller is "a Wizard you control
+/// entering" for Naban, and Soul Warden triggers twice.
+#[test]
+fn naban_doubles_a_changeling_you_control_entering() {
+    let mut s = three_player_main();
+    add_naban(&mut s);
+    add_soul_warden(&mut s);
+    let outcast = s
+        .add_creature_to_hand(P0, "Changeling Outcast", 1, 1)
+        .from_oracle_text_with_keywords(&["Changeling"], CHANGELING_OUTCAST)
+        .with_subtypes(vec!["Shapeshifter"])
+        .id();
+    let mut runner = s.build();
+    runner.state_mut().all_creature_types = ["Cleric", "Human", "Shapeshifter", "Wizard"]
+        .map(String::from)
+        .to_vec();
+
+    let start = life(&runner, P0);
+    cast_and_settle(&mut runner, outcast);
+    assert_eq!(
+        life(&runner, P0),
+        start + 2,
+        "a Changeling you control: 2 triggers"
     );
 }

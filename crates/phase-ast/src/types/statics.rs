@@ -8,6 +8,7 @@ use strum::EnumCount;
 use super::ability::{
     AbilityCost, AbilityTag, CardPlayMode, CastTimingPermission, CombatDamageScope, ControllerRef,
     CostCategory, ManaSpendPermission, PlayerFilter, QuantityExpr, QuantityRef, TargetFilter,
+    TypeFilter, TypedFilter,
 };
 use super::event_kinds::ActivatedAbilityKind;
 use super::identifiers::ObjectIncarnationRef;
@@ -771,32 +772,21 @@ pub enum PlayerCauseAction {
     DrewCard,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TriggerCause {
     /// Unrestricted doubler — matches any trigger cause.
     Any,
     /// CR 603.6a: Trigger was caused by a permanent entering the battlefield
-    /// (Panharmonicon-class). `core_types` and `subtypes` together narrow the
-    /// entering permanent's type, disjunctively: Panharmonicon names
-    /// `[Artifact, Creature]`, Traveling Chocobo's "a land or Bird" names
-    /// `[Land]` and `["Bird"]`, Naban, Dean of Iteration's "a Wizard" names
-    /// `["Wizard"]`; both empty means any permanent. `entrant` excludes the
-    /// doubler's own entering for "another permanent entering" (The Fish
-    /// Brewer). `entrant_controller` is the entering permanent's controller
-    /// relative to the doubler's controller (CR 109.5): "a land or Bird you
-    /// control entering" is `Controller`; the unqualified form is `All`.
+    /// (Panharmonicon-class). `entrant_filter` is the printed entrant phrase
+    /// as one type phrase, evaluated against the doubler: "an artifact or
+    /// creature" (Panharmonicon), "a land or Bird you control" (Traveling
+    /// Chocobo, CR 205.3 + CR 109.5), "a permanent" (Yarok, the Desecrated).
+    /// `entrant` excludes the doubler's own entering for "another permanent
+    /// entering" (The Fish Brewer).
     EntersBattlefield {
-        #[serde(default)]
-        core_types: Vec<super::card_type::CoreType>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        subtypes: Vec<String>,
+        entrant_filter: TargetFilter,
         #[serde(default, skip_serializing_if = "CausingObject::is_any")]
         entrant: CausingObject,
-        #[serde(
-            default = "super::ability::player_relation_all",
-            skip_serializing_if = "super::ability::is_player_relation_all"
-        )]
-        entrant_controller: super::ability::PlayerRelation,
     },
     /// CR 508.1 + CR 308.1: Trigger was caused by a creature attacking
     /// (Isshin-class). Matches `GameEvent::AttackersDeclared` regardless of
@@ -858,32 +848,50 @@ fn default_true() -> bool {
     true
 }
 
+/// `TargetFilter` does not implement `Hash`, so `EntersBattlefield` hashes its
+/// `entrant` alone; causes that compare equal still hash equally.
+impl Hash for TriggerCause {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            TriggerCause::EntersBattlefield { entrant, .. } => entrant.hash(state),
+            TriggerCause::ControlledCreature { event } => event.hash(state),
+            TriggerCause::ControllerCastOrCopiedSpell { core_types } => core_types.hash(state),
+            TriggerCause::PlayerAction { player, action } => {
+                player.hash(state);
+                action.hash(state);
+            }
+            TriggerCause::BattlefieldTransition {
+                enter,
+                leave,
+                qualifiers,
+            } => {
+                enter.hash(state);
+                leave.hash(state);
+                qualifiers.hash(state);
+            }
+            TriggerCause::Any
+            | TriggerCause::CreatureAttacking
+            | TriggerCause::CreatureDying
+            | TriggerCause::RoomEntered
+            | TriggerCause::TurnedFaceUp => {}
+        }
+    }
+}
+
 impl fmt::Display for TriggerCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             TriggerCause::Any => write!(f, "Any"),
             TriggerCause::EntersBattlefield {
-                core_types,
-                subtypes,
+                entrant_filter,
                 entrant,
-                entrant_controller,
-            } => {
-                let names: Vec<String> = core_types
-                    .iter()
-                    .map(|ct| format!("{ct:?}"))
-                    .chain(subtypes.iter().cloned())
-                    .collect();
-                write!(f, "EntersBattlefield(")?;
-                match entrant {
-                    CausingObject::Any => {}
-                    CausingObject::OtherThanDoubler => write!(f, "another,")?,
+            } => match entrant {
+                CausingObject::Any => write!(f, "EntersBattlefield({entrant_filter:?})"),
+                CausingObject::OtherThanDoubler => {
+                    write!(f, "EntersBattlefield(another,{entrant_filter:?})")
                 }
-                match entrant_controller {
-                    super::ability::PlayerRelation::All => {}
-                    relation => write!(f, "{relation:?},")?,
-                }
-                write!(f, "[{}])", names.join(","))
-            }
+            },
             TriggerCause::CreatureAttacking => write!(f, "CreatureAttacking"),
             TriggerCause::CreatureDying => write!(f, "CreatureDying"),
             TriggerCause::ControlledCreature { event } => {
@@ -4389,13 +4397,11 @@ impl FromStr for StaticMode {
             // card data. Canonical form is `DoubleTriggers(EntersBattlefield(...))`.
             "Panharmonicon" => StaticMode::DoubleTriggers {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![
-                        super::card_type::CoreType::Artifact,
-                        super::card_type::CoreType::Creature,
-                    ],
-                    subtypes: Vec::new(),
+                    entrant_filter: TargetFilter::Typed(TypedFilter::new(TypeFilter::AnyOf(vec![
+                        TypeFilter::Artifact,
+                        TypeFilter::Creature,
+                    ]))),
                     entrant: CausingObject::Any,
-                    entrant_controller: crate::types::ability::PlayerRelation::All,
                 },
             },
             "IgnoreHexproof" => StaticMode::IgnoreHexproof,
@@ -5292,17 +5298,19 @@ mod tests {
         for cause in [
             TriggerCause::Any,
             TriggerCause::EntersBattlefield {
-                core_types: vec![super::super::card_type::CoreType::Land],
-                subtypes: Vec::new(),
+                entrant_filter: TargetFilter::Typed(TypedFilter::land()),
                 entrant: CausingObject::OtherThanDoubler,
-                entrant_controller: crate::types::ability::PlayerRelation::All,
             },
             // Traveling Chocobo: "a land or Bird you control entering".
             TriggerCause::EntersBattlefield {
-                core_types: vec![super::super::card_type::CoreType::Land],
-                subtypes: vec!["Bird".to_string()],
+                entrant_filter: TargetFilter::Typed(
+                    TypedFilter::new(TypeFilter::AnyOf(vec![
+                        TypeFilter::Land,
+                        TypeFilter::Subtype("Bird".to_string()),
+                    ]))
+                    .controller(ControllerRef::You),
+                ),
                 entrant: CausingObject::Any,
-                entrant_controller: crate::types::ability::PlayerRelation::Controller,
             },
             TriggerCause::CreatureAttacking,
             TriggerCause::CreatureDying,
@@ -5337,29 +5345,10 @@ mod tests {
                 "{json}"
             );
         }
-        // An unqualified entering cause keeps its pre-entrant wire shape.
-        assert_eq!(
-            serde_json::to_string(&TriggerCause::EntersBattlefield {
-                core_types: vec![],
-                subtypes: Vec::new(),
-                entrant: CausingObject::Any,
-                entrant_controller: crate::types::ability::PlayerRelation::All,
-            })
-            .unwrap(),
-            r#"{"EntersBattlefield":{"core_types":[]}}"#
-        );
-        // Card data written before the entrant qualifiers reads back unqualified.
-        assert_eq!(
-            serde_json::from_str::<TriggerCause>(
-                r#"{"EntersBattlefield":{"core_types":["Land"]}}"#
-            )
-            .unwrap(),
-            TriggerCause::EntersBattlefield {
-                core_types: vec![super::super::card_type::CoreType::Land],
-                subtypes: Vec::new(),
-                entrant: CausingObject::Any,
-                entrant_controller: crate::types::ability::PlayerRelation::All,
-            }
+        assert!(
+            serde_json::from_str::<TriggerCause>(r#"{"EntersBattlefield":{"core_types":[]}}"#)
+                .is_err(),
+            "the pre-filter core-type list is no longer accepted"
         );
     }
 
@@ -5490,15 +5479,19 @@ mod tests {
         );
         // CR 603.2d: Legacy "Panharmonicon" string rehydrates to the canonical
         // typed form with the Panharmonicon cause predicate.
-        use super::super::card_type::CoreType;
         assert_eq!(
             StaticMode::from_str("Panharmonicon").unwrap(),
             StaticMode::DoubleTriggers {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![CoreType::Artifact, CoreType::Creature],
-                    subtypes: Vec::new(),
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::new(
+                            crate::types::ability::TypeFilter::AnyOf(vec![
+                                crate::types::ability::TypeFilter::Artifact,
+                                crate::types::ability::TypeFilter::Creature
+                            ])
+                        )
+                    ),
                     entrant: CausingObject::Any,
-                    entrant_controller: crate::types::ability::PlayerRelation::All,
                 },
             }
         );

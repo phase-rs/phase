@@ -126,10 +126,10 @@ impl Observer {
             },
             Observer::StrictProctor => TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
-                    subtypes: Vec::new(),
+                    entrant_filter: engine::types::ability::TargetFilter::Typed(
+                        engine::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: engine::types::statics::CausingObject::Any,
-                    entrant_controller: engine::types::ability::PlayerRelation::All,
                 },
                 source: CausedAbilitySource::Any,
             },

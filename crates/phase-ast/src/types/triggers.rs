@@ -1425,19 +1425,19 @@ mod tests {
             },
             TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
-                    subtypes: Vec::new(),
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
-                    entrant_controller: crate::types::ability::PlayerRelation::All,
                 },
                 source: CausedAbilitySource::CausingObject,
             },
             TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
-                    subtypes: Vec::new(),
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
-                    entrant_controller: crate::types::ability::PlayerRelation::All,
                 },
                 source: CausedAbilitySource::Any,
             },
@@ -1789,19 +1789,19 @@ mod tests {
             },
             TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
-                    subtypes: Vec::new(),
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
-                    entrant_controller: crate::types::ability::PlayerRelation::All,
                 },
                 source: CausedAbilitySource::CausingObject,
             },
             TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
-                    subtypes: Vec::new(),
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
-                    entrant_controller: crate::types::ability::PlayerRelation::All,
                 },
                 source: CausedAbilitySource::Any,
             },

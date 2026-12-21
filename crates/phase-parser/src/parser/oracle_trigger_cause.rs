@@ -7,16 +7,15 @@
 //! when a printed cause clause matches no arm (the line stays a flagged gap).
 
 use nom::branch::alt;
-use nom::bytes::complete::{tag, take_until, take_while1};
-use nom::combinator::{all_consuming, map, map_parser, opt, rest, value, verify};
-use nom::multi::separated_list1;
+use nom::bytes::complete::{tag, take_until};
+use nom::combinator::value;
 use nom::sequence::{preceded, terminated};
 use nom::Parser;
 
-use super::oracle_nom::error::OracleError;
+use super::oracle_nom::error::{OracleError, OracleResult};
 use super::oracle_nom::primitives as nom_primitives;
-use super::oracle_util::{canonicalize_subtype_name, is_subtype_word};
-use crate::types::ability::PlayerRelation;
+use super::oracle_nom::target::parse_type_phrase;
+use crate::types::ability::{PlayerRelation, TargetFilter};
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::statics::{
     CausingObject, ControlledCreatureEvent, PlayerCauseAction, TriggerCause, ZoneChangeQualifier,
@@ -34,10 +33,11 @@ use crate::types::statics::{
 /// - "you gaining life causes" / "a player drawing a card causes" — Dr.
 ///   Beverly Crusher, Krang, the All-Powerful (PlayerAction); "turning a
 ///   face-down permanent face up causes" — Panoptic Projektor (TurnedFaceUp).
-/// - "entering" / "enters the battlefield" / "enters" — Panharmonicon-class
-///   (EntersBattlefield). Panharmonicon itself names "artifact or creature
-///   entering", so both CoreTypes qualify; narrower wordings ("creature
-///   entering") collapse to [Creature] only.
+/// - "entering" — Panharmonicon-class (EntersBattlefield). The type phrase
+///   between its determiner and "entering" is the entrant: Panharmonicon's
+///   "artifact or creature", Traveling Chocobo's "land or Bird you control".
+///   An entering line ("enters the battlefield" included) with no such
+///   phrase declines.
 /// - Otherwise (e.g. "If a triggered ability ... triggers, it triggers an
 ///   additional time" — Roaming Throne) use the unrestricted `Any` cause;
 ///   the doubler's `affected` filter narrows which source's triggers
@@ -115,27 +115,21 @@ pub(crate) fn classify_trigger_cause(lower: &str) -> Option<TriggerCause> {
     } else if nom_primitives::scan_contains(lower, "entering")
         || nom_primitives::scan_contains(lower, "enters the battlefield")
     {
-        // CR 603.6a: The entering-permanent's type is named in the
-        // qualifier. "artifact or creature entering" = both; a bare
-        // "creature entering" or "permanent entering" narrows
-        // accordingly.
-        let mut core_types: Vec<CoreType> = Vec::new();
-        if nom_primitives::scan_contains(lower, "artifact") {
-            core_types.push(CoreType::Artifact);
-        }
-        if nom_primitives::scan_contains(lower, "creature") {
-            core_types.push(CoreType::Creature);
-        }
-        if nom_primitives::scan_contains(lower, "enchantment") {
-            core_types.push(CoreType::Enchantment);
-        }
-        if nom_primitives::scan_contains(lower, "land") {
-            core_types.push(CoreType::Land);
-        }
-        if nom_primitives::scan_contains(lower, "planeswalker") {
-            core_types.push(CoreType::Planeswalker);
-        }
-        // Empty core_types (e.g. "a permanent entering") means any type.
+        // CR 603.6a + CR 205.3 + CR 109.5: the entrant is the type phrase
+        // between its determiner and "entering", its types and controller
+        // alike. A phrase the type-phrase grammar cannot read whole declines,
+        // so no qualifier is skipped.
+        let (_, entrant_filter, _) = nom_primitives::scan_preceded(lower, |i| {
+            preceded(
+                alt((
+                    tag::<_, _, OracleError<'_>>("another "),
+                    tag("an "),
+                    tag("a "),
+                )),
+                parse_entrant_phrase,
+            )
+            .parse(i)
+        })?;
         // CR 603.2d: "another permanent entering" (The Fish Brewer) is not
         // caused by the doubler's own entering.
         let entrant = if tag::<_, _, OracleError<'_>>("if another ")
@@ -146,12 +140,9 @@ pub(crate) fn classify_trigger_cause(lower: &str) -> Option<TriggerCause> {
         } else {
             CausingObject::Any
         };
-        let (subtypes, entrant_controller) = parse_entrant_qualifiers(lower);
         TriggerCause::EntersBattlefield {
-            core_types,
-            subtypes,
+            entrant_filter,
             entrant,
-            entrant_controller,
         }
     } else if nom_primitives::scan_preceded(lower, |i| {
         tag::<_, _, OracleError<'_>>("causes a triggered ability").parse(i)
@@ -169,57 +160,9 @@ pub(crate) fn classify_trigger_cause(lower: &str) -> Option<TriggerCause> {
     Some(cause)
 }
 
-/// CR 205.3 + CR 109.5: the subtypes and the controller an entering cause's
-/// entrant phrase names — "a land or Bird you control entering" (Traveling
-/// Chocobo) gives `["Bird"]` and `Controller`; "a Wizard you control entering"
-/// (Naban, Dean of Iteration) gives `["Wizard"]` and `Controller`. The
-/// phrase's core types stay with the caller's scan. An entrant phrase that is
-/// not a type disjunction ("a wordy permanent") names no subtype and no
-/// controller.
-fn parse_entrant_qualifiers(lower: &str) -> (Vec<String>, PlayerRelation) {
-    nom_primitives::scan_preceded(lower, |i| {
-        terminated(
-            (
-                separated_list1(
-                    alt((
-                        tag::<_, _, OracleError<'_>>(", or "),
-                        tag(" or "),
-                        tag(", "),
-                    )),
-                    parse_entrant_type_word,
-                ),
-                opt(value(PlayerRelation::Controller, tag(" you control"))),
-            ),
-            tag(" entering"),
-        )
-        .parse(i)
-    })
-    .map_or(
-        (Vec::new(), PlayerRelation::All),
-        |(_, (words, controller), _)| {
-            (
-                words.into_iter().flatten().collect(),
-                controller.unwrap_or(PlayerRelation::All),
-            )
-        },
-    )
-}
-
-/// One word of an entrant's type disjunction: a core type or "permanent"
-/// (`None`; the caller's scan owns core types), or a subtype (CR 205.3) in its
-/// canonical spelling.
-fn parse_entrant_type_word(input: &str) -> nom::IResult<&str, Option<String>, OracleError<'_>> {
-    map_parser(
-        take_while1(|c: char| c.is_alphabetic() || c == '-'),
-        all_consuming(alt((
-            value(None, nom_primitives::parse_core_type),
-            value(None, tag("permanent")),
-            map(verify(rest, is_subtype_word), |word| {
-                Some(canonicalize_subtype_name(word))
-            }),
-        ))),
-    )
-    .parse(input)
+/// CR 603.6a: "<type phrase> entering", the entrant of an entering cause.
+fn parse_entrant_phrase(input: &str) -> OracleResult<'_, TargetFilter> {
+    terminated(parse_type_phrase, tag(" entering")).parse(input)
 }
 
 /// CR 603.6a + CR 603.6c: Extract disjunctive qualifiers on the permanent whose
@@ -304,6 +247,7 @@ fn parse_battlefield_transition_cause(lower: &str) -> Option<TriggerCause> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::ability::{ControllerRef, TypeFilter, TypedFilter};
 
     #[test]
     fn observer_conditions_classify_to_their_causes() {
@@ -314,29 +258,25 @@ mod tests {
             ),
             Some(TriggerCause::CreatureAttacking)
         );
-        // Aboleth Spawn condition: the entering arm reads the subject's type
-        // word, so core_types is [Creature], not empty.
+        // Aboleth Spawn condition: the entrant is "a creature"; "under an
+        // opponent's control" stays with the observer's `valid_card`.
         assert_eq!(
             classify_trigger_cause(
                 "whenever a creature entering under an opponent's control causes a triggered ability of that creature to trigger"
             ),
             Some(TriggerCause::EntersBattlefield {
-                core_types: vec![CoreType::Creature],
-                subtypes: vec![],
+                entrant_filter: TargetFilter::Typed(TypedFilter::creature()),
                 entrant: CausingObject::Any,
-                entrant_controller: PlayerRelation::All,
             })
         );
-        // Strict Proctor condition: "permanent" names no core type.
+        // Strict Proctor condition.
         assert_eq!(
             classify_trigger_cause(
                 "whenever a permanent entering causes a triggered ability to trigger"
             ),
             Some(TriggerCause::EntersBattlefield {
-                core_types: vec![],
-                subtypes: vec![],
+                entrant_filter: TargetFilter::Typed(TypedFilter::permanent()),
                 entrant: CausingObject::Any,
-                entrant_controller: PlayerRelation::All,
             })
         );
     }
@@ -351,10 +291,14 @@ mod tests {
                 "if a land or bird you control entering the battlefield causes a triggered ability of a permanent you control to trigger, that ability triggers an additional time."
             ),
             Some(TriggerCause::EntersBattlefield {
-                core_types: vec![CoreType::Land],
-                subtypes: vec!["Bird".to_string()],
+                entrant_filter: TargetFilter::Typed(
+                    TypedFilter::new(TypeFilter::AnyOf(vec![
+                        TypeFilter::Land,
+                        TypeFilter::Subtype("Bird".to_string()),
+                    ]))
+                    .controller(ControllerRef::You),
+                ),
                 entrant: CausingObject::Any,
-                entrant_controller: PlayerRelation::Controller,
             })
         );
         // Naban, Dean of Iteration (verbatim, lowercased).
@@ -363,10 +307,11 @@ mod tests {
                 "if a wizard you control entering causes a triggered ability of a permanent you control to trigger, that ability triggers an additional time."
             ),
             Some(TriggerCause::EntersBattlefield {
-                core_types: vec![],
-                subtypes: vec!["Wizard".to_string()],
+                entrant_filter: TargetFilter::Typed(
+                    TypedFilter::new(TypeFilter::Subtype("Wizard".to_string()))
+                        .controller(ControllerRef::You),
+                ),
                 entrant: CausingObject::Any,
-                entrant_controller: PlayerRelation::Controller,
             })
         );
         // Panharmonicon (verbatim, lowercased): core types only, any controller.
@@ -375,11 +320,32 @@ mod tests {
                 "if an artifact or creature entering causes a triggered ability of a permanent you control to trigger, that ability triggers an additional time."
             ),
             Some(TriggerCause::EntersBattlefield {
-                core_types: vec![CoreType::Artifact, CoreType::Creature],
-                subtypes: vec![],
+                entrant_filter: TargetFilter::Typed(TypedFilter::new(TypeFilter::AnyOf(vec![
+                    TypeFilter::Artifact,
+                    TypeFilter::Creature,
+                ]))),
                 entrant: CausingObject::Any,
-                entrant_controller: PlayerRelation::All,
             })
+        );
+        // Synthetic probes — no printed doubler has these forms; nearest is
+        // Traveling Chocobo. An opponent-controlled entrant is carried; an
+        // entrant word the type-phrase grammar cannot read declines.
+        assert_eq!(
+            classify_trigger_cause(
+                "if a creature an opponent controls entering causes a triggered ability of a permanent you control to trigger, that ability triggers an additional time."
+            ),
+            Some(TriggerCause::EntersBattlefield {
+                entrant_filter: TargetFilter::Typed(
+                    TypedFilter::creature().controller(ControllerRef::Opponent),
+                ),
+                entrant: CausingObject::Any,
+            })
+        );
+        assert_eq!(
+            classify_trigger_cause(
+                "if a nontoken creature you control entering causes a triggered ability of a permanent you control to trigger, that ability triggers an additional time."
+            ),
+            None
         );
     }
 

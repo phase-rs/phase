@@ -50927,10 +50927,10 @@ fn trigger_aboleth_spawn_entering_observer() {
         def.mode,
         TriggerMode::AbilityTriggered {
             cause: TriggerCause::EntersBattlefield {
-                core_types: vec![CoreType::Creature],
-                subtypes: Vec::new(),
+                entrant_filter: crate::types::ability::TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::creature()
+                ),
                 entrant: CausingObject::Any,
-                entrant_controller: crate::types::ability::PlayerRelation::All,
             },
             source: CausedAbilitySource::CausingObject,
         }
@@ -50972,10 +50972,10 @@ fn trigger_strict_proctor_entering_observer() {
         def.mode,
         TriggerMode::AbilityTriggered {
             cause: TriggerCause::EntersBattlefield {
-                core_types: vec![],
-                subtypes: Vec::new(),
+                entrant_filter: crate::types::ability::TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::permanent()
+                ),
                 entrant: CausingObject::Any,
-                entrant_controller: crate::types::ability::PlayerRelation::All,
             },
             source: CausedAbilitySource::Any,
         }
