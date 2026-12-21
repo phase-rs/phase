@@ -53283,7 +53283,7 @@ fn card_subjects_and_from_anywhere_keep_unrestricted_origin() {
     assert_eq!(
         graveyard_leg.origin,
         OriginConstraint::Equals(Zone::Graveyard),
-        "CR 603.6c: the creature-cards-in-your-graveyard leg starts in the graveyard"
+        "CR 109.2a: the creature-cards-in-your-graveyard leg starts in the graveyard"
     );
     assert_eq!(graveyard_leg.destination, Some(Zone::Exile));
     let Some(TargetFilter::Typed(tf)) = &graveyard_leg.valid_card else {

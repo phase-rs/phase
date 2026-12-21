@@ -886,7 +886,7 @@ fn b9_creature_that_was_a_land_on_battlefield_does_not_trigger_from_graveyard() 
     assert_sand_warriors(&runner, 1);
 }
 
-/// B10 (F2, CR 603.6c, CR 608.2c): Come Back Wrong destroys an Ashaya-animated
+/// B10 (F2, CR 603.6c, CR 603.10, CR 608.2c): Come Back Wrong destroys an Ashaya-animated
 /// Grizzly Bears and returns it to the battlefield in the same spell. Sand
 /// Scout checks the zone-change event after the spell finishes; the returned
 /// creature is a land on the battlefield again, not a land card in the

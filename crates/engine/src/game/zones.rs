@@ -1743,6 +1743,18 @@ pub fn apply_resolved_zone_change(
             },
         );
     }
+    // CR 603.6c + CR 603.10: the destination-zone appearance is part of the move,
+    // so the replay applier writes it beside the ledger row (period batching and
+    // cast replay never pass through the live wrappers). The live wrappers
+    // overwrite the same row once their later steps (the CR 702.145b day/night
+    // face reset) have run, so a live move keeps the face it entered with.
+    record_zone_change_after_appearance(
+        state,
+        command.object.object_id,
+        command.from,
+        command.to,
+        &zone_change_record,
+    );
     // CR 700.11: a permanent card was put into its owner's graveyard.
     if command.to == Zone::Graveyard {
         record_descend_on_graveyard_arrival(state, command.object.object_id, expected_owner);
@@ -8866,6 +8878,77 @@ mod tests {
             replayed.resolved_rules_journal, replay_journal_before,
             "applying a recorded transition must not allocate or journal fresh replay authority"
         );
+    }
+
+    /// CR 603.6c + CR 603.10: the destination-zone appearance snapshot of a
+    /// completed move is part of the move, so a recorded command replayed through
+    /// `apply_resolved_zone_change` (period batching, cast replay) must leave the
+    /// same `zone_change_after_appearances` row the live wrapper left. Otherwise a
+    /// replayed slice differs from the live end frame in a field
+    /// `repetition_states_equal` compares, and a later "after the event" trigger
+    /// match cannot read the appearance.
+    #[test]
+    fn a_replayed_zone_change_leaves_the_same_after_appearance_row_as_the_live_move() {
+        for destination in [Zone::Graveyard, Zone::Exile] {
+            let mut live = setup();
+            let id = create_object(
+                &mut live,
+                CardId(12_293),
+                PlayerId(0),
+                "Appearance Source".to_string(),
+                Zone::Battlefield,
+            );
+            live.objects.get_mut(&id).unwrap().card_types.core_types = vec![CoreType::Land];
+            let mut replayed = live.clone();
+
+            move_to_zone(&mut live, id, destination, &mut Vec::new());
+            let command =
+                live.resolved_rules_journal
+                    .entries()
+                    .iter()
+                    .filter_map(|entry| entry.command.as_ref())
+                    .find_map(|command| match command {
+                        crate::types::resolved_commands::ResolvedRulesCommand::ZoneChange(
+                            command,
+                        ) if command.object.object_id == id => Some(command.as_ref().clone()),
+                        _ => None,
+                    })
+                    .expect("the live move records its zone command");
+            let live_row = live
+                .zone_change_after_appearance(&command.zone_change_record)
+                .cloned()
+                .expect("reach-guard: the live move writes its after-appearance row");
+            assert_eq!(live_row.to_zone, destination);
+
+            assert!(
+                replayed
+                    .zone_change_after_appearance(&command.zone_change_record)
+                    .is_none(),
+                "reach-guard: the pre-move state holds no row"
+            );
+            apply_resolved_zone_change(&mut replayed, &command).expect("the recorded move replays");
+
+            assert_eq!(
+                replayed.zone_change_after_appearance(&command.zone_change_record),
+                Some(&live_row),
+                "the replayed move to {destination:?} must leave the live row"
+            );
+            assert_eq!(
+                replayed.zone_change_after_appearances, live.zone_change_after_appearances,
+                "the replayed move to {destination:?} leaves the live ledger"
+            );
+            // The replay applier journals nothing and builds no LKI (it applies a
+            // command already recorded), so those fields differ by design; the
+            // appearance ledger is the field this test owns.
+            let differing =
+                crate::analysis::repetition_delta::repetition_state_diff(&live, &replayed);
+            assert!(
+                differing
+                    .iter()
+                    .all(|field| field.field != "zone_change_after_appearances"),
+                "a replayed move to {destination:?} must not differ from the live end frame in the appearance ledger; differing fields: {differing:?}"
+            );
+        }
     }
 
     /// A live object in `zone` carrying both damage-kind latches and an

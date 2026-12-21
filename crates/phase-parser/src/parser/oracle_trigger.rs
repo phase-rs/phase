@@ -26758,7 +26758,7 @@ fn put_into_graveyard_head(
     }
 }
 
-/// CR 109.2 + CR 603.6c: a subject pinned to an explicit zone ("creature cards
+/// CR 109.2a: a subject pinned to an explicit zone ("creature cards
 /// in your graveyard") names a card in that zone, so its zone change starts there.
 fn subject_names_explicit_zone(filter: &TargetFilter) -> Option<Zone> {
     match filter {
@@ -26779,7 +26779,7 @@ fn subject_names_explicit_zone(filter: &TargetFilter) -> Option<Zone> {
     }
 }
 
-/// CR 109.2 + CR 603.6c + CR 603.10a: the origin of one leg of a mixed subject.
+/// CR 109.2 + CR 109.2a + CR 603.10a: the origin of one leg of a mixed subject.
 /// A printed "from" wins; an explicit zone phrase names that zone; otherwise the
 /// permanent-subject default applies.
 fn subject_clause_origin(

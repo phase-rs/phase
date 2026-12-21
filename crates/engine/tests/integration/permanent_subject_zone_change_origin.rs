@@ -294,6 +294,42 @@ fn kayas_ghostform_triggers_when_enchanted_creature_is_put_into_exile() {
         Zone::Graveyard,
         "Kaya's Ghostform leaves the battlefield when its host is exiled"
     );
+
+    // Keep driving through the Ghostform trigger's resolution: it returns the
+    // exiled card to the battlefield under its controller's control.
+    let mut drained = false;
+    for _ in 0..64 {
+        match cast.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(cast.state_mut());
+            }
+            WaitingFor::Priority { .. } if cast.state().stack.is_empty() => {
+                drained = true;
+                break;
+            }
+            WaitingFor::Priority { .. } => {
+                cast.act(GameAction::PassPriority)
+                    .expect("passing priority while the Ghostform trigger resolves is accepted");
+            }
+            other => panic!("unexpected prompt while resolving the Ghostform trigger: {other:?}"),
+        }
+    }
+    assert!(drained, "the stack must empty after Ghostform's trigger");
+    assert_eq!(
+        cast.state().objects[&bears].zone,
+        Zone::Battlefield,
+        "Kaya's Ghostform's trigger must return Grizzly Bears to the battlefield"
+    );
+    assert_eq!(
+        cast.state().objects[&bears].controller,
+        P0,
+        "Grizzly Bears returns under Kaya's Ghostform's controller (P0)"
+    );
+    assert_eq!(
+        cast.state().objects[&ghostform].zone,
+        Zone::Graveyard,
+        "Kaya's Ghostform stays in the graveyard after the return"
+    );
 }
 
 /// Genju of the Cedars (absent from the fixture, so built from its verbatim
