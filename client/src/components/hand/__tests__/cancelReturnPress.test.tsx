@@ -233,7 +233,8 @@ describe("press on a card returning from a cancelled cast", () => {
     expect(useUiStore.getState().inspectedObjectId).toBe(BOLT);
     fireEvent.pointerUp(card, contact);
     fireEvent.click(card, { detail: 1 });
-    expect(useUiStore.getState().inspectedObjectId).toBe(BOLT);
+    // A touch hold's preview closes when the finger lifts (the docked hand's rule).
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
     expect(dispatchAction).not.toHaveBeenCalled();
   });
 
