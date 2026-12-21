@@ -848,7 +848,8 @@ test("a counted keyword strip drops cells only as its face gets shorter", async 
 });
 
 test("a still split seat paints its counted keyword cells, status and count where the live seat did", async ({ page }) => {
-  await page.setViewportSize({ width: 1024, height: 768 });
+  // The short window keeps the seat zoomed below full size.
+  await page.setViewportSize({ width: 1024, height: 600 });
   await loadBoard(page, 6, { counted: true });
   const pane = page.getByTestId("player-area-1");
   const live = pane.locator(":scope > .flex-col");
@@ -903,7 +904,7 @@ test("a still split seat paints its counted keyword cells, status and count wher
   });
   // The pane's real ResizeObserver asks to relax after resizing; the fit
   // hook holds the picture while trying zoom 1 under it.
-  await page.setViewportSize({ width: 1028, height: 768 });
+  await page.setViewportSize({ width: 1028, height: 600 });
   const sample = await sampler.evaluate(({ promise }) => promise);
   await sampler.dispose();
   if (!sample) throw new Error("The live fit did not create a still seat");
@@ -1006,9 +1007,11 @@ test.describe("coarse pointer", () => {
 
   for (const display of ["art_crop", "full_card"] as const) {
     test(`${display}: Serra Angel's on-card status leaves the tapped Mountain fan count tappable`, async ({ page }) => {
+      // The short window keeps the Mountain fan directly under Serra.
+      await page.setViewportSize({ width: 1024, height: 660 });
       await loadBoard(page, 2, { display, mountainFan: true });
       expect(await page.evaluate(() => [innerWidth, innerHeight, matchMedia("(pointer: coarse)").matches]))
-        .toEqual([1024, 768, true]);
+        .toEqual([1024, 660, true]);
       const pill = statusTrigger(page, SERRA).locator("[data-permanent-status=ring]");
       const fan = card(page, MOUNTAIN_FAN).locator("xpath=ancestor::*[@data-staggered-group]");
       const count = fan.getByRole("button", { name: "Expand Mountain group" });
@@ -1058,9 +1061,10 @@ test.describe("coarse pointer", () => {
   }
 
   test("the Mountain count does not take taps from the face directly above it", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 660 });
     await loadBoard(page, 2, { display: "art_crop", mountainFan: true });
     expect(await page.evaluate(() => [innerWidth, innerHeight, matchMedia("(pointer: coarse)").matches]))
-      .toEqual([1024, 768, true]);
+      .toEqual([1024, 660, true]);
     const upper = card(page, SERRA);
     const count = card(page, MOUNTAIN_FAN).locator("xpath=ancestor::*[@data-staggered-group]")
       .getByRole("button", { name: "Expand Mountain group" });
@@ -1511,7 +1515,8 @@ for (const [control, copySelector] of [
   ["open list", null],
 ] as const) {
   test(`a still split seat retires promptly when a ${control} press ends`, async ({ page }) => {
-    await page.setViewportSize({ width: 1024, height: 768 });
+    // The short window keeps the seat zoomed below full size.
+    await page.setViewportSize({ width: 1024, height: 600 });
     await loadBoard(page, 6, { counted: true });
     const pane = page.getByTestId("player-area-1");
     await expect.poll(() => pane.evaluate((area) => {
@@ -1560,7 +1565,7 @@ for (const [control, copySelector] of [
       return state;
     });
     try {
-      await page.setViewportSize({ width: 1028, height: 768 });
+      await page.setViewportSize({ width: 1028, height: 600 });
       const point = await page.waitForFunction(({ state, selector }) => {
         if (!state.picture?.isConnected) return null;
         const target = selector === null
