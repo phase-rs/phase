@@ -70,6 +70,31 @@ function isStateLost(err: unknown): boolean {
   return err instanceof AdapterError && err.code === AdapterErrorCode.STATE_LOST;
 }
 
+/**
+ * Recovers an engine that a proposal lookup found panicked or lost, unless the decision
+ * that asked (`isCurrent`) or the engine it asked has since been replaced.
+ */
+async function recoverLostEngine(
+  error: unknown,
+  reason: string,
+  sent: ReturnType<typeof useGameStore.getState>,
+  sentClaim: ReturnType<typeof currentEngineClaim>,
+  localOwner: ReturnType<typeof getLocalGameBinding>,
+  isCurrent: (mayReportSentFailure?: boolean) => boolean,
+): Promise<void> {
+  const current = useGameStore.getState();
+  if (!isCurrent(true) || sentClaim !== currentEngineClaim()
+    || sent.adapter !== current.adapter || sent.gameId !== current.gameId || sent.rewindCount !== current.rewindCount) return;
+  if (localOwner) {
+    await handleOwnedLocalEngineFailure(error, localOwner, reason, false, sentClaim, beforeRestoreCommit);
+  } else if (isEnginePanic(error)) {
+    await routePanic(`${reason}-panic`, error.panic, beforeRestoreCommit, sentClaim);
+  } else {
+    const recovered = await attemptStateRehydrate(beforeRestoreCommit, sentClaim);
+    if (!recovered && sentClaim === currentEngineClaim() && isCurrent()) notifyEngineLost(reason);
+  }
+}
+
 function choiceTypeKey(choiceType: string | Record<string, unknown>): string {
   if (typeof choiceType === "string") return choiceType;
   return Object.keys(choiceType)[0] ?? "Unknown";
@@ -574,19 +599,32 @@ export function createAIController(config: AIControllerConfig): AIController {
     if (prompt === loopKeyCheckedPrompt) return false;
     pending = true;
     const generation = ++attemptGeneration;
+    const localOwner = adapter.mutateLocal ? getLocalGameBinding() : undefined;
+    const sentClaim = currentEngineClaim();
+    const sent = useGameStore.getState();
     void (async () => {
+      // A lost engine is left to recovery, whose restored board schedules the next check.
+      let engineLost = false;
       try {
         const proposal = await adapter.getAiLoopKeyProposal!([...aiPlayerIds]);
         if (!active || generation !== attemptGeneration) return;
         if (proposal) await dispatchAiActionProposal(proposal);
         else loopKeyCheckedPrompt = prompt;
       } catch (e) {
-        debugLog(`AI loop-recording key check failed: ${e instanceof Error ? e.message : String(e)}`, "warn");
-        loopKeyCheckedPrompt = prompt;
+        if (isEnginePanic(e) || isStateLost(e)) {
+          engineLost = true;
+          await recoverLostEngine(
+            e, "ai-loopKey", sent, sentClaim, localOwner,
+            () => active && generation === attemptGeneration,
+          );
+        } else {
+          debugLog(`AI loop-recording key check failed: ${e instanceof Error ? e.message : String(e)}`, "warn");
+          loopKeyCheckedPrompt = prompt;
+        }
       } finally {
         if (generation === attemptGeneration) {
           pending = false;
-          if (active) checkAndSchedule();
+          if (active && !engineLost) checkAndSchedule();
         }
       }
     })();
@@ -705,17 +743,10 @@ export function createAIController(config: AIControllerConfig): AIController {
       } catch (error) {
         if (!isEnginePanic(error) && !isStateLost(error)) throw error;
         lookupFailed = true;
-        const current = useGameStore.getState();
-        if (!isAttemptCurrent(attempt, true) || sentClaim !== currentEngineClaim()
-          || sent.adapter !== current.adapter || sent.gameId !== current.gameId || sent.rewindCount !== current.rewindCount) return null;
-        if (localOwner) {
-          await handleOwnedLocalEngineFailure(error, localOwner, "ai-getAction", false, sentClaim, beforeRestoreCommit);
-        } else if (isEnginePanic(error)) {
-          await routePanic("ai-getAction-panic", error.panic, beforeRestoreCommit, sentClaim);
-        } else {
-          const recovered = await attemptStateRehydrate(beforeRestoreCommit, sentClaim);
-          if (!recovered && sentClaim === currentEngineClaim() && isAttemptCurrent(attempt)) notifyEngineLost("ai-getAction");
-        }
+        await recoverLostEngine(
+          error, "ai-getAction", sent, sentClaim, localOwner,
+          (mayReportSentFailure) => isAttemptCurrent(attempt, mayReportSentFailure),
+        );
         return null;
       }
     };

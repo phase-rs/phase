@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
+import type { GameState, LoopRecordingKey } from "../adapter/types";
 import { dispatchActionForGameSession } from "../game/dispatch";
 import { useGameStore } from "../stores/gameStore";
 import { preferencesCanBeSent } from "./useGameplayPreferencesSync";
@@ -11,6 +12,20 @@ export function loopRecordingKeyName(): "Meta" | "Control" {
   return /Mac|iPhone|iPad/.test(navigator.platform) ? "Meta" : "Control";
 }
 
+/** Sends the local seat's key through the dispatch FIFO; false when nothing may be sent now. */
+function sendKey(held: boolean, onSettled: () => void): boolean {
+  if (!preferencesCanBeSent() || isSpectatorModeNow()) return false;
+  const { adapter, gameSessionGeneration } = useGameStore.getState();
+  if (!adapter) return false;
+  const key: LoopRecordingKey = held ? { Held: { scope: "AllTurns" } } : "Released";
+  void dispatchActionForGameSession(
+    { type: "SetLoopRecordingKey", data: { key } },
+    adapter,
+    gameSessionGeneration,
+  ).finally(onSettled);
+  return true;
+}
+
 /**
  * CR 732.2a: under Tournament loop detection, keeps the engine's record of the local seat's
  * loop-recording key in line with the keyboard. The engine decides what the key means.
@@ -18,29 +33,40 @@ export function loopRecordingKeyName(): "Meta" | "Control" {
 export function useLoopRecordingKey(): void {
   const gameState = useGameStore((s) => s.gameState);
   const enabled = gameState?.loop_detection?.type === "Tournament";
-  const engineHeld = gameState?.loop_keys_held?.includes(getPlayerId()) ?? false;
-  const [held, setHeld] = useState(false);
+  const engineHeld = gameState?.loop_keys_held?.[getPlayerId()] === "AllTurns";
+  const held = useRef(false);
+  const inFlight = useRef(0);
+  // The engine state a reconcile last sent against, so a refused send is not repeated.
+  const reconciled = useRef<GameState | null>(null);
   const [settled, setSettled] = useState(0);
-  const inFlight = useRef(false);
-  const latestHeld = useRef(held);
 
-  useEffect(() => {
-    latestHeld.current = held;
-  }, [held]);
+  const send = useCallback((next: boolean) => {
+    const onSettled = () => {
+      inFlight.current -= 1;
+      setSettled((count) => count + 1);
+    };
+    if (sendKey(next, onSettled)) inFlight.current += 1;
+  }, []);
 
   useEffect(() => {
     if (!enabled) {
-      setHeld(false);
+      held.current = false;
       return undefined;
     }
     const name = loopRecordingKeyName();
+    // Every edge is sent in order: the engine reads a release and a new press as two holds.
+    const edge = (next: boolean) => {
+      if (held.current === next) return;
+      held.current = next;
+      send(next);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === name && !e.repeat) setHeld(true);
+      if (e.key === name && !e.repeat) edge(true);
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === name) setHeld(false);
+      if (e.key === name) edge(false);
     };
-    const onBlur = () => setHeld(false);
+    const onBlur = () => edge(false);
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", onBlur);
@@ -49,22 +75,12 @@ export function useLoopRecordingKey(): void {
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [enabled]);
+  }, [enabled, send]);
 
   useEffect(() => {
-    if (!enabled || held === engineHeld || inFlight.current) return;
-    if (!preferencesCanBeSent() || isSpectatorModeNow()) return;
-    const { adapter, gameSessionGeneration } = useGameStore.getState();
-    if (!adapter) return;
-    inFlight.current = true;
-    void dispatchActionForGameSession(
-      { type: "SetLoopRecordingKey", data: { key: held ? "Held" : "Released" } },
-      adapter,
-      gameSessionGeneration,
-    ).finally(() => {
-      inFlight.current = false;
-      // A key change made while this send was in flight found the effect blocked.
-      if (latestHeld.current !== held) setSettled((count) => count + 1);
-    });
-  }, [enabled, held, engineHeld, gameState, settled]);
+    if (!enabled || inFlight.current > 0 || held.current === engineHeld) return;
+    if (!gameState || reconciled.current === gameState) return;
+    reconciled.current = gameState;
+    send(held.current);
+  }, [enabled, engineHeld, gameState, settled, send]);
 }

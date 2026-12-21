@@ -7785,7 +7785,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a: a restored session has every seat disconnected, so no key comes back held.
+    /// CR 732.2a: the engine's checked restore releases every key, so none comes back held.
     #[test]
     fn a_restored_session_holds_no_loop_recording_key() {
         use engine::types::game_state::LoopDetectionMode;

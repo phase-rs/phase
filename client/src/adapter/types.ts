@@ -5740,9 +5740,10 @@ export interface GameState {
   /** CR 732.2a: opt-in gate for the live combo-detector (default Off). Set from the
    *  match's immutable `MatchConfig` at game creation; not mutable mid-game. */
   loop_detection?: LoopDetectionMode;
-  /** CR 732.2a: the seats holding their loop-recording key under Tournament; the engine
-   *  shows each viewer only its own entry. Omitted when empty. */
-  loop_keys_held?: PlayerId[];
+  /** CR 732.2a: the seats holding their loop-recording key under Tournament, each with
+   *  the turns its window covers; the engine shows each viewer only its own entry.
+   *  Omitted when empty. */
+  loop_keys_held?: Record<number, PhaseStopScope>;
   /** CR 101.4 + CR 101.4b: engine-projected APNAP scoped-unless poll state.
    *  Public sacrifice selections keep their chosen object ids; discard card
    *  identities are redacted by the engine for non-owning viewers. */
@@ -6157,7 +6158,7 @@ export type LoopDetectionMode =
   | { type: "Tournament" };
 
 /** Mirrors `engine::types::game_state::LoopRecordingKey`. */
-export type LoopRecordingKey = "Held" | "Released";
+export type LoopRecordingKey = { Held: { scope: PhaseStopScope } } | "Released";
 
 // ── Source attribution (CR 613 layers) ───────────────────────────────────
 

@@ -475,10 +475,11 @@ function releaseDispatchMutex(generation: DispatchGeneration): void {
   }
 }
 
-/** Actions that report a physical event (an Un-card touch) rather than answer
- *  a prompt: every submission is a separate instance. */
+/** Actions that report a physical event (an Un-card touch, a loop-recording key
+ *  edge) rather than answer a prompt: every submission is a separate instance. */
 function isRepeatableEvent(action: DispatchCommand): boolean {
-  return action.type === "UnAction" && action.data.action.type === "TouchObject";
+  return (action.type === "UnAction" && action.data.action.type === "TouchObject")
+    || action.type === "SetLoopRecordingKey";
 }
 
 /** Structural equality for GameAction — action objects are small plain JSON. */

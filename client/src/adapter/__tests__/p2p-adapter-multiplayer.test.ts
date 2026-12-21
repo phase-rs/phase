@@ -23,7 +23,7 @@ import { trackSeatActivations } from "../../components/board/seatActivation";
 import { dispatchActionWithOutcome } from "../../game/dispatch";
 import { retainTouchTracking, UN_TOUCH_ATTRIBUTE, UN_TOUCH_INCARNATION_ATTRIBUTE } from "../../game/unTouch";
 import { P2PGuestAdapter, P2PHostAdapter, playerSlotsFromSeatView, type P2PAdapterEvent } from "../p2p-adapter";
-import { AdapterError, AdapterErrorCode, supportsAiDecisionDiagnostics, supportsMatchConcede, supportsTakeback, supportsTurnRewind, type EngineSnapshot, type FormatConfig, type GameAction, type GameEvent, type GameLogEntry, type GameState, type PersistedGameState, type WaitingFor, type RestoredGameStateResult, type TakebackReply, type TakebackVote } from "../types";
+import { AdapterError, AdapterErrorCode, supportsAiDecisionDiagnostics, supportsMatchConcede, supportsTakeback, supportsTurnRewind, type EngineSnapshot, type FormatConfig, type GameAction, type GameEvent, type GameLogEntry, type GameState, type MatchConfig, type PersistedGameState, type WaitingFor, type RestoredGameStateResult, type TakebackReply, type TakebackVote } from "../types";
 import { PROTOCOL_VERSION, type WsAdapterEvent } from "../ws-adapter";
 import type { InteractionChoiceId, InteractionId, InteractionSubmission } from "../generated/interaction";
 import { isTeammateSeat } from "../../viewmodel/gameStateView";
@@ -1008,6 +1008,7 @@ function makeHost(
   gracePeriodMs = 5_000,
   formatConfig?: FormatConfig,
   persistence?: { gameId: string; roomCode: string },
+  matchConfig?: MatchConfig,
 ) {
   const { peer, onGuestConnected, emitConnection } = createFakePeer();
   const hostDeck = {
@@ -1021,7 +1022,7 @@ function makeHost(
     onGuestConnected,
     playerCount,
     formatConfig,
-    undefined,
+    matchConfig,
     gracePeriodMs,
     undefined,
     true,
@@ -8449,6 +8450,115 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       await p2pFinalStateCommitment(terminalState),
     );
     adapter.dispose();
+  });
+
+  describe("seats under Tournament loop detection", () => {
+    const AI_KIND = { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } } as const;
+    const EMPTY_DECK = { type: "guest_deck", deckData: { player: { main_deck: [], sideboard: [] } } } as const;
+
+    /** Seats an AI at `seatIndex`, as the engine's seat reducer does. */
+    async function seatAi(adapter: P2PHostAdapter, seatIndex: number) {
+      mocks.applySeatMutation.mockImplementationOnce(async (stateJson: string) => {
+        const state = JSON.parse(stateJson) as { seats: unknown[] };
+        state.seats[seatIndex] = AI_KIND;
+        return {
+          state,
+          delta: {
+            mutatedSeats: [seatIndex], invalidatedTokens: [], removedAi: [],
+            newAi: [[seatIndex, "Medium", { main_deck: [], sideboard: [], commander: [] }]],
+            renumbering: null, nowStarted: false,
+          },
+        } as unknown as Awaited<ReturnType<typeof mocks.applySeatMutation>>;
+      });
+      await adapter.applySeatMutation({ type: "SetKind", data: { seatIndex, kind: AI_KIND } });
+    }
+
+    /** Presses Start as the lobby does. */
+    function pressStart(adapter: P2PHostAdapter) {
+      adapter.startNow();
+      return adapter.startPregameGame();
+    }
+
+    it("refuses a start when a guest's disconnect empties a seat after Start was pressed", async () => {
+      const { adapter, emitConnection } = makeHost(5);
+      await adapter.initialize();
+      const guestA = await joinGuest(emitConnection, EMPTY_DECK);
+      await seatAi(adapter, 2);
+      await seatAi(adapter, 4);
+      await joinGuest(emitConnection, EMPTY_DECK);
+      expect(adapter.getPlayerSlots().map((slot) => slot.kind.type))
+        .toEqual(["HostHuman", "JoinedHuman", "Ai", "JoinedHuman", "Ai"]);
+
+      guestA.simulateClose();
+      await expect(pressStart(adapter)).rejects.toMatchObject({ code: "P2P_ERROR", recoverable: false });
+
+      expect(mockInitializeHostGame).not.toHaveBeenCalled();
+      adapter.dispose();
+    });
+
+    it("starts a full room pressed at once", async () => {
+      const { adapter, emitConnection } = makeHost(3);
+      await adapter.initialize();
+      await joinGuest(emitConnection, EMPTY_DECK);
+      await seatAi(adapter, 2);
+
+      await expect(pressStart(adapter)).resolves.toBeDefined();
+      expect(mockInitializeHostGame).toHaveBeenCalledOnce();
+      adapter.dispose();
+    });
+
+    it("asks for the AI's key by its engine seat after a deliberate partial start", async () => {
+      const { adapter, emitConnection } = makeHost(4);
+      await adapter.initialize();
+      const guestA = await joinGuest(emitConnection, EMPTY_DECK);
+      await seatAi(adapter, 2);
+      await joinGuest(emitConnection, EMPTY_DECK);
+      guestA.simulateClose();
+      await vi.waitFor(() => expect(adapter.getPlayerSlots().map((slot) => slot.kind.type))
+        .toEqual(["HostHuman", "WaitingHuman", "Ai", "JoinedHuman"]));
+      await pressStart(adapter);
+      // Engine seats are Host 0, AI 1, guest 2.
+      const [, , playerCount] = mockInitializeHostGame.mock.calls[0] as unknown as [unknown, unknown, number];
+      expect(playerCount).toBe(3);
+
+      mockGetState.mockResolvedValue({
+        ...gameStateFactory.withPlayers(0, 1, 2).onTurn(3).build(),
+        waiting_for: { type: "Priority", data: { player: 0 } },
+        priority_player: 0,
+        loop_detection: { type: "Tournament" },
+      });
+      (mocks.getAiLoopKeyProposal as ReturnType<typeof vi.fn>).mockReset().mockResolvedValue(null);
+      await adapter.submitAction({ type: "PassPriority" } as never, 0);
+
+      expect(mocks.getAiLoopKeyProposal).toHaveBeenCalledWith([1]);
+      adapter.dispose();
+    });
+
+    it.each([
+      ["Tournament", 1],
+      ["Off", 0],
+    ] as const)("releases a disconnected guest's key in the engine while play is paused (%s)", async (mode, releases) => {
+      const { adapter, emitConnection } = makeHost(3, 5_000, undefined, undefined, {
+        match_type: "Bo1",
+        loop_detection: { type: mode },
+      });
+      await adapter.initialize();
+      const guest = await joinGuest(emitConnection, EMPTY_DECK);
+      await joinGuest(emitConnection, EMPTY_DECK);
+      await adapter.initializeGame();
+      mockSubmitAction.mockClear();
+
+      guest.simulateClose();
+      await flushPromises();
+
+      expect((adapter as unknown as { gameRunState: string }).gameRunState).toBe("paused-disconnect");
+      const keySends = mockSubmitAction.mock.calls.filter(([action]) =>
+        (action as GameAction).type === "SetLoopRecordingKey");
+      expect(keySends).toEqual(
+        Array.from({ length: releases }, () => [{ type: "SetLoopRecordingKey", data: { key: "Released" } }, 1]),
+      );
+      adapter.dispose();
+    });
   });
 });
 

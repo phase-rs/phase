@@ -1976,6 +1976,8 @@ export class P2PHostAdapter implements EngineAdapter {
   private rejectPregameReady!: (err: unknown) => void;
   private pregameReady!: Promise<void>;
   private allowPartialStart = false;
+  /** The seats filled when the host pressed Start; a partial start refuses if one has since emptied. */
+  private seatsFilledAtStart: number[] = [];
 
   /**
    * Identifier used as the key when this adapter writes its resume
@@ -2631,6 +2633,8 @@ export class P2PHostAdapter implements EngineAdapter {
    */
   startNow(): void {
     this.allowPartialStart = true;
+    this.seatsFilledAtStart = this.pregameSeatState.seats.flatMap((seat, index) =>
+      seat.type === "WaitingHuman" ? [] : [index]);
     const resolvers = this.guestDeckResolvers.splice(0);
     for (const r of resolvers) r();
   }
@@ -2849,9 +2853,10 @@ export class P2PHostAdapter implements EngineAdapter {
     }
   }
 
-  /** The seats of this room the host runs as AI. */
+  /** The engine seats of this room the host runs as AI. */
   private aiSeatIndices(): number[] {
-    return this.pregameSeatState.seats.flatMap((seat, index) => (seat?.type === "Ai" ? [index] : []));
+    const seats = this.pregameSeatState.seats;
+    return seats.flatMap((seat, index) => (seat?.type === "Ai" ? [remapArchenemySeat(seats, index)] : []));
   }
 
   /** The engine's proposal for the AI seat that owns the pending decision, if any. */
@@ -3781,9 +3786,15 @@ export class P2PHostAdapter implements EngineAdapter {
       }
       const allowPartialStart = this.allowPartialStart;
       this.allowPartialStart = false;
+      const seatsFilledAtStart = this.seatsFilledAtStart;
+      this.seatsFilledAtStart = [];
       const hasWaitingSeats = this.pregameSeatState.seats.some((seat) => seat.type === "WaitingHuman");
       if (hasWaitingSeats && !allowPartialStart) {
         throw new AdapterError("P2P_ERROR", "Fill or remove all open seats before starting", false);
+      }
+      // A seat emptied after Start would renumber every later seat in the compacted engine order.
+      if (allowPartialStart && seatsFilledAtStart.some((seat) => this.pregameSeatState.seats[seat]?.type === "WaitingHuman")) {
+        throw new AdapterError("P2P_ERROR", "A player left while the game was starting", false);
       }
 
       const hostDeck = this.hostDeckData as DeckListPayload;
@@ -7114,7 +7125,22 @@ export class P2PHostAdapter implements EngineAdapter {
     // ordinary inactivity timeout instead of pausing for the reconnect grace.
     // A concession already in flight owns the seat's socket until it settles.
     if (!this.concedingSeats.has(pid)) this.nativeBridge?.suspendGuest(pid);
+    this.releaseAwaySeatLoopKey(pid);
     this.announceSeatAway(pid);
+  }
+
+  /**
+   * CR 732.2a: an away seat cannot hold its loop-recording key, so the engine's key writer
+   * releases it. A native host's server does this when the suspended seat's socket closes.
+   */
+  private releaseAwaySeatLoopKey(pid: PlayerId): void {
+    if (this.nativeBridge || this.matchConfig?.loop_detection?.type !== "Tournament") return;
+    const release: GameAction = { type: "SetLoopRecordingKey", data: { key: "Released" } };
+    void this.applyBrowserMutation(() => this.wasm.submitAction(release, pid)).catch((err) => {
+      traceAdapter("Host", "away-seat-loop-key-release-error", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
   }
 
   publishPendingDisconnect(listener: P2PAdapterEventListener): void {
@@ -7158,6 +7184,7 @@ export class P2PHostAdapter implements EngineAdapter {
       this.armResumeGrace(pid);
       if (this.gameRunState === "running") this.gameRunState = "paused-disconnect";
       this.nativeBridge?.suspendGuest(pid);
+      this.releaseAwaySeatLoopKey(pid);
       this.announceSeatAway(pid);
     }
     // A resumed host loads the persisted cache as-is.
