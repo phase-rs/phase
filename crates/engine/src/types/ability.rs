@@ -7344,6 +7344,17 @@ impl ResolvedAbility {
         }
     }
 
+    /// CR 608.2c + CR 109.5: a reader of this ability with "that player"
+    /// (`ControllerRef::ScopedPlayer` and the other scoped-player references) bound
+    /// to `player`, for evaluating one player's filter or quantity. The controller
+    /// is unchanged, so "you" keeps its meaning; the chain, its children and its
+    /// trigger binding are untouched (unlike `set_scoped_player_recursive`).
+    pub fn scoped_to_player(&self, player: PlayerId) -> Self {
+        let mut scoped = self.clone();
+        scoped.scoped_player = Some(player);
+        scoped
+    }
+
     /// Bind the current player for a `player_scope` resolution pass across the
     /// local ability chain. This intentionally does not change `controller`.
     pub fn set_scoped_player_recursive(&mut self, player: PlayerId) {

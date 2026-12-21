@@ -2986,6 +2986,16 @@ fn split_comma_clause_boundary(current: &str, remainder: &str) -> Option<(Clause
         return Some((ClauseBoundary::Comma, whitespace_len + "and ".len()));
     }
 
+    // CR 611.2a + CR 608.2c: "<effect A>, and until your next turn, <effect B>
+    // and <effect C>" (Perch Protection) — a conjunct headed by its own leading
+    // duration is its own instruction, and that window scopes the predicates it
+    // heads, not the clause before it. Cut it off after its "and " so the chunk
+    // opens with the duration phrase and the clause parser reads it as a head
+    // window.
+    if starts_leading_duration_conjunct(&trimmed_lower) {
+        return Some((ClauseBoundary::Comma, whitespace_len + "and ".len()));
+    }
+
     // CR 205.2a + CR 205.3a + CR 608.2c: keep an "exile all/each A, all B, and
     // all C" union intact — a comma before a "[all|each] <type>" continuation is
     // a union delimiter, not a clause boundary (Everything Comes to Dust). Legs
@@ -3286,6 +3296,17 @@ fn starts_windowed_graveyard_redirect_conjunct(remainder_lower: &str) -> bool {
             )
             .is_some()
         })
+}
+
+/// CR 611.2a: Does the lowercase text after a comma open an "and"-joined
+/// conjunct headed by its own leading duration ("and until your next turn,
+/// …")? `lower::strip_leading_duration` is the single authority for the
+/// leading-duration grammar, the same one the clause parser reads a head window
+/// with.
+fn starts_leading_duration_conjunct(remainder_lower: &str) -> bool {
+    tag::<_, _, OracleError<'_>>("and ")
+        .parse(remainder_lower)
+        .is_ok_and(|(conjunct, _)| super::lower::strip_leading_duration(conjunct).is_some())
 }
 
 /// The text up to the first sentence boundary (". "), or all of it when the text

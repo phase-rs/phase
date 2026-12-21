@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
-    AbilityDefinition, DieRollIgnoreRule, DieRollModifier, Effect, EffectError, EffectKind,
-    ResolvedAbility, TargetFilter, TargetRef,
+    effect_owns_resolution_zone_choice, AbilityDefinition, DieRollIgnoreRule, DieRollModifier,
+    Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, ResolvingTriggerContext, WaitingFor};
@@ -971,11 +971,23 @@ pub(crate) fn resume_after_ignore(
             // sub_abilities, conditions, etc.). `ResolvedAbility::new` with only the
             // effect drops `player_scope`, so "each opponent loses N life" on a d20
             // table (Herald of Hadar) incorrectly hit the controller (#2026).
+            // CR 706.3a + CR 608.2d: a row that owns a resolution zone choice
+            // ("a land card from among those cards") picks from its own
+            // population as it resolves; the roll's bound objects are not its
+            // pick.
+            let row_targets = if effect_owns_resolution_zone_choice(
+                &branch.effect.effect,
+                branch.effect.target_choice_timing,
+            ) {
+                Vec::new()
+            } else {
+                targets.clone()
+            };
             let mut sub = build_resolved_from_def_with_targets_and_chain_root(
                 &branch.effect,
                 source_id,
                 controller,
-                targets.clone(),
+                row_targets,
                 chain_root_targets.clone(),
             );
             // CR 706.3b + CR 400.7: the row is part of the ability that rolled, so

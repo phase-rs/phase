@@ -368,10 +368,11 @@ pub fn resolve_combat_damage(
             current.first_strike_participants = Some(first_strike_participants.clone());
         }
     }
-    let has_first_or_double = !first_strike_participants.is_empty();
 
     // --- First strike sub-step ---
-    if has_first_or_double && !combat.first_strike_done {
+    if pending_combat_damage_sub_step(&combat, &first_strike_participants)
+        == CombatDamageSubStep::FirstStrike
+    {
         if let Some(waiting) = collect_damage_assignments(state, CombatDamageSubStep::FirstStrike) {
             return Some(waiting);
         }
@@ -467,11 +468,11 @@ fn finish_combat_damage_sub_step(
     // marker for that batch, so the FIRST-STRIKE sub-step always carries it, and
     // the regular sub-step carries it only when it is the ONLY sub-step.
     //
-    // Reproduces the previous `!combat.first_strike_done && !has_first_or_double`,
-    // which read the entry-time clone. Evaluated BEFORE the `regular_damage_done`
-    // write. Equivalent for both reachable entry states (one combat damage step per
-    // call, so the first-strike step is never followed by the regular step in the
-    // same call):
+    // Reproduces the previous `!combat.first_strike_done` with an empty
+    // first-strike participant set, which read the entry-time clone. Evaluated
+    // BEFORE the `regular_damage_done` write. Equivalent for both reachable entry
+    // states (one combat damage step per call, so the first-strike step is never
+    // followed by the regular step in the same call):
     //   * no first strike, single sub-step               -> true  (== old true)
     //   * re-entry after a prior call's first strike     -> first_strike_done -> false
     let include_phase_event = match sub_step {
@@ -847,6 +848,20 @@ fn combat_first_strike_participants(
         .collect()
 }
 
+/// CR 510.4: the combat damage step a pending assignment belongs to — the first
+/// (first/double strike) step while it has participants and has not run, else the
+/// regular step.
+pub(crate) fn pending_combat_damage_sub_step(
+    combat: &CombatState,
+    first_strike_participants: &std::collections::HashSet<ObjectId>,
+) -> CombatDamageSubStep {
+    if !first_strike_participants.is_empty() && !combat.first_strike_done {
+        CombatDamageSubStep::FirstStrike
+    } else {
+        CombatDamageSubStep::Regular
+    }
+}
+
 fn deals_in_substep(
     obj: &GameObject,
     sub_step: CombatDamageSubStep,
@@ -901,11 +916,7 @@ pub fn participates_in_pending_combat_damage_substep(
         .first_strike_participants
         .clone()
         .unwrap_or_else(|| combat_first_strike_participants(state, combat));
-    let sub_step = if !first_strike_participants.is_empty() && !combat.first_strike_done {
-        CombatDamageSubStep::FirstStrike
-    } else {
-        CombatDamageSubStep::Regular
-    };
+    let sub_step = pending_combat_damage_sub_step(combat, &first_strike_participants);
     deals_in_substep(object, sub_step, &first_strike_participants)
         && combat_damage_amount(object) > 0
 }

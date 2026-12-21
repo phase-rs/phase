@@ -6773,7 +6773,12 @@ fn ability_has_no_legal_resolution_targets(
         // etc.), all of which are ALWAYS resolvable. Testing raw `target_filter()`
         // here would fork from that authority and silently drop an auto-accepted
         // "you may put a creature from your hand …" trigger (Kaalia et al.).
+        // CR 608.2d + CR 115.10a: a described Resolution-timed choice (such as an
+        // untargeted "you may turn a creature you control face up") does not
+        // declare a stack slot at all; it is chosen while applying the effect,
+        // so it must never be classified inert for lacking one.
         (crate::types::ability::extract_target_filter_from_effect(&ability.effect).is_some()
+            && ability.target_choice_timing == TargetChoiceTiming::Stack
             && slots.is_empty())
             || (!slots.is_empty() && slots.iter().all(|slot| slot.legal_targets.is_empty()))
     });
@@ -9404,19 +9409,37 @@ mod tests {
     fn auto_accepted_no_target_slot_ability_is_not_inert() {
         let source_id = ObjectId(100);
         let origin = MayTriggerOrigin::Printed { trigger_index: 0 };
-        for effect in [
-            Effect::Draw {
-                count: QuantityExpr::Fixed { value: 1 },
-                target: TargetFilter::Controller,
-            },
-            Effect::Sacrifice {
-                target: TargetFilter::Typed(TypedFilter::creature()),
-                count: QuantityExpr::Fixed { value: 1 }.into(),
-                min_count: 0,
-            },
+        for (effect, timing) in [
+            (
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+                TargetChoiceTiming::Stack,
+            ),
+            (
+                Effect::Sacrifice {
+                    target: TargetFilter::Typed(TypedFilter::creature()),
+                    count: QuantityExpr::Fixed { value: 1 }.into(),
+                    min_count: 0,
+                },
+                TargetChoiceTiming::Stack,
+            ),
+            // CR 608.2d + CR 115.10a: a described Resolution-timed turn-face-up
+            // surfaces an extractor filter but declares no stack slot; it is
+            // still always resolvable and must not be classified inert.
+            (
+                Effect::TurnFaceUp {
+                    target: TargetFilter::Typed(
+                        TypedFilter::creature().controller(ControllerRef::You),
+                    ),
+                },
+                TargetChoiceTiming::Resolution,
+            ),
         ] {
             let mut state = setup();
             let mut ability = ResolvedAbility::new(effect, vec![], source_id, PlayerId(0));
+            ability.target_choice_timing = timing;
             ability.optional = true;
             ability.may_trigger_origin = Some(origin.clone());
             state.set_may_trigger_auto_choice(

@@ -4229,6 +4229,14 @@ pub(crate) fn parse_static_line_inner(
         return Some(def);
     }
 
+    // --- "Planeswalkers you control aren't put into their owners' graveyards
+    // for having 0 loyalty." (CR 704.5i) ---
+    // Sanctum Lurker: the controller-scoped affected filter is checked
+    // per-permanent by the zero-loyalty SBA.
+    if let Some(def) = parse_zero_loyalty_exemption(&tp, &text) {
+        return Some(def);
+    }
+
     // --- "You may cast [type] spells as though they had flash" (CR 601.3b / CR 702.8a) ---
     // Emits `CastWithFlash` with the spell-type filter, a timing permission read
     // by `spell_has_effective_flash` that preserves the "creature spells" restriction.

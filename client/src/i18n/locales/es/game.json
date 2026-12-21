@@ -916,7 +916,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} de maná",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}} colores",
+    "paidColorsSpent_one": "{{count}} color",
+    "paidColorsSpent_few": "{{count}} colores",
+    "paidColorsSpent_many": "{{count}} colores",
+    "paidColorsSpent_other": "{{count}} colores",
     "paidKicked": "estímulo",
     "paidKickedTimes": "estímulo ×{{count}}",
     "paidAdditionalCost": "coste extra",
@@ -2257,6 +2260,16 @@
     "attachments": "Con {{names}}"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "¿Pagar el coste de cría de {{cost}}?",
+      "pay": "Pagar cría",
+      "without": "Continuar sin cría"
+    },
+    "buyback": {
+      "question": "¿Pagar el coste de recuperar de {{cost}}?",
+      "pay": "Pagar recuperar",
+      "without": "Continuar sin recuperar"
+    },
     "kicker": {
       "question": "¿Pagar el estímulo {{cost}}?",
       "multi": "¿Pagar el multiestímulo {{cost}}?",

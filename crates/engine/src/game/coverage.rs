@@ -45,7 +45,7 @@ use crate::types::ability::{
     SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption, SpellCastingOptionKind,
     SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition, StaticDefinition,
     TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
-    ZoneRef,
+    ZoneChangeOccurrence, ZoneRef,
 };
 use crate::types::ability::{
     CastFromZoneDriver, ChosenColorBy, ChosenCreatureTypeBy, LingeringCastBudget,
@@ -60,7 +60,9 @@ use crate::types::keywords::{protection_card_type_is_satisfiable, Keyword, Prote
 use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost, ManaCostShard, ManaSpellGrant};
 use crate::types::phase::Phase;
 use crate::types::replacements::ReplacementEvent;
-use crate::types::statics::{CostModifyMode, CostReductionReach, StaticMode};
+use crate::types::statics::{
+    CostModifyMode, CostReductionReach, RuleModExemptionAction, StaticMode,
+};
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::{EtbTapState, Zone};
 use nom::branch::alt;
@@ -5326,6 +5328,9 @@ fn trigger_details(trig: &TriggerDefinition) -> Vec<(String, String)> {
     if let Some(ordinal) = trig.attack_declaration_ordinal {
         d.push(("attack declaration ordinal".into(), ordinal.to_string()));
     }
+    if trig.zone_change_occurrence == Some(ZoneChangeOccurrence::FirstEachTurn) {
+        d.push(("zone change occurrence".into(), "first each turn".into()));
+    }
     // CR 509.3e: the blocker-count threshold decides whether a becomes-blocked
     // trigger fires at all, so it belongs in the parse-diff signature.
     if let Some(threshold) = &trig.blocker_count {
@@ -9221,21 +9226,25 @@ enum AbilityNodeGap<'a> {
     UnboundControlRecipient,
 }
 
-/// The coverage label for a GiveControl whose player recipient ("target player", "target
-/// opponent", "an opponent") is never announced or chosen: `resolve_give` binds it only when
-/// exactly one player qualifies, so it fails with two or more qualifying players (every game for
-/// "target player").
+/// The coverage label for a GiveControl whose player recipient ("an opponent") is
+/// never announced or chosen: `resolve_give` binds it only when exactly one
+/// player qualifies, so it fails with two or more qualifying players.
+/// Declared recipients ("target player", "target opponent") announce via slots
+/// and retired from this gap; the label key stays stable.
 pub const GIVE_CONTROL_UNBOUND_RECIPIENT_GAP: &str = "Effect:give_control_unbound_recipient";
 
-/// CR 601.2c / CR 608.2d: a "target player/opponent" or "an opponent" recipient that no target
-/// slot or choice binds, so `unique_recipient_from_filter` resolves it only when one player
-/// qualifies.
+/// CR 601.2c / CR 608.2d: a still-unbound GiveControl recipient — bare
+/// `TargetFilter::Opponent` ("an opponent"), or a declared-target shape the
+/// announcement gate does not fire on — that no target slot or choice binds,
+/// so `unique_recipient_from_filter` resolves it only when one player
+/// qualifies. Reuses the gate as the single authority.
 fn give_control_recipient_is_unbound(effect: &Effect) -> bool {
     matches!(
         effect,
         Effect::GiveControl { recipient, .. }
-            if matches!(recipient, TargetFilter::Player)
-                || crate::types::ability::payer_is_declared_target(recipient)
+            if matches!(recipient, TargetFilter::Opponent)
+                || (crate::types::ability::payer_is_declared_target(recipient)
+                    && crate::types::ability::give_control_recipient_slot_filter(effect).is_none())
     )
 }
 
@@ -15078,10 +15087,16 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                     || effective_lower.contains("can't lose the game")
             }
             StaticMode::CantWinTheGame => effective_lower.contains("can't win the game"),
-            // CR 704.5j: Mirror Gallery / Sakashima class — legend-rule exemption.
-            StaticMode::LegendRuleDoesntApply => {
-                effective_lower.contains("legend rule") && effective_lower.contains("doesn't apply")
-            }
+            // CR 704.5j / CR 704.5i: legend-rule and zero-loyalty exemption lines are
+            // covered textually by action so each unified action matches only its own
+            // printed predicate.
+            StaticMode::RuleModExemption { action } => match action {
+                RuleModExemptionAction::LegendRule => {
+                    effective_lower.contains("legend rule")
+                        && effective_lower.contains("doesn't apply")
+                }
+                RuleModExemptionAction::ZeroLoyalty => effective_lower.contains("0 loyalty"),
+            },
             StaticMode::CantCauseSacrificeOrExile { .. } => {
                 effective_lower.contains("triggered abilities")
                     && effective_lower.contains("can't cause you to")
@@ -22792,6 +22807,65 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             rarities: Default::default(),
             attraction_lights: vec![],
         }
+    }
+
+    /// CR 704.5j / CR 704.5i: the unified `RuleModExemption` coverage arm is
+    /// action-specific — each action matches only its own printed predicate,
+    /// and each action's registry key stays supported.
+    #[test]
+    fn rule_mod_exemption_coverage_text_is_action_specific() {
+        use crate::parser::oracle_static::parse_static_line;
+
+        const LURKER_LINE: &str = "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.";
+        const GALLERY_LINE: &str = "The \"legend rule\" doesn't apply.";
+
+        let mut face = make_face();
+
+        // Zero-loyalty action: positive and wrong-action sibling.
+        let mut zero = parse_static_line(LURKER_LINE).expect("parsed Sanctum Lurker line");
+        assert_eq!(
+            zero.mode,
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::ZeroLoyalty,
+            }
+        );
+        zero.description = None;
+        face.oracle_text = Some(LURKER_LINE.into());
+        face.static_abilities = vec![zero.clone()];
+        assert!(audit_card_lines(LURKER_LINE, &face).is_empty());
+        assert!(card_face_coverage(&face).is_supported());
+
+        let mut zero_with_legend_action = zero;
+        zero_with_legend_action.mode = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        };
+        face.static_abilities = vec![zero_with_legend_action];
+        assert!(audit_card_lines(LURKER_LINE, &face)
+            .iter()
+            .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })));
+
+        // Legend-rule action: positive and wrong-action sibling.
+        let mut legend = parse_static_line(GALLERY_LINE).expect("parsed Mirror Gallery line");
+        assert_eq!(
+            legend.mode,
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::LegendRule,
+            }
+        );
+        legend.description = None;
+        face.oracle_text = Some(GALLERY_LINE.into());
+        face.static_abilities = vec![legend.clone()];
+        assert!(audit_card_lines(GALLERY_LINE, &face).is_empty());
+        assert!(card_face_coverage(&face).is_supported());
+
+        let mut legend_with_zero_action = legend;
+        legend_with_zero_action.mode = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLoyalty,
+        };
+        face.static_abilities = vec![legend_with_zero_action];
+        assert!(audit_card_lines(GALLERY_LINE, &face)
+            .iter()
+            .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })));
     }
 
     #[test]
@@ -31819,10 +31893,13 @@ mod unpublished_event_source_tests {
         assert_eq!(audit_semantic(&db).total_supported_audited, 2);
     }
 
-    /// CR 601.2c / CR 608.2d: a `TargetFilter::Player` or declared-target player
-    /// recipient of GiveControl is a coverage gap; a context recipient is not.
+    /// CR 601.2c / CR 608.2d: announced GiveControl recipients ("target player",
+    /// "target opponent") claim slots and retired from the unbound-recipient
+    /// gap; bare-`Opponent` ("an opponent") recipients are still gapped; a
+    /// context recipient is not.
     #[test]
     fn give_control_player_recipient_is_an_unbound_recipient_gap() {
+        // Retired: declared recipients announce via slots (no gap).
         for (name, type_line, types, oracle) in [
             (
                 "Donate",
@@ -31841,6 +31918,38 @@ mod unpublished_event_source_tests {
                 "Artifact Creature — Bird",
                 &["Artifact", "Creature"][..],
                 "Flying\nWhenever this creature attacks, gain control of target permanent you own but don't control.\nDisguise {1}{U}\nWhen this creature is turned face up, target opponent gains control of any number of target permanents you control. Draw a card for each one they gained control of this way.",
+            ),
+            (
+                "Witch Hunt",
+                "Enchantment",
+                &["Enchantment"][..],
+                "Players can't gain life.\nAt the beginning of your upkeep, this enchantment deals 4 damage to you.\nAt the beginning of your end step, target opponent chosen at random gains control of this enchantment.",
+            ),
+        ] {
+            let face = parsed_face(name, type_line, types, oracle);
+            assert!(
+                !card_face_gaps(&face)
+                    .iter()
+                    .any(|gap| gap == GIVE_CONTROL_UNBOUND_RECIPIENT_GAP),
+                "{name}: {:?}",
+                card_face_gaps(&face)
+            );
+        }
+
+        // Retained: untargeted "an opponent" normalizes to bare `Opponent`,
+        // which no slot binds (still gapped).
+        for (name, type_line, types, oracle) in [
+            (
+                "Vislor Turlough",
+                "Legendary Creature — Rogue",
+                &["Creature"][..],
+                "Deal with the Black Guardian \u{2014} When Vislor Turlough enters, you may have an opponent gain control of it. If you do, it's goaded for as long as they control it.\nAt the beginning of your end step, draw a card, then you lose life equal to the number of cards in your hand.\nDoctor's companion (You can have two commanders if the other is the Doctor.)",
+            ),
+            (
+                "Khârn the Betrayer",
+                "Legendary Creature — Astartes Berserker",
+                &["Creature"][..],
+                "Berzerker \u{2014} Khârn the Betrayer attacks or blocks each combat if able.\nSigil of Corruption \u{2014} When you lose control of Khârn the Betrayer, draw two cards.\nThe Betrayer \u{2014} If damage would be dealt to Khârn the Betrayer, prevent that damage and an opponent of your choice gains control of it.",
             ),
         ] {
             let face = parsed_face(name, type_line, types, oracle);
@@ -31882,6 +31991,38 @@ mod unpublished_event_source_tests {
                 .any(|gap| gap == GIVE_CONTROL_UNBOUND_RECIPIENT_GAP),
             "{:?}",
             card_face_gaps(&kain)
+        );
+
+        // CR 115.1c + #8057/F2: Crown of Doom's "Target player other than
+        // this artifact's owner" subject fails closed to `Unimplemented`
+        // (honest) — no `GiveControl` node exists to retire, and the card
+        // stays unsupported.
+        let crown = parsed_face(
+            "Crown of Doom",
+            "Artifact",
+            &["Artifact"],
+            "Whenever a creature attacks you or a planeswalker you control, it gets +2/+0 until end of turn.\n{2}: Target player other than this artifact's owner gains control of it. Activate only during your turn.",
+        );
+        let mut crown_give_control = false;
+        for def in crown
+            .abilities
+            .iter()
+            .chain(crown.triggers.iter().filter_map(|t| t.execute.as_deref()))
+        {
+            for_each_ability_tree_node(def, TokenStaticTraversal::Include, &mut |node, _| {
+                crown_give_control |= matches!(&*node.effect, Effect::GiveControl { .. });
+            });
+        }
+        assert!(
+            !crown_give_control,
+            "Crown's exclusion subject fails closed: no GiveControl node: {:#?}",
+            crown.abilities
+        );
+        let trigger_registry = build_trigger_registry();
+        let static_registry = build_static_registry();
+        assert!(
+            !is_card_supported(&crown, &trigger_registry, &static_registry),
+            "Crown stays honestly unsupported"
         );
     }
 }

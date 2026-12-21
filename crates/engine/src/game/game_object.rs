@@ -5166,12 +5166,19 @@ impl GameObject {
         })
     }
 
-    /// CR 111.1 + CR 707.10 + CR 707.12a: Whether this object is "represented by
-    /// a card" — i.e. a real card, not a token (CR 111.1) and not a copy
-    /// (CR 707.10/707.12a). Abilities that act "if this spell is represented by a
-    /// card" (Cipher's encode-on-resolution, CR 702.99a) gate on this.
+    /// CR 108.2 + CR 707.10 + CR 707.12: a token or a copy of a card or
+    /// spell is not represented by a card.
     pub fn is_represented_by_a_card(&self) -> bool {
-        !self.is_token && !self.is_copy
+        self.represented_by_card_with_token_status(self.is_token)
+    }
+
+    /// CR 730.2d: the topmost component can mask this component's token status.
+    pub(crate) fn component_is_represented_by_a_card(&self) -> bool {
+        self.represented_by_card_with_token_status(self.pre_merge_is_token.unwrap_or(self.is_token))
+    }
+
+    fn represented_by_card_with_token_status(&self, is_token: bool) -> bool {
+        !is_token && !self.is_copy
     }
 
     /// CR 601.2a + CR 707.13: the ZONE this object was cast from, `None` when it
