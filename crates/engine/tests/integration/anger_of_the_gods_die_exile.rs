@@ -22,14 +22,17 @@
 //!
 //! Flame Sweep covers mass damage that spares the caster's flyers.
 
+use engine::database::card_db::CardDatabase;
 use engine::database::synthesis::synthesize_planechase;
+use engine::game::combat::AttackTarget;
+use engine::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
 use engine::game::object_reads::Reader;
 use engine::game::planechase::{active_plane, PlanarDieFace};
 use engine::game::printed_cards::apply_card_face_to_object;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::{create_object, move_to_zone};
-use engine::types::ability::TargetRef;
+use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType};
@@ -37,9 +40,9 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    CastingVariant, CastingVariantFace, GameRng, StackEntryKind, WaitingFor,
+    CastingVariant, CastingVariantFace, GameRng, ReplacementChoiceKind, StackEntryKind, WaitingFor,
 };
-use engine::types::identifiers::{CardId, ObjectId};
+use engine::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use engine::types::keywords::{Keyword, ProtectionTarget};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -1493,7 +1496,7 @@ fn roll_planar_face(runner: &mut GameRunner, expected: PlanarDieFace) -> Vec<Gam
     rolled.events
 }
 
-fn resolve_one_planar_trigger(runner: &mut GameRunner) -> Vec<GameEvent> {
+fn pass_priority_for_one_trigger(runner: &mut GameRunner) -> Vec<GameEvent> {
     assert_eq!(runner.state().stack.len(), 1);
     assert!(matches!(
         runner.state().waiting_for,
@@ -1505,6 +1508,11 @@ fn resolve_one_planar_trigger(runner: &mut GameRunner) -> Vec<GameEvent> {
         WaitingFor::Priority { player } if player == P1
     ));
     events.extend(runner.act(GameAction::PassPriority).unwrap().events);
+    events
+}
+
+fn resolve_one_trigger(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let events = pass_priority_for_one_trigger(runner);
     assert_completed(runner);
     events
 }
@@ -1531,7 +1539,7 @@ fn lake_silencio_chaos_exiles_only_after_positive_damage() {
         assert!(runner.state().objects[&lake].face_down);
 
         roll_planar_face(&mut runner, PlanarDieFace::Planeswalk);
-        let entered = resolve_one_planar_trigger(&mut runner);
+        let entered = resolve_one_trigger(&mut runner);
         assert!(entered.iter().any(|event| matches!(
             event, GameEvent::Planeswalked { player_id, from: Some(from), to: Some(to) }
                 if *player_id == P0 && *from == naya && *to == lake
@@ -1563,7 +1571,7 @@ fn lake_silencio_chaos_exiles_only_after_positive_damage() {
                 target: Some(TargetRef::Object(victim)),
             })
             .unwrap();
-        let hit = resolve_one_planar_trigger(&mut runner);
+        let hit = resolve_one_trigger(&mut runner);
         assert_damage(&hit, lake, bystander, &[]);
         assert_eq!(runner.state().objects[&bystander].zone, Zone::Battlefield);
         if shielded {
@@ -1574,5 +1582,172 @@ fn lake_silencio_chaos_exiles_only_after_positive_damage() {
             assert_damage(&hit, lake, victim, &[6]);
             assert_eq!(runner.state().objects[&victim].zone, Zone::Exile);
         }
+    }
+}
+
+fn attack_and_target_with_war_doctor(runner: &mut GameRunner, doctor: ObjectId, victim: ObjectId) {
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(doctor, AttackTarget::Player(P1))])
+        .expect("The War Doctor attacks P1");
+
+    // CR 508.1m + CR 603.3d: declaring the attacker triggers its ability;
+    // its controller chooses the target as the trigger goes on the stack.
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { player, source_id: Some(source), target_slots, .. }
+            if *player == P0 && *source == doctor && target_slots.len() == 1
+                && target_slots[0].legal_targets.contains(&TargetRef::Object(victim))
+    ));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(victim)),
+        })
+        .expect("target Dreadmaw with The War Doctor's attack trigger");
+}
+
+/// CR 120.8 + CR 608.2c + CR 614.1a: exile only creatures dealt damage by
+/// the attack trigger. Choosing a target at zero counters or dealing damage
+/// with an independent Shock earlier that turn doesn't qualify.
+#[test]
+fn the_war_doctor_exiles_only_what_its_attack_trigger_damaged() {
+    // Use the checked-in fixture even when FORGE_TEST_FULL_DB is set.
+    let db = CardDatabase::from_integration_fixture_cached().expect("load the committed fixture");
+    for (counters, expected_damage, destination) in
+        [(1, &[1][..], Zone::Exile), (0, &[][..], Zone::Graveyard)]
+    {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let doctor = scenario.add_real_card(P0, "The War Doctor", Zone::Battlefield, &db);
+        let [victim, bystander] = [(); 2]
+            .map(|()| scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, &db));
+        let [doom_victim, doom_bystander] =
+            [(); 2].map(|()| scenario.add_real_card(P0, "Doom Blade", Zone::Hand, &db));
+        let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, &db);
+        scenario.with_counter(doctor, CounterType::Time, counters);
+        scenario.with_mana_pool(P0, pool(&[ManaType::Red]));
+        let mut runner = scenario.build();
+
+        let hit = runner.cast(shock).target_object(bystander).resolve();
+        assert_completed(&runner);
+        assert_damage(hit.events(), shock, bystander, &[2]);
+
+        attack_and_target_with_war_doctor(&mut runner, doctor, victim);
+        let events = resolve_one_trigger(&mut runner);
+        assert_damage(&events, doctor, victim, expected_damage);
+        assert_damage(&events, doctor, bystander, &[]);
+
+        doom_blade_destination(&mut runner, doom_bystander, bystander, Zone::Graveyard);
+        doom_blade_destination(&mut runner, doom_victim, victim, destination);
+    }
+}
+
+/// CR 702.15b + CR 616.1: the hit is already dealt when its lifelink gain
+/// pauses to order replacements. CR 704.3 + CR 704.5h + CR 614.1a: the
+/// resumed rider must be in place before deathtouch would destroy the creature.
+#[test]
+fn the_war_doctor_rider_survives_restore_at_a_lifelink_gain_choice() {
+    let db = CardDatabase::from_integration_fixture_cached().expect("load the committed fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let doctor = scenario.add_real_card(P0, "The War Doctor", Zone::Battlefield, &db);
+    let victim = scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, &db);
+    let collar = scenario.add_real_card(P0, "Basilisk Collar", Zone::Battlefield, &db);
+    let rhox = scenario.add_real_card(P0, "Rhox Faithmender", Zone::Battlefield, &db);
+    let leyline = scenario.add_real_card(P0, "Leyline of Hope", Zone::Battlefield, &db);
+    scenario.with_counter(doctor, CounterType::Time, 1);
+    scenario.with_mana_pool(P0, pool(&[ManaType::Colorless, ManaType::Colorless]));
+    let mut runner = scenario.build();
+
+    // CR 702.6a: pay for and resolve the printed Equip ability before combat.
+    runner.activate(collar, 0).target_object(doctor).resolve();
+    assert_completed(&runner);
+    assert_eq!(
+        runner.state().objects[&collar].attached_to,
+        Some(AttachTarget::Object(doctor))
+    );
+
+    let pin = ObjectIncarnationRef::from_object(&runner.state().objects[&victim]);
+    attack_and_target_with_war_doctor(&mut runner, doctor, victim);
+    let events = pass_priority_for_one_trigger(&mut runner);
+    assert_damage(&events, doctor, victim, &[1]);
+
+    let expected_recipients = serde_json::to_value([pin]).expect("serialize the recipient pin");
+    let saved = serde_json::to_string(runner.state()).expect("save at the lifelink choice");
+    for branch in ["live", "restored"] {
+        if branch == "restored" {
+            *runner.state_mut() =
+                serde_json::from_str(&saved).expect("restore at the lifelink choice");
+        }
+        let state = runner.state();
+        let WaitingFor::ReplacementChoice {
+            player,
+            candidates,
+            kind: ReplacementChoiceKind::Order,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!(
+                "{branch}: expected lifelink replacement order, got {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!(*player, P0, "{branch}: the gaining player chooses");
+        assert_eq!(candidates.len(), 2, "{branch}: two choices");
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.source_id == leyline));
+        let rhox_index = candidates
+            .iter()
+            .position(|candidate| candidate.source_id == rhox)
+            .expect("Rhox Faithmender must be offered alongside Leyline of Hope");
+        assert_eq!(state.objects[&victim].zone, Zone::Battlefield, "{branch}");
+        assert_eq!(
+            state.objects[&victim].damage_marked(Reader::Outside),
+            1,
+            "{branch}"
+        );
+
+        // CR 400.7: the parked rider must name this exact battlefield
+        // incarnation. Inspect its save representation so the same assertion
+        // can run against an older build whose damage result lacks the field.
+        let rider = &state
+            .active_ability_continuation()
+            .expect("the attack trigger's exile rider waits behind the lifelink choice")
+            .chain;
+        assert_eq!(rider.source_id, doctor, "{branch}");
+        assert!(
+            matches!(rider.effect, Effect::AddTargetReplacement { .. }),
+            "{branch}"
+        );
+        let result = serde_json::to_value(&rider.context.direct_damage_result)
+            .expect("serialize the parked damage result");
+        assert_eq!(
+            result.get("exact_recipients"),
+            Some(&expected_recipients),
+            "{branch}"
+        );
+
+        // CR 616.1f: double the gain first (1 × 2), then add 1.
+        let answer = runner
+            .act(GameAction::ChooseReplacement { index: rhox_index })
+            .expect("apply Rhox Faithmender first");
+        assert_damage(&answer.events, doctor, victim, &[]);
+        runner.advance_until_stack_empty();
+        assert_completed(&runner);
+        assert_eq!(
+            runner.state().objects[&victim].zone,
+            Zone::Exile,
+            "{branch}"
+        );
+        assert_eq!(runner.life(P0), 23, "{branch}");
+        // CR 603.2: the Dreadmaw's exile triggers the Doctor's second ability.
+        assert_eq!(
+            runner.state().objects[&doctor]
+                .counters(Reader::Outside)
+                .get(&CounterType::Time),
+            Some(&2),
+            "{branch}: The War Doctor's exile trigger resolved"
+        );
     }
 }
