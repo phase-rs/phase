@@ -472,6 +472,9 @@ export function PlayerBar({
       className="relative inline-flex w-max min-w-0 max-w-full justify-center"
       style={{ "--turn": seatColor ?? "#2dd4bf" } as CSSProperties}
     >
+      {/* data-player-bar-layout is the bar's identity marker for CSS selectors, hand-clearance
+          and tests, not a fit state. The fit is data-density plus data-tiny / data-bare /
+          data-gathered / data-grouped. */}
       <div
         data-hud-plate=""
         data-player-bar-layout="full"

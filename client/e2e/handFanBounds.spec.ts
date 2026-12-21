@@ -10,6 +10,11 @@ const envelope = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contrac
   data: { state: { players: Record<string, unknown>[] } & Record<string, unknown> };
 };
 const native = envelope.data.state;
+
+type ClosingDrawerWindow = Window & {
+  __closingDrawerClock: { hold(): void; release(): void };
+  __closingDrawerObserver?: MutationObserver;
+};
 const forest = {
   name: "Forest", mana_cost: { type: "NoCost" },
   card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Forest"] },
@@ -179,6 +184,63 @@ test.describe("touch tablet", () => {
           logPanelLastChoice: "closed", priorityPassingMode: "FullControl",
         },
       }));
+      // Hold the hand drawer's exit open deterministically. hold() freezes the
+      // page's animation clock (Motion's JS springs read performance.now and the
+      // rAF timestamp) and slows the WAAPI animations of the closing drawer and
+      // backdrop, so the closing dialog stays mounted until release().
+      const realNow = performance.now.bind(performance);
+      const realRaf = window.requestAnimationFrame.bind(window);
+      let frozen = false;
+      let frozenAt = 0;
+      let wallFrozenAt = 0;
+      let offset = 0;
+      let watching = 0;
+      const slowed = new Set<Animation>();
+      const logicalNow = () => realNow() - offset;
+      Object.defineProperty(performance, "now", {
+        configurable: true,
+        value: () => (frozen ? frozenAt : logicalNow()),
+      });
+      window.requestAnimationFrame = (callback: FrameRequestCallback) =>
+        realRaf((timestamp) => callback(frozen ? frozenAt : timestamp - offset));
+      const slowDrawer = () => {
+        if (!frozen) return;
+        const closing = document.querySelector('[data-hand-drawer-state="closing"]');
+        if (closing !== null) {
+          const backdrop = closing.previousElementSibling;
+          for (const animation of document.getAnimations()) {
+            const target = animation.effect instanceof KeyframeEffect ? animation.effect.target : null;
+            if (!(target instanceof Element)) continue;
+            if (target !== closing && target !== backdrop && !closing.contains(target)) continue;
+            if (!slowed.has(animation)) {
+              if (animation.playState === "idle" || animation.playState === "finished") continue;
+              if (animation.playbackRate === 1) animation.playbackRate = 0.001;
+              slowed.add(animation);
+            }
+          }
+        }
+        watching = realRaf(slowDrawer);
+      };
+      const clock = {
+        hold() {
+          if (frozen) return;
+          frozenAt = logicalNow();
+          wallFrozenAt = realNow();
+          frozen = true;
+          slowDrawer();
+        },
+        release() {
+          if (!frozen) return;
+          frozen = false;
+          cancelAnimationFrame(watching);
+          for (const animation of slowed) {
+            if (animation.playState !== "idle") animation.playbackRate = 1;
+          }
+          slowed.clear();
+          offset += realNow() - wallFrozenAt;
+        },
+      };
+      (window as unknown as ClosingDrawerWindow).__closingDrawerClock = clock;
     });
     await page.goto("/");
     await page.getByRole("button", { name: "Load Game State", exact: true }).click();
@@ -202,25 +264,58 @@ test.describe("touch tablet", () => {
       })).toBe(true);
     }
 
+    /** Holds the closing drawer mounted as soon as a play closes it, so the next
+     *  reopen tap lands while the old drawer and its backdrop are still in the DOM. */
+    const armClosingDrawerHold = () => page.evaluate(() => {
+      const w = window as unknown as ClosingDrawerWindow;
+      w.__closingDrawerObserver?.disconnect();
+      const observer = new MutationObserver(() => {
+        if (document.querySelector('[role="dialog"][data-hand-drawer-state="closing"]') === null) return;
+        w.__closingDrawerClock.hold();
+        observer.disconnect();
+        w.__closingDrawerObserver = undefined;
+      });
+      observer.observe(document.body, {
+        subtree: true, childList: true, attributes: true, attributeFilter: ["data-hand-drawer-state"],
+      });
+      w.__closingDrawerObserver = observer;
+    });
+    const releaseClosingDrawerHold = () => page.evaluate(() => {
+      const w = window as unknown as ClosingDrawerWindow;
+      w.__closingDrawerObserver?.disconnect();
+      w.__closingDrawerObserver = undefined;
+      w.__closingDrawerClock.release();
+    });
+
     // A tap selects exactly the card under the finger: a hand land is played,
     // then a card from each wing is cast and lands on the stack under its own id.
     const handCard = targets.nth(9);
     const handId = await handCard.getAttribute("data-object-id");
+    await armClosingDrawerHold();
     await handCard.tap();
     await expect(page.locator(`[data-player-hand] [data-object-id="${handId}"]`)).toHaveCount(0);
     await expect(page.locator("[data-hand-card]")).toHaveCount(13);
     // The play closed the drawer: any copy still fading out is inert, not an open drawer.
     await expect(page.locator('[data-hand-drawer-state="open"]')).toHaveCount(0);
 
-    for (const zone of ["graveyard", "exile"]) {
+    for (const [index, zone] of (["graveyard", "exile"] as const).entries()) {
+      // The reopen tap must land while the old closing drawer is still mounted,
+      // with its backdrop inert above the button.
+      await expect(page.locator('[role="dialog"][data-hand-drawer-state="closing"]')).toHaveCount(1);
+      await expect(page.locator('[role="dialog"][data-hand-drawer-state="closing"][inert]')).toHaveCount(1);
       await page.getByRole("button", { name: /View full hand/ }).tap();
-      // The reopen is immediate: the old drawer is gone or inert and one open drawer holds the cards.
+      await releaseClosingDrawerHold();
+      // The reopen is immediate: exactly one dialog is live and open; the old
+      // closing drawer is gone or inert, never a second live dialog.
       const openDrawer = page.locator('[role="dialog"]:not([inert])');
-      await expect(page.locator('[role="dialog"][inert]')).toHaveCount(0);
       await expect(openDrawer).toHaveCount(1);
       await expect(openDrawer).toHaveAttribute("data-hand-drawer-state", "open");
+      await expect(page.locator('[role="dialog"][data-hand-drawer-state="closing"]:not([inert])')).toHaveCount(0);
+      await expect(page.locator('[role="dialog"][inert]:not([data-hand-drawer-state="closing"])')).toHaveCount(0);
+      expect(await page.locator('[role="dialog"][data-hand-drawer-state="closing"]').count()).toBeLessThanOrEqual(1);
       const wingCard = openDrawer.locator(`[data-drawer-wing="${zone}"] button`).last();
       const wingId = await wingCard.getAttribute("data-object-id");
+      if (index === 0) await armClosingDrawerHold();
       await wingCard.tap();
       await expect(page.locator(`[data-stack-entry="${wingId}"]`)).toHaveCount(1);
       // The cast is paid, not stalled at its announcement: priority is back.

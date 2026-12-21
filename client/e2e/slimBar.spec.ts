@@ -12,6 +12,8 @@ import { BOLT_SAVE, openSave, savedGame } from "./phoneLayoutState";
 const envelope = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8")) as {
   data: { state: { players: Record<string, unknown>[] } & Record<string, unknown> };
 };
+const localeJson = (locale: string, file: "game" | "menu"): unknown =>
+  JSON.parse(readFileSync(new URL(`../src/i18n/locales/${locale}/${file}.json`, import.meta.url), "utf8"));
 const native = envelope.data.state;
 const forest = {
   name: "Forest", mana_cost: { type: "NoCost" },
@@ -74,9 +76,13 @@ async function load(page: Page, width: number, height: number, log: "open" | "cl
     }));
   }, { logPanelLastChoice: log, cardPreviewHoverDelayMs: previewDelayMs, prefs });
   await page.goto("/");
-  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  const menu = localeJson(typeof prefs.language === "string" ? prefs.language : "en", "menu") as {
+    home: { load: { title: string } };
+    loadState: { load: string };
+  };
+  await page.getByRole("button", { name: menu.home.load.title, exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(cards, seats, libraryCards, seat0)));
-  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await page.getByRole("button", { name: menu.loadState.load, exact: true }).click();
   await expect(page.locator("[data-hand-card]")).toHaveCount(cards);
 }
 
@@ -90,19 +96,49 @@ function centreOffset(page: Page) {
   });
 }
 
-/** The bar's arrangement over `frames` animation frames, consecutive repeats removed. */
+/** The bar's fit rung as shown on the row: its density plus the narrowing flags set on the plate/tiles. */
+function barFit(page: Page) {
+  return page.evaluate(() => {
+    const bar = document.querySelector("[data-player-bar-layout]");
+    if (!bar) return null;
+    const tiles = bar.querySelector('[data-testid="bar-phase-tiles"]');
+    return {
+      density: Number(bar.closest("[data-density]")?.getAttribute("data-density") ?? Number.NaN),
+      tiny: bar.hasAttribute("data-tiny"),
+      bare: bar.hasAttribute("data-bare"),
+      grouped: tiles?.hasAttribute("data-grouped") ?? false,
+      gathered: tiles?.hasAttribute("data-gathered") ?? false,
+    };
+  });
+}
+
+/** The bar's fit ladder over `frames` animation frames, consecutive repeats removed. */
 function barLayouts(page: Page, frames = 30) {
-  return page.evaluate((frames) => new Promise<string[]>((done) => {
+  return page.evaluate((frames) => {
+    const { promise, resolve } = Promise.withResolvers<string[]>();
     const seen: string[] = [];
     let count = 0;
     const tick = () => {
-      const value = document.querySelector("[data-player-bar-layout]")?.getAttribute("data-player-bar-layout") ?? "none";
+      const bar = document.querySelector("[data-player-bar-layout]");
+      let value = "none";
+      if (bar) {
+        const tiles = bar.querySelector('[data-testid="bar-phase-tiles"]');
+        const density = bar.closest("[data-density]")?.getAttribute("data-density") ?? "?";
+        const flags = [
+          bar.hasAttribute("data-tiny") ? "tiny" : null,
+          bar.hasAttribute("data-bare") ? "bare" : null,
+          tiles?.hasAttribute("data-grouped") ? "grouped" : null,
+          tiles?.hasAttribute("data-gathered") ? "gathered" : null,
+        ].filter((flag): flag is string => flag !== null);
+        value = `density-${density}${flags.length ? `+${flags.join("+")}` : ""}`;
+      }
       if (seen[seen.length - 1] !== value) seen.push(value);
       if (++count < frames) requestAnimationFrame(tick);
-      else done(seen);
+      else resolve(seen);
     };
     tick();
-  }), frames);
+    return promise;
+  }, frames);
 }
 
 test("the bar widens again when the game log closes, restoring the grouped step controls", async ({ page }) => {
@@ -111,12 +147,31 @@ test("the bar widens again when the game log closes, restoring the grouped step 
   const controls = () => bar.locator('[data-testid="bar-phase-tiles"] button').filter({ visible: true }).evaluateAll(
     (buttons) => buttons.map((button) => button.getAttribute("data-phase-group") ?? button.getAttribute("data-phase")),
   );
-  // With the log docked at 1024 the slot holds only the gathered steps tile.
+  // With the log docked at 1024 the slot holds only the gathered steps tile, at the last density rung.
   await expect(bar.locator('[data-testid="bar-phase-tiles"][data-gathered]')).toHaveCount(1);
+  const narrowed = await barFit(page);
+  expect(narrowed, "the bar reports its fit state").not.toBeNull();
+  expect(narrowed!.density, "gathered is only reached at density 5").toBe(5);
+  expect(narrowed).toMatchObject({ grouped: true, gathered: true });
+  const narrowedLayout = await barLayouts(page);
+  expect(narrowedLayout).toHaveLength(1);
+  expect(narrowedLayout[0]).toMatch(/^density-5\b/);
+  expect(narrowedLayout[0]).toContain("gathered");
   await expect.poll(controls).toEqual([
     "Upkeep,Draw,PreCombatMain,BeginCombat,DeclareAttackers,DeclareBlockers,CombatDamage,EndCombat,PostCombatMain,End,Cleanup",
   ]);
   await page.getByRole("button", { name: /close/i }).first().click();
+  // Closing the log widens the slot and starts the fit ladder again from density 0:
+  // the bar settles on density 4 (five groups), not the density-5 gathered rung it
+  // held while the log was open. Only the remeasure reset produces that lower rung.
+  await expect.poll(async () => {
+    const fit = await barFit(page);
+    return fit !== null && fit.density === 4 && fit.grouped && !fit.gathered;
+  }, { message: "widening resets the fit ladder to the grouped density rung" }).toBe(true);
+  const widened = await barFit(page);
+  expect(widened).toEqual({ density: 4, tiny: false, bare: false, grouped: true, gathered: false });
+  expect(widened!.density).toBeLessThan(narrowed!.density);
+  expect(await barLayouts(page)).toEqual(["density-4+grouped"]);
   await expect(bar.locator('[data-testid="bar-phase-tiles"][data-gathered]')).toHaveCount(0);
   // Widening resets the fit ladder: the five group tiles (the two mains stay single
   // tiles), not the gathered tile left over from the narrower fit.
@@ -688,31 +743,55 @@ test.describe("the steps tile and its menu when the bar widens", () => {
 
 // Narrowing replaces the focused step tile with a group tile and then with the
 // gathered steps tile: focus follows the step it was on (by its data-phase),
-// never falling to the page.
-test("a focused step keeps focus on the control that holds it as the bar narrows to grouped and gathered steps", async ({ page }) => {
-  await load(page, 2200, 1080, "open");
-  const bar = page.locator("[data-player-bar-layout]");
-  const upkeep = bar.locator('button[data-phase="Upkeep"]').filter({ visible: true });
-  await expect(upkeep).toHaveCount(1);
-  await upkeep.focus();
-  await expect(upkeep).toBeFocused();
+// never falling to the page. Both the English names and one non-English locale
+// are checked against the locale catalogs, and each tile's open state.
+for (const locale of ["en", "de"] as const) {
+  const catalog = localeJson(locale, "game") as {
+    playerBar: {
+      phaseGroupBeginning: string;
+      phaseGroupCombat: string;
+      phaseGroupEnding: string;
+      phaseGroupSteps: string;
+    };
+  };
+  const strings = catalog.playerBar;
+  test(`a focused step keeps focus on the control that holds it as the bar narrows to grouped and gathered steps (${locale})`, async ({ page }) => {
+    await load(page, 2200, 1080, "open", 7, 2, "reduce", 0, 0, locale === "en" ? {} : { language: locale });
+    const bar = page.locator("[data-player-bar-layout]");
+    const upkeep = bar.locator('button[data-phase="Upkeep"]').filter({ visible: true });
+    await expect(upkeep).toHaveCount(1);
+    await upkeep.focus();
+    await expect(upkeep).toBeFocused();
 
-  // Narrow to the grouped layout: Upkeep now sits in the Beginning group tile.
-  await page.setViewportSize({ width: 1260, height: 768 });
-  const grouped = bar.locator('[data-testid="bar-phase-tiles"][data-grouped]:not([data-gathered])');
-  await expect(grouped).toHaveCount(1);
-  const beginning = grouped.getByRole("button", { name: "Beginning", exact: true });
-  await expect(beginning).toBeFocused();
-  await expect(beginning).toHaveAttribute("aria-expanded", "false");
+    // Narrow to the grouped layout: Upkeep now sits in the Beginning group tile.
+    await page.setViewportSize({ width: 1260, height: 768 });
+    const grouped = bar.locator('[data-testid="bar-phase-tiles"][data-grouped]:not([data-gathered])');
+    await expect(grouped).toHaveCount(1);
+    for (const name of [strings.phaseGroupBeginning, strings.phaseGroupCombat, strings.phaseGroupEnding]) {
+      await expect(grouped.getByRole("button", { name, exact: true })).toHaveCount(1);
+    }
+    const beginning = grouped.getByRole("button", { name: strings.phaseGroupBeginning, exact: true });
+    await expect(beginning).toBeFocused();
+    await expect(beginning).toHaveAttribute("aria-expanded", "false");
+    await beginning.click();
+    await expect(beginning).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(beginning).toHaveAttribute("aria-expanded", "false");
+    await expect(beginning).toBeFocused();
 
-  // Narrow to the gathered layout: all eleven steps sit behind the Steps tile.
-  await page.setViewportSize({ width: 1024, height: 768 });
-  const gathered = bar.locator('[data-testid="bar-phase-tiles"][data-gathered]');
-  await expect(gathered).toHaveCount(1);
-  const steps = gathered.getByRole("button", { name: "Steps", exact: true });
-  await expect(steps).toBeFocused();
-  await expect(steps).toHaveAttribute("aria-expanded", "false");
-});
+    // Narrow to the gathered layout: all eleven steps sit behind the Steps tile.
+    await page.setViewportSize({ width: 1024, height: 768 });
+    const gathered = bar.locator('[data-testid="bar-phase-tiles"][data-gathered]');
+    await expect(gathered).toHaveCount(1);
+    const steps = gathered.getByRole("button", { name: strings.phaseGroupSteps, exact: true });
+    await expect(steps).toBeFocused();
+    await expect(steps).toHaveAttribute("aria-expanded", "false");
+    await steps.click();
+    await expect(steps).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByRole("dialog")).toBeVisible();
+  });
+}
 
 // A turn cycle changes the step name, who the table waits on and what the action
 // button says. None of that may move the action panel; the row stays centred on
