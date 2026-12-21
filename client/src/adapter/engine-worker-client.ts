@@ -564,7 +564,7 @@ export class EngineWorkerClient {
     );
   }
 
-  /** Engine-owned tactical floor for a decision whose optional scorer timed out. */
+  /** Proposal for the loop-recording key one of `seats` (AI seats) is due to report. */
   async getAiLoopKeyProposal(seats: readonly number[]): Promise<AiActionProposal | null> {
     return this.request<AiActionProposal | null>(
       { type: "getAiLoopKeyProposal", seats: [...seats] },
@@ -572,6 +572,7 @@ export class EngineWorkerClient {
     );
   }
 
+  /** Engine-owned tactical floor for a decision whose optional scorer timed out. */
   async getAiTacticalActionProposal(
     difficulty: string,
     playerId: number,

@@ -71,7 +71,7 @@
     "connection": "No hay conexión de red."
   },
   "comboDetector": {
-    "label": "Detector de combos (beta)",
+    "label": "Detector de combos (experimental)",
     "title": "Detectar bucles infinitos: terminar bucles obligatorios automáticamente, ofrecer atajos para los bucles que controla un jugador y mostrar recursos ∞ (desactivado por defecto)",
     "off": "Desactivado",
     "interactive": "Interactivo",

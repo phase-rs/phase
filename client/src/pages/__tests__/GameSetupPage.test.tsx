@@ -319,7 +319,7 @@ describe("GameSetupPage — cEDH bracket warning chip", () => {
 
   describe("combo detector preference", () => {
     async function comboDetectorSegments() {
-      const label = (await screen.findByText("Combo Detector (beta)")).closest("label");
+      const label = (await screen.findByText("Combo Detector (experimental)")).closest("label");
       if (!label) throw new Error("the combo detector segments sit inside a label");
       return {
         off: within(label).getByText("Off", { selector: "button" }),

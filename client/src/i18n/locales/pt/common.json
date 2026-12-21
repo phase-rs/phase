@@ -71,7 +71,7 @@
     "connection": "Sem conexão de rede."
   },
   "comboDetector": {
-    "label": "Detector de combos (beta)",
+    "label": "Detector de combos (experimental)",
     "title": "Detectar loops infinitos: encerrar loops obrigatórios automaticamente, oferecer atalhos para loops que um jogador controla e mostrar recursos ∞ (desativado por padrão)",
     "off": "Desligado",
     "interactive": "Interativo",
