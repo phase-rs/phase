@@ -4957,6 +4957,34 @@ impl GameObject {
         self.component_face_down.unwrap_or(self.face_down)
     }
 
+    /// Which stored Class and Case marks, respectively, an observer may see without
+    /// looking at this face-down card. CR 708.5 + CR 708.6 distinguish looking at a card
+    /// from tracking what happened to it in public. Levels and solved status can
+    /// outlast the visible Class or Case (CR 716.2b + CR 719.3b).
+    pub(crate) fn public_face_down_marks(&self) -> (bool, bool) {
+        use crate::types::ability::FaceDownCause;
+
+        match self.face_down_cause {
+            Some(FaceDownCause::TurnedFaceDown) if self.component_face_down == Some(true) => {
+                // CR 730.2e + CR 730.2f: turning a face-up pile face down can stamp
+                // this cause even when the component was already hidden. In a pile,
+                // disclose only a mark beyond the card's starting state.
+                (
+                    self.level() >= 2,
+                    self.case_state.as_ref().is_some_and(|case| case.is_solved),
+                )
+            }
+            Some(FaceDownCause::TurnedFaceDown) => (true, true),
+            Some(
+                FaceDownCause::Manifest
+                | FaceDownCause::Morph
+                | FaceDownCause::Cloak
+                | FaceDownCause::Disguise,
+            )
+            | None => (false, false),
+        }
+    }
+
     pub fn has_keyword_kind(&self, kind: KeywordKind) -> bool {
         super::keywords::has_keyword_kind(self, kind)
     }
