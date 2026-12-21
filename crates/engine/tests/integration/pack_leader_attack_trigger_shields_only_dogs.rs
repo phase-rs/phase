@@ -10,37 +10,29 @@
 //! Drives the full pipeline: declare Pack Leader as an attacker, resolve the
 //! attack trigger, run the combat-damage step, and assert per-recipient
 //! outcomes — a runtime test, not an AST-shape test.
+//!
+//! Both Dogs are printed cards with blank rules text: Thraben Purebloods
+//! (3/5) fights for Pack Leader's controller while Isamaru, Hound of Konda
+//! (2/2) blocks for the opponent, so the controller restriction ("Dogs you
+//! control") is load-bearing — a shield that protected every Dog would fail
+//! the opposing-Dog assertions. (The fixture omits Isamaru's Legendary
+//! supertype; a single copy means the legend rule never applies here.)
 
+use super::support::assert_damage_dealt;
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
-use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
-use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
 const PACK_LEADER: &str = "Other Dogs you control get +1/+1.\nWhenever this creature attacks, prevent all combat damage that would be dealt this turn to Dogs you control.";
 
-fn damage_to(events: &[GameEvent], target: ObjectId) -> u32 {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            GameEvent::DamageDealt {
-                target: TargetRef::Object(id),
-                amount,
-                is_combat: true,
-                ..
-            } if *id == target => Some(*amount),
-            _ => None,
-        })
-        .sum()
-}
-
-/// The attack trigger shields Dogs you control and nothing else: a blocked
-/// Dog takes no combat damage, while a blocked non-Dog trades as normal and
-/// the unblocked Pack Leader still hits the defending player.
+/// The attack trigger shields only Dogs its controller controls: a blocked
+/// friendly Dog takes no combat damage while the opposing Dog blocking it
+/// still takes lethal damage, a blocked non-Dog trades as normal, and the
+/// unblocked Pack Leader still hits the defending player.
 #[test]
 fn pack_leader_attack_trigger_prevents_combat_damage_to_dogs_only() {
     let mut scenario = GameScenario::new();
@@ -51,9 +43,10 @@ fn pack_leader_attack_trigger_prevents_combat_damage_to_dogs_only() {
         .add_creature_from_oracle(P0, "Pack Leader", 2, 2, PACK_LEADER)
         .with_subtypes(vec!["Dog"])
         .id();
-    // Another Dog: buffed to 3/3 by "Other Dogs you control get +1/+1".
+    // A friendly Dog with blank text: buffed to 4/6 by "Other Dogs you
+    // control get +1/+1". Printed Thraben Purebloods is a 3/5 Dog.
     let dog = scenario
-        .add_creature(P0, "Watchdog", 2, 2)
+        .add_creature(P0, "Thraben Purebloods", 3, 5)
         .with_subtypes(vec!["Dog"])
         .id();
     // A non-Dog attacker for the negative axis.
@@ -61,10 +54,11 @@ fn pack_leader_attack_trigger_prevents_combat_damage_to_dogs_only() {
         .add_creature(P0, "Runeclaw Bear", 2, 2)
         .with_subtypes(vec!["Bear"])
         .id();
-    // Two 2/2 blockers: one for the Dog, one for the non-Dog.
+    // An opposing 2/2 Dog with blank text (printed Isamaru, Hound of Konda)
+    // and a 2/2 Bear: one blocks the Dog, the other the non-Dog.
     let dog_blocker = scenario
-        .add_creature(P1, "Grizzly Bears", 2, 2)
-        .with_subtypes(vec!["Bear"])
+        .add_creature(P1, "Isamaru, Hound of Konda", 2, 2)
+        .with_subtypes(vec!["Dog"])
         .id();
     let bear_blocker = scenario
         .add_creature(P1, "Ashcoat Bear", 2, 2)
@@ -100,11 +94,13 @@ fn pack_leader_attack_trigger_prevents_combat_damage_to_dogs_only() {
     let outcome = runner.combat_damage();
     let events = outcome.events();
 
-    // The blocked Dog takes no combat damage (shielded) and survives; its 3
-    // damage (2 base + the +1/+1 anthem) still kills its blocker — prevention
-    // covers damage TO Dogs, not damage dealt BY them.
+    // The blocked friendly Dog takes no combat damage (shielded) and survives;
+    // its 4 damage (3 base + the +1/+1 anthem) still kills its blocker —
+    // prevention covers damage TO Dogs, not damage dealt BY them. The opposing
+    // Dog is not shielded: 4 damage is lethal to a 2/2, which also proves the
+    // "you control" restriction (a shield for every Dog would save it).
     assert_eq!(
-        damage_to(events, dog),
+        outcome.damage_marked(dog),
         0,
         "combat damage to a Dog you control is prevented"
     );
@@ -112,16 +108,14 @@ fn pack_leader_attack_trigger_prevents_combat_damage_to_dogs_only() {
     assert_eq!(
         outcome.zone_of(dog_blocker),
         Zone::Graveyard,
-        "the Dog still deals its (anthem-buffed) damage to its blocker"
+        "the opposing Dog takes lethal damage from the shielded attacker"
     );
 
-    // The blocked non-Dog is NOT shielded: it trades with its blocker. Before
-    // the fix the `Any` broadcast saved both.
-    assert_eq!(
-        damage_to(events, bear),
-        2,
-        "combat damage to a non-Dog is not prevented"
-    );
+    // The blocked non-Dog is NOT shielded: the exact combat hit lands on it
+    // (a dead creature reads 0 marked damage, so the event is the proof),
+    // and it trades with its blocker. Before the fix the `Any` broadcast
+    // prevented everything and no DamageDealt event fired here.
+    assert_damage_dealt(events, bear_blocker, TargetRef::Object(bear), 2, true);
     assert_eq!(
         outcome.zone_of(bear),
         Zone::Graveyard,

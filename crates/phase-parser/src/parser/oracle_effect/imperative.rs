@@ -34262,8 +34262,6 @@ mod tests {
     /// must use it rather than re-stripping on the bare "dealt to ".
     #[test]
     fn windowed_descriptor_prevent_recipient_keeps_typed_filter() {
-        use crate::types::ability::ControllerRef;
-
         let effect = parse_prevent_effect(
             "Prevent all combat damage that would be dealt this turn to Dogs you control.",
             false,

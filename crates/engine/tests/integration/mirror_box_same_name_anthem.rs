@@ -23,6 +23,12 @@ const MIRROR_BOX: &str = "The \"legend rule\" doesn't apply to permanents you co
 fn effective_pt(runner: &mut GameRunner, id: ObjectId) -> (i32, i32) {
     runner.state_mut().layers_dirty.mark_full();
     evaluate_layers(runner.state_mut());
+    live_pt(runner, id)
+}
+
+/// Read the layer-derived values WITHOUT forcing a full pass — entry
+/// escalation must have already re-resolved them through the normal path.
+fn live_pt(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let obj = &runner.state().objects[&id];
     (
         obj.power(Reader::Outside).expect("creature has power"),
@@ -112,6 +118,45 @@ fn mirror_box_buffs_each_creature_for_each_other_same_named_creature() {
         effective_pt(&mut runner, foe),
         (2, 2),
         "an opponent's creature is unaffected ('you control')"
+    );
+}
+
+/// F1: entry escalation without a full layer pass. Casting the second Bear
+/// through the normal resolution path must update the first Bear via the
+/// entry probe — which rebinds existing recipients because the name property
+/// now grades `Characteristics` — with no forced pass afterwards. Before the
+/// grading fix, a plain entry rederived just the new Bear and left the
+/// original at 2/2.
+#[test]
+fn mirror_box_updates_existing_bear_when_second_bear_enters() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+
+    scenario.add_artifact_from_oracle(P0, "Mirror Box", MIRROR_BOX);
+
+    let first = scenario
+        .add_creature(P0, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .id();
+    let second = scenario
+        .add_creature_to_hand_from_oracle(P0, "Grizzly Bears", 2, 2, "")
+        .id();
+
+    let mut runner = scenario.build();
+    assert_eq!(live_pt(&runner, first), (2, 2), "a lone Bear starts 2/2");
+
+    // Cast the second Bear through the normal path and resolve it.
+    runner.cast(second).resolve();
+
+    assert_eq!(
+        live_pt(&runner, first),
+        (3, 3),
+        "the existing Bear updates when a same-named creature enters (no full pass forced)"
+    );
+    assert_eq!(
+        live_pt(&runner, second),
+        (3, 3),
+        "the entering Bear sees the existing one"
     );
 }
 
