@@ -1131,9 +1131,12 @@ fn whole_operand_and_matched_shape() {
         printed_additional_cost_ordinal,
     };
     let once = |mana: ManaCost| shape(AbilityCost::Mana { cost: mana }, Repeat::Once, None);
-    for c in ["{1}{R}", "{1}"] {
-        presented(&synchronized(&r, id, &price(c), optional(c)), id, c);
-    }
+    // Control: the edit helper alone, at the printed price, keeps the typed offer.
+    let printed = synchronized(&r, id, &price("{1}{R}"), optional("{1}{R}"));
+    presented(&printed, id, "{1}{R}");
+    // No printed Offspring has an X, symbolic, repeatable or ordinal cost. The
+    // nearest printed cards are Agate Instigator ({1}{R}) and Iridescent
+    // Vinelasher ({2}), edited below so every mirror agrees on the bad shape.
     let mut changes = vec![
         optional("{R}"),
         optional("{1}{U}"),
