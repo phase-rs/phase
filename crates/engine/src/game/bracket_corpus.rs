@@ -1312,6 +1312,12 @@ mod tests {
         ));
         let mut designed = synthetic_fixture("designed", LabelBasis::RulesDerivation);
         designed.label.tier = CommanderBracketTier::Core;
+        // An explicit label the engine disagrees with: the miss is reported
+        // even though the row never enters a rate.
+        designed
+            .label
+            .axis_counts
+            .insert(BracketAxis::GameChangers, 0);
         let mut population = synthetic_fixture("population", LabelBasis::OwnerDeclared);
         population.label.tier = CommanderBracketTier::Upgraded;
         population
