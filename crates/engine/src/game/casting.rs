@@ -4324,7 +4324,7 @@ fn object_permission_grants_cast(
         CastingPermission::AdventureCreature => obj.owner == player,
         CastingPermission::ExileWithAltCost { .. }
         | CastingPermission::ExileWithAltAbilityCost { .. } => {
-            exile_alt_cost_grant(state, player, permission)
+            exile_alt_cost_grant(state, player, permission).is_some()
         }
         CastingPermission::PlayFromExile { .. } => {
             play_from_exile_grant_at_index(state, obj, player, index, Some(CardPlayMode::Cast))
@@ -4992,42 +4992,44 @@ pub(super) fn exile_alt_cost_permission_supports_cast(
     permission: &crate::types::ability::CastingPermission,
     resulting_mv: Option<u32>,
 ) -> bool {
-    exile_alt_cost_grant(state, player, permission)
-        && match permission {
-            crate::types::ability::CastingPermission::ExileWithAltCost { constraint, .. }
-            | crate::types::ability::CastingPermission::ExileWithAltAbilityCost {
-                constraint,
-                ..
-            } => cast_permission_constraint_allows_cast(state, obj, constraint, resulting_mv),
-            _ => false,
-        }
+    exile_alt_cost_grant(state, player, permission).is_some_and(|constraint| {
+        cast_permission_constraint_allows_cast(state, obj, constraint, resulting_mv)
+    })
 }
 
 /// The grantee and single-use budget gates of an alternative-cost exile permission, without the
-/// card's own terms.
-fn exile_alt_cost_grant(
+/// card's own terms; returns its card constraint unread.
+fn exile_alt_cost_grant<'a>(
     state: &GameState,
     player: PlayerId,
-    permission: &crate::types::ability::CastingPermission,
-) -> bool {
+    permission: &'a CastingPermission,
+) -> Option<&'a Option<crate::types::ability::CastPermissionConstraint>> {
     match permission {
-        crate::types::ability::CastingPermission::ExileWithAltCost {
+        CastingPermission::ExileWithAltCost {
             granted_to,
+            constraint,
             single_use_group,
             ..
         } => {
             // CR 608.2c + CR 611.2a: a spent shared budget no longer authorizes
             // another cast (the sweep in `consume_single_use_play_from_exile`
             // strips the siblings; this is the gate for a stale copy).
-            single_use_group
+            (single_use_group
                 .as_ref()
                 .is_none_or(|group| !state.exile_play_single_use_consumed.contains(group))
-                && exile_alt_cost_permission_grants_to_player(player, *granted_to)
+                && exile_alt_cost_permission_grants_to_player(player, *granted_to))
+            .then_some(constraint)
         }
-        crate::types::ability::CastingPermission::ExileWithAltAbilityCost {
-            granted_to, ..
-        } => exile_alt_cost_permission_grants_to_player(player, *granted_to),
-        _ => false,
+        CastingPermission::ExileWithAltAbilityCost {
+            granted_to,
+            constraint,
+            ..
+        } => exile_alt_cost_permission_grants_to_player(player, *granted_to).then_some(constraint),
+        CastingPermission::AdventureCreature
+        | CastingPermission::PlayFromExile { .. }
+        | CastingPermission::WarpExile { .. }
+        | CastingPermission::Plotted { .. }
+        | CastingPermission::Foretold { .. } => None,
     }
 }
 
@@ -7152,7 +7154,7 @@ fn exile_permission_grants(
     };
     sources.into_iter().filter(move |source| {
         exile_cast_frequency_available(state, source.source_id, source.frequency)
-            // CR 117.1c: A `YourTurnOnly` permission does not authorize a cast
+            // CR 601.3: A `YourTurnOnly` permission does not allow a cast
             // outside the controller's turn.
             && exile_permission_timing_active(state, source, player)
             && exile_permission_pool_contains(state, source, exiled_id)
