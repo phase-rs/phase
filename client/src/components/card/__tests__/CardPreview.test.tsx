@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { cancelFrame, frame, frameData, MotionGlobalConfig } from "framer-motion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { AttackTarget, GameObject, ObjectCounterDisplay, PlayerId } from "../../../adapter/types.ts";
+import type { AttackTarget, GameObject, Keyword, ObjectCounterDisplay, PlayerId } from "../../../adapter/types.ts";
 import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -929,6 +929,35 @@ describe("CardPreview chosen attributes", () => {
     expect(flying.compareDocumentPosition(flash) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText("(from Jump)")).toBeInTheDocument();
     expect(screen.queryByText("Lifelink")).not.toBeInTheDocument();
+  });
+
+  it("places a keyword marker before each preview keyword without changing its accessible text", () => {
+    const protection: Keyword = { Protection: { Color: "Red" } };
+    const object = gameObjectFactory.creature(2, 2).onBattlefield().named("Silver Knight")
+      .params({ keywords: ["Flying", protection, "Vigilance"], base_keywords: ["Flying", protection] }).build();
+    setGameStoreForTest({ gameState: gameStateFactory.withObjects(object).build({
+      derived: buildKeywordViews({ [object.id]: [
+        { keyword: "Flying", origin: { kind: "printed" } },
+        { keyword: protection, origin: { kind: "printed" } },
+        { keyword: "Vigilance", origin: { kind: "granted", source_name: "Akroma's Memorial" } },
+      ] }),
+    }) });
+    render(<CardPreview cardName={object.name} objectId={object.id} position={{ x: 20, y: 20 }} />);
+
+    for (const [text, shape] of [
+      ["Flying", "circle"],
+      ["Protection from red", "circle"],
+      ["Vigilance", "diamond"],
+    ] as const) {
+      const label = screen.getByText(text);
+      const holder = label.parentElement!;
+      const marker = holder.querySelector("[data-keyword-icon]")!;
+      expect(holder.textContent).toBe(text);
+      expect(marker).toHaveAttribute("aria-hidden", "true");
+      expect(marker.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(holder.querySelector("[data-marker-shape]")).toHaveAttribute("data-marker-shape", shape);
+      expect(holder.querySelector("[aria-hidden='true']")?.contains(marker)).toBe(true);
+    }
   });
 
   it("keeps the raw level of a cloaked Barbarian Class off the board and preview", () => {

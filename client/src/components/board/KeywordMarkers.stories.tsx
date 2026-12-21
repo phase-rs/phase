@@ -4,8 +4,40 @@ import { useTranslation } from "react-i18next";
 import type { Keyword } from "../../adapter/types";
 import { KeywordIcon } from "../icons/KeywordIcon";
 import { KEYWORD_ICONS } from "../icons/keywordIcons";
+import { KEYWORD_QUALITY_ART, type KeywordQuality } from "../icons/keywordQualityArt";
 import { KeywordMarker } from "./KeywordMarker";
 import { KeywordStrip } from "./KeywordStrip";
+
+const QUALITY_SAMPLES: Record<KeywordQuality, Keyword> = {
+  White: { Protection: { Color: "White" } },
+  Blue: { Protection: { Color: "Blue" } },
+  Black: { Protection: { Color: "Black" } },
+  Red: { Protection: { Color: "Red" } },
+  Green: { Protection: { Color: "Green" } },
+  Multicolored: { Protection: "Multicolored" },
+  Everything: { Protection: "Everything" },
+  ChosenColor: { Protection: "ChosenColor" },
+  ChosenCardType: { Protection: "ChosenCardType" },
+  ChosenPlayer: { Protection: "ChosenPlayer" },
+  FromPlayer: { Protection: { FromPlayer: "TargetPlayer" } },
+  EachColor: { Protection: { EachColor: "AmongPermanentsYouControl" } },
+  Colorless: { Protection: { Quality: "colorless" } },
+  Artifact: { Protection: { CardType: "artifacts" } },
+  Creature: { Protection: { CardType: "creatures" } },
+  Enchantment: { Protection: { CardType: "enchantments" } },
+  Instant: { Protection: { CardType: "instant spells" } },
+  Sorcery: { Protection: { CardType: "sorcery spells" } },
+  Planeswalker: { Protection: { CardType: "planeswalkers" } },
+  Land: { Protection: { CardType: "lands" } },
+  Snow: { Protection: { Filter: {
+    type: "Typed",
+    type_filters: [],
+    controller: null,
+    properties: [{ type: "HasSupertype", value: "Snow" }],
+  } } },
+  CreatureType: { Protection: { CardType: "humans" } },
+  Several: { HexproofFrom: { type: "CardType", data: "artifacts and enchantments" } },
+};
 
 /** Live inventory: every engine variant, both provenance shapes, actual tiny sizes. */
 function KeywordMarkersGallery() {
@@ -31,6 +63,26 @@ function KeywordMarkersGallery() {
             <KeywordStrip cardName="Serra Angel" keywords={serraKeywords} badgeSize="clamp(11px, 2vw, 24px)" />
           </div>
         ))}
+      </div>
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
+        {(Object.keys(KEYWORD_QUALITY_ART) as KeywordQuality[]).map((quality) => {
+          const keyword = QUALITY_SAMPLES[quality];
+          return (
+            <div key={quality} className="rounded border border-slate-600 p-3">
+              <strong className="block break-words text-sm">{quality}</strong>
+              <div className="mt-2 flex flex-wrap items-center gap-4">
+                {[11, 16, 24].map((size) => (
+                  <div key={size} className="flex items-center gap-2" style={{ fontSize: size }}>
+                    <span style={{ width: size, height: size }}><KeywordIcon keyword={keyword} /></span>
+                    <span aria-label={t("markers.printed")} style={{ width: size, height: size }}><KeywordMarker keyword={keyword} diamond={false} /></span>
+                    <span aria-label={t("markers.granted")} style={{ width: size, height: size }}><KeywordMarker keyword={keyword} diamond /></span>
+                  </div>
+                ))}
+              </div>
+              <code className="mt-2 block min-w-0 break-words text-xs">{JSON.stringify(keyword)}</code>
+            </div>
+          );
+        })}
       </div>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
         {Object.entries(KEYWORD_ICONS).map(([variant, spec]) => (
