@@ -102,26 +102,45 @@ interface AnimationStoreState {
   abandonedSnapshotSeq: number;
 }
 
-export type FlightVeilScope = "all" | Zone | "except-Stack";
+/** An object-wide veil whose own hand card can finish its return flight. */
+interface CancelledCastReturnVeil {
+  readonly kind: "cancelled-cast-return";
+  readonly complete: () => void;
+}
+
+export type FlightVeilScope = "all" | Zone | "except-Stack" | CancelledCastReturnVeil;
+
+type FlightVeilState = Pick<AnimationStoreState, "flightVeiledObjectIds" | "flightVeilScopes">;
 
 /** Whether the flight veil on `objectId` hides its surface in `zone`. A veil
  *  set directly through `flightVeiledObjectIds` (no scope record) hides every
  *  surface, matching the original object-wide hold. `"except-Stack"` hides
  *  every surface except the stack, and a full `"all"` hold still hides the
  *  stack while it lives. */
-export function flightVeilCovers(
-  state: {
-    flightVeiledObjectIds: ReadonlySet<number>;
-    flightVeilScopes: ReadonlyMap<number, ReadonlySet<FlightVeilScope>>;
-  },
+export function flightVeilCovers(state: FlightVeilState, objectId: ObjectId, zone?: Zone): boolean {
+  return Boolean(flightVeilAt(state, objectId, zone));
+}
+
+/** Only the hand may interrupt a cancelled cast's return. A separate regular
+ * hold on the same surface still requires full concealment. */
+export function flightVeilAt(
+  state: FlightVeilState,
   objectId: ObjectId,
   zone?: Zone,
-): boolean {
+): boolean | CancelledCastReturnVeil {
   const scopes = state.flightVeilScopes.get(objectId);
   if (!scopes) return state.flightVeiledObjectIds.has(objectId);
-  return scopes.size > 0
-    && (zone === undefined || scopes.has("all") || scopes.has(zone)
-      || (scopes.has("except-Stack") && zone !== "Stack"));
+  let handReturn: CancelledCastReturnVeil | undefined;
+  for (const scope of scopes) {
+    if (typeof scope === "object") {
+      if (zone !== "Hand") return true;
+      handReturn = scope;
+    } else if (zone === undefined || scope === "all" || scope === zone
+      || (scope === "except-Stack" && zone !== "Stack")) {
+      return true;
+    }
+  }
+  return handReturn ?? false;
 }
 
 interface AnimationStoreActions {

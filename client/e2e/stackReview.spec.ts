@@ -1380,7 +1380,7 @@ for (const targetCount of [1, 2] as const) {
       await expect(modes.locator("li")).toHaveText(expectedModes);
       // One targets chip names every target here (two at most, so no count); paid facts keep their chips.
       await expect(entry.getByTestId("stack-targets-chip")).toHaveText(`→ ${expectedTargets.join(", ")}`);
-      const chips = [entry.getByTestId("stack-targets-chip"), ...(paid ? ["4 mana", "1 colors"] : []).map((label) => entry.getByText(label, { exact: true }))];
+      const chips = [entry.getByTestId("stack-targets-chip"), ...(paid ? ["4 mana", "1 color"] : []).map((label) => entry.getByText(label, { exact: true }))];
       for (const chip of chips) {
         await expect(chip).toHaveCount(1);
         // A nonintersecting but clipped chip is not readable either.
