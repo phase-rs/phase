@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { onTestFinished, describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import digChoiceFixture from "../../../../fixtures/adapter-contract/waiting_for_dig_choice.json";
 import {
   WasmAdapter,
@@ -1039,7 +1039,60 @@ describe("WasmAdapter", () => {
     });
   });
 
+  it.each(["worker", "main thread"])("retains optional cost answers and viewer filtering on %s", async (path) => {
+    const { kickerActions } = await import("./kickerFixture");
+    const { declarationCases, declarationProjection } = await import("./buybackFixture");
+    if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+    await adapter.initialize();
+    const submit = path === "worker" ? mockWorkerClient.submitAction : submitActionJs;
+    if (path !== "worker") {
+      submitActionJs.mockReturnValue({ status: "applied", result: { events: [], log_entries: [] } });
+      onTestFinished(() => { submitActionJs.mockReset(); });
+    }
+    for (const name of declarationCases) {
+      const { deriveChoice, expectChoice, chooser } = declarationProjection(name);
+      const envelope = { state: buildGameState(), derived: deriveChoice(0) };
+      const transition = { state: { state: buildGameState(), derived: deriveChoice(1) },
+        actions: [], autoPassRecommended: false, events: [] };
+      if (path === "worker") {
+        mockWorkerClient.getState.mockResolvedValueOnce(envelope);
+        mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce(transition);
+      } else {
+        getGameStateJs.mockReturnValueOnce(envelope);
+        getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
+      }
+      expectChoice(await adapter.getState(), chooser === 0);
+      expectChoice((await adapter.getViewerTransitionSnapshot(1, [])).state, chooser === 1);
+      for (const action of kickerActions) {
+        const before = submit.mock.calls.length;
+        await adapter.submitAction(action, chooser);
+        expect(submit.mock.calls.slice(before), name).toEqual([[chooser, action]]);
+      }
+    }
+  });
+
   describe("getState", () => {
+    it.each(["worker", "main thread"])("retains activation preview text through %s envelopes", async (path) => {
+      const text = {
+        42: { 1: "Equip {2}: Attach ~ to target creature you control. Activate only as a sorcery." },
+        73: { 0: "{T}, Sacrifice ~: Add one mana of any color" },
+      };
+      const envelope = { state: buildGameState(), derived: { activation_preview_text: structuredClone(text) } };
+      const transition = { state: envelope, actions: [], autoPassRecommended: false, events: [] };
+      if (path === "worker") {
+        mockWorkerClient.getState.mockResolvedValueOnce(envelope);
+        mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce(transition);
+      } else {
+        mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+        getGameStateJs.mockReturnValueOnce(envelope);
+        getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
+      }
+      await adapter.initialize();
+      expect((await adapter.getState()).derived?.activation_preview_text).toEqual(text);
+      const snapshot = await adapter.getViewerTransitionSnapshot(1, []);
+      expect(snapshot.state.derived?.activation_preview_text).toEqual(text);
+    });
+
     it("throws if not initialized", async () => {
       await expect(adapter.getState()).rejects.toThrow(AdapterError);
     });

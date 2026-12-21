@@ -380,7 +380,7 @@ pub fn resolve(
     // CR 608.2c: a draw directly followed by a "… this way" head naming an
     // earlier instruction holds that instruction's ledger on its frame, so a
     // replacement of one of its draws cannot leave its own result for the head.
-    let this_way_antecedent_ledger = super::keeps_this_way_ledger_for_following_head(ability)
+    let this_way_antecedent_ledger = super::keeps_this_way_ledger_for_following_head(ability, &[])
         .then(|| state.last_zone_changed_ids.clone());
     match start_draw_sequence_with_replacement_applied(
         state,

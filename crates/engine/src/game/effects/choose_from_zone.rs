@@ -1146,7 +1146,13 @@ impl PerPlayerSpec {
                 })
                 .map(|reference| reference.object_id)
                 .collect();
-            return retain_matching_candidates(state, ability, candidates, self.filter.as_ref());
+            // CR 608.2c: "that player" is the iterated player, as in `pool`.
+            return retain_matching_candidates(
+                state,
+                &ability.scoped_to_player(owner),
+                candidates,
+                self.filter.as_ref(),
+            );
         }
         let mut cards = self.pool(state, ability, owner, iteration.tracked_pool);
         if matches!(self.chooser, ZoneChoiceChooser::Each(choice)
@@ -1170,6 +1176,13 @@ impl PerPlayerSpec {
         if self.count == 0 {
             return Vec::new();
         }
+        // CR 608.2c: within one iterated player's pool, "that player" is that player:
+        // the pool's filter, and any population it ranks against ("a creature with the
+        // greatest power among creatures that player controls" — Highcliff Felidar),
+        // reads `ControllerRef::ScopedPlayer` as `owner`. "You" stays the controller
+        // (CR 109.5).
+        let reader = ability.scoped_to_player(owner);
+        let ability = &reader;
         if self.zone_owner == ZoneOwner::AllOwners && self.zone == Zone::Battlefield {
             return retain_matching_candidates(
                 state,

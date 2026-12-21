@@ -258,6 +258,9 @@ mod tests {
             AbilityKind::Spell,
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Typed(TypedFilter {
                     type_filters: vec![TypeFilter::Creature],
                     controller: None,

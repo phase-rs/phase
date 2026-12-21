@@ -289,7 +289,7 @@ fn the_copy_is_sacrificed_at_the_next_end_step() {
 
     // CR 701.21a and CR 111.7: P0 sacrifices the token, which then ceases to exist.
     assert!(events.iter().any(|event| matches!(
-        event, GameEvent::PermanentSacrificed { object_id, player_id: P0 } if *object_id == token
+        event, GameEvent::PermanentSacrificed { object_id, player_id: P0, .. } if *object_id == token
     )), "P0 sacrificed the copy");
     assert!(!runner.state().objects.contains_key(&token));
     assert_eq!(

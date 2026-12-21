@@ -1904,7 +1904,7 @@ mod tests {
             controller: PlayerId(1),
             kind: StackEntryKind::KeywordAction {
                 action: KeywordAction::Crew {
-                    vehicle_id: perm,
+                    source: ObjectIncarnationRef::from_object(&state.objects[&perm]),
                     paid_creature_ids: vec![],
                 },
             },

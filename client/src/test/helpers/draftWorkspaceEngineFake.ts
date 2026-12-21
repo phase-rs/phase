@@ -16,16 +16,23 @@
  */
 import type {
   DraftCardInstance,
+  DraftPoolGroupKind,
   DraftRegistration,
   DraftRegistrationCopy,
   DraftRegistrationRequest,
   DraftWorkspaceDeckAnalysis,
   DraftWorkspaceDeckRequest,
+  DraftWorkspaceDeckSection,
+  DraftWorkspaceDeckSectionKind,
   DraftWorkspacePolicy,
   DraftWorkspacePolicyRequest,
   DraftWorkspaceSuggestionPlan,
   DraftWorkspaceSuggestionRequest,
   DraftWorkspaceTypeRowKind,
+  PoolFilter,
+  PoolGroupingKey,
+  PoolListingProjection,
+  PoolListingRequest,
 } from "../../adapter/draft-adapter";
 
 /** A card's typed identity as the fake card database knows it. */
@@ -34,6 +41,7 @@ export interface FakeWorkspaceCard {
   supertypes?: string[];
   subtypes?: string[];
   mana_value?: number;
+  colors?: string[];
   /** Mana symbols per color, WUBRG. */
   pips?: readonly [number, number, number, number, number];
 }
@@ -99,6 +107,7 @@ function lookup(name: string, physical?: DraftCardInstance): FakeWorkspaceCard |
     supertypes: ["Legendary", "Basic", "Snow", "World"].filter((type) => words.includes(type)),
     subtypes: [],
     mana_value: physical.cmc,
+    colors: physical.colors,
   };
 }
 
@@ -177,12 +186,52 @@ export function planWorkspaceSuggestionFake(request: DraftWorkspaceSuggestionReq
   return { remove_virtual_ids: removed, additions };
 }
 
+const SECTION_ORDER: readonly DraftWorkspaceDeckSectionKind[] = [
+  "creatures", "noncreature_spells", "lands", "unresolved",
+];
+
+/** Mirrors `draft_core::workspace::deck_section_kind`: the Land type decides first (CR 300.2a). */
+function sectionKind(card: FakeWorkspaceCard | null): DraftWorkspaceDeckSectionKind {
+  if (card === null) return "unresolved";
+  if (isLand(card)) return "lands";
+  return card.core_types.includes("Creature") ? "creatures" : "noncreature_spells";
+}
+
+/** Mirrors `draft_core::workspace::deck_sections`. */
+function deckSections(
+  deck: ReadonlyArray<{ id: string; name: string; card: FakeWorkspaceCard | null }>,
+): DraftWorkspaceDeckSection[] {
+  return SECTION_ORDER.flatMap((kind) => {
+    const rows = new Map<string, DraftWorkspaceDeckSection["rows"][number]>();
+    for (const { id, name, card } of deck) {
+      if (sectionKind(card) !== kind) continue;
+      const row: DraftWorkspaceDeckSection["rows"][number] = rows.get(name) ?? {
+        name,
+        instance_ids: [],
+        count: 0,
+        mana_value: card === null ? null : card.mana_value ?? 0,
+        colors: card?.colors ?? [],
+        land_kind: !card ? null : !isLand(card) ? "nonland" : isBasicLand(card) ? "basic" : "nonbasic",
+      };
+      row.instance_ids.push(id);
+      row.count += 1;
+      rows.set(name, row);
+    }
+    const ordered = [...rows.values()].sort((left, right) => (
+      (left.mana_value ?? -1) - (right.mana_value ?? -1) || (left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
+    ));
+    return ordered.length === 0
+      ? []
+      : [{ kind, rows: ordered, count: ordered.reduce((total, row) => total + row.count, 0) }];
+  });
+}
+
 export async function analyzeWorkspaceDeckFake(request: DraftWorkspaceDeckRequest): Promise<DraftWorkspaceDeckAnalysis> {
   const physicalByName = new Map(request.physical_deck.map((card) => [card.name, card]));
   const resolve = (name: string) => lookup(name, physicalByName.get(name));
   const deck = [
-    ...request.physical_deck.map((card) => ({ id: card.instance_id, card: lookup(card.name, card) })),
-    ...request.virtual_deck.map((copy) => ({ id: copy.instance_id, card: resolve(copy.name) })),
+    ...request.physical_deck.map((card) => ({ id: card.instance_id, name: card.name, card: lookup(card.name, card) })),
+    ...request.virtual_deck.map((copy) => ({ id: copy.instance_id, name: copy.name, card: resolve(copy.name) })),
   ];
   const unresolved = deck.filter(({ card }) => card === null).map(({ id }) => id);
   const deckResolved = unresolved.length === 0;
@@ -198,16 +247,33 @@ export async function analyzeWorkspaceDeckFake(request: DraftWorkspaceDeckReques
     manaValueSum += card.mana_value ?? 0;
     curve[Math.min(6, card.mana_value ?? 0)] += 1;
   }
+  const stackCounts = new Map<number, number>();
+  for (const { id, card } of deck) {
+    const column = request.deck_columns?.[id];
+    if (column !== undefined && !(card && isLand(card))) stackCounts.set(column, (stackCounts.get(column) ?? 0) + 1);
+  }
   return {
+    stack_counts: [...stackCounts],
+    basic_land_count: resolvedDeck.filter(isBasicLand).length,
+    virtual_spells: request.virtual_deck.flatMap(({ instance_id, name }) => {
+      const card = resolve(name);
+      return !card || isLand(card) ? [] : [{
+        instance_id, name, cmc: card.mana_value ?? 0, colors: card.colors ?? [], rarity: "",
+        type_line: card.core_types.join(" "), set_code: "", collector_number: "",
+      }];
+    }),
     additions: request.authorized_addition_names.map((name) => {
       const card = resolve(name);
       return card === null
-        ? { name, card_type: null, basic_land: null, land: null, snow: null }
+        ? { name, card_type: null, basic_land: null, land: null, snow: null, spell_stack: null }
         : {
             name,
             card_type: { supertypes: card.supertypes ?? [], core_types: card.core_types, subtypes: card.subtypes ?? [] },
             basic_land: isBasicLand(card),
             land: isLand(card),
+            spell_stack: isLand(card) ? null : {
+              row: sectionKind(card) === "creatures" ? 0 : 1, column: card.mana_value ?? 0,
+            },
             snow: (card.supertypes ?? []).includes("Snow"),
           };
     }),
@@ -238,6 +304,8 @@ export async function analyzeWorkspaceDeckFake(request: DraftWorkspaceDeckReques
       })),
       color_pips: pips,
     } : null,
+    sections: deckSections(deck),
+    land_ids: deck.filter(({ card }) => card !== null && isLand(card)).map(({ id }) => id),
   };
 }
 
@@ -283,6 +351,76 @@ export function resolveDeckRegistrationFake(request: DraftRegistrationRequest): 
     sideboard: ordered.map((copy) => copy.name),
     sideboard_instance_ids: ordered.map((copy) => copy.instance_id),
     stand_ins: standIns,
+  };
+}
+
+const GROUP_ORDER: Readonly<Record<PoolGroupingKey, readonly DraftPoolGroupKind[]>> = {
+  mana_value: ["mana_value0", "mana_value1", "mana_value2", "mana_value3", "mana_value4", "mana_value5", "mana_value6_plus"],
+  color: ["white", "blue", "black", "red", "green", "multicolor", "colorless"],
+  type: ["creature", "instant", "sorcery", "enchantment", "artifact", "planeswalker", "land", "other"],
+  rarity: ["mythic", "rare", "uncommon", "common", "rarity_other"],
+};
+const COLOR_KINDS: Readonly<Record<string, DraftPoolGroupKind>> = {
+  W: "white", U: "blue", B: "black", R: "red", G: "green",
+};
+
+/** A copy's exclusive group on `grouping`, read from its printed fields as the engine's classifiers are. */
+function fakeGroup(card: DraftCardInstance, grouping: PoolGroupingKey): DraftPoolGroupKind {
+  switch (grouping) {
+    case "mana_value":
+      return card.cmc >= 6 ? "mana_value6_plus" : `mana_value${card.cmc}` as DraftPoolGroupKind;
+    case "color":
+      return card.colors.length > 1 ? "multicolor" : COLOR_KINDS[card.colors[0] ?? ""] ?? "colorless";
+    case "type":
+      return GROUP_ORDER.type.find((kind) => card.type_line.toLowerCase().includes(kind)) ?? "other";
+    case "rarity": {
+      const rarity = card.rarity.toLowerCase() as DraftPoolGroupKind;
+      return GROUP_ORDER.rarity.includes(rarity) ? rarity : "rarity_other";
+    }
+  }
+}
+
+/** Mirrors `PoolFilter::is_active`. (This module imports nothing that loads the adapter it fakes.) */
+function filterActive(filter: PoolFilter): boolean {
+  return filter.query.trim() !== "" || filter.types.length > 0 || filter.colors.length > 0
+    || filter.rarities.length > 0 || filter.mana_value != null;
+}
+
+/**
+ * A fake of `draft_core::view::project_pool_listing` for unit tests, which
+ * cannot load the draft WASM: the listing's copies by their exclusive group in
+ * engine group order, each group in `order` (the ids the test's engine ranks
+ * by the requested secondary key; listing order without a key or without `order`). An active filter keeps exactly `kept` -- the
+ * filter rules themselves are tested in draft-core -- and the counts are the
+ * listing's.
+ */
+export function projectPoolListingFake(
+  { order, kept }: { order?: readonly string[]; kept?: readonly string[] } = {},
+) {
+  return async (
+    listing: readonly DraftCardInstance[],
+    request: PoolListingRequest,
+  ): Promise<PoolListingProjection> => {
+    const matching = filterActive(request.filter) && kept !== undefined
+      ? listing.filter((card) => kept.includes(card.instance_id))
+      : [...listing];
+    // Without a secondary key each group keeps its own (here: listing) order.
+    const rank = (card: DraftCardInstance) => {
+      const index = request.order === null ? -1 : order?.indexOf(card.instance_id) ?? -1;
+      return index < 0 ? Number.MAX_SAFE_INTEGER : index;
+    };
+    const groupOrder = GROUP_ORDER[request.grouping];
+    const ordered = matching
+      .map((card, position) => ({ card, position, group: groupOrder.indexOf(fakeGroup(card, request.grouping)) }))
+      .sort((left, right) => left.group - right.group || rank(left.card) - rank(right.card) || left.position - right.position);
+    const groups: PoolListingProjection["groups"] = [];
+    for (const { card } of ordered) {
+      const kind = fakeGroup(card, request.grouping);
+      const last = groups[groups.length - 1];
+      if (last?.kind === kind) last.instance_ids.push(card.instance_id);
+      else groups.push({ kind, instance_ids: [card.instance_id] });
+    }
+    return { groups, matching: matching.length, total: listing.length };
   };
 }
 

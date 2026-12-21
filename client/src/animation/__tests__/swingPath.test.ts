@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { COMBAT_STRIKE_BANDS } from "../combatStrike";
-import { SWING_SQUASH_MS, swingPoseAt, type SwingPose, type SwingShape } from "../swingPath";
+import { SWING_SQUASH_MS, swingPoseAt, type SwingPose, type SwingShape, touchPoint } from "../swingPath";
 
 const BANDS = [
   COMBAT_STRIKE_BANDS.light,
@@ -123,5 +123,41 @@ describe("swingPoseAt", () => {
         previous = s;
       }
     }
+  });
+});
+
+describe("sampled combat pitch", () => {
+  it("uses the outgoing side before contact and the returning side at contact", () => {
+    for (const band of BANDS) {
+      const before = swingPoseAt(band.flightMs - 1, band, true);
+      const contact = swingPoseAt(band.flightMs, band, true);
+      const expectedSpeed = (swingPoseAt(band.flightMs + 8, band).s - 1) / 8 * 100;
+      expect(before.pitch).toBeGreaterThan(0);
+      expect(contact.pitch).toBeCloseTo(Math.min(24, Math.max(-14, expectedSpeed * 22)) * (.5 + band.arc / 2));
+      expect(contact.pitch).toBeLessThan(0);
+      expect(swingPoseAt(.1, band, true).pitch).toBeLessThan(0);
+    }
+  });
+});
+
+describe("touchPoint", () => {
+  const target = new DOMRect(200, 700, 40, 20);
+
+  it("stops a box with its edge against the target, wherever the target is", () => {
+    // From above, from below, from the left, and at a slant.
+    expect(touchPoint({ x: 220, y: 100 }, target, 60, 45)).toEqual({ x: 220, y: 655 });
+    expect(touchPoint({ x: 220, y: 900 }, target, 60, 45)).toEqual({ x: 220, y: 765 });
+    expect(touchPoint({ x: 20, y: 710 }, target, 60, 45)).toEqual({ x: 140, y: 710 });
+    const slant = touchPoint({ x: 820, y: 110 }, target, 60, 45);
+    expect(slant.y).toBeCloseTo(655);
+    expect(slant.x).toBeGreaterThan(220);
+  });
+
+  it("gives the point on the target's edge for a point", () => {
+    expect(touchPoint({ x: 220, y: 100 }, target)).toEqual({ x: 220, y: 700 });
+  });
+
+  it("leaves a box that already touches the target where it is", () => {
+    expect(touchPoint({ x: 225, y: 680 }, target, 60, 45)).toEqual({ x: 225, y: 680 });
   });
 });

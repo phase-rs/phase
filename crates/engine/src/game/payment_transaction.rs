@@ -635,8 +635,24 @@ pub(crate) fn apply_pending_action(
             action,
         });
 
+    let finishes_blocks = matches!(transaction.root, PaymentTransactionRoot::BlockSplit(_));
     let outcome = replay(state, &transaction)?;
-    settle_replay_outcome(state, transaction, outcome)
+    let mut result = settle_replay_outcome(state, transaction, outcome)?;
+    // CR 509.2 + CR 509.2a + CR 805.10d: this answer finished the team's block.
+    // While its payments were provisional nothing was put on the stack, so the
+    // waiting triggers are placed now, before the active player gets priority. The
+    // replay has already scanned the committed events, so the settlement starts
+    // from an empty buffer.
+    if !finishes_blocks || !matches!(result.waiting_for, WaitingFor::Priority { .. }) {
+        return Ok(result);
+    }
+    let mut settled = Vec::new();
+    let waiting_for = engine::settle_submitted_blocks(state, &mut settled, result.waiting_for)?;
+    result.events.extend(settled);
+    Ok(ActionResult {
+        waiting_for,
+        ..result
+    })
 }
 
 /// Settle one materialization of the staged payment. Pause keeps the canonical

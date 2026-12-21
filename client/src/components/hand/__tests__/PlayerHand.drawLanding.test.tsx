@@ -1,0 +1,164 @@
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { GameAction } from "../../../adapter/types.ts";
+import type { ActiveHandDraw } from "../../../animation/presenters/types.ts";
+import { presentationCancelEpoch } from "../../../animation/presentationTail.ts";
+import { useAnimationStore } from "../../../stores/animationStore.ts";
+import { nextGameSessionGeneration, useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
+import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
+import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { HandDrawAnimation } from "../../animation/HandDrawAnimation.tsx";
+import { PlayerHand } from "../PlayerHand.tsx";
+
+const imageState = vi.hoisted(() => ({ src: null as string | null, isLoading: true }));
+
+vi.mock("../../../hooks/useCardImage.ts", async () => {
+  // The factory is hoisted above the file's static imports.
+  const { useState } = await import("react");
+  return {
+    useCardImage: () => {
+      const [failed, setFailed] = useState(false);
+      return {
+        src: failed ? null : imageState.src,
+        isLoading: imageState.isLoading,
+        isRotated: false,
+        isFlip: false,
+        advanceFailedSource: () => setFailed(true),
+      };
+    },
+    useCardBackImage: () => ({ src: "back.png", isLoading: false }),
+  };
+});
+vi.mock("../../../hooks/useEngineCardData.ts", () => ({ useEngineCardData: () => null }));
+
+const HAND_CARD = 302;
+const CAST: GameAction = { type: "CastSpell", data: { object_id: HAND_CARD, card_id: HAND_CARD, targets: [] } };
+
+function drawFrames() {
+  let pending: FrameRequestCallback | undefined;
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    pending = callback;
+    return 1;
+  });
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => { pending = undefined; });
+  vi.spyOn(performance, "now").mockReturnValue(0);
+  return { advance: (now: number) => act(() => { pending?.(now); }) };
+}
+
+function drawFixture(seq: number, release: () => void): ActiveHandDraw {
+  const { engineCommitEpoch } = useGameStore.getState();
+  return {
+    id: 1, objectId: HAND_CARD, ownerId: 0, snapshotSeq: seq, projectionEpoch: engineCommitEpoch,
+    from: { x: 600, y: 100, w: 40, h: 56, angleDeg: 0 },
+    layer: "board",
+    to: { x: 400, y: 100, w: 60, h: 84, angleDeg: 0 },
+    snapshot: null, startsFaceUp: false, pace: 1, delayMs: 0, cancelEpoch: presentationCancelEpoch(),
+    release: vi.fn(release), complete: vi.fn(),
+  };
+}
+
+beforeEach(() => {
+  imageState.src = null;
+  imageState.isLoading = true;
+  useAnimationStore.getState().clearQueue();
+  usePreferencesStore.setState({
+    handSort: "none", animationSpeedMultiplier: 1, spellPaymentMode: "auto", confirmActivations: false,
+  });
+  useUiStore.setState({
+    handFilter: "none", inspectedObjectId: null, boardChoiceLayerActive: false,
+    mobileHandOpen: false, pendingAbilityChoice: null, debugInteractionMode: false,
+    manualManaOverride: false,
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  useAnimationStore.getState().clearQueue();
+  useGameStore.getState().reset();
+  useUiStore.setState({ inspectedObjectId: null });
+  vi.restoreAllMocks();
+});
+
+describe.each([
+  { state: "pending", src: null, isLoading: true },
+  { state: "failed", src: "missing.png", isLoading: false },
+])("a drawn hand card whose art is $state", ({ state, src, isLoading }) => {
+  it("becomes visible and playable as soon as its flight lands", async () => {
+    imageState.src = src;
+    imageState.isLoading = isLoading;
+    const card = gameObjectFactory.instant().withId(HAND_CARD).inHand().named("Opt").build();
+    const gameState = gameStateFactory
+      .withPlayers({ id: 0, hand: [HAND_CARD] }, 1)
+      .withObjects(card)
+      .activePlayer(0)
+      .inPhase("PreCombatMain")
+      .priority(0)
+      .build();
+    const adapter = buildEngineAdapterMock(gameState);
+    const seq = 700;
+    useGameStore.setState({
+      gameMode: "local",
+      adapter,
+      gameState,
+      waitingFor: gameState.waiting_for,
+      legalActions: [CAST],
+      legalActionsByObject: { [String(HAND_CARD)]: [CAST] },
+      gameSessionGeneration: nextGameSessionGeneration(),
+      pendingUndoId: null,
+      lastCommittedSeq: seq,
+      aiSeatIds: [],
+      manaPaymentPreviewSourceIds: [],
+      spellCosts: {},
+      stateHistory: [],
+      eventHistory: [],
+      logHistory: [],
+      nextLogSeq: 0,
+    });
+    const releaseVeil = useAnimationStore.getState().holdDrawVeil(HAND_CARD);
+    const draw = drawFixture(seq, releaseVeil);
+    const { advance } = drawFrames();
+    const { container, unmount } = render(<>
+      <PlayerHand />
+      <HandDrawAnimation draw={draw} />
+    </>);
+    try {
+      const handCard = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND_CARD}"]`)!;
+      expect(handCard.style.visibility).toBe("hidden");
+      const target = container.querySelector<HTMLElement>(`[data-draw-hand-card="${HAND_CARD}"]`)!;
+      Object.defineProperties(target, { offsetWidth: { value: 60 }, offsetHeight: { value: 84 } });
+      target.getBoundingClientRect = () => new DOMRect(460, 60, 60, 84);
+      const art = target.querySelector("img");
+      if (art) {
+        Object.defineProperties(art, { offsetWidth: { value: 60 }, offsetHeight: { value: 84 } });
+      }
+      if (state === "failed") {
+        expect(art).not.toBeNull();
+        fireEvent.error(art!);
+        expect(target.querySelector("img")).toBeNull();
+        expect(target.querySelector('[data-testid="card-art-fallback"]')).not.toBeNull();
+      }
+      // happy-dom rejects framer-motion's authored transform strings in DOMMatrix.
+      for (let node: HTMLElement | null = target; node && node !== document.body; node = node.parentElement) {
+        node.style.transform = "none";
+      }
+
+      advance(500);
+      expect(draw.release).not.toHaveBeenCalled();
+      expect(handCard.style.visibility).toBe("hidden");
+
+      advance(700);
+      expect(draw.release).toHaveBeenCalledTimes(1);
+      expect(handCard.style.visibility).toBe("");
+
+      fireEvent.doubleClick(handCard);
+      await waitFor(() => expect(adapter.submitAction).toHaveBeenCalledExactlyOnceWith(CAST, 0));
+    } finally {
+      unmount();
+      releaseVeil();
+    }
+  });
+});

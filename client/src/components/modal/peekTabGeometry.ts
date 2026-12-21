@@ -122,10 +122,11 @@ export type PeekTabPlacement = "centred" | "mulligan" | "dialog" | "choice" | "t
 
 // A side tab reaches 4px inward. Mirror the dialog placement below: a full
 // 12px overhang needs 2.25rem - 8px. In a smaller gutter reserve the extra
-// intrusion as well. Padding percentages use the inner width (two borders
+// intrusion as well. Columns retain at least the full tab width by setting
+// --peek-min-extra to zero. Padding percentages use the inner width (two borders
 // less than the wrapper used by the tab).
 export const PEEK_OPTION_CLEARANCE =
-  "[@media(min-width:640px)]:pointer-coarse:pr-[calc(max(2.25rem,36px)_+_max(-8px,calc((100%_+_2px_+_env(safe-area-inset-left,0px)_+_env(safe-area-inset-right,0px)_-_100vw)/2_+_8px)))]";
+  "[@media(min-width:640px)]:pointer-coarse:pr-[calc(max(2.25rem,36px)_+_max(var(--peek-min-extra,-8px),calc((100%_+_2px_+_env(safe-area-inset-left,0px)_+_env(safe-area-inset-right,0px)_-_100vw)/2_+_8px)))]";
 
 export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
   centred: `right-0 translate-x-1/3 ${HIT_BOTH_SIDES}`,

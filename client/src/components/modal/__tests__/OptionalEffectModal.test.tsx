@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import capturedDraw from "../../../adapter/__tests__/bident-choice.json";
+import { useLocalizedCardContent } from "../../../hooks/useLocalizedCardContent.ts";
 import type { InteractionId } from "../../../adapter/generated/interaction";
 import { CONFIRM_ACTIVATION_GUARD_MS } from "../../../constants/game.ts";
 import type { ChoicePresentation, GameAction, GameState, WaitingFor } from "../../../adapter/types.ts";
@@ -11,7 +13,12 @@ import {
   optionalEffectChoiceWaitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
 import { SHORT_LANDSCAPE_QUERY } from "../../../constants/ui.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import { OptionalEffectModalContent } from "../OptionalEffectModal.tsx";
+
+vi.mock("../../../hooks/useLocalizedCardContent.ts", () => ({
+  useLocalizedCardContent: vi.fn(() => null),
+}));
 
 const cardImage = vi.hoisted(() => ({ src: null as string | null }));
 
@@ -538,6 +545,44 @@ describe("choice presentation", () => {
       { answer: { type: "Accept" }, label: { type: "ShuffleLibrary", library: you }, remembered_label: null, tone: "discards" },
     ],
   };
+  it("marks only the supplied English clause and keeps safe focus", () => {
+    const rules_text = { before: "Look {U}. ", highlighted: "You may shuffle.", after: "\nDraw a card." };
+    const prompt = (highlighted: string) => <OptionalEffectModalContent
+      presentation={{ ...ponder, rules_text: { ...rules_text, highlighted } }}
+      waitingFor={optionalWaitingFor()} dispatch={vi.fn()} />;
+    const { container, rerender } = render(prompt(rules_text.highlighted));
+    expect(container.querySelector('p[lang="en"] mark')?.textContent).toBe(rules_text.highlighted);
+    expect(screen.getByRole("button", { name: "Keep this order" })).toHaveFocus();
+    rerender(prompt(""));
+    expect(container.querySelector("mark")).toBeNull();
+  });
+
+  it("keeps the printed source for a long landscape preview with a different subject", () => {
+    const screenSize = { innerWidth: window.innerWidth, innerHeight: window.innerHeight };
+    const inspect = vi.spyOn(useUiStore.getState(), "inspectObject").mockImplementation(() => {});
+    try {
+      Object.assign(window, { innerWidth: 850, innerHeight: 360 });
+      const source = gameObjectFactory.named("Ponder").withId(100).build();
+      const subject = gameObjectFactory.named("Forest").withId(44).build();
+      const waitingFor = optionalEffectChoiceWaitingForFactory
+        .withData({ source_id: source.id, decision_subject_id: subject.id }).build();
+      const rules_text = { before: "Look {U}.\n".repeat(20), highlighted: "You may shuffle.", after: "\nDraw." };
+      const { container } = render(<OptionalEffectModalContent
+        presentation={{ ...ponder, rules_text }} waitingFor={waitingFor}
+        objects={{ [source.id]: source, [subject.id]: subject }} dispatch={vi.fn()} />);
+      const mark = screen.getByText("You may shuffle.");
+      expect(mark.closest("p")).toHaveClass("whitespace-pre-wrap");
+      expect(container.querySelectorAll('img[alt="U"]')).toHaveLength(20);
+      expect(screen.getByText("Hold to see the full card")).toBeInTheDocument();
+      fireEvent.pointerEnter(mark, { pointerType: "mouse" });
+      expect(inspect.mock.calls.at(-1)?.[0]).toBe(source.id);
+      expect(screen.getByRole("button", { name: "Keep this order" })).toHaveFocus();
+    } finally {
+      inspect.mockRestore();
+      Object.assign(window, screenSize);
+    }
+  });
+
   const bident: ChoicePresentation = {
     interaction_id: "test.2" as InteractionId,
     source: { name: "Bident of Thassa", object_id: 100 },
@@ -554,6 +599,51 @@ describe("choice presentation", () => {
   function keyed() {
     return optionalWaitingFor({ player: 0, source_id: 100, origin: { type: "Printed", trigger_index: 0 } }, true);
   }
+
+  it("marks the captured English draw independently of the localized reference and answer", () => {
+    const dispatch = vi.fn();
+    const presentation = {
+      ...capturedDraw,
+      interaction_id: capturedDraw.interaction_id as InteractionId,
+    } as ChoicePresentation;
+    const prompt = (view: ChoicePresentation) => (
+      <OptionalEffectModalContent presentation={view} waitingFor={keyed()} dispatch={dispatch} />
+    );
+    const localized = vi.mocked(useLocalizedCardContent);
+    const translation = "カード１枚を引いてもよい。";
+    localized.mockReturnValue({ name: "タッサの二叉槍", oracle_text: translation });
+    try {
+      const { container, rerender } = render(prompt(presentation));
+      const assertEnglish = () => {
+        const paragraph = container.querySelector('p[lang="en"]');
+        expect(paragraph?.querySelectorAll("mark")).toHaveLength(1);
+        expect(paragraph?.querySelector("mark")?.textContent).toBe("you may draw a card.");
+        expect(paragraph?.textContent).toContain(capturedDraw.rules_text.before);
+        expect(paragraph?.textContent).toContain("Creatures your opponents control attack this turn if able.");
+      };
+      assertEnglish();
+      expect(localized).toHaveBeenCalledWith("Bident of Thassa");
+      const details = container.querySelector("details");
+      expect(details?.open).toBe(false);
+      fireEvent.click(container.querySelector("summary")!);
+      expect(details?.open).toBe(true);
+      expect(details).toHaveTextContent(translation);
+      assertEnglish();
+      localized.mockReturnValue(null);
+      rerender(prompt({ ...presentation }));
+      expect(container.querySelector("details")).toBeNull();
+      assertEnglish();
+      fireEvent.click(screen.getByRole("button", { name: "Draw a card" }));
+      expect(dispatch).toHaveBeenLastCalledWith({ type: "DecideOptionalEffect", data: { accept: true } });
+      assertEnglish();
+      fireEvent.click(screen.getByRole("button", { name: "Don't draw" }));
+      expect(dispatch).toHaveBeenLastCalledWith({ type: "DecideOptionalEffect", data: { accept: false } });
+      rerender(prompt({ ...presentation, rules_text: undefined }));
+      expect(container.querySelector("mark")).toBeNull();
+    } finally {
+      localized.mockReturnValue(null);
+    }
+  });
 
   it("does not preview the graveyard Clone for a departed trigger source", () => {
     const clone = gameObjectFactory.creature().inGraveyard().named("Clone").withId(100).build();

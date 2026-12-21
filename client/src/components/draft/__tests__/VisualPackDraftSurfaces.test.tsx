@@ -61,8 +61,11 @@ vi.mock("../../../services/engineRuntime.ts", async (importOriginal) => ({
 vi.mock("../../../viewmodel/limitedPoolFilter.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../viewmodel/limitedPoolFilter.ts")>()),
   fetchPoolFilterOptions: vi.fn(async () => ({ types: [], colors: [], rarities: [] })),
-  filterPoolListing: vi.fn(async (cards: DraftCardInstance[]) =>
-    cards.map((card) => card.instance_id)),
+  projectPoolListing: vi.fn(async (cards: DraftCardInstance[]) => ({
+    groups: cards.length === 0 ? [] : [{ kind: "colorless", instance_ids: cards.map((card) => card.instance_id) }],
+    matching: cards.length,
+    total: cards.length,
+  })),
 }));
 
 vi.mock("../../card/HoverCardPreview.tsx", () => ({

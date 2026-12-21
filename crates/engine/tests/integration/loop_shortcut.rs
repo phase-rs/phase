@@ -5509,11 +5509,7 @@ pub(crate) fn restore_dump(json: &str) -> GameState {
 /// flag and in its match config.
 #[test]
 fn a_legacy_on_save_loads_as_interactive() {
-    let json = gunzip_dump(include_bytes!(
-        "../fixtures/dellian_emblem_conqueror_4p.json.gz"
-    ));
-    let mut envelope: serde_json::Value =
-        serde_json::from_str(&json).expect("dump envelope parses as JSON");
+    let mut envelope = engine::types::game_state::dellian_loop_test_scenario();
     let state = &mut envelope["gameState"];
     state["loop_detection"] = serde_json::json!({ "type": "On" });
     state["match_config"]["loop_detection"] = serde_json::json!({ "type": "On" });
@@ -5531,12 +5527,7 @@ fn a_legacy_on_save_loads_as_interactive() {
 
 /// The migrated dellian dump's `gameState`, as a raw `serde_json::Value`.
 fn dellian_game_state_value() -> serde_json::Value {
-    let json = gunzip_dump(include_bytes!(
-        "../fixtures/dellian_emblem_conqueror_4p.json.gz"
-    ));
-    let envelope: serde_json::Value =
-        serde_json::from_str(&json).expect("dump envelope parses as JSON");
-    envelope["gameState"].clone()
+    engine::types::game_state::dellian_loop_test_scenario()["gameState"].take()
 }
 
 /// R0c — the migrated fixture decodes through BOTH decoders, and an un-migrated one
@@ -11048,6 +11039,13 @@ fn a_co_departure_the_prediction_does_not_name_is_refused() {
         pc.delta.life.remove(&P1);
         pc
     };
+    // The statement describes no repetition, so the twin holds repetition 1 and only the
+    // departure comparison decides it.
+    let restored = |pc: PeriodicDelta| ShortcutProposal {
+        period: serde_json::from_value(serde_json::json!({ "items": [], "stated_until": 1 }))
+            .expect("a period stated until repetition 1"),
+        ..restored_proposal(&certificate, proposer, 1, blind(pc))
+    };
 
     // ⓐ TWO seats one repetition from their threshold; only one of them is in the signature.
     let mut both = state.clone();
@@ -11063,11 +11061,7 @@ fn a_co_departure_the_prediction_does_not_name_is_refused() {
         "REACH-GUARD: both seats are ALIVE going in, so the refusal below is about a departure \
          that really happens rather than one that could not"
     );
-    accept_restored_proposal(
-        &mut both,
-        proposer,
-        restored_proposal(&certificate, proposer, 1, blind(published.clone())),
-    );
+    accept_restored_proposal(&mut both, proposer, restored(published.clone()));
     assert_eq!(
         seat_lives(&both),
         before,
@@ -11091,11 +11085,7 @@ fn a_co_departure_the_prediction_does_not_name_is_refused() {
     for (seat, life) in [(P1, 36), (P2, 1)] {
         one.players.iter_mut().find(|p| p.id == seat).unwrap().life = life;
     }
-    accept_restored_proposal(
-        &mut one,
-        proposer,
-        restored_proposal(&certificate, proposer, 1, blind(published)),
-    );
+    accept_restored_proposal(&mut one, proposer, restored(published));
     assert_eq!(
         eliminated_seats(&one),
         vec![P2],
@@ -13023,9 +13013,8 @@ fn waiting_kind(waiting: &WaitingFor) -> String {
 }
 
 fn drive_cost_leg(mode: LoopDetectionMode, beats: usize) -> CostLeg {
-    let mut state = restore_dump(&gunzip_dump(include_bytes!(
-        "../fixtures/dellian_emblem_conqueror_4p.json.gz"
-    )));
+    let scenario = engine::types::game_state::dellian_loop_test_scenario();
+    let mut state = restore_dump(&scenario.to_string());
     state.loop_detection = mode;
     let pin = engine_live_opponents(&state, P0).first().copied();
 
@@ -14646,9 +14635,9 @@ fn bare_p2_refused_at_7(
         let _every = engine::game::period_batch::PerformEveryRepetition::enter();
         with_entries(|| submit_shorten(&mut every, 7))
     };
-    assert_eq!(entries, 49);
+    assert_eq!(entries, 98);
     let (refused, entries) = with_entries(|| submit_shorten(state, 7));
-    assert_eq!(entries, 14);
+    assert_eq!(entries, 28);
     assert_eq!(refused, performed);
     refused
 }

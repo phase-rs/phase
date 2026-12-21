@@ -4317,10 +4317,10 @@ mod finite_allocation {
             ([(1, 2), (1, 0)], false),
             ([(u32::MAX, u32::MAX), (3, 3)], false),
         ] {
-            let controls = project_amount_assignment_controls(&amounts, Some(2));
+            let controls = project_amount_assignment_controls(&amounts, 0, Some(2));
             assert_eq!(controls.exact_confirmable, exact);
         }
-        assert!(project_amount_assignment_controls(&[(1, 1), (1, 0)], Some(2)).confirmable);
+        assert!(project_amount_assignment_controls(&[(1, 1), (1, 0)], 0, Some(2)).confirmable);
     }
 
     // CR 723.5. P1's turn is controlled by P2. P1 still controls the shield.
@@ -4377,6 +4377,7 @@ mod finite_allocation {
             actor: P1,
             action,
             kind: RecordedActionKind::Submitted,
+            pile_disclosures: Vec::new(),
         };
         let wire = serde_json::to_vec(&recorded).unwrap();
         let step: RecordedAction = serde_json::from_slice(&wire).unwrap();

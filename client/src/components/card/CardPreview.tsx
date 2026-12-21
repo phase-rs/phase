@@ -105,6 +105,7 @@ interface CardPreviewProps {
    *  replacement game's object for that id. Leave unset outside a live game. */
   objectGeneration?: number;
   backFaceName?: string | null;
+  backCatalogName?: string;
   faceIndex?: number;
   position?: { x: number; y: number };
   scryfallId?: string;
@@ -128,6 +129,8 @@ interface CardPreviewProps {
    *  takeover requiring a separate dismiss tap is too heavy. "hover" keeps
    *  the passive pointer-follow layout even on a narrow screen. */
   mobileLayout?: "modal" | "compact" | "hover";
+  /** Inspection opened by a touch gesture, at any viewport width. */
+  touchInspection?: boolean;
   /** Object id of the originating player-hand card. When its DOM marker is
    *  present, desktop follow-mode previews grow out of that card and stay
    *  bottom-anchored like Arena instead of following the pointer. */
@@ -192,6 +195,7 @@ export function CardPreview({
   objectId,
   objectGeneration,
   backFaceName,
+  backCatalogName,
   faceIndex,
   position,
   scryfallId,
@@ -200,6 +204,7 @@ export function CardPreview({
   dockPosition,
   onDismiss,
   mobileLayout = "modal",
+  touchInspection,
   handSourceObjectId,
 }: CardPreviewProps) {
   const mobileHandGesture = useUiStore((s) => s.mobileHandGesture);
@@ -254,7 +259,7 @@ export function CardPreview({
     // marker so overlays retain their normal preview instead of inheriting the
     // hand-origin animation.
     const isActiveHandSource =
-      source?.matches(":hover") || source?.dataset.handTouchActive === "true";
+      source?.dataset.handTouchActive === "true" || (!touchInspection && source?.matches(":hover"));
     if (!source || !isActiveHandSource) {
       setMeasuredHandOrigin({ objectId: handSourceObjectId, origin: null });
       return;
@@ -277,7 +282,7 @@ export function CardPreview({
       stop();
       observer?.disconnect();
     };
-  }, [cardName, handSourceObjectId, heldSourceOrigin]);
+  }, [cardName, handSourceObjectId, heldSourceOrigin, touchInspection]);
 
   useEffect(() => {
     if (!isHeldCardDrag) {
@@ -334,6 +339,7 @@ export function CardPreview({
           cardName={cardName}
           objectId={objectId}
           objectGeneration={objectGeneration}
+          backCatalogName={backCatalogName}
           backFaceName={backFaceName ?? null}
           faceIndex={faceIndex}
           position={position}
@@ -343,6 +349,7 @@ export function CardPreview({
           dockPosition={dockPosition}
           onDismiss={onDismiss}
           mobileLayout={mobileLayout}
+          touchInspection={touchInspection}
           handOrigin={handOrigin}
           mobileHandGesture={mobileHandGesture}
         />
@@ -383,6 +390,9 @@ function useLivePreviewGameReads(obj: GameObject | null, printedBackFaceCost: Ma
     attackTarget: useGameStore((s) =>
       key == null ? undefined : s.gameState?.derived?.attack_targets?.[key],
     ),
+    activationPreviewText: useGameStore((s) =>
+      key == null ? undefined : s.gameState?.derived?.activation_preview_text?.[key],
+    ),
     gameId: useGameStore((s) => s.gameId),
     gameMode: useGameStore((s) => s.gameMode),
   };
@@ -395,6 +405,7 @@ function CardPreviewInner({
   objectId,
   objectGeneration,
   backFaceName: backFaceNameProp,
+  backCatalogName,
   faceIndex,
   position,
   scryfallId,
@@ -403,6 +414,7 @@ function CardPreviewInner({
   dockPosition,
   onDismiss,
   mobileLayout,
+  touchInspection,
   handOrigin,
   mobileHandGesture,
 }: {
@@ -410,6 +422,7 @@ function CardPreviewInner({
   objectId?: number | null;
   objectGeneration?: number;
   backFaceName: string | null;
+  backCatalogName?: string;
   faceIndex?: number;
   position?: { x: number; y: number };
   scryfallId?: string;
@@ -418,6 +431,7 @@ function CardPreviewInner({
   dockPosition?: CardPreviewDockPosition;
   onDismiss?: () => void;
   mobileLayout?: CardPreviewProps["mobileLayout"];
+  touchInspection?: boolean;
   handOrigin: HandPreviewOrigin | null;
   mobileHandGesture: MobileHandGesture | null;
 }) {
@@ -507,7 +521,7 @@ function CardPreviewInner({
   const frontParseDetails = useCardParseDetails(lookupName);
   const backParseDetails = useCardParseDetails(suppressArtLookup ? null : backFaceName);
   const primaryImage = useCardImage(
-    suppressArtLookup ? "" : cardName,
+    suppressArtLookup ? "" : !obj && backCatalogName ? frontFaceName : cardName,
     {
       size: "normal",
       faceIndex: defaultFaceIndex,
@@ -537,6 +551,10 @@ function CardPreviewInner({
   const [ctrlHeld, setCtrlHeld] = useState(false);
   const narrowViewport = useIsMobile();
   const isMobile = narrowViewport && mobileLayout !== "hover";
+  const [mobileOtherFace, setMobileOtherFace] = useState(false);
+  const canSwitchFaces = !suppressArtLookup && backFaceName != null && !primaryImage.isFlip;
+  const canTapToSwitchFaces = canSwitchFaces && (touchInspection || (isMobile && mobileLayout === "modal"));
+  const usesOverlay = isMobile || canTapToSwitchFaces;
   const [viewport, setViewport] = useState(() => ({
     width: typeof window === "undefined" ? 1440 : window.innerWidth,
     height: typeof window === "undefined" ? 900 : window.innerHeight,
@@ -573,18 +591,14 @@ function CardPreviewInner({
   // rotated 180°. There's no second face to fetch, so Ctrl spins the same image
   // 180° (flip180) instead of swapping faces the way DFC/MDFC do (showOtherFace).
   const flip180 = !isMobile && ctrlHeld && primaryImage.isFlip;
-  // On desktop, Ctrl swaps to the other face (back face normally, front face if transformed)
-  const showOtherFace =
-    !suppressArtLookup
-    && !isMobile
-    && ctrlHeld
-    && backFaceName != null
-    && !primaryImage.isFlip;
-  // Fetch other face image when Ctrl is held (hook must always be called, but with empty
+  const showOtherFace = canSwitchFaces && (
+    (!isMobile && ctrlHeld) || (canTapToSwitchFaces && mobileOtherFace)
+  );
+  // Fetch the other face when selected (hook must always be called, but with empty
   // string when not needed so useCardImage short-circuits without a network request).
   // Battlefield path: the back_face's printed_ref carries the other face's
-  // oracle_id (same as front for DFC/MDFC) and the other face's name. Deck-
-  // builder path falls back to name + flipped faceIndex.
+  // oracle_id (same as front for DFC/MDFC) and the other face's name.
+  // Name-based lookups keep the catalog key, unless the back has its own entry.
   const otherFaceIndex = isTransformed ? 0 : 1;
   const otherFaceOracleId = showOtherFace
     ? obj?.back_face?.printed_ref?.oracle_id
@@ -592,9 +606,10 @@ function CardPreviewInner({
   const otherFaceName = showOtherFace
     ? obj?.back_face?.printed_ref?.face_name
     : undefined;
-  const otherFaceImgResult = useCardImage(showOtherFace ? backFaceName! : "", {
+  const otherFaceCatalogName = obj ? backFaceName! : backCatalogName ?? cardName;
+  const otherFaceImgResult = useCardImage(showOtherFace ? otherFaceCatalogName : "", {
     size: "normal",
-    faceIndex: otherFaceIndex,
+    faceIndex: !obj && backCatalogName ? 0 : otherFaceIndex,
     oracleId: otherFaceOracleId,
     faceName: otherFaceName,
     ownerPrinting: showOtherFace ? ownerPrinting : undefined,
@@ -638,13 +653,13 @@ function CardPreviewInner({
   // own rules text. The preview that follows a finger held on the hand takes no
   // taps and closes when the finger lifts, so it keeps its name-only
   // placeholder; the hand drawer's modal preview carries the text and reload.
-  const showsMobileArtFallback = missingArt != null && isMobile && !handPreview && !suppressArtLookup;
+  const showsMobileArtFallback = missingArt != null && usesOverlay && !handPreview && !suppressArtLookup;
   const objectFallbackFace = useEngineCardData(
-    showsMobileArtFallback && obj && !isToken ? cardName : null,
+    showsMobileArtFallback && obj && !isToken ? displayName : null,
   );
-  const fallbackFace = obj ? objectFallbackFace : engineFrontFace;
+  const fallbackFace = obj ? objectFallbackFace : showOtherFace ? engineBackFace : engineFrontFace;
   const artFallback = missingArt && {
-    name: fallbackFace?.name ?? cardName,
+    name: fallbackFace?.name ?? displayName,
     rulesText: isToken ? obj?.token_rules_text : fallbackFace?.oracle_text ?? undefined,
     reload: missingArt.reload,
   };
@@ -712,7 +727,7 @@ function CardPreviewInner({
     if (
       typeof window === "undefined"
       || position
-      || isMobile
+      || usesOverlay
       || dockSide
       || handOrigin
     ) return undefined;
@@ -797,7 +812,7 @@ function CardPreviewInner({
     dockSide,
     gap,
     handOrigin,
-    isMobile,
+    usesOverlay,
     margin,
     position,
     previewHeight,
@@ -875,7 +890,7 @@ function CardPreviewInner({
 
   const showsParsedPanel =
     altHeld && !suppressArtLookup && Boolean(frontParseDetails || engineFrontFace);
-  const showsDetailOverlay = (isMobile && !handPreview) || (needsDetailView && !showsParsedPanel);
+  const showsDetailOverlay = (usesOverlay && !handPreview) || (needsDetailView && !showsParsedPanel);
   const animatePreview = animationSpeedMultiplier > 0;
   const movePreview = animatePreview && !shouldReduceMotion;
   const previewControls = useAnimationControls();
@@ -1070,7 +1085,7 @@ function CardPreviewInner({
     return () => releaseHandZoomSource(token);
   }, [releaseHandZoomSource]);
 
-  // Generic mobile inspections use the blocking modal. A held hand card is the
+  // Touch inspections can use the overlay at any viewport width. A held hand card is the
   // exception: it uses the same bottom-anchored Arena animation as desktop so
   // the player can keep their finger down and scrub the stable fan beneath it.
   // A desktop hover that can't fit a zoom still leaves the fan painted and
@@ -1079,7 +1094,7 @@ function CardPreviewInner({
   if (showsDetailOverlay) {
     return (
       <MobilePreviewOverlay
-        cardName={cardName}
+        cardName={displayName}
         art={activeArt}
         flip180={flip180}
         fallback={artFallback}
@@ -1088,6 +1103,7 @@ function CardPreviewInner({
         layout={needsDetailView
           ? (!isMobile && !previewSticky ? "passive" : "modal")
           : mobileLayout === "compact" ? "compact" : "modal"}
+        onSwitchFace={canTapToSwitchFaces ? () => setMobileOtherFace((other) => !other) : undefined}
         report={reportContext}
       />
     );
@@ -1273,6 +1289,7 @@ function MobilePreviewOverlay({
   reloadOtherSurfaces,
   onDismiss,
   layout = "modal",
+  onSwitchFace,
   report,
 }: {
   cardName: string;
@@ -1292,6 +1309,7 @@ function MobilePreviewOverlay({
   reloadOtherSurfaces?: () => void;
   onDismiss: () => void;
   layout?: "modal" | "compact" | "passive";
+  onSwitchFace?: () => void;
   /** In-game report context; absent in the deck builder. Only the full modal
    *  layout hosts the button — the compact peek dismisses on any tap. */
   report?: CardReportContext;
@@ -1330,20 +1348,20 @@ function MobilePreviewOverlay({
   if (layout === "compact") {
     // Non-blocking peek: a smaller card, no dimming backdrop, click-through
     // container (taps fall through to the deck so the next card can be tapped
-    // directly). The card itself dismisses on tap.
+    // directly). In the touch peek, the card itself dismisses on tap.
     return (
       <div
         className="pointer-events-none fixed inset-0 z-[100] flex items-center justify-center p-4"
         data-card-preview
       >
         {art.kind === "back" ? (
-          <CardBackFallback sleeve={art.sleeve} className="pointer-events-auto w-[min(68vw,calc(60vh*488/680))] rounded-xl border border-white/15 shadow-2xl" />
+          <CardBackFallback sleeve={art.sleeve} className={`pointer-events-auto w-[min(68vw,calc(60vh*488/680))] rounded-xl border border-white/15 shadow-2xl`} />
         ) : fallback ? (
           <CardArtFallback
             name={fallback.name}
             oracleText={fallback.rulesText}
             variant="peek"
-            className="pointer-events-auto aspect-[5/7] max-h-[60vh] max-w-[68vw] w-[68vw] rounded-xl border border-white/15 shadow-2xl"
+            className={`pointer-events-auto aspect-[5/7] max-h-[60vh] max-w-[68vw] w-[68vw] rounded-xl border border-white/15 shadow-2xl`}
           />
         ) : !src ? (
           // Still resolving. The compact peek is a non-blocking overlay, so it
@@ -1361,8 +1379,8 @@ function MobilePreviewOverlay({
             onError={() => art.advanceFailedSource?.(src)}
             className={
               isRotated
-                ? "pointer-events-auto max-h-[58vw] max-w-[80vh] rotate-90 rounded-xl border border-white/15 object-contain shadow-2xl"
-                : "pointer-events-auto max-h-[60vh] max-w-[68vw] rounded-xl border border-white/15 object-contain shadow-2xl"
+                ? `pointer-events-auto max-h-[58vw] max-w-[80vh] rotate-90 rounded-xl border border-white/15 object-contain shadow-2xl`
+                : `pointer-events-auto max-h-[60vh] max-w-[68vw] rounded-xl border border-white/15 object-contain shadow-2xl`
             }
           />
         )}
@@ -1371,7 +1389,7 @@ function MobilePreviewOverlay({
   }
 
   const passive = layout === "passive";
-  const hasActions = !passive && (isFlip || report != null || reloadOtherSurfaces != null);
+  const hasActions = !passive && (isFlip || onSwitchFace != null || report != null || reloadOtherSurfaces != null);
 
   // pointerdown (not click): the touch-release that opened this overlay fires
   // pointerup, not pointerdown, so a fresh tap is required to dismiss. Only the
@@ -1436,10 +1454,10 @@ function MobilePreviewOverlay({
             className="pointer-events-auto -m-2 flex items-center gap-2 p-2 landscape:flex-col landscape:items-end"
             data-card-preview-actions
           >
-            {isFlip && (
+            {(isFlip || onSwitchFace) && (
               <button
                 type="button"
-                onClick={() => setFlipped((isFlipped) => !isFlipped)}
+                onClick={onSwitchFace ?? (() => setFlipped((isFlipped) => !isFlipped))}
                 className={`${MOBILE_ACTION_PILL_CLASS} text-white`}
               >
                 ⟳ {t("preview.flip")}
@@ -1558,7 +1576,7 @@ function CardImagePreview({
   // the engine published one; only the cast-cost badge shows it, never the Ctrl "other face"
   // view, which already IS that face. All of these come from `gameReads`, which holds the
   // game the preview opened in.
-  const { spellCost: effectiveCost, backFaceCost, legalActionsByObject } = gameReads;
+  const { spellCost: effectiveCost, backFaceCost, legalActionsByObject, activationPreviewText } = gameReads;
   const activateLabels = useMemo<ActivateLabel[]>(() => {
     if (!obj || obj.zone !== "Battlefield") return [];
     const seen = new Set<string>();
@@ -1566,17 +1584,16 @@ function CardImagePreview({
     for (const action of collectObjectActions(legalActionsByObject, obj.id)) {
       if (action.type !== "ActivateAbility") continue;
       const ability = obj.abilities[action.data.ability_index];
-      if (!ability) continue;
-      // CR 201.5: the engine ships `~` as the self-reference token; substitute the host
-      // object's name BEFORE the `seen` dedup below so the dedup key stays 1:1 with what
-      // renders. Today Pentad Prism's hover preview reads
-      // "Activate — Remove a charge counter from ~".
-      const rawLabel = renderDescription(abilityLabel(ability), obj.name);
+      // The engine can offer an activation beyond the stored ability list.
+      const previewText = activationPreviewText?.[action.data.ability_index];
+      if (!ability && !previewText) continue;
+      // CR 201.5: bind self-references to the host before deduplicating the visible labels.
+      const rawLabel = renderDescription(previewText ?? abilityLabel(ability), obj.name);
       if (!rawLabel || seen.has(rawLabel)) continue;
       seen.add(rawLabel);
       // CR 606.1: a Loyalty ability cost renders as a mana-font badge; strip
       // the "[+2]"-style prefix so the cost isn't shown twice.
-      const loyalty = loyaltyBadge(ability.cost);
+      const loyalty = loyaltyBadge(ability?.cost);
       result.push({
         rawLabel,
         label: loyalty ? stripLoyaltyCostPrefix(rawLabel) : rawLabel,
@@ -1584,7 +1601,7 @@ function CardImagePreview({
       });
     }
     return result;
-  }, [legalActionsByObject, obj]);
+  }, [activationPreviewText, legalActionsByObject, obj]);
   const castManaZones: Zone[] = ["Hand", "Command", "Exile", "Graveyard", "Library"];
   const showCastManaCost =
     !showOtherFace && obj != null && castManaZones.includes(obj.zone);
@@ -1866,7 +1883,7 @@ function ParsedAbilitiesPanel({
   );
 }
 
-/** A battlefield-activatable ability's cost summary for the preview panel.
+/** The display label for an available battlefield activation.
  * `loyalty` is set only for planeswalker Loyalty costs (rendered as a badge). */
 type ActivateLabel = {
   rawLabel: string;

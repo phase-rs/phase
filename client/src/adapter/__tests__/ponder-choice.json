@@ -52,6 +52,11 @@
     },
     "type": "ShuffleLibrary"
   },
+  "rules_text": {
+    "after": "\nDraw a card.",
+    "before": "Look at the top three cards of your library, then put them back in any order. ",
+    "highlighted": "You may shuffle."
+  },
   "source": {
     "name": "Ponder",
     "object_id": 1

@@ -3,11 +3,13 @@ import { useTranslation } from "react-i18next";
 
 import type { GameObject } from "../../adapter/types.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
-import { useAnimationStore } from "../../stores/animationStore.ts";
+import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { getWaitingForObjectChoiceIds, resolvePileSeat } from "../../viewmodel/gameStateView.ts";
 import { delveActionsForObject } from "../../viewmodel/cardActionChoice.ts";
+import { TARGET_MARK, TARGET_MARK_GLIDE, TARGET_MARK_REST } from "../../viewmodel/boardAffordance.ts";
+import { CASTABLE_AFFORDANCE_ACTIVE } from "../../viewmodel/castableAffordance.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
 import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
@@ -70,7 +72,7 @@ export function GraveyardPile({ playerId, onClick, size }: GraveyardPileProps) {
   // shows what would be visible without it (the count still includes it).
   const shownTopId = useAnimationStore((s) => {
     for (let i = graveyard.length - 1; i >= 0; i--) {
-      if (!s.flightVeiledObjectIds.has(graveyard[i])) return graveyard[i];
+      if (!flightVeilCovers(s, graveyard[i], "Graveyard")) return graveyard[i];
     }
     return null;
   });
@@ -115,7 +117,7 @@ export function GraveyardPile({ playerId, onClick, size }: GraveyardPileProps) {
   return (
     <button
       onClick={(event) => onClick(event.currentTarget)}
-      className={`touch-hit group relative shrink-0 cursor-pointer ${hasTargetableCards || hasDelveableCards ? "ring-2 ring-amber-400/60 rounded-lg shadow-[0_0_12px_3px_rgba(201,176,55,0.8)]" : ""}`}
+      className={`touch-hit group relative shrink-0 cursor-pointer rounded-lg ${TARGET_MARK_GLIDE} ${hasTargetableCards ? TARGET_MARK : hasDelveableCards ? CASTABLE_AFFORDANCE_ACTIVE : TARGET_MARK_REST}`}
       title={t("zone.graveyardTitle", { count })}
       data-graveyard-pile={pileSeat}
       data-grouped-ids={graveyard.join(" ")}

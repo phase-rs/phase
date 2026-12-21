@@ -27,6 +27,7 @@ use super::mana::{ManaColor, ManaType};
 use super::phase::Phase;
 use super::player::{PlayerCounterKind, PlayerId};
 use super::stickers::StickerKind;
+use super::triggers::ExploredCard;
 use super::zones::Zone;
 
 /// Provenance of an effective P/T report; only committed boundary reports animate.
@@ -1305,10 +1306,63 @@ impl StackResolutionOutcome {
     }
 }
 
+/// A completed pile operation whose identities and positions have distinct audiences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LibraryPileOperation {
+    Partition,
+    BottomOrder,
+    /// CR 404.3: the private submission ordering approved graveyard arrivals.
+    GraveyardOrder,
+    BottomPlacement,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryPileDisclosure {
+    pub operation: LibraryPileOperation,
+    pub player: PlayerId,
+    /// CR 701.20a: Revealed identities, sorted independently of library position.
+    pub face_up_names: Vec<String>,
+    /// CR 701.20e + CR 401.4: Private membership or order, with public length.
+    pub private_cards: Vec<ObjectId>,
+    /// CR 723.4: Captured at emission and removed from viewer projections.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) audience: Vec<PlayerId>,
+}
+
+impl LibraryPileDisclosure {
+    pub fn for_viewer(&self, viewer: Option<PlayerId>) -> Self {
+        let mut disclosure = self.clone();
+        if viewer.is_none_or(|viewer| !self.audience.contains(&viewer)) {
+            disclosure.private_cards.fill(ObjectId(0));
+        }
+        disclosure.audience.clear();
+        disclosure
+    }
+
+    pub(crate) fn project_action(&self, action: &mut crate::types::actions::GameAction) {
+        use crate::types::actions::GameAction;
+        match self.operation {
+            LibraryPileOperation::Partition => {
+                if let GameAction::SubmitPilePartition { pile_a } = action {
+                    pile_a.clone_from(&self.private_cards);
+                }
+            }
+            LibraryPileOperation::BottomOrder | LibraryPileOperation::GraveyardOrder => {
+                if let GameAction::SelectCards { cards } = action {
+                    cards.clone_from(&self.private_cards);
+                }
+            }
+            LibraryPileOperation::BottomPlacement => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum GameEvent {
     GameStarted,
+    /// CR 700.3a + CR 401.4: Record membership or placement without exposing private linkage.
+    LibraryPileDisclosed(Box<LibraryPileDisclosure>),
     /// CR 400.2 + CR 701.23e: private knowledge captured while searching a
     /// hidden zone is transported only to its latched audience; it is not a
     /// public reveal or a searched-a-library marker.
@@ -1648,6 +1702,28 @@ pub enum GameEvent {
         source_id: ObjectId,
         controller: PlayerId,
     },
+    /// CR 701.44b: a permanent explored. Published once, only through
+    /// `effects::explore::publish_explored`, once the CR 701.44a branch is
+    /// fixed: on an empty library, after a nonland card's disposition settles
+    /// (put back, or put into the graveyard after any CR 616.1 choice), or
+    /// after a revealed land is delivered. Always
+    /// immediately followed by `EffectResolved { kind: Explore }`, the
+    /// instruction's completion bookkeeping. Triggers it causes wait until the
+    /// explore finishes resolving (CR 603.3). A replaced explore publishes none
+    /// (CR 603.2g); the replacement's own explores publish theirs.
+    /// `revealed` is the branch the revealed card took, bound at reveal;
+    /// `None` means nothing was revealed (an empty library, CR 701.44a).
+    Explored {
+        /// CR 701.44c + CR 400.7: the exploring incarnation's snapshot —
+        /// captured live while that incarnation is on the battlefield, else
+        /// its last known information. Always `Some` on the authoritative
+        /// event; `None` only on a viewer's copy whose explorer is a hidden
+        /// library occurrence for that viewer (CR 400.2 + CR 401.2). Explore
+        /// triggers match this snapshot, never the live object at the id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explorer: Option<Box<EventObjectSnapshot>>,
+        revealed: Option<ExploredCard>,
+    },
     /// CR 702.143a: A player foretold a card from their hand.
     Foretold {
         player_id: PlayerId,
@@ -1670,6 +1746,14 @@ pub enum GameEvent {
     CardsDrawn {
         player_id: PlayerId,
         count: u32,
+        /// Display index, set only on the count-only projection a viewer
+        /// without private access to the drawer receives (the engine's own
+        /// emission leaves it `None`). The index in the drawer's hand, as that
+        /// viewer's snapshot lists it, of the single card this event reports
+        /// drawn, so the viewer can place the draw without learning which card
+        /// it is. `None` when the card is not in the hand at the end of the batch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hand_slot: Option<u32>,
     },
     CardDrawn {
         player_id: PlayerId,
@@ -1837,6 +1921,18 @@ pub enum GameEvent {
         /// current controller.
         countered_by_controller: PlayerId,
     },
+    /// CR 601.2 + CR 733.1: casting a spell was reversed before it finished. The
+    /// spell returns to the zone it came from, and (CR 733.1) no abilities trigger
+    /// and no effects apply as a result of the undone action.
+    SpellCastCancelled {
+        player_id: PlayerId,
+        object_id: ObjectId,
+        /// CR 733.1: the cast's origin zone at rollback (hand, graveyard for a flashback cast, exile, command zone, library).
+        /// The enclosing effect may move the card afterward, so the resulting state says where it ends up.
+        /// `None` for a copy created outside the game (CR 707.13): outside the game
+        /// is not a zone (CR 400.11), so there is nowhere for it to return to.
+        returned_to: Option<Zone>,
+    },
     CounterAdded {
         object_id: ObjectId,
         counter_type: CounterType,
@@ -1985,10 +2081,23 @@ pub enum GameEvent {
         /// readable.
         #[serde(default)]
         source_id: Option<ObjectId>,
+        /// CR 400.7 + CR 603.10a: the incarnation that left the battlefield in
+        /// this destruction, read from its battlefield departure row when the
+        /// event is published. A destroy trigger reads that row even if the
+        /// object has since moved again (Come Back Wrong returns it as a new
+        /// object). `None` when the permanent did not leave, or on legacy
+        /// events. Build it with [`GameEvent::creature_destroyed`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        incarnation: Option<u64>,
     },
     PermanentSacrificed {
         object_id: ObjectId,
         player_id: PlayerId,
+        /// CR 400.7 + CR 603.10a: the incarnation that left the battlefield in
+        /// this sacrifice, read as for `CreatureDestroyed::incarnation`. Build
+        /// it with [`GameEvent::permanent_sacrificed`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        incarnation: Option<u64>,
     },
     /// CR 613.1b: A continuous effect changed an object's controller in layer 2.
     ControllerChanged {
@@ -2112,10 +2221,15 @@ pub enum GameEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         targeter: Option<Targeter>,
     },
-    /// CR 702.122e: A Vehicle's crew ability resolved.
-    /// Carries creature list for trigger conditions that reference "creatures that crewed it".
+    /// CR 702.122b + CR 702.122e: the crew ability resolved. The creatures
+    /// paid the cost even if the original Vehicle is no longer present.
     VehicleCrewed {
-        vehicle_id: ObjectId,
+        /// Present only on success. Payer triggers use the separate source pin.
+        vehicle_id: Option<ObjectId>,
+        /// CR 400.7 + CR 702.26d: the Vehicle whose crew ability was activated.
+        /// Only historical events may lack this evidence.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<ObjectIncarnationRef>,
         creatures: Vec<ObjectId>,
     },
     /// CR 702.184a: A Spacecraft's station ability resolved.
@@ -2129,13 +2243,15 @@ pub enum GameEvent {
         creature_id: ObjectId,
         counters_added: u32,
     },
-    /// CR 702.171a: A Mount's saddle ability resolved.
-    /// Fires the `TriggerMode::Saddled` / `TriggerMode::BecomesSaddled` events
-    /// for triggers that care about the act of being saddled. Carries the
-    /// tapped creatures so trigger conditions referencing "creatures that
-    /// saddled it" can resolve against last-known information.
+    /// CR 702.171b + CR 702.171c: only a present permanent can become saddled.
+    /// The payer list survives its absence. An effect-granted saddle has no payers.
     Saddled {
-        mount_id: ObjectId,
+        /// Present only on success. Payer triggers use the separate source pin.
+        mount_id: Option<ObjectId>,
+        /// CR 400.7 + CR 702.26d: the Mount that was saddled or whose saddle ability was activated.
+        /// Only historical events may lack this evidence.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<ObjectIncarnationRef>,
         creatures: Vec<ObjectId>,
     },
     ReplacementApplied {
@@ -2696,6 +2812,176 @@ pub enum GameEvent {
 }
 
 impl GameEvent {
+    /// CR 702.122b + CR 702.171c: the object the paying creatures referred to,
+    /// independent of whether the ability affected it when it resolved.
+    pub(crate) fn crew_or_saddle_source(&self) -> Option<ObjectIncarnationRef> {
+        match self {
+            Self::VehicleCrewed { source, .. } | Self::Saddled { source, .. } => *source,
+            Self::GameStarted
+            | Self::LibraryPileDisclosed(_)
+            | Self::HiddenSearchViewed { .. }
+            | Self::TurnStarted { .. }
+            | Self::ExtraTurnCreated { .. }
+            | Self::PhaseChanged { .. }
+            | Self::PhaseChangedFor { .. }
+            | Self::PriorityPassed { .. }
+            | Self::SpellCast { .. }
+            | Self::Mutated { .. }
+            | Self::Augmented { .. }
+            | Self::Melded { .. }
+            | Self::SpellCopied { .. }
+            | Self::XValueChosen { .. }
+            | Self::AbilityActivated { .. }
+            | Self::ZoneChanged { .. }
+            | Self::LifeChanged { .. }
+            | Self::ManaAdded { .. }
+            | Self::TappedForMana { .. }
+            | Self::ManaAbilityProduced { .. }
+            | Self::ManaPoolEmptied { .. }
+            | Self::ManaBurn { .. }
+            | Self::ManaRecolored { .. }
+            | Self::PermanentTapped { .. }
+            | Self::CreatureExerted { .. }
+            | Self::CreatureEnlisted { .. }
+            | Self::ArmyAmassed { .. }
+            | Self::Explored { .. }
+            | Self::Foretold { .. }
+            | Self::BecameForetold { .. }
+            | Self::PlayerLost { .. }
+            | Self::MulliganStarted
+            | Self::CardsDrawn { .. }
+            | Self::CardDrawn { .. }
+            | Self::PermanentUntapped { .. }
+            | Self::PermanentPhasedOut { .. }
+            | Self::PermanentPhasedIn { .. }
+            | Self::PlayerPhasedOut { .. }
+            | Self::PlayerPhasedIn { .. }
+            | Self::LandPlayed { .. }
+            | Self::StackPushed { .. }
+            | Self::AbilityTriggered { .. }
+            | Self::StackResolved { .. }
+            | Self::Discarded { .. }
+            | Self::Milled { .. }
+            | Self::DamageCleared { .. }
+            | Self::GameOver { .. }
+            | Self::ResolutionHalted { .. }
+            | Self::ShortcutRepetition { .. }
+            | Self::DamageDealt { .. }
+            | Self::DamagePrevented { .. }
+            | Self::SpellCountered { .. }
+            | Self::SpellCastCancelled { .. }
+            | Self::CounterAdded { .. }
+            | Self::SagaChapterAbilityResolved { .. }
+            | Self::ObjectIntensified { .. }
+            | Self::Evolved { .. }
+            | Self::UnTellPerformed { .. }
+            | Self::PhraseSaid { .. }
+            | Self::GotchaSaid { .. }
+            | Self::ObjectTouched { .. }
+            | Self::CounterRemoved { .. }
+            | Self::TokenCreated { .. }
+            | Self::ObjectConjured { .. }
+            | Self::CardCopyCreated { .. }
+            | Self::CreatureDestroyed { .. }
+            | Self::PermanentSacrificed { .. }
+            | Self::ControllerChanged { .. }
+            | Self::EffectResolved { .. }
+            | Self::Attached { .. }
+            | Self::Unattached { .. }
+            | Self::ContinuousEffectEnded { .. }
+            | Self::AttackersDeclared { .. }
+            | Self::BlockersDeclared { .. }
+            | Self::AttackerBecameBlocked { .. }
+            | Self::AttackerBecameBlockedByFilteredBlocker { .. }
+            | Self::CombatTaxPaid { .. }
+            | Self::CombatTaxDeclined { .. }
+            | Self::BecomesTarget { .. }
+            | Self::Stationed { .. }
+            | Self::ReplacementApplied { .. }
+            | Self::Transformed { .. }
+            | Self::Flipped { .. }
+            | Self::Specialized { .. }
+            | Self::DayNightChanged { .. }
+            | Self::TurnedFaceUp { .. }
+            | Self::TurnedFaceDown { .. }
+            | Self::CardsRevealed { .. }
+            | Self::ChosenNumbersRevealed { .. }
+            | Self::CombatDamageDealtToPlayer { .. }
+            | Self::PlayerEliminated { .. }
+            | Self::CrimeCommitted { .. }
+            | Self::Cycled { .. }
+            | Self::PlayerPerformedAction { .. }
+            | Self::CardPredicateGuessMade { .. }
+            | Self::FaceDilemmaPlaced { .. }
+            | Self::CardNamed { .. }
+            | Self::Regenerated { .. }
+            | Self::CreatureSuspected { .. }
+            | Self::CreatureNoLongerSuspected { .. }
+            | Self::Detained { .. }
+            | Self::BecamePrepared { .. }
+            | Self::BecameUnprepared { .. }
+            | Self::CaseSolved { .. }
+            | Self::ClassLevelGained { .. }
+            | Self::MonarchChanged { .. }
+            | Self::CityBlessingGained { .. }
+            | Self::EnduringStoryGained { .. }
+            | Self::DieRolled { .. }
+            | Self::DieRollIgnored { .. }
+            | Self::StartingPlayerContest { .. }
+            | Self::CoinFlipped { .. }
+            | Self::RingTemptsYou { .. }
+            | Self::RoomEntered { .. }
+            | Self::RoomDoorUnlocked { .. }
+            | Self::BecomesPlotted { .. }
+            | Self::DungeonCompleted { .. }
+            | Self::Planeswalked { .. }
+            | Self::ChaosEnsued { .. }
+            | Self::PlanarDieRolled { .. }
+            | Self::SchemeSetInMotion { .. }
+            | Self::SchemeAbandoned { .. }
+            | Self::InitiativeTaken { .. }
+            | Self::AttractionOpened { .. }
+            | Self::ContraptionAssembled { .. }
+            | Self::StickerPlaced { .. }
+            | Self::AttractionsRolledToVisit { .. }
+            | Self::AttractionVisited { .. }
+            | Self::ContraptionCranked { .. }
+            | Self::Firebend { .. }
+            | Self::Airbend { .. }
+            | Self::Earthbend { .. }
+            | Self::Waterbend { .. }
+            | Self::CompanionRevealed { .. }
+            | Self::CompanionMovedToHand { .. }
+            | Self::NinjutsuActivated { .. }
+            | Self::KeywordAbilityActivated { .. }
+            | Self::CreatureExploited { .. }
+            | Self::EnergyChanged { .. }
+            | Self::SpeedChanged { .. }
+            | Self::PlayerCounterChanged { .. }
+            | Self::ManaExpended { .. }
+            | Self::PhysicalContestStarted { .. }
+            | Self::PhysicalContestResolved { .. }
+            | Self::Clash { .. }
+            | Self::VoteCast { .. }
+            | Self::VoteResolved { .. }
+            | Self::PowerToughnessChanged { .. }
+            | Self::CascadeMissed { .. }
+            | Self::DebugActionUsed { .. }
+            | Self::DebugPermissionGranted { .. }
+            | Self::DebugPermissionRevoked { .. } => None,
+        }
+    }
+
+    /// CR 400.7 + CR 702.26b + CR 702.26d: the original permanent can phase
+    /// back in before a payer trigger resolves. A new incarnation never qualifies.
+    pub(crate) fn crew_or_saddle_recipient(
+        &self,
+        state: &super::game_state::GameState,
+    ) -> Option<ObjectId> {
+        let source = self.crew_or_saddle_source()?;
+        crate::game::targeting::phased_in_permanent_for_pin(state, source).map(|object| object.id)
+    }
+
     /// Widen operands before subtraction: every difference of i32 readings is exact.
     pub(crate) fn power_toughness_change(
         object_id: ObjectId,
@@ -2737,6 +3023,36 @@ impl GameEvent {
         }
     }
 
+    /// CR 701.8a + CR 400.7: a `CreatureDestroyed` event for `object_id`,
+    /// published after its destruction's move, stamped with the incarnation
+    /// that move took off the battlefield.
+    pub(crate) fn creature_destroyed(
+        state: &super::game_state::GameState,
+        object_id: ObjectId,
+        source_id: Option<ObjectId>,
+    ) -> Self {
+        GameEvent::CreatureDestroyed {
+            object_id,
+            source_id,
+            incarnation: departed_incarnation(state, object_id),
+        }
+    }
+
+    /// CR 701.21a + CR 400.7: a `PermanentSacrificed` event for `object_id`,
+    /// published after its sacrifice's move, stamped with the incarnation that
+    /// move took off the battlefield.
+    pub(crate) fn permanent_sacrificed(
+        state: &super::game_state::GameState,
+        object_id: ObjectId,
+        player_id: PlayerId,
+    ) -> Self {
+        GameEvent::PermanentSacrificed {
+            object_id,
+            player_id,
+            incarnation: departed_incarnation(state, object_id),
+        }
+    }
+
     /// CR 400.7 + CR 608.2h: a `PermanentTapped` event for `object_id`, stamped
     /// with the incarnation of the permanent that is tapped now, so a later
     /// "that permanent's controller" names this object even if it has left and
@@ -2752,6 +3068,17 @@ impl GameEvent {
             incarnation: state.objects.get(&object_id).map(|obj| obj.incarnation),
         }
     }
+}
+
+/// CR 400.7 + CR 603.10a: the incarnation `object_id` had when it last left the
+/// battlefield, read just after a destroy or sacrifice move. At that point the
+/// move's departure row is the object's terminal row; when the move did not
+/// happen (it was prevented), there is no terminal battlefield departure, so
+/// this is `None`.
+fn departed_incarnation(state: &super::game_state::GameState, object_id: ObjectId) -> Option<u64> {
+    super::game_state::terminal_battlefield_departure_row(state, object_id)
+        .and_then(|row| row.trigger_source_context.as_ref())
+        .map(|context| context.identity.reference.incarnation)
 }
 
 /// CR 603.2 + CR 702.59a: True when an off-zone trigger source was already
@@ -3213,6 +3540,7 @@ mod tests {
             from: Some(Zone::Hand),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Test".to_string(),
                 ..ZoneChangeRecord::test_minimal(ObjectId(5), Some(Zone::Hand), Zone::Battlefield)
             }),

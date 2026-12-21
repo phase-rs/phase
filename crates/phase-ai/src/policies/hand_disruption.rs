@@ -306,6 +306,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::RevealHand {
+                    choice_count: None,
                     target: TargetFilter::Any,
                     card_filter: TargetFilter::Any,
                     count: None,
@@ -365,6 +366,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::RevealHand {
+                    choice_count: None,
                     target: TargetFilter::Any,
                     card_filter: TargetFilter::Typed(TypedFilter {
                         type_filters: vec![
@@ -443,6 +445,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::Any,
                 count: None,
@@ -558,6 +561,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::Any,
                 count: None,
@@ -651,6 +655,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::Any,
                 count: None,
@@ -716,6 +721,7 @@ mod tests {
     fn reveal_hand_target_matching_uses_player_filter_semantics() {
         let state = GameState::new_two_player(42);
         let opponent_reveal = Effect::RevealHand {
+            choice_count: None,
             target: TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
             card_filter: TargetFilter::Any,
             count: None,
@@ -740,6 +746,7 @@ mod tests {
         ));
 
         let creature_reveal = Effect::RevealHand {
+            choice_count: None,
             target: TargetFilter::Typed(TypedFilter::creature()),
             card_filter: TargetFilter::Any,
             count: None,

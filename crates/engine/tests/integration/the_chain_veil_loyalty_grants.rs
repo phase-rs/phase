@@ -188,6 +188,7 @@ fn make_grant_ability(controller: PlayerId, source: ObjectId) -> ResolvedAbility
         replacement_applied: Default::default(),
         optional_targeting: false,
         optional: false,
+        printed_clause: Default::default(),
         accepted_counter_placement: None,
         optional_player: None,
         optional_for: None,

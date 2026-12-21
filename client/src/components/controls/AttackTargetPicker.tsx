@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import { type RefObject, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { createPortal } from "react-dom";
 import { Trans, useTranslation } from "react-i18next";
@@ -16,6 +16,7 @@ import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
 import { formatCounterType } from "../../viewmodel/cardProps.ts";
 import { isTeammateSeat } from "../../viewmodel/gameStateView.ts";
 import {
@@ -146,6 +147,14 @@ export function AttackTargetPicker({
     };
   }, [openerRef]);
 
+  const setAttackTargetAssignments = useUiStore(s => s.setAttackTargetAssignments);
+  // These remain the player's draft, never inferred legality. Publishing the
+  // same immutable map lets the battlefield expose differently aimed members.
+  useEffect(() => {
+    setAttackTargetAssignments(mode === "distribute" ? assignments : null);
+  }, [assignments, mode, setAttackTargetAssignments]);
+  useEffect(() => () => setAttackTargetAssignments(null), [setAttackTargetAssignments]);
+
   const gameState = useGameStore((s) => s.gameState);
   const playerNames = useMultiplayerStore((s) => s.playerNames);
   const showOwnerPrintings = usePreferencesStore((s) => s.showOwnerPrintings);
@@ -216,11 +225,12 @@ export function AttackTargetPicker({
       if (target == null) continue;
       const key = attackTargetKey(target);
       const preview = previews?.[String(attackerId)];
+      const lifeLoss = preview?.life_loss_by_target?.[key];
       const current = totals.get(key) ?? { attackers: 0, damage: 0, lifeLoss: 0 };
       totals.set(key, {
         attackers: current.attackers + 1,
         damage: current.damage + (preview?.damage ?? 0),
-        lifeLoss: current.lifeLoss + (preview?.life_loss ?? 0),
+        lifeLoss: current.lifeLoss + (lifeLoss ?? 0),
       });
     }
     return totals;

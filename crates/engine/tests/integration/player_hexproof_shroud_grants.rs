@@ -11,8 +11,8 @@ use engine::game::static_abilities::{
 use engine::parser::oracle::parse_oracle_text;
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
-    AbilityDefinition, AbilityKind, ContinuousModification, ControllerRef, Effect, TargetFilter,
-    TargetRef, TypedFilter,
+    AbilityCondition, AbilityDefinition, AbilityKind, AdditionalCostOrigin, ContinuousModification,
+    ControllerRef, Duration, Effect, PlayerScope, TargetFilter, TargetRef, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
@@ -318,22 +318,44 @@ fn perch_protection_keeps_controller_life_lock_and_protection_grant() {
     );
     let nodes = chain_nodes(&parsed.abilities[0]);
     let you = TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You));
-    assert!(nodes.iter().any(|node| matches!(
-        node.effect.as_ref(),
-        Effect::GenericEffect { static_abilities, .. }
-            if static_abilities.iter().map(|s| (&s.mode, s.affected.as_ref())).eq([
-                (&StaticMode::CantGainLife, Some(&you)),
-                (&StaticMode::CantLoseLife, Some(&you)),
-            ])
-    )));
-    assert!(nodes.iter().any(|node| matches!(
-        node.effect.as_ref(),
-        Effect::GenericEffect { static_abilities, target: Some(TargetFilter::Controller), .. }
-            if static_abilities.iter().any(|s| {
-                s.affected == Some(TargetFilter::Controller)
-                    && s.modifications.contains(&ContinuousModification::AddKeyword {
-                        keyword: Keyword::Protection(ProtectionTarget::Everything),
+    // CR 611.2a: "until your next turn" heads the conjunct it opens, so it scopes the
+    // life lock and the protection grant (both the carrier and the embedded window).
+    let until_your_next_turn = Some(Duration::UntilNextTurnOf {
+        player: PlayerScope::Controller,
+    });
+    assert!(nodes
+        .iter()
+        .any(|node| node.duration == until_your_next_turn
+            && matches!(
+                node.effect.as_ref(),
+                Effect::GenericEffect { static_abilities, duration, .. }
+                    if *duration == until_your_next_turn
+                        && static_abilities.iter().map(|s| (&s.mode, s.affected.as_ref())).eq([
+                            (&StaticMode::CantGainLife, Some(&you)),
+                            (&StaticMode::CantLoseLife, Some(&you)),
+                        ])
+            )));
+    assert!(nodes.iter().any(|node| node.duration == until_your_next_turn
+        && matches!(
+            node.effect.as_ref(),
+            Effect::GenericEffect { static_abilities, target: Some(TargetFilter::Controller), duration, .. }
+                if *duration == until_your_next_turn
+                    && static_abilities.iter().any(|s| {
+                        s.affected == Some(TargetFilter::Controller)
+                            && s.modifications.contains(&ContinuousModification::AddKeyword {
+                                keyword: Keyword::Protection(ProtectionTarget::Everything),
+                            })
                     })
+        )));
+    // CR 702.26a + CR 702.174k: the phase-out conjunct survives, gated on the gift and
+    // with no window of its own (phased-out permanents phase in at the untap step).
+    assert!(nodes.iter().any(|node| node.duration.is_none()
+        && matches!(node.effect.as_ref(), Effect::PhaseOut { .. })
+        && matches!(
+            node.condition,
+            Some(AbilityCondition::AdditionalCostPaid {
+                origin: Some(AdditionalCostOrigin::Gift),
+                ..
             })
-    )));
+        )));
 }

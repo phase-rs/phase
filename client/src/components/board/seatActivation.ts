@@ -29,11 +29,10 @@ function decisionIdentity(game: ReturnType<typeof useGameStore.getState>) {
   const ids = viewer?.interactionIds?.length ? viewer.interactionIds
     : viewer?.opportunities?.map((opportunity) => opportunity.interactionId) ?? [];
   const windowId = derived.priority_window_identity;
-  // A viewer without an answerable slot may only have the transition count.
-  const revision = !ids.length && windowId === undefined ? derived.state_revision : undefined;
-  if (!ids.length && windowId === undefined && revision === undefined) return null;
+  // A preference such as a phase stop raises state_revision without changing
+  // the decision; the prompt identity and rewind count identify it instead.
   return JSON.stringify([
-    derived.waiting_for_identity, windowId, ids, revision,
+    derived.waiting_for_identity, windowId, ids,
     // The restored projection already has new IDs before the separate
     // rewind notice arrives. Without them, a rewind invalidates the press.
     viewer?.interactionIds?.length ? null : game.rewindCount,
@@ -84,6 +83,68 @@ interface LivePress {
   origin: PressIdentity;
   current: ReturnType<typeof seatAuthority>;
   capture: Element | null;
+  owner: PressIdentity | null;
+  path: Element[];
+  pointerType: string;
+  isPrimary: boolean;
+  button: number;
+}
+
+/** The element that received the down and its ancestors, nearest first. */
+export function pressPath(target: Element): Element[] {
+  const path: Element[] = [];
+  for (let node: Element | null = target; node; node = node.parentElement) path.push(node);
+  return path;
+}
+
+const pressCancels = new WeakSet<Event>();
+
+/** Whether a synthetic cancellation came from the shared press-cancel builder. */
+export function isPressCancel(event: Event): boolean {
+  return pressCancels.has(event);
+}
+
+export interface PressCancelSource {
+  pointerId: number;
+  pointerType: string;
+  isPrimary: boolean;
+  button: number;
+}
+
+/**
+ * Builds and sends a press's synthetic pointercancel: to the element that
+ * received the down, and when that element has left the page, a second event
+ * to the first recorded path element still connected so whoever heard the
+ * down hears this too. A connected element's event already bubbles through
+ * its ancestors; when only the innermost was detached, the first event reaches
+ * it and the second reaches the control and everything above it.
+ */
+export function sendPressCancel(
+  path: readonly Element[],
+  { pointerId, pointerType, isPrimary, button }: PressCancelSource,
+  beforeDispatch?: (event: PointerEvent) => void,
+): void {
+  const target = path[0];
+  if (!target) return;
+  const send = (element: Element) => {
+    const cancel = new PointerEvent("pointercancel", { bubbles: true, pointerId, pointerType, isPrimary, button });
+    pressCancels.add(cancel);
+    beforeDispatch?.(cancel);
+    element.dispatchEvent(cancel);
+  };
+  send(target);
+  if (!target.isConnected) {
+    const connected = path.find((element) => element.isConnected);
+    if (connected) send(connected);
+  }
+}
+
+/** Whether an event lands where the press may end: its source, or a containing owner that captured it. */
+function mayEnd(live: LivePress, target: Element | null): boolean {
+  return live.current(live.origin, target)
+    || (live.owner !== null
+      && live.current(live.origin, live.origin.control)
+      && live.current(live.owner, target));
 }
 
 // A cancelled press must still reject a late compatibility click without
@@ -101,6 +162,7 @@ function destinationOf(control: Element) {
 interface Activation {
   id: number;
   destination: symbol;
+  ownerDestination?: symbol;
   seatId: string | undefined;
   live: LivePress | null;
   released: boolean;
@@ -111,11 +173,22 @@ interface Activation {
 // is outstanding. A cancelled press retains its ID, not the unmounted seat,
 // until the physical lift/cancel or the next down reusing that pointer.
 const active = new Map<number, Activation>();
+// The press that owned the pointer when an event arrived, before handlers can reuse its ID.
+const owners = new WeakMap<Event, Activation>();
 // dblclick is a separate MouseEvent, often without a pointer ID, after
 // both clicks have retired their presses. Bind the pair to its control.
 const clicks = new WeakMap<Element, { first: LivePress; paired: boolean }>();
 let listeners: AbortController | undefined;
 let cancelling: Event | undefined;
+// Still pictures whose pointer end the guard consumed before it could reach them.
+const consumedEndListeners = new Set<(event: MouseEvent) => void>();
+
+/** Tells a picture when the guard consumed its pointer's end before any picture listener heard it. */
+export function onConsumedEnd(listener: (event: MouseEvent) => void, signal: AbortSignal): void {
+  if (signal.aborted) return;
+  consumedEndListeners.add(listener);
+  signal.addEventListener("abort", () => consumedEndListeners.delete(listener), { once: true });
+}
 
 function forget(press: Activation) {
   window.clearTimeout(press.expiry);
@@ -131,14 +204,59 @@ function reject(press: Activation) {
   const live = press.live;
   if (!live) return;
   press.live = null;
-  const control = live.origin.control;
-  clicks.delete(control);
-  const capture = live.capture ?? control;
+  clicks.delete(live.origin.control);
+  if (live.owner) clicks.delete(live.owner.control);
+  const capture = live.capture ?? live.origin.control;
   if (capture.hasPointerCapture?.(press.id)) capture.releasePointerCapture(press.id);
-  const cancel = new PointerEvent("pointercancel", { bubbles: true, pointerId: press.id });
-  cancelling = cancel;
-  control.dispatchEvent(cancel);
-  cancelling = undefined;
+  try {
+    sendPressCancel(live.path, {
+      pointerId: press.id,
+      pointerType: live.pointerType,
+      isPrimary: live.isPrimary,
+      button: live.button,
+    }, (event) => { cancelling = event; });
+  } finally {
+    cancelling = undefined;
+  }
+}
+
+function endPress(press: Activation, event: MouseEvent, target: Element | null) {
+  if (event.type === "pointercancel") {
+    forget(press);
+    return false;
+  }
+  let stopped = false;
+  const click = event.type === "click";
+  const live = press.live;
+  // An uncaptured drag may legitimately end off the card. Validate the
+  // source in that case; a click must always land on the original control.
+  const at = live && !click && !live.capture && !live.origin.control.contains(target) ? live.origin.control : target;
+  if (!live || !mayEnd(live, at)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    stopped = true;
+    reject(press);
+  }
+  // A cancellation handler can synchronously start a new press with the
+  // same pointer ID. Never arm a timer or retire that newer activation.
+  if (active.get(press.id) !== press) return stopped;
+  if (click) {
+    if (press.live) {
+      const landed = target?.closest(PRESS_TARGET) ?? press.live.origin.control;
+      const pair = clicks.get(landed);
+      if (event.detail === 1) clicks.set(landed, { first: press.live, paired: false });
+      else if (event.detail === 2 && pair && mayEnd(pair.first, target)) pair.paired = true;
+      else clicks.delete(landed);
+    }
+    forget(press);
+  } else {
+    window.clearTimeout(press.expiry);
+    press.released = true;
+    // A compatibility click can follow the lift well after the picture's
+    // grace period. A drag with no click must not keep its seat alive.
+    press.expiry = window.setTimeout(() => forget(press), 1000);
+  }
+  return stopped;
 }
 
 function onNativeEnd(event: MouseEvent) {
@@ -159,7 +277,8 @@ function onNativeEnd(event: MouseEvent) {
       released && (live ? live.content.parentElement === surface : seatId === surface?.dataset.playSurface));
     if (!pending.length) return undefined;
     // An unmatched release cannot authorize a replacement control.
-    return uniqueRelease(pending.filter((candidate) => candidate.destination === key)) ?? null;
+    return uniqueRelease(pending.filter((candidate) =>
+      candidate.destination === key || (key !== undefined && candidate.ownerDestination === key))) ?? null;
   };
   const press = compatible ? compatibilityRelease() : active.get((event as PointerEvent).pointerId ?? 0);
   if (press === undefined) return;
@@ -168,37 +287,9 @@ function onNativeEnd(event: MouseEvent) {
     event.stopImmediatePropagation();
     return;
   }
-  if (event.type === "pointercancel") {
-    forget(press);
-    return;
-  }
-  const live = press.live;
-  // An uncaptured drag may legitimately end off the card. Validate the
-  // source in that case; a click must always land on the original control.
-  const at = live && !click && !live.capture && !live.origin.control.contains(target) ? live.origin.control : target;
-  if (!live || !live.current(live.origin, at)) {
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    reject(press);
-  }
-  // A cancellation handler can synchronously start a new press with the
-  // same pointer ID. Never arm a timer or retire that newer activation.
-  if (active.get(press.id) !== press) return;
-  if (click) {
-    if (press.live) {
-      const control = press.live.origin.control;
-      const pair = clicks.get(control);
-      if (event.detail === 1) clicks.set(control, { first: press.live, paired: false });
-      else if (event.detail === 2 && pair && pair.first.current(pair.first.origin, target)) pair.paired = true;
-      else clicks.delete(control);
-    }
-    forget(press);
-  } else {
-    window.clearTimeout(press.expiry);
-    press.released = true;
-    // A compatibility click can follow the lift well after the picture's
-    // grace period. A drag with no click must not keep its seat alive.
-    press.expiry = window.setTimeout(() => forget(press), 1000);
+  const stopped = endPress(press, event, target);
+  if (stopped && (event.type === "pointerup" || event.type === "pointercancel")) {
+    for (const listener of [...consumedEndListeners]) listener(event);
   }
 }
 
@@ -214,20 +305,37 @@ function watchWindow() {
     forget(old);
   }, options);
   window.addEventListener("gotpointercapture", (event) => {
-    const live = active.get(event.pointerId)?.live;
-    if (live && event.target instanceof Element) live.capture = event.target;
+    const press = active.get(event.pointerId);
+    const live = press?.live;
+    if (!press || !live || !(event.target instanceof Element)) return;
+    live.capture = event.target;
+    const control = event.target.closest(PRESS_TARGET);
+    const owner = control && control !== live.origin.control && control.contains(live.origin.control) ? control : null;
+    live.owner = owner ? pressIdentity(owner) : null;
+    press.ownerDestination = owner ? destinationOf(owner) : undefined;
   }, options);
   window.addEventListener("pointerup", onNativeEnd, options);
   window.addEventListener("pointercancel", onNativeEnd, options);
   window.addEventListener("click", onNativeEnd, options);
 }
 
+export interface SeatActivationTracker {
+  claim(event: PointerEvent): void;
+  capturedByOwner(id: number, target: Element | null): boolean;
+  finish(event: PointerEvent): boolean;
+  finishRejected(event: PointerEvent): boolean;
+  cancel(id: number, end?: PointerEvent): boolean;
+  cancelStale(): void;
+  dispose(): void;
+}
+
 /** Both direct and replayed presses cross this listener before the control's handlers. */
-export function trackSeatActivations(content: HTMLElement) {
+export function trackSeatActivations(content: HTMLElement): SeatActivationTracker {
   const down = (event: PointerEvent) => {
     const seat = content.parentElement;
-    const control = event.target instanceof Element && event.target.closest(PRESS_TARGET);
-    if (!seat || !control || !content.contains(control)) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const control = target?.closest(PRESS_TARGET);
+    if (!seat || !target || !control || !content.contains(control)) return;
     const id = event.pointerId ?? 0;
     // Window capture retired the previous owner. If another down arrived
     // during this event's propagation, the nested (newer) press wins.
@@ -240,7 +348,10 @@ export function trackSeatActivations(content: HTMLElement) {
     watchWindow();
     active.set(id, {
       id, seatId: seat.dataset.playSurface, destination: destinationOf(control), released: false,
-      live: { content, origin: pressIdentity(control), current: seatAuthority(content, seat), capture: null },
+      live: {
+        content, origin: pressIdentity(control), current: seatAuthority(content, seat), capture: null, owner: null,
+        path: pressPath(target), pointerType: event.pointerType, isPrimary: event.isPrimary, button: event.button,
+      },
     });
   };
   const doubleClick = (event: MouseEvent) => {
@@ -249,17 +360,58 @@ export function trackSeatActivations(content: HTMLElement) {
     if (!control) return;
     const pair = clicks.get(control);
     clicks.delete(control);
-    if (pair?.paired && pair.first.current(pair.first.origin, target)) return;
+    if (pair?.paired && mayEnd(pair.first, target)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
   };
   content.addEventListener("pointerdown", down, true);
   content.addEventListener("dblclick", doubleClick, true);
   return {
-    cancel(id: number) {
+    claim(event: PointerEvent) {
+      if (owners.has(event)) return;
+      const press = active.get(event.pointerId ?? 0);
+      if (press) owners.set(event, press);
+    },
+    capturedByOwner(id: number, target: Element | null) {
+      const live = active.get(id)?.live;
+      if (!live || live.content !== content || !live.owner || !target) return false;
+      return target.closest(PRESS_TARGET) === live.owner.control;
+    },
+    finish(event: PointerEvent) {
+      if (event.type !== "pointerup" && event.type !== "pointercancel") return false;
+      const press = owners.get(event) ?? active.get(event.pointerId ?? 0);
+      if (!press || active.get(press.id) !== press) return false;
+      // A press ends wherever its pointer lifts, whatever seat's picture is over it.
+      endPress(press, event, press.live ? press.live.origin.control : null);
+      return true;
+    },
+    finishRejected(event: PointerEvent) {
+      if (event.type !== "pointerup" && event.type !== "pointercancel") return false;
+      const press = active.get(event.pointerId ?? 0);
+      if (!press || press.live) return false;
+      if (press.seatId === undefined || press.seatId !== content.parentElement?.dataset.playSurface) return false;
+      // A queued terminal event of an already rejected press only retires its
+      // entry; its control was told when the press was rejected.
+      endPress(press, event, null);
+      return true;
+    },
+    cancel(id: number, end?: PointerEvent) {
       const press = active.get(id);
-      if (press?.live?.content !== content) return false;
+      if (!end) {
+        if (press?.live?.content !== content) return false;
+        reject(press);
+        return true;
+      }
+      if (!press) return false;
+      const live = press.live;
+      // A replayed rejected lift may only end a press of this seat; a newer
+      // live press can own the same pointer ID and must be left alone.
+      const owned = live
+        ? live.content === content
+        : press.seatId !== undefined && press.seatId === content.parentElement?.dataset.playSurface;
+      if (!owned) return false;
       reject(press);
+      if (active.get(id) === press) endPress(press, end, null);
       return true;
     },
     cancelStale() {

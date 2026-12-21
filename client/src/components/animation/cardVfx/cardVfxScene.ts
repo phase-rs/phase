@@ -266,6 +266,7 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
     this.contextLost = true;
     cancelAnimationFrame(this.raf);
     this.raf = 0;
+    for (const flight of this.flights.values()) flight.contextLost();
     this.disposeEffects();
     this.canvas.style.visibility = "hidden";
     this.callbacks.onContextLost();
@@ -393,21 +394,18 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
   startCardFlight(request: CardFlightRequest): boolean {
     const { objectId } = request;
     const previous = this.flights.get(objectId);
-    // An unreleased flight hands off from where its card is; a released one
-    // (revealing or fading) is over, so the new flight starts from the source.
-    const from =
-      previous && !previous.isReleased()
-        ? previous.currentState()
-        : request.from && restingState(request.from, request.flip);
+    // A committed board flight already captured its own departure pose.
+    // Other flights can hand off from an older unreleased copy.
+    const handoff = !request.board && previous && !previous.isReleased() ? previous : undefined;
+    const from = handoff?.currentState() ?? (request.from && restingState(request.from, request.flip, !request.board));
     if (!from) return false;
-    const handedOff = previous && !previous.isReleased();
     const { departureBack, arrivalBack, viewer, showOpponentsSleeves, departureLocalImage, arrivalLocalImage, landingColors, ...params } = request;
-    const canShowBack = !params.front || params.flip !== "none" || from.flip !== 0;
+    const canShowBack = params.draw || !params.front || params.flip !== "none" || from.flip !== 0;
     let startBack: FlightBackImage | undefined;
     let endBack: FlightBackImage | undefined;
     if (canShowBack) {
-      if (handedOff) {
-        const inheritedBack = previous.shownBack();
+      if (handoff) {
+        const inheritedBack = handoff.shownBack();
         if (inheritedBack && (inheritedBack.seat === viewer || (showOpponentsSleeves && !inheritedBack.local))) {
           startBack = inheritedBack;
         }

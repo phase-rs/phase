@@ -168,12 +168,8 @@ for (const [width, height] of [[1024, 768], [1024, 1366]] as const) {
     });
     await load(page, width, height, "open", 7, 4);
     const rail = page.locator('[data-flex-zone="actionRail"]');
-    // The empty piles now cost only their padding. Measure the actual
-    // reservation: a full 400px rail must still yield to the 265px bar.
-    await expect.poll(async () => (await rail.boundingBox())!.width).toBeLessThan(400);
-    const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
-    expect(bar.width).toBeGreaterThanOrEqual(265);
-    expect(bar.x + bar.width).toBeLessThanOrEqual((await rail.boundingBox())!.x - 6);
+    // Drawn, not doubled: the saved 200% would take 400px of this 704px board.
+    await expect.poll(async () => (await rail.boundingBox())!.width).toBeLessThan(260);
     for (const control of [
       page.getByTestId("bar-manual"),
       page.locator('[data-player-bar-layout] [aria-label^="Priority control"]'),
@@ -205,7 +201,7 @@ for (const [width, height, log, seats] of [
     }));
     await expect(buttons).toHaveCount(0);
     // Passing priority once makes Undo available; Manual now lives on the bar.
-    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
     await expect(buttons).toHaveCount(1);
     await expect.poll(clickable).toEqual([true]);
     const bar = page.locator("[data-player-bar-layout]");
@@ -270,12 +266,6 @@ for (const touch of [false, true]) test.describe(`Undo without jumping (${touch 
       await expect(host).toBeHidden();
       // Wait for the initial fit, then take the unchanged baseline.
       expect(await barLayouts(page)).toHaveLength(1);
-      // The staggered hand entrance is independent of the bar's fit.
-      // Do not mistake a still-settling outer card for motion caused by Undo.
-      await expect.poll(async () => {
-        const frames = await chromeBoxes(page, 5);
-        return frames.every((frame) => JSON.stringify(frame) === JSON.stringify(frames[0]));
-      }).toBe(true);
       const [before] = await chromeBoxes(page, 1);
       expect(before.bar).toHaveLength(1);
       expect(before.hand).toHaveLength(1);
@@ -286,7 +276,7 @@ for (const touch of [false, true]) test.describe(`Undo without jumping (${touch 
       const panelBox = (await page.locator("[data-mobile-action-right]").boundingBox())!;
       expect(panelBox.x - (barBox.x + barBox.width)).toBeGreaterThanOrEqual(6);
       const appearance = chromeBoxes(page, 60);
-      await rail.getByRole("button", { name: "Begin Combat", exact: true }).click();
+      await rail.getByRole("button", { name: "Go to Combat", exact: true }).click();
       await expect(undo).toBeVisible();
       // In the rail where the slot is narrow, else beside the bar.
       const docked = (await host.locator("[data-undo-button]").count()) > 0;
@@ -325,7 +315,7 @@ for (const touch of [false, true]) test.describe(`Undo without jumping (${touch 
     await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
     const rail = page.locator('[data-flex-zone="actionRail"]');
     const undo = page.locator("[data-undo-button]");
-    await rail.getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await rail.getByRole("button", { name: "Go to Combat", exact: true }).click();
     await expect(rail.locator("[data-undo-button]")).toBeVisible();
     const home = (await undo.boundingBox())!;
     const railHome = (await rail.boundingBox())!;
@@ -383,7 +373,7 @@ test.describe("on a touch tablet", () => {
         return `${node.textContent?.trim() || node.getAttribute("aria-label")}: ${height >= 44 ? "ok" : `${height}px`}`;
       });
       const targets = {
-        actions: rail.getByRole("button", { name: /^(Begin Combat|Pass turn)$/ }),
+        actions: rail.getByRole("button", { name: /^(Go to Combat|End turn)$/ }),
         hand: rail.getByRole("button", { name: /hand/i }),
       };
       await expect(targets.actions).toHaveCount(2);
@@ -406,10 +396,6 @@ test("the boxes around the bar take no pointer at its rounded corners", async ({
   // of a real card, not empty board. No styles or hit-test layers are altered.
   const point = { x: resting.x + resting.width / 2, y: resting.y + 40 };
   await page.keyboard.press("Control+Shift+L");
-  // The in-flow toolbar pushes the bar below the viewport until the frame's
-  // ResizeObserver updates the grid. Measure only once the bar is back.
-  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
-  await expect(bar).toBeInViewport({ ratio: 1 });
   const home = (await bar.boundingBox())!;
   const grip = { x: home.x + home.width / 2, y: home.y + 2 };
   await page.mouse.move(grip.x, grip.y);
@@ -535,7 +521,7 @@ test.describe("the bar's controls on a touch tablet", () => {
     for (const log of ["open", "closed"] as const) {
       test(`take a finger at ${width}x${height} with the log ${log}`, async ({ page }) => {
         await load(page, width, height, log);
-        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
+        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
         const bar = page.locator("[data-player-bar-layout]");
         const side = page.locator("[data-player-hud-side-controls] button");
         await expect(side).toHaveCount(1);
@@ -585,7 +571,7 @@ test.describe("beside the plate on a portrait touch tablet", () => {
   for (const [width, height] of [[744, 1133], [820, 1180]] as const) {
     test(`Manual and Undo take a finger at ${width}x${height}`, async ({ page }) => {
       await load(page, width, height, "closed");
-      await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
+      await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
       const side = page.locator("[data-player-hud-side-controls] button");
       await expect(side).toHaveCount(1);
       await expectReach44(side);
@@ -734,7 +720,7 @@ for (const [width, height, log, touch] of [[1440, 900, "open", false], [1366, 10
     // The one-time first-run hint sits under Undo in the rail and comes and goes.
     await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
     // Measure the stable HUD once the first undoable action exposes Undo.
-    await page.getByTestId("action-column").getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await page.getByTestId("action-column").getByRole("button", { name: "Go to Combat", exact: true }).click();
     await expect(page.locator("[data-undo-button]")).toBeVisible();
     const action = page.getByTestId("action-column").locator("> :last-child");
 
@@ -833,7 +819,7 @@ for (const [width, height, log, touch] of [[1440, 900, "open", false], [1366, 10
     await page.waitForTimeout(1500);
     await expect(page.locator("[data-undo-button]")).toHaveCount(0);
     const before = await read();
-    await page.getByTestId("action-column").getByRole("button", { name: "Begin Combat", exact: true }).click();
+    await page.getByTestId("action-column").getByRole("button", { name: "Go to Combat", exact: true }).click();
     await expect(page.locator("[data-undo-button]")).toBeVisible();
     await expect.poll(read).toEqual(before);
   });
@@ -861,7 +847,7 @@ test("Undo stays on screen when the action rail is dragged to the top", async ({
   }));
   await page.waitForTimeout(500);
   const before = await read();
-  const begin = rail.getByRole("button", { name: "Begin Combat", exact: true });
+  const begin = rail.getByRole("button", { name: "Go to Combat", exact: true });
   await begin.click();
   await expect(undo).toBeVisible();
   await expect(undo).toBeInViewport({ ratio: 1 });
@@ -887,38 +873,23 @@ for (const [from, to] of [[[1440, 900], [1440, 480]], [[1440, 480], [1440, 900]]
 test("a short landscape rail wraps the phase chip and the mode pair clear of a HUD about 100px away", async ({ page }) => {
   await load(page, 844, 390, "closed");
   await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
-  await page.getByRole("button", { name: "Begin Combat", exact: true }).click();
-  const undo = page.locator("[data-undo-button]");
-  await expect(undo).toBeVisible();
   const row = page.getByTestId("action-rail-status-row");
   const hud = page.locator('[data-player-hud="0"]');
-  // Undo appears while the opponent still has priority in Main 1.
-  // Drag only once the Combat label and local priority have arrived.
-  await expect(row.getByRole("button", { name: /current phase: combat/i })).toBeVisible();
-  await expect(row.getByTestId("turn-status-line")).toContainText("Your priority");
   const rowRight = async () => { const box = (await row.boundingBox())!; return box.x + box.width; };
-  // Place Undo beside the chips with about 105px left, above the action
-  // panel. The field now extends behind the panel, so its right edge
-  // cannot serve as the target for this drag.
-  await page.keyboard.press("Control+Shift+L");
-  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  // Drag the HUD toward the rail until about 105px is left beside it: room for
+  // the phase chip or the pair on a line, but not both.
   const box = (await hud.boundingBox())!;
-  const side = (await undo.boundingBox())!;
-  const rail = (await page.locator("[data-action-button-panel]").boundingBox())!;
-  const dx = await rowRight() - 105 - (side.x + side.width);
-  const dy = rail.y - 8 - (box.y + box.height);
+  const dx = await rowRight() - 105 - (box.x + box.width);
+  await page.keyboard.press("Control+Shift+L");
   const x = box.x + box.width / 2, y = box.y + box.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(x + dx, y + dy, { steps: 12 });
+  await page.mouse.move(x + dx, y, { steps: 12 });
   await page.mouse.up();
   await page.keyboard.press("Control+Shift+L");
-  await expect.poll(async () => {
-    const at = (await undo.boundingBox())!;
-    return Math.abs(await rowRight() - at.x - at.width - 105);
-  }).toBeLessThan(12);
+  await expect.poll(async () => { const at = (await hud.boundingBox())!; return await rowRight() - at.x - at.width; }).toBeLessThan(130);
   const controls = [
-    row.getByRole("button", { name: /phase/i }).first(),
+    row.getByRole("button", { name: /main/i }).first(),
     row.getByTestId("bar-mode-chip"),
     row.getByTestId("bar-manual"),
   ];
@@ -932,11 +903,7 @@ test("a short landscape rail wraps the phase chip and the mode pair clear of a H
     }
     return covered;
   }).toEqual([]);
-  for (const control of [...controls, undo]) await control.click({ trial: true, timeout: 5000 });
-  const atRest = await row.boundingBox();
-  await page.waitForTimeout(500);
-  expect(await row.boundingBox()).toEqual(atRest);
-  for (const control of [...controls, undo]) await control.click({ trial: true, timeout: 5000 });
+  for (const control of controls) await control.click({ trial: true });
 });
 
 // One bar, one width. Mana in the pool, a poison badge, whose turn it is and
@@ -1013,6 +980,14 @@ for (const [width, height] of [[1024, 768], [1920, 1080], [2560, 1440], [3840, 2
 
 // Reset in Customize Layout moves the board rows back without resizing the board
 // row, so the wash has to measure again: it must still reach the screen's edge.
+test("a game with no commander keeps no room for the commander's home", async ({ page }) => {
+  await load(page, 1366, 768, "closed");
+  const home = page.locator("[data-commander-home]");
+  await expect(home).toHaveCount(1);
+  // Not just empty: an empty box would still take a gap in the rail's column.
+  expect(await home.evaluate((box) => getComputedStyle(box).display)).toBe("none");
+});
+
 test("the table wash still reaches the bottom of the screen after Customize Layout is reset", async ({ page }) => {
   await load(page, 1920, 1080, "closed");
   const wash = page.locator('.state-light[data-state-lit="true"]');

@@ -374,6 +374,7 @@ pub(super) fn resolve_with_look(
         }),
         prior_kept: vec![],
         constraint,
+        explore_completion: None,
     });
 
     events.push(GameEvent::EffectResolved {
@@ -759,6 +760,7 @@ fn resolve_from_prior_look(
         }),
         prior_kept: vec![],
         constraint,
+        explore_completion: None,
     });
 
     events.push(GameEvent::EffectResolved {
@@ -1551,6 +1553,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
         let action = GameAction::SelectCards {
             cards: kept.clone(),
@@ -1642,6 +1645,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
         let mut events = Vec::new();
 
@@ -1712,6 +1716,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
         state.park_ability_continuation(PendingContinuation::new(
             Box::new(ResolvedAbility::new(
@@ -1793,6 +1798,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
 
         let mut events = Vec::new();
@@ -1866,6 +1872,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
 
         let mut events = Vec::new();
@@ -1936,6 +1943,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
 
         let mut events = Vec::new();
@@ -2015,6 +2023,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
         let mut gain_life = ResolvedAbility::new(
             Effect::GainLife {
@@ -2098,6 +2107,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
         let mut gain_life = ResolvedAbility::new(
             Effect::GainLife {
@@ -2174,6 +2184,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
         let mut gain_life = ResolvedAbility::new(
             Effect::GainLife {
@@ -2802,6 +2813,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
         let action = GameAction::SelectCards {
             cards: kept.clone(),

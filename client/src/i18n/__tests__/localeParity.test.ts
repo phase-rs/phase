@@ -92,6 +92,20 @@ const isKnownGap = (ns: string, key: string) =>
   KNOWN_PLACEHOLDER_GAPS.some((g) => g.ns === ns && g.key === key);
 
 const WORKSPACE_SHELL_KEYS = [
+  "workspace.sort.thenOrderBy",
+  "workspace.sort.swap",
+  "workspace.sort.name",
+  "workspace.sort.none",
+  "workspace.filters.label",
+  "workspace.filters.search",
+  "workspace.filters.colors",
+  "workspace.filters.types",
+  "workspace.filters.rarities",
+  "workspace.filters.min",
+  "workspace.filters.max",
+  "workspace.filters.sevenPlus",
+  "workspace.filters.showing",
+  "workspace.filters.reset",
   "workspace.shell.label",
   "workspace.shell.title",
   "workspace.shell.show",

@@ -5153,3 +5153,85 @@ fn a_mana_ability_with_mana_in_its_cost_has_a_manual_sibling_and_window_moves() 
     assert!(!offered_surfaces(&runner, &GameAction::PassPriority).is_empty());
     assert!(!offered_surfaces(&runner, &GameAction::SpendPoolMana { pip_id: red }).is_empty());
 }
+
+/// CR 602.2b + CR 733.1: Prodigal Pyromancer ("{T}: This creature deals 1
+/// damage to any target.") cancelled at target choice emits no
+/// `SpellCastCancelled`, because an ability has no card to return. Cancelling a
+/// Lightning Bolt cast in the same game does emit one, so the silence is a
+/// decision about abilities and not an event that is never sent.
+#[test]
+fn cancelling_an_ability_emits_no_event_but_cancelling_a_spell_does() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pyromancer = scenario.add_real_card(P0, "Prodigal Pyromancer", Zone::Battlefield, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&pyromancer)
+        .unwrap()
+        .summoning_sick = false;
+    let bolt_card = runner.state().objects[&bolt].card_id;
+    runner
+        .state_mut()
+        .add_mana_to_pool(
+            P0,
+            engine::types::mana::ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+        )
+        .expect("the player has a mana pool");
+
+    let cancelled_casts = |events: &[GameEvent]| {
+        events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::SpellCastCancelled { .. }))
+            .count()
+    };
+
+    let activated = runner
+        .act(GameAction::ActivateAbility {
+            source_id: pyromancer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Prodigal Pyromancer should announce its ability");
+    assert!(
+        matches!(activated.waiting_for, WaitingFor::TargetSelection { .. }),
+        "the activation reached target choice, got {:?}",
+        activated.waiting_for
+    );
+    let cancel_ability = runner
+        .act(GameAction::CancelCast)
+        .expect("cancelling the activation is legal");
+    assert_eq!(
+        cancelled_casts(&cancel_ability.events),
+        0,
+        "cancelling an ability reports no cancelled cast: {:?}",
+        cancel_ability.events
+    );
+
+    let announced = runner
+        .act(GameAction::CastSpell {
+            object_id: bolt,
+            card_id: bolt_card,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Lightning Bolt should announce");
+    assert!(
+        matches!(announced.waiting_for, WaitingFor::TargetSelection { .. }),
+        "the spell reached target choice, got {:?}",
+        announced.waiting_for
+    );
+    let cancel_spell = runner
+        .act(GameAction::CancelCast)
+        .expect("cancelling the spell is legal");
+    assert_eq!(
+        cancelled_casts(&cancel_spell.events),
+        1,
+        "cancelling the spell reports it once"
+    );
+}

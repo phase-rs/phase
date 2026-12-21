@@ -1,12 +1,15 @@
-import type { GameState } from "../adapter/types";
+import type { GameState, LegalActionsResult } from "../adapter/types";
 import { audioManager } from "../audio/AudioManager";
 import { useAnimationStore, type AnimationStore } from "../stores/animationStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { pressureMultiplier } from "../utils/stackPressure";
 import { effectiveStackPressure } from "../utils/stackThroughput";
+import { isDrawEffect } from "./cardDrawFlights.ts";
+import { drawMotionPreference } from "./cardFlightTiming.ts";
 import { compileBeat } from "./compileStepsToBeats";
 import type { AnimationStep } from "./types";
 import { HIT_LANDING_TIMEOUT_MS, stepLandings } from "./stepLandings";
+import { cancelDrawTails, cancelPresentationTails } from "./presentationTail.ts";
 
 /** One action's presentation, as the dispatcher hands it to the Director. */
 export interface DirectorInput {
@@ -16,6 +19,18 @@ export interface DirectorInput {
   snapshotSeq: number;
   /** Post-action state: supplies `stack.length` for pressure and the overlay's `animationNewState`. */
   state: GameState;
+  legalActionsByObject?: LegalActionsResult["legalActionsByObject"];
+}
+
+/** Per-category longest waits the overlay showed for a step, so the Director
+ *  can recompute the beat from whichever cues are still live. */
+export interface LiveCues {
+  /** Longest non-draw, non-quiet effect. */
+  plainMs: number;
+  /** Longest quiet departure shown. */
+  quietMs: number;
+  /** Longest draw that flew. */
+  drawMs: number;
 }
 
 export interface Director {
@@ -35,8 +50,20 @@ export interface Director {
    * promotes it. Returns the detach function.
    */
   attachPresenter(): () => void;
-  /** The presenter has scheduled `step`'s own cues: start the beat's clock now. */
-  presented(step: AnimationStep): void;
+  /** The presenter has scheduled `step`'s own cues: start the beat's clock now.
+   *  `drawWaitMs` is how long the draws it actually showed take (default: the
+   *  step's); `nonDrawWaitMs` is the non-draw time it actually showed (default:
+   *  every non-draw effect's duration). `cues` separate the shown waits when a
+   *  quiet departure shares the step, so either category can end alone. */
+  presented(step: AnimationStep, options?: {
+    drawsFlew?: boolean;
+    drawWaitMs?: number;
+    nonDrawWaitMs?: number;
+    cues?: LiveCues;
+  }): void;
+  /** Every quiet departure in `step` has ended. Recompute the armed wait from
+   *  the cues still live; never lengthen an already shorter timer. */
+  quietCuesEnded(step: AnimationStep): void;
   /** Session boundary: settle every in-flight `play()` and clear the presentation. */
   abandon(): void;
 }
@@ -73,6 +100,66 @@ let runSeq = 0;
 let scheduledGeneration = -1;
 let stepTimer: ReturnType<typeof setTimeout> | null = null;
 let stopWaitingForLanding: (() => void) | null = null;
+let stopWatchingDrawMotion: (() => void) | undefined;
+/** Cuts the draws out of the active step, leaving its other effects their time. */
+let dropActiveDraw: (() => void) | undefined;
+type ActiveTiming = {
+  startMs: number; pace: number; durationMs: number; withoutDrawMs: number; presented: boolean; skipDraw: boolean;
+  cues?: LiveCues;
+  quietLive: boolean;
+  drawLive: boolean;
+};
+let activeTiming: ActiveTiming | undefined;
+/** Launch delays of the active step's draws whose sound has no timer yet. */
+let drawCues: number[] = [];
+/** Started draw sounds still to come, with the number of cards each one covers. */
+const drawCueTimers = new Map<ReturnType<typeof setTimeout>, number>();
+
+function cancelDrawCues() {
+  drawCues = [];
+  for (const timer of drawCueTimers.keys()) clearTimeout(timer);
+  drawCueTimers.clear();
+}
+
+/** Cards that launch at the same moment share one sound. */
+function startDrawCues(pace: number) {
+  const launches = new Map<number, number>();
+  for (const delayMs of drawCues) launches.set(delayMs * pace, (launches.get(delayMs * pace) ?? 0) + 1);
+  drawCues = [];
+  for (const [delay, count] of launches) {
+    if (delay <= 0) {
+      audioManager.playDraws(count);
+      continue;
+    }
+    const timer = setTimeout(() => {
+      drawCueTimers.delete(timer);
+      audioManager.playDraws(count);
+    }, delay);
+    drawCueTimers.set(timer, count);
+  }
+}
+
+/** The flights are cut, so every draw still to be heard sounds now, once. */
+function flushDrawCues() {
+  const count = drawCues.length + [...drawCueTimers.values()].reduce((sum, cards) => sum + cards, 0);
+  cancelDrawCues();
+  if (count > 0) audioManager.playDraws(count);
+}
+
+/** Cut every in-flight draw tail and drop the active step's draw wait,
+ *  leaving its other effects their own time. */
+export function cancelDrawPresentation(): void {
+  cancelPresentationTails();
+  dropActiveDraw?.();
+}
+
+/** Cut only the in-flight draws and the active step's draw wait. A departure
+ *  or other cue on the board keeps playing: looking at the hand is no reason to
+ *  stop it. */
+export function cancelDrawFlights(): void {
+  cancelDrawTails();
+  dropActiveDraw?.();
+}
 
 function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.hidden;
@@ -106,17 +193,63 @@ function handleStepChange(): void {
   clearStepTimer();
   stopWaitingForLanding?.();
   stopWaitingForLanding = null;
+  stopWatchingDrawMotion?.();
+  stopWatchingDrawMotion = undefined;
+  activeTiming = undefined;
+  dropActiveDraw = undefined;
+  flushDrawCues();
 
   const step = state.activeStep;
   if (!step) return;
 
-  // Armed first, so a cue that throws cannot leave the step stuck.
+  const draw = step.effects.some(isDrawEffect);
+  const query = draw ? drawMotionPreference() : undefined;
+  const withoutDraw = draw
+    ? step.effects.reduce((duration, effect) => isDrawEffect(effect) ? duration : Math.max(duration, effect.duration), 0)
+    : step.duration;
+  const skipDraw = query?.matches ?? false;
+  const timing: ActiveTiming = activeTiming = {
+    startMs: performance.now(),
+    pace: effectivePace(state),
+    durationMs: skipDraw ? withoutDraw : step.duration,
+    withoutDrawMs: withoutDraw,
+    presented: false,
+    skipDraw,
+    quietLive: false,
+    drawLive: !skipDraw,
+  };
   const grace = presenters > 0 ? PRESENT_GRACE_MS : 0;
-  armStepTimer(step.duration * effectivePace(state) + grace);
+  if (draw) {
+    dropActiveDraw = () => {
+      if (timing.skipDraw || activeTiming !== timing) return;
+      timing.skipDraw = true;
+      flushDrawCues();
+      if (timing.presented && timing.cues) {
+        timing.drawLive = false;
+        settleLiveCues(step, timing);
+        return;
+      }
+      timing.durationMs = timing.withoutDrawMs;
+      const remaining = timing.withoutDrawMs * timing.pace - (performance.now() - timing.startMs);
+      if (timing.presented) armPresentedStep(step, remaining);
+      // Effects other than the draw keep the presenter's grace: it has not reported them yet.
+      else armStepTimer(timing.withoutDrawMs > 0 ? Math.max(0, remaining) + grace : 0);
+    };
+  }
+  if (query && !skipDraw) {
+    const onChange = ({ matches }: MediaQueryListEvent) => {
+      if (matches) dropActiveDraw?.();
+    };
+    query.addEventListener?.("change", onChange);
+    stopWatchingDrawMotion = () => query.removeEventListener?.("change", onChange);
+  }
+  // Armed first, so a cue that throws cannot leave the step stuck.
+  armStepTimer(timing.durationMs * timing.pace + (skipDraw && withoutDraw === 0 ? 0 : grace));
   const beat = compileBeat(step);
   // Only a play() run is audible; a direct enqueue is a test or a preview.
   if (step.runId !== undefined && beat.sfx.length > 0) {
-    audioManager.playSfxForStep(beat.sfx);
+    audioManager.playSfxForStep(beat.sfx, (delayMs) => drawCues.push(delayMs));
+    if (presenters === 0) startDrawCues(skipDraw ? 0 : timing.pace);
   }
 }
 
@@ -138,12 +271,47 @@ function attachPresenter(): () => void {
 /**
  * The presenter's cue timers exist by now, so a cue due exactly at the beat's
  * end fires before the step advances, and a slow render cannot eat into the
- * beat.
+ * beat. Draws with no hand on screen to fly to take no time.
  */
-function presented(step: AnimationStep): void {
+function presented(
+  step: AnimationStep,
+  { drawsFlew = true, drawWaitMs, nonDrawWaitMs, cues }: {
+    drawsFlew?: boolean;
+    drawWaitMs?: number;
+    nonDrawWaitMs?: number;
+    cues?: LiveCues;
+  } = {},
+): void {
   const state = useAnimationStore.getState();
-  if (state.activeStep !== step) return;
+  const timing = activeTiming;
+  if (state.activeStep !== step || !timing) return;
+  timing.startMs = performance.now();
+  timing.pace = effectivePace(state);
+  timing.presented = true;
+  if (nonDrawWaitMs !== undefined) {
+    timing.withoutDrawMs = nonDrawWaitMs;
+    if (timing.skipDraw) timing.durationMs = nonDrawWaitMs;
+  }
+  if (!drawsFlew) {
+    timing.skipDraw = true;
+    timing.durationMs = timing.withoutDrawMs;
+  } else if (!timing.skipDraw) {
+    if (drawWaitMs !== undefined) timing.durationMs = Math.max(timing.withoutDrawMs, drawWaitMs);
+    else if (nonDrawWaitMs !== undefined) timing.durationMs = nonDrawWaitMs;
+  }
+  if (cues) {
+    timing.cues = cues;
+    timing.quietLive = true;
+    timing.drawLive = !timing.skipDraw;
+  }
+  startDrawCues(timing.skipDraw ? 0 : timing.pace);
+  armPresentedStep(step, timing.durationMs * timing.pace);
+}
+
+function armPresentedStep(step: AnimationStep, delayMs: number): void {
   clearStepTimer();
+  stopWaitingForLanding?.();
+  stopWaitingForLanding = null;
   const landings = stepLandings(step.effects);
   stepTimer = setTimeout(() => {
     stepTimer = null;
@@ -155,12 +323,42 @@ function presented(step: AnimationStep): void {
     // the same reports if a renderer never calls back; late reports are inert.
     stepTimer = setTimeout(() => landings.finish(), HIT_LANDING_TIMEOUT_MS);
     stopWaitingForLanding = landings.whenSettled(() => armStepTimer(0));
-  }, Math.max(0, step.duration * effectivePace(state)));
+  }, Math.max(0, delayMs));
+}
+
+/** Shorten the armed wait to the longest cue still live in `step`. Only ever
+ *  shortens. */
+function settleLiveCues(step: AnimationStep, timing: ActiveTiming): void {
+  const cues = timing.cues;
+  if (!cues) return;
+  const needed = Math.max(
+    cues.plainMs,
+    timing.drawLive ? cues.drawMs : 0,
+    timing.quietLive ? cues.quietMs : 0,
+  );
+  const elapsed = performance.now() - timing.startMs;
+  const remaining = needed * timing.pace - elapsed;
+  if (remaining >= timing.durationMs * timing.pace - elapsed) return;
+  timing.durationMs = needed;
+  armPresentedStep(step, Math.max(0, remaining));
+}
+
+/** The step's quiet departures have all ended: recompute its wait from the
+ *  cues still live. Only ever shortens the armed timer; with no per-cue
+ *  timings supplied there is nothing to settle. */
+export function quietCuesEnded(step: AnimationStep): void {
+  const timing = activeTiming;
+  if (useAnimationStore.getState().activeStep !== step || !timing || !timing.presented) return;
+  if (!timing.cues) return;
+  timing.quietLive = false;
+  settleLiveCues(step, timing);
 }
 
 /** A hidden tab renders no frames and nobody hears it: settle the presentation at once. */
 function handleVisibilityChange(): void {
   if (!isDocumentHidden()) return;
+  cancelPresentationTails();
+  cancelDrawCues();
   // Keep an idle store's flight veils and landed life totals: those have
   // independent owners. Presentation tails can outlive the last queued step.
   const state = useAnimationStore.getState();
@@ -172,6 +370,12 @@ function handleVisibilityChange(): void {
 }
 
 const unsubscribeClock = useAnimationStore.subscribe(handleStepChange);
+const unsubscribeSpeed = usePreferencesStore.subscribe((next, previous) => {
+  if (next.animationSpeedMultiplier > 0 || previous.animationSpeedMultiplier <= 0) return;
+  // Work already running keeps its own clock at speed zero (main's rule), except draws: their
+  // flights are cut, so a step no longer waits for them.
+  cancelDrawPresentation();
+});
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", handleVisibilityChange);
 }
@@ -179,6 +383,9 @@ if (typeof document !== "undefined") {
 // would keep running as a second clock and advance every step twice.
 import.meta.hot?.dispose(() => {
   unsubscribeClock();
+  unsubscribeSpeed();
+  stopWatchingDrawMotion?.();
+  cancelDrawCues();
   clearStepTimer();
   if (typeof document !== "undefined") {
     document.removeEventListener("visibilitychange", handleVisibilityChange);
@@ -223,7 +430,7 @@ async function play(input: DirectorInput): Promise<void> {
 
   // Publish the pace before the first beat is promoted, so its timer arms at it.
   setPace(pace);
-  useAnimationStore.getState().setAnimationNewState(state);
+  useAnimationStore.getState().setAnimationNewState(state, input.legalActionsByObject);
   const runId = ++runSeq;
   useAnimationStore.getState().enqueueSteps(steps, snapshotSeq, runId);
   await waitForRun(runId);
@@ -232,6 +439,8 @@ async function play(input: DirectorInput): Promise<void> {
 // Skip and abandon drop the steps while the overlay and the VFX layer may still
 // be drawing flights; un-veiling here would show a card beside its own flight.
 function skip(scope: "block" | "all"): void {
+  cancelPresentationTails();
+  cancelDrawCues();
   if (scope === "all") useAnimationStore.getState().clearQueue({ keepFlightVeils: true });
   else {
     useAnimationStore.getState().cancelPresentation();
@@ -241,9 +450,11 @@ function skip(scope: "block" | "all"): void {
 
 // An abandoned action never commits, so its flights must not wait for it.
 function abandon(): void {
+  cancelPresentationTails();
+  cancelDrawCues();
   const store = useAnimationStore.getState();
   store.abandonPendingSnapshotCommits();
   store.clearQueue({ keepFlightVeils: true });
 }
 
-export const director: Director = { play, skip, setPace, attachPresenter, presented, abandon };
+export const director: Director = { play, skip, setPace, attachPresenter, presented, quietCuesEnded, abandon };

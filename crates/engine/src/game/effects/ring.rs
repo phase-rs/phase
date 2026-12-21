@@ -23,6 +23,11 @@ pub fn resolve(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let controller = ability.controller;
+    // CR 609.3 + CR 800.4a: A remaining instruction cannot tempt a player
+    // who has left the game.
+    if !crate::game::players::is_alive(state, controller) {
+        return Ok(());
+    }
 
     // CR 701.54c: Increment ring level, capping at 4 (the ring has 4 tiers).
     // Level 0 = never tempted (no abilities). Levels 1–4 unlock progressive tiers.

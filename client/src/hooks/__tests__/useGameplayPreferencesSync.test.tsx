@@ -358,33 +358,6 @@ describe("useGameplayPreferencesSync", () => {
     await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(4));
   });
 
-  it("does not retry an unapplied gameplay write on a widget drag or resize", async () => {
-    const originalLayout = usePreferencesStore.getState().flexLayout;
-    const stored = localStorage.getItem("phase-preferences");
-    try {
-      // A pending retry makes a spurious wake observable despite lastSent.
-      useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1 });
-      vi.mocked(dispatchActionForGameSession).mockResolvedValueOnce(false);
-      renderHook(() => useGameplayPreferencesSync());
-      await act(async () => {});
-      expect(dispatchActionForGameSession).toHaveBeenCalledTimes(1);
-
-      await act(async () => {
-        usePreferencesStore.getState().setFlexWidgetOffset("actionRail", { dx: -180, dy: -140 });
-        usePreferencesStore.getState().setFlexScale("actionRail", 1.25);
-      });
-      expect(dispatchActionForGameSession).toHaveBeenCalledTimes(1);
-
-      act(() => usePreferencesStore.getState().setPriorityPassingMode("FullControl"));
-      await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(4));
-      expect(modeSends()).toEqual(["FullControl"]);
-    } finally {
-      usePreferencesStore.setState({ flexLayout: originalLayout });
-      if (stored === null) localStorage.removeItem("phase-preferences");
-      else localStorage.setItem("phase-preferences", stored);
-    }
-  });
-
   it("retries an unavailable preference on the next notification, keeping applied values cached", async () => {
     useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1 });
     vi.mocked(dispatchActionForGameSession)

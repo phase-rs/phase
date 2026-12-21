@@ -134,7 +134,8 @@ export function DialogHost({ children }: { children: ReactNode }) {
   // keeps the contract uniform: any modal rendered inside DialogHost is
   // centered regardless of which signal triggered it.
   const hasUiDialog = useUiStore(
-    (s) => s.pendingAbilityChoice != null || s.enchantmentsDialogPlayer != null,
+    (s) =>
+      s.pendingAbilityChoice != null || s.enchantmentsDialogPlayer != null || s.schemesDialogOpen,
   );
   // Each opened chooser is a new prompt, even when it names the same object and
   // `hasUiDialog` stays true; the peek must reset for it too.
@@ -156,6 +157,12 @@ export function DialogHost({ children }: { children: ReactNode }) {
     setAbilityChoicePeeked(peeked && choicePending);
     return () => setAbilityChoicePeeked(false);
   }, [peeked, choicePending, setAbilityChoicePeeked]);
+  const schemesOpen = useUiStore((s) => s.schemesDialogOpen);
+  const setSchemesDialogPeeked = useUiStore((s) => s.setSchemesDialogPeeked);
+  useEffect(() => {
+    setSchemesDialogPeeked(peeked && schemesOpen);
+    return () => setSchemesDialogPeeked(false);
+  }, [peeked, schemesOpen, setSchemesDialogPeeked]);
 
   const dialogVisible =
     (isDialogVisibleFor(waitingFor) && canActForWaitingState) || hasUiDialog;

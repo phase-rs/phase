@@ -1,3 +1,4 @@
+import { artCropHeaderHeight } from "./artCropGeometry.ts";
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { memo, useMemo, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
@@ -127,10 +128,8 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
     );
   }
 
-  const headerHeight = isCompactHeight
-    ? "clamp(8px, calc(var(--art-crop-h) * 0.16), 12px)"
-    : "clamp(8px, calc(var(--art-crop-h) * 0.18), 20px)";
-  const headerInlinePadding = "clamp(3px, calc(var(--art-crop-w) * 0.045), 6px)";
+  const headerHeight = artCropHeaderHeight(isCompactHeight);
+  const headerInlinePadding = "clamp(3px, calc(var(--art-crop-w) * 0.045), calc(6px * var(--screen-scale)))";
   const headerStyle = {
     height: headerHeight,
     paddingInline: headerInlinePadding,
@@ -138,7 +137,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
   const headerTextStyle = {
     fontSize: isCompactHeight
       ? "clamp(6.5px, calc(var(--art-crop-h) * 0.105), 8px)"
-      : "clamp(6.5px, calc(var(--art-crop-h) * 0.105), 11.5px)",
+      : "clamp(6.5px, calc(var(--art-crop-h) * 0.105), calc(11.5px * var(--screen-scale)))",
   } as CSSProperties;
   const counterStyle = {
     width: "clamp(13px, calc(var(--art-crop-w) * 0.24), calc(20px * var(--screen-scale)))",
@@ -182,8 +181,12 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
             className={`w-full flex items-center shrink-0 z-10 border-b border-black/40 shadow-[0_1px_2px_rgba(0,0,0,0.4)] ${isToken ? 'bg-black/10' : ''}`}
             style={headerStyle}
           >
+            {/* `truncate` clips at the padding edge: the padding shows accents on
+                capitals and the tails of g, y and p, and equal negative margins keep
+                the name in place. The shortest phone bars (about 8px) still lose the
+                accents to the card frame's own clip. */}
             <span
-              className={`font-extrabold tracking-tight leading-none truncate mt-[1px] ${lightText ? 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]' : isToken ? 'text-[#1a1a1a] drop-shadow-[0_1px_1px_rgba(255,255,255,0.6)]' : 'text-[#111] drop-shadow-[0_1px_0_rgba(255,255,255,0.5)]'}`}
+              className={`font-extrabold tracking-tight leading-none truncate mt-[calc(1px-0.3em)] pt-[0.3em] pb-[0.25em] -mb-[0.25em] ${lightText ? 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]' : isToken ? 'text-[#1a1a1a] drop-shadow-[0_1px_1px_rgba(255,255,255,0.6)]' : 'text-[#111] drop-shadow-[0_1px_0_rgba(255,255,255,0.5)]'}`}
               style={headerTextStyle}
             >
               {cardName}

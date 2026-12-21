@@ -2511,6 +2511,7 @@ fn finish_non_liminal_copy_token_entry(
                     // CR 614.16: entering-with-counters placements are
                     // replacement-driven entry modifications.
                     cause: CounterCause::ReplacementOrPrevention,
+                    ability_tag: None,
                 }
             })
             .collect();
@@ -3497,7 +3498,7 @@ fn add_copy_subtype(
                 | AddStaticMode { .. }
                 | GrantStaticAbility { .. }
                 | SwitchPowerToughness
-                | AssignDamageFromToughness
+                | AssignDamageFrom { .. }
                 | AssignDamageAsThoughUnblocked
                 | AssignNoCombatDamage
                 | ChangeController

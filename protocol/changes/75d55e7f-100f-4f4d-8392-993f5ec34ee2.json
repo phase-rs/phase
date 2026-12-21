@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Expose PayBuyback for verified fixed-mana buyback declarations in choice presentations"
+}

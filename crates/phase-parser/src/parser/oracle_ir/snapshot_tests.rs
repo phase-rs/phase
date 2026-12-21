@@ -1808,6 +1808,22 @@ fn kroxa_titan_of_deaths_hunger() {
     insta::assert_json_snapshot!("kroxa_titan_lowered", &lowered);
 }
 
+/// Verbatim MTGJSON Oracle text of Garruk, Veiled Butcher (`\u{2212}` is the
+/// U+2212 MINUS SIGN of the printed loyalty costs).
+const GARRUK_ORACLE: &str = "If a creature an opponent controls would die, exile it instead.\n[+2]: Up to one target creature gets -4/-1 until your next turn.\n[\u{2212}2]: Each player sacrifices a creature of their choice. If you sacrificed a creature this way, create a 4/4 green Beast creature token with trample.\n[\u{2212}3]: Each opponent discards two cards. For each opponent who didn't discard two nonland cards this way, you draw a card.";
+
+#[test]
+fn garruk_veiled_butcher() {
+    let (ir, lowered) = parse_two_layer(
+        GARRUK_ORACLE,
+        "Garruk, Veiled Butcher",
+        &["Planeswalker"],
+        &["Garruk"],
+    );
+    insta::assert_json_snapshot!("garruk_veiled_butcher_ir", &ir);
+    insta::assert_json_snapshot!("garruk_veiled_butcher_lowered", &lowered);
+}
+
 #[test]
 fn snapcaster_mage() {
     let (ir, lowered) = parse_two_layer(

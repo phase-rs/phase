@@ -8,6 +8,7 @@ import { useSeatColor } from "../../hooks/useSeatColor.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useLifeBarFits } from "../../hooks/useLifeBarFits.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -21,7 +22,7 @@ import { LifeBarTrack } from "../controls/LifeBar.tsx";
 import { useLifeBarModel } from "../../hooks/useLifeBar.ts";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import { ManaPoolSummary } from "./ManaPoolSummary.tsx";
-import { PhaseIndicatorLeft, PhaseIndicatorRight, CombatPhaseIndicator } from "../controls/PhaseStopBar.tsx";
+import { PhaseIndicatorLeft, PhaseIndicatorRight, CombatPhaseIndicator, PhaseTickTrack } from "../controls/PhaseStopBar.tsx";
 import { CityBlessingBadge, ConditionBadge, CounterBadge, DungeonBadge, EnduringStoryBadge, InitiativeBadge, MonarchBadge, PendingSpellBadge, PoisonCounterBadge, RingBenefitsBadge, StatusBadge, UnboundedBadge } from "./HudBadges.tsx";
 import { EnchantmentsBadge } from "./EnchantmentsBadge.tsx";
 import { HudPlate } from "./HudPlate.tsx";
@@ -50,14 +51,14 @@ const SIDE_CONTROLS_BESIDE_BAR_PX = 1100;
 
 /** The tallest the docked buttons stand, in HUD px: Undo and a second button
  *  with their touch spacing. A rail moved higher than this has no room above it,
- *  so the buttons sit above the bar's right edge. */
+ *  so the buttons stay beside the bar. */
 const SIDE_CONTROLS_STACK_PX = 96;
 
 function useSideControlsDock(
   anchor: HTMLDivElement | null,
   host: HTMLDivElement | null | undefined,
 ) {
-  const [placement, setPlacement] = useState<"side" | "rail" | "above">("side");
+  const [docked, setDocked] = useState(false);
   // A Flex Layout drag moves the rail without resizing anything.
   const railOffset = usePreferencesStore((s) => s.flexLayout.widgets?.actionRail);
   const railScale = usePreferencesStore((s) => s.flexLayout.scales?.actionRail ?? 1);
@@ -72,8 +73,7 @@ function useSideControlsDock(
       // Where the rest of the rail starts, whether or not the buttons are in it.
       const column = host.parentElement?.getBoundingClientRect();
       const roomAbove = column && column.height > 0 ? column.top + host.getBoundingClientRect().height : Infinity;
-      setPlacement(available >= SIDE_CONTROLS_BESIDE_BAR_PX * scale ? "side"
-        : roomAbove >= SIDE_CONTROLS_STACK_PX * scale ? "rail" : "above");
+      setDocked(available < SIDE_CONTROLS_BESIDE_BAR_PX * scale && roomAbove >= SIDE_CONTROLS_STACK_PX * scale);
     };
     const observer = new ResizeObserver(publish);
     observer.observe(slot);
@@ -89,7 +89,7 @@ function useSideControlsDock(
       observer.disconnect();
     };
   }, [anchor, host, railOffset, railScale]);
-  return host ? placement : "side";
+  return !!host && docked;
 }
 
 /** One DOM node for the side buttons, moved between the HUD and the rail. React
@@ -136,6 +136,8 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
   const waitingFor = useGameStore((s) => s.waitingFor);
   const dispatch = useGameStore((s) => s.dispatch);
   const isMobile = useIsMobile();
+  // The query the stacked row's CSS reads (`lg:flex`), so its tick shows only where the row does.
+  const stackedRowShown = useMediaQuery("(width >= 64rem)");
   const isCompactHeight = useIsCompactHeight();
   const lifeBarFits = useLifeBarFits();
   // Decided from the model, not the element: a seat with no bar (∞, Horde, no published
@@ -172,8 +174,7 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
   // Only the normal-height desktop gets the docked slim bar.
   const slimBar = !compact;
   const [sideControlsAnchor, setSideControlsAnchor] = useState<HTMLDivElement | null>(null);
-  const sidePlacement = useSideControlsDock(sideControlsAnchor, sideControlsHost);
-  const sideControlsDocked = sidePlacement === "rail";
+  const sideControlsDocked = useSideControlsDock(sideControlsAnchor, sideControlsHost);
   const sideControlsNode = useMovableNode(
     sideControlsDocked ? sideControlsHost : sideControlsAnchor,
   );
@@ -255,9 +256,7 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
       data-placement={sideControlsDocked ? "rail" : "side"}
       style={sideControlsDocked ? { zoom: `calc(var(--screen-scale) / ${railScale})` } : undefined}
       className={`pointer-events-none z-20 flex w-max ${slimBar ? "flex-col-reverse" : "flex-col"} gap-1 [&>*]:pointer-events-auto touch-tablet:gap-[22px] touch-tablet:pr-2 touch-tablet:[&>button]:relative touch-tablet:[&>button]:after:absolute touch-tablet:[&>button]:after:left-0 touch-tablet:[&>button]:after:-right-2 touch-tablet:[&>button]:after:top-[calc(50%_-_22px)] touch-tablet:[&>button]:after:bottom-[calc(50%_-_22px)] touch-tablet:[&>button]:after:content-[''] ${
-        sideControlsDocked ? "relative items-end touch-tablet:py-[11px]"
-          : sidePlacement === "above" ? "absolute right-0 bottom-full mb-1 items-end touch-tablet:pb-[11px]"
-          : `absolute left-full ml-1 items-start ${slimBar ? "bottom-0 touch-tablet:pb-[11px]" : "top-1/2 -translate-y-1/2"}`
+        sideControlsDocked ? "relative items-end touch-tablet:py-[11px]" : `absolute left-full ml-1 items-start ${slimBar ? "bottom-0 touch-tablet:pb-[11px]" : "top-1/2 -translate-y-1/2"}`
       }`}
     >
       <SandboxLifeCorrection />
@@ -273,7 +272,7 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
       data-phased-out={isPhasedOut ? "true" : undefined}
       className={slimBar
         ? `relative z-20 inline-flex min-w-0 max-w-full shrink-0 flex-row items-center ${isPhasedOut ? "opacity-40 grayscale" : ""}`
-        : `relative z-20 flex shrink-0 flex-row flex-nowrap items-center justify-center ${compact ? "gap-1 px-0.5 py-0.5" : "gap-1.5 px-1 py-1 lg:gap-2 lg:px-2"} ${
+        : `relative z-20 flex shrink-0 flex-row flex-nowrap items-center justify-center gap-1 px-0.5 py-0.5 ${
             isPhasedOut ? "opacity-40 grayscale" : ""
           }`}
     >
@@ -307,9 +306,11 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
               className={`absolute bottom-full left-1/2 z-30 mb-1 hidden -translate-x-1/2 flex-col items-center gap-1 lg:flex`}
             >
               <div data-testid="hud-phase-groups" className="flex items-center gap-1.5">
-                <PhaseIndicatorLeft />
-                <CombatPhaseIndicator />
-                <PhaseIndicatorRight />
+                <PhaseTickTrack enabled={stackedRowShown}>
+                  <PhaseIndicatorLeft />
+                  <CombatPhaseIndicator />
+                  <PhaseIndicatorRight />
+                </PhaseTickTrack>
               </div>
             </div>
           )}
@@ -323,10 +324,10 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
             playerId={playerId}
             turnActive={isMyTurn}
             turnSeatColor={seatColor}
-            density={compact ? "compact" : "default"}
+            density="compact"
             onClick={targetClick}
             cornerBadge={nextUp}
-            life={<LifeTotal playerId={playerId} size={compact ? "sm" : "lg"} hideLabel pop />}
+            life={<LifeTotal playerId={playerId} size="sm" hideLabel pop />}
             lifeBar={lifeBarFits && lifeBarModelForSeat ? <LifeBarTrack model={lifeBarModelForSeat} /> : undefined}
             trailing={badges}
           >

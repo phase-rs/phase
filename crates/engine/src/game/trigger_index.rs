@@ -446,7 +446,7 @@ pub(crate) fn keys_from_trigger_def(def: &TriggerDefinition) -> (Keys, bool) {
         | TriggerMode::Exploited => return (keys, true),
 
         // --- Triggered mechanics with dedicated event keys ---
-        TriggerMode::Explored => push(TriggerEventKey::Explored),
+        TriggerMode::Explored { .. } => push(TriggerEventKey::Explored),
         TriggerMode::Discover => push(TriggerEventKey::DiscoverResolved),
         TriggerMode::Adapt => push(TriggerEventKey::AdaptResolved),
         TriggerMode::Connives => push(TriggerEventKey::ConniveResolved),
@@ -511,6 +511,7 @@ pub(crate) fn keys_from_event(event: &GameEvent, state: &GameState) -> Keys {
     match event {
         // CR 732.2: a halted-resolution notification produces no trigger keys.
         GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::ExtraTurnCreated { .. }
         | GameEvent::ResolutionHalted { .. }
@@ -525,6 +526,7 @@ pub(crate) fn keys_from_event(event: &GameEvent, state: &GameState) -> Keys {
         GameEvent::CreatureExerted { .. } => push(TriggerEventKey::Exerted),
         GameEvent::CreatureEnlisted { .. } => push(TriggerEventKey::Enlisted),
         GameEvent::ArmyAmassed { .. } => {}
+        GameEvent::Explored { .. } => push(TriggerEventKey::Explored),
         GameEvent::Foretold { .. } => push(TriggerEventKey::Foretold),
         // CR 702.143c: "becomes foretold" via an effect is NOT the foretell
         // special action, so it produces no trigger key (a "whenever you
@@ -644,6 +646,8 @@ pub(crate) fn keys_from_event(event: &GameEvent, state: &GameState) -> Keys {
         }
         GameEvent::DamagePrevented { .. } => push(TriggerEventKey::DamagePrevented),
         GameEvent::SpellCountered { .. } => {}
+        // CR 733.1: no abilities trigger from an undone cast.
+        GameEvent::SpellCastCancelled { .. } => {}
         GameEvent::CounterAdded { .. } => push(TriggerEventKey::CounterAdded),
         // CR 714.2e: consumed only by
         // `FinalSagaChapterAbility { lifecycle: Resolved }` triggers, which live
@@ -808,7 +812,10 @@ fn keys_from_effect_kind(kind: EffectKind, push: &mut impl FnMut(TriggerEventKey
             push(TriggerEventKey::ChangesController)
         }
         EffectKind::Fight => push(TriggerEventKey::Fight),
-        EffectKind::Explore => push(TriggerEventKey::Explored),
+        // CR 701.44b: explore triggers match `GameEvent::Explored`, not the
+        // instruction's `EffectResolved` bookkeeping (which a replaced explore
+        // also emits, CR 603.2g).
+        EffectKind::Explore => {}
         EffectKind::Discover => push(TriggerEventKey::DiscoverResolved),
         EffectKind::Adapt => push(TriggerEventKey::AdaptResolved),
         EffectKind::Connive => push(TriggerEventKey::ConniveResolved),
@@ -1514,6 +1521,7 @@ mod tests {
             &GameEvent::CardsDrawn {
                 player_id: PlayerId(0),
                 count: 1,
+                hand_slot: None,
             },
             &state,
         );
@@ -1574,6 +1582,42 @@ mod tests {
         assert!(keys.contains(&TriggerEventKey::BeginningOfPhase(
             crate::types::phase::Phase::Upkeep
         )));
+    }
+
+    #[test]
+    fn explored_keys_come_from_the_explored_event_not_effect_resolved() {
+        use crate::types::triggers::ExploredCard;
+        // CR 701.44a + CR 701.44b: every revealed-card qualifier registers
+        // under the one `Explored` key.
+        for revealed in [None, Some(ExploredCard::Land), Some(ExploredCard::Nonland)] {
+            let def = TriggerDefinition::new(TriggerMode::Explored { revealed });
+            let (keys, route) = keys_from_trigger_def(&def);
+            assert_eq!(keys.as_slice(), [TriggerEventKey::Explored]);
+            assert!(!route);
+        }
+
+        let state = GameState::new_two_player(42);
+        // Reach-guard: the dedicated explore event yields the key.
+        let explored_keys = keys_from_event(
+            &GameEvent::Explored {
+                explorer: None,
+                revealed: Some(ExploredCard::Nonland),
+            },
+            &state,
+        );
+        assert!(explored_keys.contains(&TriggerEventKey::Explored));
+
+        // CR 603.2g: the instruction's `EffectResolved` bookkeeping (also
+        // emitted by a replaced explore) yields no explore key.
+        let resolved_keys = keys_from_event(
+            &GameEvent::EffectResolved {
+                kind: EffectKind::Explore,
+                source_id: ObjectId(1),
+                subject: None,
+            },
+            &state,
+        );
+        assert!(!resolved_keys.contains(&TriggerEventKey::Explored));
     }
 
     #[test]
