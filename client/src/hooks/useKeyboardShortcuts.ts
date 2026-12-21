@@ -85,10 +85,11 @@ export function useKeyboardShortcuts({
 
   useEffect(() => {
     // `e.code`s of presses an open dialog took: Space/Enter by the ability
-    // chooser, Escape by the scheme viewer. The player may still be holding the
-    // key when the dialog closes, so the key's auto-repeats must not fall
-    // through to the game shortcuts. Cleared only by that key's keyup or by
-    // window blur.
+    // chooser, Escape by the scheme viewer and the help sheet (both recorded in
+    // capture), and by Flex Layout edit mode (recorded in handler after it exits
+    // edit mode). The player may still be holding the key when the dialog
+    // closes, so the key's auto-repeats must not fall through to the game
+    // shortcuts. Cleared only by that key's keyup or by window blur.
     const suppressedKeys = new Set<string>();
     let mounted = true;
     let tapping = false;
@@ -183,16 +184,14 @@ export function useKeyboardShortcuts({
       if (uiState.flexEditMode && e.key === "Escape") {
         e.preventDefault();
         uiState.setFlexEditMode(false);
+        // Remember the physical key: if it is still down now that edit mode has
+        // exited, its repeats must stay inert.
+        suppressedKeys.add(e.code || e.key);
         return;
       }
 
-      if (uiState.helpSheetOpen) {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          uiState.setHelpSheetOpen(false);
-        }
-        return;
-      }
+      // HelpSheet closes itself on Escape; the capture handler records the held key.
+      if (uiState.helpSheetOpen) return;
 
       switch (e.key) {
         case "?":
@@ -356,10 +355,15 @@ export function useKeyboardShortcuts({
       // The scheme viewer is read-only and its shell closes on Escape. While it
       // is visible it owns Escape, so closing it never also cancels a pending
       // cast or target pick behind it (the target picker is click-through, so
-      // the viewer can be opened mid-cast). Decided in the capture phase: its
-      // shell's window listener may run first and close it. A peeked viewer
-      // owns nothing.
-      if (e.key === "Escape" && ui.schemesDialogOpen && !ui.schemesDialogPeeked) {
+      // the viewer can be opened mid-cast). The help sheet owns Escape the same
+      // way: its own window listener closes it, and it can be pressed from the
+      // search box, which `handler` ignores. Decided in the capture phase:
+      // those window listeners may run first and close the dialog. A peeked
+      // viewer owns nothing.
+      if (
+        e.key === "Escape"
+        && ((ui.schemesDialogOpen && !ui.schemesDialogPeeked) || ui.helpSheetOpen)
+      ) {
         suppressedKeys.add(e.code || e.key);
       }
       // A chooser peeked off-screen is not in front of the player: it owns no

@@ -3417,13 +3417,6 @@ fn synthesize_granted_keyword_triggers<'a>(
 /// zone gate mirrors the collection loop exactly: empty `trigger_zones` ⇒
 /// battlefield-only (engine-internal triggers), else the object's current zone
 /// must be listed.
-///
-/// Consumed by the growing-cascade item-5 fire-time scan
-/// (`fire_time_conditions_read_projected_resource`, analysis/resource.rs): these
-/// synthesized defs never land on `obj.trigger_definitions` for off-zone grants
-/// (and item-5 must not assume layer 6 installed them), so scanning them here is
-/// the only way that pass sees a dormant granted Dethrone-class fire-time
-/// condition (CR 702.105a reads `LifeTotal`, CR 119 — a projected axis).
 pub(crate) fn granted_keyword_triggers_in_zone(
     state: &GameState,
     obj: &GameObject,
@@ -5349,23 +5342,14 @@ pub fn trigger_definition_functions_in_zone(def: &TriggerDefinition, zone: Zone)
 /// CR 701.17a + CR 119.3: the life a per-card mill observer gains its controller each time it
 /// fires, when that fixed gain is the only thing its resolution can do.
 pub(crate) fn milled_observer_life_gain(def: &TriggerDefinition) -> Option<i64> {
-    let execute = def.execute.as_deref()?;
     let Effect::GainLife {
         amount: QuantityExpr::Fixed { value },
         player: TargetFilter::Controller,
-    } = *execute.effect
+    } = *crate::game::ability_scan::bare_trigger_effect(def)?
     else {
         return None;
     };
-    let mut bare = AbilityDefinition::new(execute.kind, (*execute.effect).clone());
-    bare.description = execute.description.clone();
-    (def.mode == TriggerMode::Milled
-        && !def.batched
-        && !def.optional
-        && def.unless_pay.is_none()
-        && value > 0
-        && bare == *execute)
-        .then_some(i64::from(value))
+    (def.mode == TriggerMode::Milled && value > 0).then_some(i64::from(value))
 }
 
 /// CR 701.17a: a mill puts a card from the top of a library into a graveyard; CR 614.6
@@ -64211,12 +64195,7 @@ pub mod tests {
         ]
     }
 
-    /// Item-5 (`fire_time_conditions_read_projected_resource`, resource.rs) only
-    /// scans an object's own `trigger_definitions` — it does NOT scan the
-    /// runtime-GRANTED keyword triggers that
-    /// `KeywordTriggerInstaller::triggers_for` synthesizes (those are produced
-    /// on-the-fly by `synthesize_granted_keyword_triggers` during trigger
-    /// collection and never land on `trigger_definitions`). This test pins the
+    /// This test pins the
     /// EXACT set of granted-keyword synthesized fire-time conditions that the
     /// item-5 classifier (`trigger_condition_reads_projected_resource`, whose
     /// `Axes` walk fails CLOSED — see `Axes::CONSERVATIVE`) flags as reading a
@@ -64300,9 +64279,8 @@ pub mod tests {
         assert_eq!(
             flagged, expected,
             "granted-keyword conditions flagged as projected-reading changed. If a NEW \
-             keyword appears, verify whether it is a GENUINE projected read (extend \
-             fire_time_conditions_read_projected_resource, item-5 in resource.rs, to scan \
-             granted-keyword defs) or another fail-closed false positive; if one \
+             keyword appears, verify whether it is a GENUINE projected read \
+             or another fail-closed false positive; if one \
              DISAPPEARS, confirm the classifier/builder change is intended."
         );
     }
@@ -72475,6 +72453,14 @@ mod milled_observer_life_gain_tests {
                         payer: TargetFilter::Controller,
                     })
                 }),
+            ),
+            (
+                "condition",
+                edited(|def| def.condition = Some(TriggerCondition::LostLife)),
+            ),
+            (
+                "constraint",
+                edited(|def| def.constraint = Some(TriggerConstraint::OncePerGame)),
             ),
             (
                 "MilledOnce",
