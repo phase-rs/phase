@@ -770,7 +770,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       data-draw-hand={playerId}
       className={`relative flex items-end justify-center overflow-visible px-4 ${slimBar ? "pt-1" : "py-1"} ${
         isCompactHeight ? "min-h-[40px]" : "min-h-[calc(var(--card-h)*0.7)]"
-      } ${isMobile || slimBar ? "touch-none" : ""} ${interactionDisabled ? "pointer-events-none [--tap-through-events:none]" : slimBar && !stripTapThrough ? "[pointer-events:var(--tap-through-events,auto)]" : ""}`}
+      } ${isMobile || slimBar ? "touch-none" : ""} ${interactionDisabled ? "pointer-events-none [--tap-through-events:none]" : slimBar && !stripTapThrough ? "pointer-events-none" : ""}`}
       style={{
         // With the slim bar the container must not be a stacking context: a
         // `perspective` (or a z-index) here would trap every card's layer below
@@ -792,6 +792,20 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         setSelectedCardId(null);
       }}
     >
+      {/* The resting peek band is the slim hand's empty-click surface: it ends
+          at the bar, below the land row, so every point it covers is part of
+          the painted hand rather than a permanent. Earlier in the tree than
+          the lift, so the cards' positioned layers paint (and hit) above it.
+          Clicking it runs handleContainerClick with target === currentTarget
+          and toggles the raised hand; it stays this size when raised. */}
+      {slimBar && !stripTapThrough && !interactionDisabled && !isMobile && (
+        <div
+          data-hand-raise-target=""
+          aria-hidden
+          className="absolute inset-x-0 bottom-0 h-[var(--hand-card-peek)] [pointer-events:var(--tap-through-events,auto)]"
+          onClick={handleContainerClick}
+        />
+      )}
       {slimBar && (
         <span
           ref={peekSizeRef}
@@ -809,7 +823,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       {organizerVisible && (
         <div
           data-hand-organizer=""
-          className="absolute right-2 top-0 z-50"
+          className={`absolute right-2 top-0 z-50${slimBar ? " [pointer-events:var(--tap-through-events,auto)]" : ""}`}
           // Portrait raises the whole fan by this much; the button rides above it.
           style={slimBar && peekMetrics.drop < 0 ? { top: peekMetrics.drop } : undefined}
           onClick={(e) => e.stopPropagation()}
@@ -857,7 +871,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         // (`fanRaise`). `relative` keeps every card's offsetLeft in this
         // wrapper's coordinates (the fan-bounds contract) even though the
         // wrapper itself never moves.
-        className={`${slimBar ? "relative " : ""}flex items-end justify-center`}
+        className={`${slimBar ? "relative " : ""}flex items-end justify-center${slimBar ? " pointer-events-none" : ""}`}
         animate={slimBar ? { y: 0 } : { y: expanded ? -50 : 0 }}
         transition={{ duration: motionEnabled ? 0.25 : 0 }}
       >
@@ -1513,7 +1527,7 @@ const HandCard = memo(function HandCard({
       aria-hidden={isMobileDragged || undefined}
       // The class keeps the veil: a layout projection resets an inline
       // visibility while the fan re-lays out around an exiting card.
-      className={`relative leading-[0] select-none ${
+      className={`relative leading-[0] select-none${slimBar ? " [&:not([data-carry-slot])]:[pointer-events:var(--tap-through-events,auto)]" : ""} ${
         isMobileDragged ? "w-0 overflow-hidden opacity-0" : ""
       } ${
         isMobile ? "" : "cursor-pointer"
@@ -1919,7 +1933,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       onMouseLeave={slimBar ? undefined : (event) => onMouseLeave(objectId, event.relatedTarget)}
       // The class keeps the veil: a layout projection resets an inline
       // visibility while the fan re-lays out around an exiting card.
-      className={`relative cursor-grab active:cursor-grabbing leading-[0] select-none${flightHidden ? " invisible" : ""}`}
+      className={`relative cursor-grab active:cursor-grabbing leading-[0] select-none${slimBar ? " [&:not([data-carry-slot])]:[pointer-events:var(--tap-through-events,auto)]" : ""}${flightHidden ? " invisible" : ""}`}
       style={{ marginLeft, zIndex: slimBar ? undefined : layer.zIndex, visibility: flightHidden ? "hidden" : undefined }}
       {...longPressHandlers}
       onPointerDown={(event) => {

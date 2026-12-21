@@ -180,7 +180,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
         else nudge(nudgeRef.current);
       }}
       data-fan-edge=""
-      className={`relative cursor-pointer leading-[0] select-none ${
+      className={`relative cursor-pointer leading-[0] select-none${slimBar ? " [&:not([data-carry-slot])]:[pointer-events:var(--tap-through-events,auto)]" : ""} ${
         canActivate ? "" : "cursor-default"
       }`}
       style={{ marginLeft, zIndex: slimBar ? undefined : layer.zIndex }}
