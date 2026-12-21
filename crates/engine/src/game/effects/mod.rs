@@ -15515,6 +15515,22 @@ fn resolver_performed_outcome(
             &ability.effect,
             effect_events,
         )),
+        // CR 603.12 + CR 613.1b: a handoff that installed nothing was not done.
+        // Delegates to the single event-keyed authority rather than
+        // re-deriving — `mandatory_parent_effect_performed`'s
+        // `Effect::GiveControl` arm is the one place that mapping lives (an
+        // installed control effect is the instruction performed, even for a
+        // recipient who already controls the object).
+        //
+        // DO NOT enroll `Effect::GiveControl` in
+        // `effect_manages_own_outcome_flag` as a segregation tidy-up:
+        // mandatory parents already suppress via
+        // `when_you_do_mandatory_parent_did_nothing`, and the join equals that
+        // seed on every mandatory input — only optional-accept outcomes change.
+        Effect::GiveControl { .. } => Some(mandatory_parent_effect_performed(
+            &ability.effect,
+            effect_events,
+        )),
         // CR 701.3b: an attach that attached nothing was not done.
         Effect::Attach { .. } => Some(mandatory_parent_effect_performed(
             &ability.effect,
@@ -24154,6 +24170,14 @@ fn optional_instruction_is_infeasible(
         Effect::TurnFaceUp { .. } => turn_face_up::optional_is_infeasible(state, ability),
         Effect::Draw { .. } | Effect::TargetOnly { .. } => {
             optional_draw_is_infeasible(state, ability)
+        }
+        // CR 608.2b + CR 608.2d: if a targeted optional control handoff lost its
+        // recipient or its permanent (or an untargeted optional handoff's object
+        // left the battlefield), the choice is illegal/impossible and must not
+        // be offered.
+        Effect::GiveControl { .. } => {
+            let effective = hydrate_event_context_targets(state, ability);
+            gain_control::optional_give_control_is_infeasible(state, effective.as_ref())
         }
         _ => false,
     }
@@ -34074,7 +34098,10 @@ fn resolve_chain_body(
         && matches!(
             &ability.effect,
             // CR 121.2b: a declined offer must not fall through to a partial draw.
-            Effect::Draw { .. } | Effect::PutCounter { .. } | Effect::LoseLife { .. }
+            Effect::Draw { .. }
+                | Effect::PutCounter { .. }
+                | Effect::LoseLife { .. }
+                | Effect::GiveControl { .. }
         ))
         || become_copy::linked_copy_filter(ability).is_some();
     // CR 608.2d + CR 118.3: an optional sacrifice that cannot be paid in full
