@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
   clearDraftHostSession,
@@ -51,7 +51,8 @@ import {
   DRAFT_PROTOCOL_VERSION, DraftPauseReason, decodeDraftWireMessage, encodeDraftWireMessage,
   type DraftMatchBinding, type DraftP2PMessage,
 } from "../../network/draftProtocol";
-import type { DraftPeerSession } from "../../network/draftPeerSession";
+import { createDraftPeerSession, type DraftPeerSession } from "../../network/draftPeerSession";
+import * as draftProtocol from "../../network/draftProtocol";
 import { FakeDraftDataConnection } from "../../network/__tests__/fakeDraftDataConnection";
 import type { DraftHostSessionOwner, PersistedDraftHostSession } from "../../services/draftPersistence";
 import { commandAcknowledgement, draftIntergameDigest, type DraftIntergameCommand } from "../../services/intergameCommandLedger";
@@ -5986,7 +5987,7 @@ describe("P2PDraftHost persistence disposal", () => {
       dispatchMatchLaunch: (pairing: unknown, view: unknown, replaySeat?: number) => Promise<void>;
       dispatchMatchLaunchesForSeat: (view: unknown, seat: number) => Promise<void>;
       sendMatchLaunch: (seat: number, launch: unknown) => Promise<void>;
-      sendToSeat: (seat: number, message: DraftP2PMessage) => boolean;
+      sendToSeat: (seat: number, message: DraftP2PMessage) => string;
       announceMatchTail: (entry: unknown) => string;
       expireReconnectGrace: (seat: number) => Promise<void>;
       bo3State: Map<string, { loserSeat: number | null; gameNumber: number }>;
@@ -6764,6 +6765,7 @@ describe("P2PDraftHost persistence disposal", () => {
           message: {
             type: "draft_bo3_sideboard_prompt", matchId: "m1", gameNumber: 2, score: matchScore, loserSeat: 1, timerMs: 0,
           },
+          revision: 0, inFlight: new Map(), acceptedBy: null,
         });
         pod.priv.recordOwed({ kind: "matchTail", epoch, phase: "sideboard", matchId: "m1", gameNumber: 2, timerMs: 0 });
         pod.priv.requestOwedDrain();
@@ -6842,6 +6844,462 @@ describe("P2PDraftHost persistence disposal", () => {
       await settle(pod.priv);
       expect(eventCount(pod.events, "bo3GameStarted")).toBe(1);
       await pod.host.dispose();
+    });
+
+    describe("a seat send is discharged only when the seat's session accepts it", () => {
+      type Wire = { conn: FakeDraftDataConnection; session: DraftPeerSession };
+      const wireMessages = async (conn: FakeDraftDataConnection) =>
+        Promise.all(conn.sentRaw.map((bytes) => decodeDraftWireMessage(bytes)));
+      const wireCount = async (conn: FakeDraftDataConnection, type: string) =>
+        (await wireMessages(conn)).filter((m) => m.type === type).length;
+
+      /** A production session over a fake connection whose end runs the host's own disconnect, as the host room wires it. */
+      function productionSession(pod: Bo3Pod, seat: number): Wire {
+        const conn = new FakeDraftDataConnection();
+        const session = createDraftPeerSession(conn as never, {
+          onSessionEnd: () => pod.priv.handleGuestDisconnect(seat),
+        });
+        return { conn, session };
+      }
+      /** Seats `seat` on a production session. */
+      function productionSeat(pod: Bo3Pod, seat: number): Wire {
+        const wire = productionSession(pod, seat);
+        pod.priv.guestSessions.set(seat, wire.session);
+        return wire;
+      }
+      /** A returning connection for `seat`, through the host's reconnect path. */
+      async function productionReconnect(pod: Bo3Pod, seat: number, token: string): Promise<Wire> {
+        const wire = productionSession(pod, seat);
+        await inQueue(pod, () => pod.priv.handleReconnect(wire.session, token));
+        await quiesce(pod);
+        return wire;
+      }
+
+      // Every encode in these rows runs through one pass-through spy. A row may hold
+      // or fail one encode through its hook, and can wait for the encodes in progress,
+      // which compress large messages on streams the fake clock does not advance.
+      type EncodeHook = (msg: DraftP2PMessage) => Promise<void> | undefined;
+      const encoding = { hook: null as EncodeHook | null, pending: new Set<Promise<Uint8Array>>() };
+      const spies: Array<{ mockRestore: () => void }> = [];
+      beforeEach(() => {
+        const real = draftProtocol.encodeDraftWireMessage;
+        spies.push(vi.spyOn(draftProtocol, "encodeDraftWireMessage").mockImplementation(async (msg) => {
+          const wait = encoding.hook?.(msg);
+          if (wait) await wait;
+          const encoded = real(msg);
+          encoding.pending.add(encoded);
+          try {
+            return await encoded;
+          } finally {
+            encoding.pending.delete(encoded);
+          }
+        }));
+      });
+      afterEach(() => {
+        encoding.hook = null;
+        encoding.pending.clear();
+        while (spies.length > 0) spies.pop()!.mockRestore();
+      });
+
+      /** Lets queued work, and every encode it starts, finish. */
+      async function quiesce(pod: Bo3Pod): Promise<void> {
+        for (let round = 0; round < 100; round++) {
+          await settle(pod.priv);
+          if (encoding.pending.size === 0) return;
+          await Promise.allSettled([...encoding.pending]);
+        }
+      }
+
+      /** Holds the first encode of a message of `type` until released; every other message encodes as usual. */
+      function holdEncode(type: string) {
+        const state = { started: false };
+        let started!: () => void;
+        const begun = new Promise<void>((resolve) => { started = resolve; });
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        encoding.hook = (msg) => {
+          if (state.started || msg.type !== type) return undefined;
+          state.started = true;
+          started();
+          return gate;
+        };
+        return { begun, release, restore: () => { encoding.hook = null; }, isStarted: () => state.started };
+      }
+      /** Fails the first encode of a message of `type` on an open session. */
+      function failEncodeOnce(type: string) {
+        const state = { failed: false };
+        encoding.hook = (msg) => {
+          if (state.failed || msg.type !== type) return undefined;
+          state.failed = true;
+          throw new Error("encode failed");
+        };
+        return state;
+      }
+      /** Closes the connection while the held send is queued, then lets the encode finish so the send rejects. */
+      async function rejectHeld(wire: Wire, hold: ReturnType<typeof holdEncode>, pod: Bo3Pod) {
+        await hold.begun;
+        wire.conn.simulateClose();
+        hold.release();
+        await quiesce(pod);
+      }
+
+      it("a queued authorization rejected by a close reaches the reconnected seat once and executes once", async () => {
+        vi.useFakeTimers();
+        const pod = intergamePod("Casual");
+        const first = productionSeat(pod, 1);
+        const hold = holdEncode("draft_bo3_intergame_authorized");
+        pod.host.submitAuthorized(1, playDrawCommand(pod, 1, "pd-1"));
+        await rejectHeld(first, hold, pod);
+        hold.restore();
+        // Reach guards: the command is Executing, the seat is away, the first connection carried nothing.
+        expect(pod.priv.intergameCommands.snapshot().find((c) => c.commandId === "pd-1")?.status).toBe("Executing");
+        expect(pod.priv.disconnectedSeats.has(1)).toBe(true);
+        expect(await wireCount(first.conn, "draft_bo3_intergame_authorized")).toBe(0);
+
+        const second = await productionReconnect(pod, 1, "t1");
+        expect(await wireCount(second.conn, "draft_reconnect_ack")).toBe(1);
+        expect(await wireCount(second.conn, "draft_bo3_intergame_authorized")).toBe(1);
+        const live = pod.priv.intergameCommands.snapshot().find((c) => c.commandId === "pd-1")!;
+        await second.conn.receiveRaw(await encodeDraftWireMessage({
+          type: "draft_bo3_intergame_receipt", acknowledgement: commandAcknowledgement(live), receiptId: "receipt-1",
+        }));
+        await quiesce(pod);
+        expect(pod.priv.intergameCommands.snapshot().find((c) => c.commandId === "pd-1")?.status).toBe("Receipted");
+        expect(await wireCount(second.conn, "draft_bo3_game_start")).toBe(1);
+        expect(eventCount(pod.events, "bo3GameStart")).toBe(1);
+        expect(await wireCount(second.conn, "draft_bo3_intergame_authorized")).toBe(1);
+        expect(pod.priv.owed.size).toBe(0);
+        await pod.host.dispose();
+      });
+
+      it("a sideboard prompt rejected by a close reaches the reconnected seat once", async () => {
+        vi.useFakeTimers();
+        const pod = bo3Pod({ podPolicy: "Casual" });
+        const wire = productionSeat(pod, 2);
+        const hold = holdEncode("draft_bo3_sideboard_prompt");
+        const running = betweenGames(pod);
+        await rejectHeld(wire, hold, pod);
+        await running;
+        hold.restore();
+        // Reach guards: nothing reached the first connection, and the seat is away.
+        expect(await wireCount(wire.conn, "draft_bo3_sideboard_prompt")).toBe(0);
+        expect(pod.priv.disconnectedSeats.has(2)).toBe(true);
+        const back = await productionReconnect(pod, 2, "t2");
+        expect(await wireCount(back.conn, "draft_bo3_sideboard_prompt")).toBe(1);
+        expect(countOf(pod.sessions.get(1)!, "draft_bo3_sideboard_prompt")).toBe(1);
+        await pod.host.dispose();
+      });
+
+      it("a Casual play/draw prompt rejected by a close reaches the reconnected seat once", async () => {
+        vi.useFakeTimers();
+        const pod = bo3Pod({ podPolicy: "Casual" });
+        const state = bo3Entry(pod, 1);
+        const wire = productionSeat(pod, 1);
+        const hold = holdEncode("draft_bo3_play_draw_prompt");
+        const running = inQueue(pod, () => pod.priv.transitionToPlayDraw("m1", state));
+        await rejectHeld(wire, hold, pod);
+        await running;
+        hold.restore();
+        // Reach guard: the send was attempted and nothing reached the first connection.
+        expect(hold.isStarted()).toBe(true);
+        expect(await wireCount(wire.conn, "draft_bo3_play_draw_prompt")).toBe(0);
+        const back = await productionReconnect(pod, 1, "t1");
+        expect(await wireCount(back.conn, "draft_bo3_play_draw_prompt")).toBe(1);
+        await pod.host.dispose();
+      });
+
+      it("a game start rejected by a close reaches the reconnected seat once", async () => {
+        vi.useFakeTimers();
+        const pod = bo3Pod({ podPolicy: "Casual" });
+        bo3Entry(pod, 1);
+        const wire = productionSeat(pod, 2);
+        const hold = holdEncode("draft_bo3_game_start");
+        const running = inQueue(pod, () => pod.priv.resolvePlayDrawChoice("m1", true));
+        await rejectHeld(wire, hold, pod);
+        await running;
+        hold.restore();
+        // Reach guard: the send was attempted and nothing reached the first connection.
+        expect(hold.isStarted()).toBe(true);
+        expect(await wireCount(wire.conn, "draft_bo3_game_start")).toBe(0);
+        const back = await productionReconnect(pod, 2, "t2");
+        expect(await wireCount(back.conn, "draft_bo3_game_start")).toBe(1);
+        expect(countOf(pod.sessions.get(1)!, "draft_bo3_game_start")).toBe(1);
+        await pod.host.dispose();
+      });
+
+      it("a match start whose send fails on an open session is delivered once by the next drain", async () => {
+        vi.useFakeTimers();
+        const pod = bo3Pod();
+        const { pairing, view } = frozenPairs(pod);
+        pod.shared.view = view;
+        const wire = productionSeat(pod, 2);
+        const encode = failEncodeOnce("draft_match_start");
+        await inQueue(pod, () => pod.priv.dispatchMatchLaunch(pairing, view));
+        await quiesce(pod);
+        // Reach guards: the send was attempted on the live session and failed; the session stays held.
+        expect(encode.failed).toBe(true);
+        expect(pod.priv.guestSessions.get(2)).toBe(wire.session);
+        pod.priv.requestOwedDrain();
+        await quiesce(pod);
+        expect(await wireCount(wire.conn, "draft_match_start")).toBe(1);
+        expect(pod.priv.owed.size).toBe(0);
+        await pod.host.dispose();
+      });
+
+      it("a match start rejected by a close reaches the reconnected seat once, with the replay and the drain", async () => {
+        const pod = bo3Pod();
+        const { pairing, view } = frozenPairs(pod);
+        pod.shared.view = view;
+        const first = productionSeat(pod, 2);
+        const hold = holdEncode("draft_match_start");
+        await inQueue(pod, () => pod.priv.dispatchMatchLaunch(pairing, view));
+        await rejectHeld(first, hold, pod);
+        hold.restore();
+        // Reach guards: the send was attempted and rejected; nothing reached the first connection.
+        expect(hold.isStarted()).toBe(true);
+        expect(await wireCount(first.conn, "draft_match_start")).toBe(0);
+        const back = await productionReconnect(pod, 2, "t2");
+        expect(await wireCount(back.conn, "draft_match_start")).toBe(1);
+        expect(pod.priv.owed.size).toBe(0);
+        await pod.host.dispose();
+      });
+
+      it("a match start reaches the reconnected seat once when the replay's send is also queued while the drain runs", async () => {
+        const pod = bo3Pod();
+        const { pairing, view } = frozenPairs(pod);
+        pod.shared.view = view;
+        const first = productionSeat(pod, 2);
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        let started = 0;
+        encoding.hook = (msg) => {
+          if (msg.type !== "draft_match_start" || started >= 2) return undefined;
+          started++;
+          return gate;
+        };
+        await inQueue(pod, () => pod.priv.dispatchMatchLaunch(pairing, view));
+        await quiesce(pod);
+        first.conn.simulateClose();
+        await quiesce(pod);
+        const back = productionSession(pod, 2);
+        const reconnecting = inQueue(pod, () => pod.priv.handleReconnect(back.session, "t2"));
+        for (let i = 0; i < 200 && started < 2; i++) await new Promise<void>((resolve) => setTimeout(resolve, 5));
+        // Reach guard: the old send and the replay's send are both held.
+        expect(started).toBe(2);
+        release();
+        await reconnecting;
+        await quiesce(pod);
+        encoding.hook = null;
+        expect(await wireCount(back.conn, "draft_match_start")).toBe(1);
+        expect(pod.priv.owed.size).toBe(0);
+        await pod.host.dispose();
+      });
+
+      it("an authorization re-delivered from Executing with no owed entry, rejected by a close, reaches the reconnected seat once", async () => {
+        vi.useFakeTimers();
+        const pod = intergamePod("Competitive");
+        const ledger = pod.priv.intergameCommands as unknown as {
+          hold: (c: unknown) => DraftIntergameCommand;
+          authorize: (id: string, ack: unknown) => DraftIntergameCommand | null;
+          begin: (id: string, ack: unknown) => object | null;
+        };
+        const command = playDrawCommand(pod, 1, "pd-r");
+        const held = ledger.hold(command);
+        ledger.authorize("pd-r", commandAcknowledgement(held));
+        ledger.begin("pd-r", commandAcknowledgement(held));
+        // Reach guards: Executing, with no owed entry and no dispatched mark, as a restore leaves it.
+        expect(pod.priv.intergameCommands.snapshot().find((c) => c.commandId === "pd-r")?.status).toBe("Executing");
+        expect(pod.priv.owed.size).toBe(0);
+        expect(pod.priv.dispatchedIntergameCommands.has("pd-r")).toBe(false);
+        const wire = productionSeat(pod, 1);
+        const hold = holdEncode("draft_bo3_intergame_authorized");
+        (pod.priv as unknown as { startPlayDrawTimer: (m: string, ms: number) => void }).startPlayDrawTimer("m1", 1_000);
+        await vi.advanceTimersByTimeAsync(1_000);
+        await rejectHeld(wire, hold, pod);
+        hold.restore();
+        expect(await wireCount(wire.conn, "draft_bo3_intergame_authorized")).toBe(0);
+        const back = await productionReconnect(pod, 1, "t1");
+        expect(await wireCount(back.conn, "draft_bo3_intergame_authorized")).toBe(1);
+        await pod.host.dispose();
+      });
+
+      it("an old session's send that settles after the reconnect does not hold back the new session's delivery", async () => {
+        vi.useFakeTimers();
+        const pod = intergamePod("Casual");
+        const first = productionSeat(pod, 1);
+        const hold = holdEncode("draft_bo3_intergame_authorized");
+        pod.host.submitAuthorized(1, playDrawCommand(pod, 1, "pd-1"));
+        await hold.begun;
+        first.conn.simulateClose();
+        await quiesce(pod);
+        // Reach guard: the seat is away while its old send is still queued.
+        expect(pod.priv.disconnectedSeats.has(1)).toBe(true);
+        const second = await productionReconnect(pod, 1, "t1");
+        hold.release();
+        await quiesce(pod);
+        hold.restore();
+        expect(await wireCount(first.conn, "draft_bo3_intergame_authorized")).toBe(0);
+        expect(await wireCount(second.conn, "draft_bo3_intergame_authorized")).toBe(1);
+        expect(pod.priv.owed.has("seatMessage:1:intergame:pd-1")).toBe(false);
+        expect(pod.priv.dispatchedIntergameCommands.has("pd-1")).toBe(true);
+        await pod.host.dispose();
+      });
+
+      it("a send accepted while a failed leave held the seat's session aside is not sent again on that session", async () => {
+        const pod = bo3Pod();
+        const wire = productionSeat(pod, 2);
+        const hold = holdEncode("draft_bo3_sideboard_prompt");
+        await betweenGames(pod);
+        await quiesce(pod);
+        // Reach guard: the prompt's send is queued on the seat's session.
+        expect(hold.isStarted()).toBe(true);
+        let heldDuringSave: unknown = "unset";
+        saveDraftHostSession.mockImplementationOnce(async () => {
+          heldDuringSave = pod.priv.guestSessions.get(2);
+          hold.release();
+          await new Promise<void>((resolve) => setTimeout(resolve, 30));
+          throw new Error("leave save failed");
+        });
+        await pod.priv
+          .handleGuestMessage(2, { type: "draft_leave", draftProtocolVersion: DRAFT_PROTOCOL_VERSION, draftToken: "t2" }, wire.session)
+          .catch(() => undefined);
+        hold.restore();
+        // Reach guards: the seat held no session during the save; the same session is restored.
+        expect(heldDuringSave).toBeUndefined();
+        expect(pod.priv.guestSessions.get(2)).toBe(wire.session);
+        expect(await wireCount(wire.conn, "draft_bo3_sideboard_prompt")).toBe(1);
+        pod.priv.requestOwedDrain();
+        await quiesce(pod);
+        expect(await wireCount(wire.conn, "draft_bo3_sideboard_prompt")).toBe(1);
+        expect(await wireCount(wire.conn, "draft_bo3_score_update")).toBe(1);
+        expect([...pod.priv.owed.keys()].filter((k) => k.startsWith("seatMessage:2:"))).toEqual([]);
+        await pod.host.dispose();
+      });
+
+      it("the play/draw clock reaching an authorization the reconnect drain has queued sends it once", async () => {
+        vi.useFakeTimers();
+        const pod = intergamePod("Competitive");
+        const first = productionSeat(pod, 1);
+        const hold = holdEncode("draft_bo3_intergame_authorized");
+        pod.host.submitAuthorized(1, playDrawCommand(pod, 1, "pd-1"));
+        await rejectHeld(first, hold, pod);
+        hold.restore();
+        // The reconnect-end drain's send is held queued while the clock fires.
+        const second = holdEncode("draft_bo3_intergame_authorized");
+        const back = productionSession(pod, 1);
+        await inQueue(pod, () => pod.priv.handleReconnect(back.session, "t1"));
+        await quiesce(pod);
+        // Reach guard: the reconnect-end drain has an authorization send queued on the new session.
+        expect(second.isStarted()).toBe(true);
+        const clock = vi.spyOn(pod.priv as unknown as { autoChoosePlayDraw: (m: string) => Promise<void> }, "autoChoosePlayDraw");
+        spies.push(clock);
+        (pod.priv as unknown as { startPlayDrawTimer: (m: string, ms: number) => void }).startPlayDrawTimer("m1", 1_000);
+        await vi.advanceTimersByTimeAsync(1_000);
+        await quiesce(pod);
+        // Reach guard: the clock fired while the first send was queued.
+        expect(clock).toHaveBeenCalledTimes(1);
+        second.release();
+        await quiesce(pod);
+        second.restore();
+        expect(await wireCount(back.conn, "draft_bo3_intergame_authorized")).toBe(1);
+        expect(pod.priv.owed.has("seatMessage:1:intergame:pd-1")).toBe(false);
+        expect(pod.priv.dispatchedIntergameCommands.has("pd-1")).toBe(true);
+        await pod.host.dispose();
+      });
+
+      it("a score refreshed while its send is queued is sent again with the newer content, once", async () => {
+        vi.useFakeTimers();
+        const pod = bo3Pod();
+        const wire = productionSeat(pod, 1);
+        const scoreFor = (scoreA: number): DraftP2PMessage => ({ type: "draft_bo3_score_update", matchId: "m1", scoreA, scoreB: 0 });
+        const hold = holdEncode("draft_bo3_score_update");
+        pod.priv.sendToSeat(1, scoreFor(1));
+        await hold.begun;
+        pod.priv.sendToSeat(1, scoreFor(2));
+        hold.release();
+        await quiesce(pod);
+        hold.restore();
+        const scores = (await wireMessages(wire.conn)).flatMap((m) => (m.type === "draft_bo3_score_update" ? [m.scoreA] : []));
+        expect(scores[scores.length - 1]).toBe(2);
+        expect(scores.filter((s) => s === 2)).toHaveLength(1);
+        expect(pod.priv.owed.size).toBe(0);
+        await pod.host.dispose();
+      });
+
+      it("a reconnecting seat whose pause send was rejected is told the standing pause once", async () => {
+        vi.useFakeTimers();
+        const pod = bo3Pod();
+        const wire = productionSeat(pod, 1);
+        const hold = holdEncode("draft_paused");
+        pod.host.requestPause();
+        await rejectHeld(wire, hold, pod);
+        hold.restore();
+        // Reach guards: the other seat got the pause; the rejected connection got none.
+        expect(countOf(pod.sessions.get(2)!, "draft_paused")).toBe(1);
+        expect(await wireCount(wire.conn, "draft_paused")).toBe(0);
+        const back = await productionReconnect(pod, 1, "t1");
+        expect((await wireMessages(back.conn)).filter((m) => m.type === "draft_paused" && m.reason === DraftPauseReason.PausedByHost)).toHaveLength(1);
+        await pod.host.dispose();
+      });
+
+      it("a host resume before the away seat returns sends it no pause", async () => {
+        const pod = bo3Pod();
+        const wire = productionSeat(pod, 1);
+        const hold = holdEncode("draft_paused");
+        pod.host.requestPause();
+        await rejectHeld(wire, hold, pod);
+        hold.restore();
+        pod.host.requestResume();
+        await quiesce(pod);
+        // Reach guard: the host resumed while the seat was away.
+        expect((pod.priv as unknown as { manualPause: boolean }).manualPause).toBe(false);
+        const back = await productionReconnect(pod, 1, "t1");
+        expect(await wireCount(back.conn, "draft_paused")).toBe(0);
+        expect(await wireCount(back.conn, "draft_resumed")).toBe(1);
+        await pod.host.dispose();
+      });
+
+      it("a returning seat is told the pause's current reason, not the one it missed", async () => {
+        const pod = bo3Pod();
+        const wire = productionSeat(pod, 1);
+        const other = productionSeat(pod, 2);
+        const hold = holdEncode("draft_paused");
+        pod.host.requestPause();
+        await rejectHeld(wire, hold, pod);
+        hold.restore();
+        // Reach guard: the returning seat's pause send was the one rejected; the other seat got it.
+        expect(await wireCount(wire.conn, "draft_paused")).toBe(0);
+        expect(await wireCount(other.conn, "draft_paused")).toBe(1);
+        // The other seat goes away through its own production session's end.
+        other.conn.simulateClose();
+        await quiesce(pod);
+        pod.host.requestResume();
+        await quiesce(pod);
+        // Reach guards: the other seat is away, the host resumed, and the pod stays paused for the away seat.
+        expect(pod.priv.disconnectedSeats.has(2)).toBe(true);
+        expect((pod.priv as unknown as { manualPause: boolean }).manualPause).toBe(false);
+        expect((pod.priv as unknown as { paused: boolean }).paused).toBe(true);
+        const back = await productionReconnect(pod, 1, "t1");
+        const pauses = (await wireMessages(back.conn)).filter((m) => m.type === "draft_paused");
+        expect(pauses).toHaveLength(1);
+        expect(pauses[0]).toMatchObject({ reason: DraftPauseReason.PlayerDisconnected });
+        await pod.host.dispose();
+      });
+
+      it("a prompt whose send fails on an open session stays owed for the next drain", async () => {
+        vi.useFakeTimers();
+        const pod = bo3Pod({ podPolicy: "Casual" });
+        const wire = productionSeat(pod, 2);
+        const encode = failEncodeOnce("draft_bo3_sideboard_prompt");
+        await betweenGames(pod);
+        await quiesce(pod);
+        // Reach guard: the send was attempted on the open session and failed.
+        expect(encode.failed).toBe(true);
+        pod.priv.requestOwedDrain();
+        await quiesce(pod);
+        expect(await wireCount(wire.conn, "draft_bo3_sideboard_prompt")).toBe(1);
+        await pod.host.dispose();
+      });
     });
   });
 });

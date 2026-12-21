@@ -403,6 +403,10 @@ type OwedPublication =
       token: string | null;
       key: string;
       message: SeatMessage;
+      revision: number;
+      inFlight: Map<DraftPeerSession, number>;
+      /** Accepted on a session the seat did not hold at settlement; discharged without a send if that session is the seat's again. */
+      acceptedBy: { session: DraftPeerSession; revision: number } | null;
     }
   | {
       kind: "matchTail";
@@ -438,8 +442,32 @@ type GraceExpiredEntry = Extract<OwedPublication, { kind: "graceExpired" }>;
 type KickEntry = Extract<OwedPublication, { kind: "kick" }>;
 type DisconnectEntry = Extract<OwedPublication, { kind: "disconnect" }>;
 
-/** `delivered` and `dropped` leave the ledger; `kept` waits for the gate. */
-type OwedOutcome = "delivered" | "kept" | "dropped";
+/**
+ * `delivered` and `dropped` leave the ledger; `kept` waits for the gate;
+ * `handed` stays in the ledger until the session that took it accepts it.
+ */
+type OwedOutcome = "delivered" | "kept" | "dropped" | "handed";
+
+/**
+ * What `sendToSeat` did with a message: `accepted` by the seat (seat 0's
+ * emit, or a send its session already accepted); `handed` to the session with
+ * its acceptance pending, or unkeyed; `inFlight` when the same entry is
+ * already queued on that session; `owed` when the seat cannot take it now.
+ */
+type SeatSendOutcome = "accepted" | "handed" | "inFlight" | "owed";
+
+/** Whether two wire messages carry the same content, ignoring absent fields. */
+function sameWireContent(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a)) {
+    return Array.isArray(b) && a.length === b.length && a.every((item, index) => sameWireContent(item, b[index]));
+  }
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object" || Array.isArray(b)) return false;
+  const left = Object.entries(a as Record<string, unknown>).filter(([, v]) => v !== undefined);
+  const right = b as Record<string, unknown>;
+  const rightKeys = Object.keys(right).filter((k) => right[k] !== undefined);
+  return left.length === rightKeys.length && left.every(([k, v]) => sameWireContent(v, right[k]));
+}
 
 function owedKey(entry: OwedPublication): string {
   switch (entry.kind) {
@@ -2144,7 +2172,14 @@ export class P2PDraftHost {
     this.emit({ type: "seatReconnected", seatIndex: reconnectSeat });
 
     // Resume if no other seats disconnected
+    const standingPause = this.publishedPause;
     this.reconcileEffectivePause();
+    // The returning seat may have missed the pause's broadcast; it is told the
+    // pause's current reason. A reconcile that republishes has already reached it.
+    const currentPause = this.effectivePauseReason();
+    if (standingPause !== null && this.publishedPause === standingPause && currentPause !== null) {
+      this.guestSessions.get(reconnectSeat)?.send({ type: "draft_paused", reason: currentPause });
+    }
     this.requestOwedDrain();
   }
 
@@ -3492,6 +3527,19 @@ export class P2PDraftHost {
       return;
     }
     if (existing && (entry.kind === "lobby" || entry.kind === "pause")) return;
+    if (
+      existing?.kind === "seatMessage"
+      && entry.kind === "seatMessage"
+      && existing.token === entry.token
+      && existing.epoch === entry.epoch
+    ) {
+      // The standing entry keeps its obligation; newer content moves it to a new revision.
+      if (!sameWireContent(existing.message, entry.message)) {
+        existing.message = entry.message;
+        existing.revision += 1;
+      }
+      return;
+    }
     this.owed.set(key, entry);
   }
 
@@ -3599,7 +3647,7 @@ export class P2PDraftHost {
           );
           return;
         }
-        if (outcome === "kept") continue;
+        if (outcome === "kept" || outcome === "handed") continue;
         if (this.owed.get(key) === entry) this.owed.delete(key);
         progressed = true;
       }
@@ -3712,20 +3760,31 @@ export class P2PDraftHost {
   /**
    * Notes that a seat is owed a message. A match start is rebuilt by the
    * reconnect replay for a seat with no deliverable session, so it is held
-   * only for a recipient that can be sent it now.
+   * only for a recipient that can be sent it now. Returns the entry standing
+   * under the key for this seat's token and epoch, or null when none was
+   * recorded.
    */
-  private recordSeatMessage(seat: number, message: SeatMessage): void {
+  private recordSeatMessage(seat: number, message: SeatMessage): SeatMessageEntry | null {
     const key = owedSeatMessageKey(message);
-    if (key === null || !this.canReceiveSeatMessages(seat)) return;
-    if (message.type === "draft_match_start" && seat !== 0 && !this.deliverableSession(seat)) return;
-    this.recordOwed({
+    if (key === null || !this.canReceiveSeatMessages(seat)) return null;
+    if (message.type === "draft_match_start" && seat !== 0 && !this.deliverableSession(seat)) return null;
+    const token = this.seatTokens.get(seat) ?? null;
+    const entry: SeatMessageEntry = {
       kind: "seatMessage",
       epoch: this.engineEpoch,
       seat,
-      token: this.seatTokens.get(seat) ?? null,
+      token,
       key,
       message,
-    });
+      revision: 0,
+      inFlight: new Map(),
+      acceptedBy: null,
+    };
+    this.recordOwed(entry);
+    const standing = this.owed.get(owedKey(entry));
+    return standing?.kind === "seatMessage" && standing.token === token && standing.epoch === entry.epoch
+      ? standing
+      : null;
   }
 
   /** The message as it is true now, or null when it is no longer owed. */
@@ -3784,6 +3843,9 @@ export class P2PDraftHost {
 
   private async deliverSeatMessage(entry: SeatMessageEntry): Promise<OwedOutcome> {
     if (!this.canPublish()) return "kept";
+    // A send of this entry still queued on the seat's session is not sent twice.
+    const current = entry.seat === 0 ? undefined : this.deliverableSession(entry.seat);
+    if (current && entry.inFlight.has(current)) return "handed";
     const message = await this.liveSeatMessage(entry);
     if (!this.canPublish()) return "kept";
     // A live send of the same message, or a seat clear, can discharge the
@@ -3791,11 +3853,63 @@ export class P2PDraftHost {
     if (this.owed.get(owedKey(entry)) !== entry) return "dropped";
     if (message === null) return "dropped";
     if (entry.seat !== 0 && !this.deliverableSession(entry.seat)) return "kept";
-    if (!this.sendToSeat(entry.seat, message)) return "kept";
+    const outcome = this.sendToSeat(entry.seat, message);
+    switch (outcome) {
+      case "accepted":
+        return "delivered";
+      case "handed":
+      case "inFlight":
+        return "handed";
+      case "owed":
+        return "kept";
+      default:
+        return assertNever(outcome);
+    }
+  }
+
+  /**
+   * The one discharge of a seat send: removes the entry it was owed under, if
+   * it still stands, and marks an authorization dispatched.
+   */
+  private acceptSeatMessage(message: SeatMessage, entry: SeatMessageEntry | null): void {
+    if (entry && this.owed.get(owedKey(entry)) === entry) this.owed.delete(owedKey(entry));
     if (message.type === "draft_bo3_intergame_authorized") {
       this.dispatchedIntergameCommands.add(message.command.commandId);
     }
-    return "delivered";
+  }
+
+  /**
+   * Settles a guest send of an owed entry. A rejection, or an entry that was
+   * replaced, cleared or belongs to another epoch, clears only this send's
+   * claim; an acceptance discharges the revision it was sent for.
+   */
+  private async settleSeatSend(
+    entry: SeatMessageEntry,
+    session: DraftPeerSession,
+    revision: number,
+    sending: Promise<void>,
+  ): Promise<void> {
+    let accepted = true;
+    try {
+      await sending;
+    } catch {
+      accepted = false;
+    }
+    if (entry.inFlight.get(session) === revision) entry.inFlight.delete(session);
+    if (!accepted || this.owed.get(owedKey(entry)) !== entry || entry.epoch !== this.engineEpoch) return;
+    if (this.guestSessions.get(entry.seat) !== session) {
+      // The seat does not hold this session now; a durable detachment never
+      // reinstalls it, while a failed leave restores it and
+      // the next send to it then discharges the entry without a second send.
+      entry.acceptedBy = { session, revision };
+      return;
+    }
+    if (entry.revision !== revision) {
+      // Refreshed while queued: the newer content is still owed.
+      this.requestOwedDrain();
+      return;
+    }
+    this.acceptSeatMessage(entry.message, entry);
   }
 
   /** Whether the match state the tail announces is still the one it was made for. */
@@ -3943,6 +4057,12 @@ export class P2PDraftHost {
     }
   }
 
+  /** The reason the pod is paused for now, or null when it is not paused. */
+  private effectivePauseReason(): DraftPauseReason | null {
+    if (!this.paused) return null;
+    return this.manualPause ? DraftPauseReason.PausedByHost : DraftPauseReason.PlayerDisconnected;
+  }
+
   /**
    * Tells guests and the host's consumers the effective pause state, once. The
    * message and event go out only when paused-ness differs from what was last
@@ -3951,10 +4071,7 @@ export class P2PDraftHost {
    * unforced pause stays owed and a forced one is owed by its own entry.
    */
   private publishPause(forced?: DraftPauseReason): void {
-    const reason: DraftPauseReason | null = forced
-      ?? (this.paused
-        ? (this.manualPause ? DraftPauseReason.PausedByHost : DraftPauseReason.PlayerDisconnected)
-        : null);
+    const reason: DraftPauseReason | null = forced ?? this.effectivePauseReason();
     if (forced === undefined ? (reason === null) === (this.publishedPause === null) : this.publishedPause === forced) {
       this.owed.delete("pause");
       return;
@@ -5509,8 +5626,8 @@ export class P2PDraftHost {
 
   private deliverAuthorizedIntergameCommand(command: DraftIntergameCommand): void {
     if (this.dispatchedIntergameCommands.has(command.commandId)) return;
-    const sent = this.sendToSeat(command.seat, this.authorizationMessage(command));
-    if (sent) this.dispatchedIntergameCommands.add(command.commandId);
+    // The seat's acceptance marks it dispatched.
+    this.sendToSeat(command.seat, this.authorizationMessage(command));
   }
 
   private authorizationMessage(command: DraftIntergameCommand): SeatMessage {
@@ -5765,18 +5882,17 @@ export class P2PDraftHost {
   }
 
   /**
-   * Hands a seat its message, or records it as owed when the seat cannot take
-   * it now. True when it was handed to the seat's consumer or session.
+   * Records a keyed message as owed, then hands it to the seat when the seat
+   * can take it now. Seat 0's emit is its acceptance; a guest's entry is
+   * discharged only when the session it was handed to accepts it.
    */
-  private sendToSeat(seat: number, msg: SeatMessage): boolean {
+  private sendToSeat(seat: number, msg: SeatMessage): SeatSendOutcome {
     const session = seat === 0 ? undefined : this.deliverableSession(seat);
     const deliverable = seat === 0
       ? this.canPublish() || this.lifecycle === "provisional"
       : this.canPublish() && session !== undefined;
-    if (!deliverable) {
-      this.recordSeatMessage(seat, msg);
-      return false;
-    }
+    const entry = this.recordSeatMessage(seat, msg);
+    if (!deliverable) return "owed";
     if (seat === 0) {
       // Host is seat 0 — emit event directly instead of sending over network
       switch (msg.type) {
@@ -5823,13 +5939,22 @@ export class P2PDraftHost {
         default:
           break;
       }
-    } else {
-      session?.send(msg);
+      this.acceptSeatMessage(msg, entry);
+      return "accepted";
     }
-    const key = owedSeatMessageKey(msg);
-    // A live delivery discharges what was owed.
-    if (key !== null) this.owed.delete(`seatMessage:${seat}:${key}`);
-    return true;
+    if (!session) return "owed";
+    if (!entry) {
+      session.send(msg);
+      return "handed";
+    }
+    if (entry.acceptedBy?.session === session && entry.acceptedBy.revision === entry.revision) {
+      this.acceptSeatMessage(entry.message, entry);
+      return "accepted";
+    }
+    if (entry.inFlight.has(session)) return "inFlight";
+    entry.inFlight.set(session, entry.revision);
+    void this.settleSeatSend(entry, session, entry.revision, session.send(msg));
+    return "handed";
   }
 
   // ── Host controls ──────────────────────────────────────────────────
