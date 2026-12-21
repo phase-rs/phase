@@ -9,8 +9,8 @@
 //!
 //! All tests use real printed cards (from `shared_card_db`, plus Lakeside Shack
 //! parsed from its verbatim Oracle text), drive through public `GameAction`
-//! entry points, match
-//! every expected prompt specifically, and assert the terminal completion
+//! entry points, match every expected prompt specifically, and assert the
+//! terminal completion
 //! boundary (`Priority` with an empty stack and the resolved spell in its
 //! expected destination zone).
 
@@ -23,7 +23,7 @@ use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    BatchCompletion, CastPaymentMode, DigDeliveryStage, GameState, PendingBatchDeliveries,
+    BatchCompletion, CastPaymentMode, GameState, PendingBatchDeliveries,
     PendingBatchZoneMoveRequest, PendingZoneChangeDelivery, PersistedGameState, WaitingFor,
     ZoneDeliveryExileTracking,
 };
@@ -510,6 +510,7 @@ fn land_equilibrium_still_forces_sacrificing_co_arriving_forest_with_check_land(
                 GameEvent::PermanentSacrificed {
                     object_id,
                     player_id,
+                    ..
                 } if *object_id == forest && *player_id == P1
             )),
             "{label}: CR 701.21a — Forest must be sacrificed to Land Equilibrium: P1 controls only the two arriving lands and sacrifices one for each"
@@ -538,6 +539,7 @@ fn land_equilibrium_still_forces_sacrificing_co_arriving_forest_with_check_land(
                 GameEvent::PermanentSacrificed {
                     object_id,
                     player_id,
+                    ..
                 } if *object_id == harbor && *player_id == P1
             )),
             "{label}: Hinterland Harbor is also sacrificed to Land Equilibrium"
@@ -682,10 +684,10 @@ fn land_equilibrium_mid_batch_sacrifice_does_not_hide_pre_entry_forest_from_chec
 }
 
 // ---------------------------------------------------------------------------
-// F3 — Persistence across Breeding Pool's mid-Dig pause: both a save written
-// by this fixed version AND a v0.147.1 legacy save (where Forest already
-// entered and neither `staged` nor `pre_entry_battlefield` was saved) resume
-// with Hinterland Harbor tapped.
+// F3 — Persistence across Breeding Pool's mid-Dig pause: a save written by
+// this fixed version resumes with Hinterland Harbor tapped. A v0.147.1 save of
+// a pause with a co-entrant still to deliver is refused at load, because that
+// release decided each entry after the previous card had entered.
 // ---------------------------------------------------------------------------
 
 struct BreedingPoolDigPause {
@@ -694,19 +696,15 @@ struct BreedingPoolDigPause {
     forest: ObjectId,
     pool: ObjectId,
     harbor: ObjectId,
-    extras: Vec<ObjectId>,
     unkept: Vec<ObjectId>,
 }
 
 /// Helper: advance P1's Genesis Ultimatum looking at `[Forest, Breeding Pool,
-/// Hinterland Harbor, ...extra_after_harbor, ...unkept_names]` and keeping the
-/// first cards while leaving `unkept_names` unkept (so they ride in
+/// Hinterland Harbor, ...unkept_names]` and keeping the first three cards
+/// while leaving `unkept_names` unkept (so they ride in
 /// `BatchCompletion::RevealRestPile` to hand), until Breeding Pool's "pay 2
 /// life" replacement choice opens.
-fn pause_at_breeding_pool_in_dig(
-    extra_after_harbor: &[&str],
-    unkept_names: &[&str],
-) -> BreedingPoolDigPause {
+fn pause_at_breeding_pool_in_dig(unkept_names: &[&str]) -> BreedingPoolDigPause {
     let db = crate::support::shared_card_db().unwrap();
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -714,10 +712,6 @@ fn pause_at_breeding_pool_in_dig(
     let forest = scenario.add_real_card(P1, "Forest", Zone::Library, db);
     let pool = scenario.add_real_card(P1, "Breeding Pool", Zone::Library, db);
     let harbor = scenario.add_real_card(P1, "Hinterland Harbor", Zone::Library, db);
-    let extras: Vec<ObjectId> = extra_after_harbor
-        .iter()
-        .map(|name| scenario.add_real_card(P1, name, Zone::Library, db))
-        .collect();
     let unkept: Vec<ObjectId> = unkept_names
         .iter()
         .map(|name| scenario.add_real_card(P1, name, Zone::Library, db))
@@ -726,8 +720,7 @@ fn pause_at_breeding_pool_in_dig(
     let mut runner = scenario.build();
     set_active_player(&mut runner, P1);
 
-    let mut kept = vec![forest, pool, harbor];
-    kept.extend_from_slice(&extras);
+    let kept = vec![forest, pool, harbor];
     let mut top = kept.clone();
     top.extend_from_slice(&unkept);
     place_on_library_top(&mut runner, P1, &top);
@@ -763,7 +756,6 @@ fn pause_at_breeding_pool_in_dig(
                     forest,
                     pool,
                     harbor,
-                    extras,
                     unkept,
                 };
             }
@@ -801,7 +793,7 @@ fn finish_after_breeding_pool(mut runner: GameRunner, choice_index: usize) -> Ga
 #[test]
 fn fixed_save_at_breeding_pool_pause_resumes_with_check_land_tapped() {
     for pay_life in [true, false] {
-        let pause = pause_at_breeding_pool_in_dig(&[], &["Lightning Bolt", "Plains"]);
+        let pause = pause_at_breeding_pool_in_dig(&["Lightning Bolt", "Plains"]);
         assert_eq!(
             pause.runner.state().objects[&pause.forest].zone,
             Zone::Library,
@@ -858,148 +850,125 @@ fn fixed_save_at_breeding_pool_pause_resumes_with_check_land_tapped() {
     }
 }
 
-struct LegacyBreedingPoolSave {
-    wire: String,
-    spell: ObjectId,
-    forest: ObjectId,
-    pool: ObjectId,
-    harbor: ObjectId,
-    extras: Vec<ObjectId>,
-    unkept: Vec<ObjectId>,
-}
+/// The last resolution wire version (v0.147.1 and earlier) that delivered a
+/// multi-member battlefield batch one member at a time.
+const V0_147_1_RESOLUTION_STATE_WIRE_VERSION: u64 = 26;
 
-/// Construct an authentic v0.147.1-format paused `PersistedGameState` JSON for
-/// Genesis Ultimatum keeping `[Forest, Breeding Pool, Hinterland Harbor, ...]`
-/// and leaving `unkept_names` for hand, saved at Breeding Pool's "pay 2 life"
-/// prompt AFTER Forest already entered:
-/// - `Forest` is already on `battlefield` and recorded in
+/// Convert `runner`, paused at Breeding Pool's staged "pay 2 life" prompt
+/// during a Dig, into the save v0.147.1 writes for the same pause, and
+/// serialize it with v0.147.1's `resolution_state_version`:
+/// - each of `entered` is already on the battlefield and recorded in
 ///   `logical_zone_change_group.all_origin_occurrences`;
-/// - `BatchDelivery` has `staged: None`, `pre_entry_battlefield: None`, and
-///   v0.147.1's `BatchCompletion::RevealRestPile` at `DigDeliveryStage::Kept`
-///   carrying `unkept` to `Zone::Hand` (matching
-///   `engine_resolution_choices.rs` at v0.147.1);
-/// - `paused_current` is `Breeding Pool` and `requests` holds the undelivered
-///   suffix starting with `Hinterland Harbor`.
-fn build_v0_147_1_breeding_pool_save(
-    extra_after_harbor: &[&str],
-    unkept_names: &[&str],
-) -> LegacyBreedingPoolSave {
-    let mut pause = pause_at_breeding_pool_in_dig(extra_after_harbor, unkept_names);
-    let state = pause.runner.state_mut();
+/// - the `BatchDelivery` frame has `staged: None` and `pre_entry_battlefield:
+///   None`, and keeps the batch's real completion (`RevealRestPile` at
+///   `DigDeliveryStage::Kept` for Genesis Ultimatum);
+/// - `paused_current` is `pool` and `requests` holds `suffix`, the members
+///   v0.147.1 had not delivered yet.
+fn rewrite_dig_pause_as_v0_147_1_save(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    entered: &[ObjectId],
+    pool: ObjectId,
+    suffix: &[ObjectId],
+) -> String {
+    let state = runner.state_mut();
 
-    // Move Forest onto the battlefield just as v0.147.1's unstaged loop did
+    // Move `entered` onto the battlefield just as v0.147.1's unstaged loop did
     // before consulting Breeding Pool.
-    let mut forest_events = Vec::new();
-    engine::game::zones::move_to_zone(state, pause.forest, Zone::Battlefield, &mut forest_events);
-    let forest_entry_event = forest_events
-        .into_iter()
-        .find(|e| {
-            matches!(
-                e,
-                GameEvent::ZoneChanged {
-                    object_id,
-                    to: Zone::Battlefield,
-                    ..
-                } if *object_id == pause.forest
-            )
-        })
-        .expect("Forest move emits ZoneChanged");
+    let mut entry_events = Vec::new();
+    for &id in entered {
+        let mut events = Vec::new();
+        engine::game::zones::move_to_zone(state, id, Zone::Battlefield, &mut events);
+        entry_events.push(
+            events
+                .into_iter()
+                .find(|e| {
+                    matches!(
+                        e,
+                        GameEvent::ZoneChanged {
+                            object_id,
+                            to: Zone::Battlefield,
+                            ..
+                        } if *object_id == id
+                    )
+                })
+                .expect("the move emits ZoneChanged"),
+        );
+    }
 
-    // Extract the staged batch's logical group and real RevealRestPile
-    // completion, and rebuild the legacy v0.147.1 unstaged
-    // `PendingBatchDeliveries` frame (staged: None, pre_entry_battlefield: None).
     let staged_batch = state
         .resolution_stack
         .take_active_batch_delivery()
         .expect("staged batch owns the active frame")
         .expect("staged batch exists");
-    assert!(
-        matches!(
-            staged_batch.completion.as_ref(),
-            Some(BatchCompletion::RevealRestPile {
-                delivery_stage: DigDeliveryStage::Kept,
-                rest_cards,
-                rest_destination: Zone::Hand,
-                ..
-            }) if rest_cards == &pause.unkept
-        ),
-        "Dig pause must carry v0.147.1's RevealRestPile(Kept) completion with the unkept rest pile, got {:?}",
-        staged_batch.completion
-    );
     let mut group = staged_batch.logical_zone_change_group.clone();
-    group
-        .append_delivery_events(&[forest_entry_event])
-        .expect("record Forest's already-delivered occurrence");
-    group
-        .record_delivery_completion(
-            pause.forest,
-            engine::types::game_state::ZoneMoveCompletion::Moved,
-        )
-        .expect("record Forest's Moved terminal");
+    if !entry_events.is_empty() {
+        group
+            .append_delivery_events(&entry_events)
+            .expect("record the already-delivered occurrences");
+    }
+    for &id in entered {
+        group
+            .record_delivery_completion(id, engine::types::game_state::ZoneMoveCompletion::Moved)
+            .expect("record the Moved terminal");
+    }
 
-    let pool_identity = ObjectIncarnationRef::from_object(&state.objects[&pause.pool]);
-    let pool_event = ProposedEvent::zone_change(
-        pause.pool,
-        Zone::Library,
-        Zone::Battlefield,
-        Some(pause.spell),
-    );
+    let pool_identity = ObjectIncarnationRef::from_object(&state.objects[&pool]);
+    let pool_event =
+        ProposedEvent::zone_change(pool, Zone::Library, Zone::Battlefield, Some(spell));
     let paused_current = PendingZoneChangeDelivery::new(pool_identity, pool_event);
-
-    let mut suffix_ids = vec![pause.harbor];
-    suffix_ids.extend_from_slice(&pause.extras);
     let staged_members = staged_batch
         .staged
         .as_ref()
-        .expect("fixed engine staged the Dig batch")
+        .expect("this engine staged the Dig batch")
         .members
         .clone();
-    let requests: Vec<PendingBatchZoneMoveRequest> = suffix_ids
+    let requests: Vec<PendingBatchZoneMoveRequest> = suffix
         .iter()
         .map(|&id| {
             staged_members
                 .iter()
                 .find(|m| m.request.object_id == id)
-                .expect("staged batch has request for suffix member")
+                .expect("staged batch has a request for each suffix member")
                 .request
                 .clone()
         })
         .collect();
-    let mut selected = vec![pause.forest, pause.pool, pause.harbor];
-    selected.extend_from_slice(&pause.extras);
+    let mut attempted = entered.to_vec();
+    attempted.push(pool);
+    attempted.extend_from_slice(suffix);
 
-    let legacy_batch = PendingBatchDeliveries {
+    let completion = staged_batch.completion.clone();
+    state.push_batch_delivery(PendingBatchDeliveries {
         component_delivery_parent: None,
         staged: None,
         library_reorder: None,
         logical_zone_change_group: group,
         paused_current: Some(paused_current),
-        remaining: suffix_ids.clone(),
+        remaining: suffix.to_vec(),
         destination: Zone::Battlefield,
-        source_id: Some(pause.spell),
+        source_id: Some(spell),
         enter_tapped: EtbTapState::Unspecified,
         exile_tracking: ZoneDeliveryExileTracking::None,
         library_placement: None,
-        completion: staged_batch.completion,
+        completion,
         replacement_applied: HashSet::new(),
         requests,
-        attempted: selected,
+        attempted,
         zone_change_record_start: staged_batch.zone_change_record_start,
         deferred_events: Vec::new(),
         pre_entry_battlefield: None,
-    };
-    state.push_batch_delivery(legacy_batch);
+    });
 
     let wire = serde_json::to_string(&PersistedGameState::capture(state.clone()))
         .expect("v0.147.1 save serializes");
-    // Verify the serialized JSON truly matches v0.147.1: no `staged`, no
-    // `pre_entry_battlefield`, `RevealRestPile` at `Kept`, and Forest already
-    // on the battlefield.
+    let wire = declare_v0_147_1_wire(&wire);
+    // Verify the serialized JSON matches v0.147.1: its wire version, no
+    // `staged`, no `pre_entry_battlefield`, and the batch's real completion.
     let raw: serde_json::Value = serde_json::from_str(&wire).unwrap();
-    let frames = raw["state"]["resolution_frames"]["frames"]
+    let batch_frame = raw["state"]["resolution_frames"]["frames"]
         .as_array()
-        .expect("resolution frames array");
-    let batch_frame = frames
+        .expect("resolution frames array")
         .iter()
         .find(|f| f["type"] == "BatchDelivery")
         .expect("BatchDelivery frame present");
@@ -1011,102 +980,272 @@ fn build_v0_147_1_breeding_pool_save(
         batch_frame["data"].get("pre_entry_battlefield").is_none(),
         "v0.147.1 save has no pre_entry_battlefield field"
     );
-    let reveal_rest = batch_frame["data"]["completion"]
-        .get("RevealRestPile")
-        .expect("v0.147.1 Dig pause writes BatchCompletion::RevealRestPile");
-    assert_eq!(
-        reveal_rest["delivery_stage"], "Kept",
-        "v0.147.1 Dig pause is at DigDeliveryStage::Kept"
-    );
-    assert_eq!(
-        reveal_rest["rest_cards"]
-            .as_array()
-            .expect("rest_cards array")
-            .len(),
-        pause.unkept.len(),
-        "v0.147.1 save carries the exact unkept rest pile"
-    );
-    assert_eq!(state.objects[&pause.forest].zone, Zone::Battlefield);
+    if let Some(BatchCompletion::RevealRestPile { rest_cards, .. }) = &staged_batch.completion {
+        let reveal_rest = batch_frame["data"]["completion"]
+            .get("RevealRestPile")
+            .expect("v0.147.1 Dig pause writes BatchCompletion::RevealRestPile");
+        assert_eq!(
+            reveal_rest["delivery_stage"], "Kept",
+            "v0.147.1 Dig pause is at DigDeliveryStage::Kept"
+        );
+        assert_eq!(
+            reveal_rest["rest_cards"]
+                .as_array()
+                .expect("rest_cards array")
+                .len(),
+            rest_cards.len(),
+            "v0.147.1 save carries the exact unkept rest pile"
+        );
+    }
+    for &id in entered {
+        assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+    }
+    wire
+}
 
-    LegacyBreedingPoolSave {
-        wire,
-        spell: pause.spell,
-        forest: pause.forest,
-        pool: pause.pool,
-        harbor: pause.harbor,
-        extras: pause.extras,
-        unkept: pause.unkept,
+/// Stamp a serialized save with v0.147.1's `resolution_state_version`.
+fn declare_v0_147_1_wire(wire: &str) -> String {
+    let mut raw: serde_json::Value = serde_json::from_str(wire).expect("save is JSON");
+    assert!(
+        raw["state"]["resolution_state_version"].is_u64(),
+        "a persisted save declares its resolution wire version"
+    );
+    raw["state"]["resolution_state_version"] =
+        serde_json::Value::from(V0_147_1_RESOLUTION_STATE_WIRE_VERSION);
+    serde_json::to_string(&raw).expect("save reserializes")
+}
+
+/// Assert that loading `wire` is refused with the battlefield-batch restore
+/// error, and that the error says why.
+fn assert_battlefield_batch_save_refused(wire: &str, label: &str) {
+    let err = match serde_json::from_str::<PersistedGameState>(wire) {
+        Err(err) => err.to_string(),
+        Ok(persisted) => persisted
+            .into_game_state()
+            .map(|_| ())
+            .expect_err("a v0.147.1 save paused with a co-entrant still to deliver is refused")
+            .to_string(),
+    };
+    assert!(
+        err.contains("RESTORE_INCOMPATIBLE_BATTLEFIELD_BATCH")
+            && err.contains("entering the battlefield at the same time"),
+        "{label}: expected the RESTORE_INCOMPATIBLE_BATTLEFIELD_BATCH error, got: {err}"
+    );
+}
+
+/// Drive Genesis Ultimatum (already cast) for `caster` until Breeding Pool's
+/// optional "pay 2 life" prompt opens, keeping `kept` and answering Breeding
+/// Pool first whenever the engine asks which decision to make first.
+fn advance_dig_to_breeding_pool_payment(
+    runner: &mut GameRunner,
+    caster: PlayerId,
+    kept: &[ObjectId],
+    pool: ObjectId,
+    label: &str,
+) {
+    for _ in 0..32 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::DigChoice { player, .. } => {
+                assert_eq!(player, caster, "{label}");
+                runner
+                    .act(GameAction::SelectCards {
+                        cards: kept.to_vec(),
+                    })
+                    .expect("keep the staged permanents");
+            }
+            WaitingFor::ReplacementDecisionOrder { player, objects } => {
+                assert_eq!(player, caster, "{label}");
+                assert!(objects.contains(&pool), "{label}: {objects:?}");
+                runner
+                    .act(GameAction::SelectCards { cards: vec![pool] })
+                    .expect("answer Breeding Pool first");
+            }
+            WaitingFor::ReplacementChoice {
+                player, candidates, ..
+            } => {
+                assert_eq!(player, caster, "{label}");
+                let pending = runner
+                    .state()
+                    .pending_replacement
+                    .as_ref()
+                    .expect("pending replacement");
+                assert_eq!(pending.proposed.affected_object_id(), Some(pool), "{label}");
+                if pending.is_optional {
+                    return;
+                }
+                let idx = candidates
+                    .iter()
+                    .position(|c| c.source_id == pool)
+                    .expect("Breeding Pool shock candidate present");
+                runner
+                    .act(GameAction::ChooseReplacement { index: idx })
+                    .expect("apply Breeding Pool's own replacement first");
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("{label}: unexpected prompt before Breeding Pool pays: {other:?}"),
+        }
+    }
+    panic!("{label}: did not reach Breeding Pool's pay-2-life prompt");
+}
+
+fn cast_spell(runner: &mut GameRunner, spell: ObjectId, label: &str) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap_or_else(|e| panic!("{label}: cast fails: {e:?}"));
+}
+
+/// CR 614.12 + CR 614.12a + CR 110.1 (R1-F3, R2-F2, R4-F1, R4-F2): v0.147.1
+/// delivered the cards Genesis Ultimatum keeps one at a time, checking each
+/// later card's entry replacements after the earlier cards had entered, paid
+/// life and been sacrificed for. Its save records neither the board nor the
+/// life totals from before the cards entered together, so a save paused with
+/// another kept card still to deliver is refused at load in every shape:
+/// - Forest entered, Breeding Pool paused, Hinterland Harbor to come (Harbor
+///   would see the co-arriving Forest);
+/// - Breeding Pool paused first, Lakeside Shack to come, at 14 and 20 life
+///   (paying 2 life would let Shack read 12 life and enter untapped);
+/// - Breeding Pool paused first, Hinterland Harbor to come, against Land
+///   Equilibrium (sacrificing the old Forest for Pool would hide it from
+///   Harbor).
+#[test]
+fn v0_147_1_save_paused_with_a_co_entrant_to_deliver_is_refused() {
+    let db = crate::support::shared_card_db().unwrap();
+
+    // Forest entered, Breeding Pool paused, Hinterland Harbor to come.
+    let mut pause = pause_at_breeding_pool_in_dig(&["Lightning Bolt", "Plains"]);
+    let wire = rewrite_dig_pause_as_v0_147_1_save(
+        &mut pause.runner,
+        pause.spell,
+        &[pause.forest],
+        pause.pool,
+        &[pause.harbor],
+    );
+    assert_battlefield_batch_save_refused(&wire, "Forest entered, Harbor to come");
+
+    // Breeding Pool paused first, Lakeside Shack to come, at 14 and 20 life.
+    {
+        let label = "Pool first, Lakeside Shack to come";
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_life(P0, 14);
+        scenario.with_life(P1, 20);
+        add_ultimatum_moxen(&mut scenario, P0);
+        let shack = scenario
+            .add_land_to_library_top(P0, "Lakeside Shack")
+            .from_oracle_text(LAKESIDE_SHACK_ORACLE)
+            .id();
+        let pool = scenario.add_real_card(P0, "Breeding Pool", Zone::Library, db);
+        let spell = scenario.add_real_card(P0, "Genesis Ultimatum", Zone::Hand, db);
+        let mut runner = scenario.build();
+        let kept = [pool, shack];
+        place_on_library_top(&mut runner, P0, &kept);
+        cast_spell(&mut runner, spell, label);
+        advance_dig_to_breeding_pool_payment(&mut runner, P0, &kept, pool, label);
+        let wire = rewrite_dig_pause_as_v0_147_1_save(&mut runner, spell, &[], pool, &[shack]);
+        assert_battlefield_batch_save_refused(&wire, label);
+    }
+
+    // Breeding Pool paused first, Hinterland Harbor to come, against Land
+    // Equilibrium, with an old Forest on P1's side.
+    {
+        let label = "Pool first, Harbor to come, Land Equilibrium";
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..4 {
+            scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+        }
+        scenario.add_real_card(P1, "Forest", Zone::Battlefield, db);
+        for _ in 0..6 {
+            scenario.add_real_card(P1, "Plains", Zone::Battlefield, db);
+        }
+        scenario.add_real_card(P1, "Chromatic Lantern", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Land Equilibrium", Zone::Battlefield, db);
+        add_ultimatum_moxen(&mut scenario, P1);
+        let pool = scenario.add_real_card(P1, "Breeding Pool", Zone::Library, db);
+        let harbor = scenario.add_real_card(P1, "Hinterland Harbor", Zone::Library, db);
+        let spell = scenario.add_real_card(P1, "Genesis Ultimatum", Zone::Hand, db);
+        let mut runner = scenario.build();
+        set_active_player(&mut runner, P1);
+        let kept = [pool, harbor];
+        place_on_library_top(&mut runner, P1, &kept);
+        cast_spell(&mut runner, spell, label);
+        advance_dig_to_breeding_pool_payment(&mut runner, P1, &kept, pool, label);
+        let wire = rewrite_dig_pause_as_v0_147_1_save(&mut runner, spell, &[], pool, &[harbor]);
+        assert_battlefield_batch_save_refused(&wire, label);
     }
 }
 
-/// F3 / R2-F2 (v0.147.1 legacy save): restoring a v0.147.1 save paused at
-/// Breeding Pool's "pay 2 life" choice (after Forest already entered, with
-/// `BatchCompletion::RevealRestPile` at `DigDeliveryStage::Kept` carrying the
-/// unkept rest pile and neither `staged` nor `pre_entry_battlefield`)
-/// reconstructs the pre-entry board, enters Hinterland Harbor TAPPED, puts the
-/// unkept cards into hand, and exiles Genesis Ultimatum.
+/// Control for the refusal above: a v0.147.1 save of Genesis Ultimatum that
+/// keeps Breeding Pool alone, paused at its "pay 2 life" prompt, has no
+/// co-entrant whose entry could depend on Pool's, so it loads and finishes:
+/// Pool enters (tapped only when the life is not paid), the unkept cards go to
+/// hand, and Genesis Ultimatum is exiled.
 #[test]
-fn v0_147_1_save_at_breeding_pool_pause_resumes_with_check_land_tapped() {
+fn v0_147_1_save_paused_on_a_lone_battlefield_entrant_still_resumes() {
+    let db = crate::support::shared_card_db().unwrap();
     for pay_life in [true, false] {
-        let save = build_v0_147_1_breeding_pool_save(&[], &["Lightning Bolt", "Plains"]);
-        let restored = serde_json::from_str::<PersistedGameState>(&save.wire)
+        let label = format!("pay_life={pay_life}");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        add_ultimatum_moxen(&mut scenario, P1);
+        let pool = scenario.add_real_card(P1, "Breeding Pool", Zone::Library, db);
+        let unkept: Vec<ObjectId> = ["Lightning Bolt", "Plains"]
+            .iter()
+            .map(|name| scenario.add_real_card(P1, name, Zone::Library, db))
+            .collect();
+        let spell = scenario.add_real_card(P1, "Genesis Ultimatum", Zone::Hand, db);
+        let mut runner = scenario.build();
+        set_active_player(&mut runner, P1);
+        let mut top = vec![pool];
+        top.extend_from_slice(&unkept);
+        place_on_library_top(&mut runner, P1, &top);
+        cast_spell(&mut runner, spell, &label);
+        advance_dig_to_breeding_pool_payment(&mut runner, P1, &[pool], pool, &label);
+
+        let wire = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+            .expect("save serializes");
+        let raw: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        let batch_frame = raw["state"]["resolution_frames"]["frames"]
+            .as_array()
+            .expect("resolution frames array")
+            .iter()
+            .find(|f| f["type"] == "BatchDelivery")
+            .expect("reach: the lone entrant pauses inside a BatchDelivery frame");
+        assert!(
+            batch_frame["data"].get("staged").is_none(),
+            "{label}: reach: a lone battlefield entrant is delivered unstaged, as in v0.147.1"
+        );
+        let wire = declare_v0_147_1_wire(&wire);
+        let restored = serde_json::from_str::<PersistedGameState>(&wire)
             .expect("v0.147.1 save deserializes")
             .into_game_state()
-            .expect("v0.147.1 save restores cleanly");
-        assert_eq!(
-            restored.objects[&save.forest].zone,
-            Zone::Battlefield,
-            "reach: Forest was already on battlefield in the v0.147.1 save"
-        );
+            .expect("a lone battlefield entrant's v0.147.1 save restores");
         let runner = finish_after_breeding_pool(
             GameRunner::from_state(restored),
             if pay_life { 0 } else { 1 },
         );
-        let label = format!("pay_life={pay_life}");
-        assert_eq!(
-            runner.state().objects[&save.forest].zone,
-            Zone::Battlefield,
-            "{label}"
-        );
-        assert_eq!(
-            runner.state().objects[&save.pool].zone,
-            Zone::Battlefield,
-            "{label}"
-        );
-        assert_eq!(
-            runner.state().objects[&save.harbor].zone,
-            Zone::Battlefield,
-            "{label}"
-        );
-        assert!(
-            runner.state().objects[&save.harbor].tapped,
-            "{label}: CR 614.12 — v0.147.1 save must reconstruct pre-entry board and tap Hinterland Harbor"
-        );
-        for &unkept_id in &save.unkept {
-            assert_eq!(
-                runner.state().objects[&unkept_id].zone,
-                Zone::Hand,
-                "{label}: v0.147.1 RevealRestPile must deliver unkept cards to P1's hand"
-            );
+        let state = runner.state();
+        assert_eq!(state.objects[&pool].zone, Zone::Battlefield, "{label}");
+        assert_eq!(state.objects[&pool].tapped, !pay_life, "{label}");
+        for id in &unkept {
+            assert_eq!(state.objects[id].zone, Zone::Hand, "{label}");
         }
-        assert_eq!(
-            runner.state().objects[&save.spell].zone,
-            Zone::Exile,
-            "{label}"
-        );
-        assert!(runner.state().stack.is_empty(), "{label}");
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::Priority { .. }
-        ));
+        assert_eq!(state.objects[&spell].zone, Zone::Exile, "{label}");
+        assert!(state.stack.is_empty(), "{label}");
     }
 }
 
 // ---------------------------------------------------------------------------
 // F4 — Shared pre-entry board: staged Genesis Wave builds zero detached boards
-// across multiple check lands, Starting Town, and Steel Exemplar; a resumed
-// legacy batch builds at most one shared cached board for all check lands and
-// zero for Starting Town / Steel Exemplar.
+// across multiple check lands, Starting Town, and Steel Exemplar.
 // ---------------------------------------------------------------------------
 
 /// CR 614.12 (F4): Genesis Wave (X = 5) keeping Forest, two Hinterland Harbors,
@@ -1204,37 +1343,6 @@ fn genesis_wave_multi_check_land_batch_shares_one_pre_entry_board_with_zero_rebu
         "Steel Exemplar put onto the battlefield (0 colors spent) enters with two +1/+1 counters"
     );
     assert_eq!(runner.state().objects[&wave].zone, Zone::Graveyard);
-    assert!(runner.state().stack.is_empty());
-}
-
-/// CR 614.12 (F4 on legacy resumed batch): when a v0.147.1 save resumes with
-/// multiple check lands alongside Starting Town and Steel Exemplar after
-/// Forest and Breeding Pool have already entered, Starting Town and Steel
-/// Exemplar trigger zero board builds and all check lands share a single
-/// cached pre-entry board build (`full_state_board_builds == 1`).
-#[test]
-fn resumed_legacy_batch_shares_one_cached_pre_entry_board_across_check_lands() {
-    let save = build_v0_147_1_breeding_pool_save(&["Starting Town", "Hinterland Harbor"], &[]);
-    let [starting_town, harbor_b] = save.extras[..] else {
-        panic!("expected two extra cards (5 total for Genesis Ultimatum)");
-    };
-    let (spell, harbor_a) = (save.spell, save.harbor);
-    let restored = serde_json::from_str::<PersistedGameState>(&save.wire)
-        .expect("v0.147.1 save deserializes")
-        .into_game_state()
-        .expect("v0.147.1 save restores");
-
-    reset_copy_entry_work_counters();
-    let runner = finish_after_breeding_pool(GameRunner::from_state(restored), 1);
-    let builds = copy_entry_work_snapshot().full_state_board_builds;
-    assert_eq!(
-        builds, 1,
-        "all check lands in the resumed legacy batch must share one cached pre-entry board build"
-    );
-    assert!(runner.state().objects[&harbor_a].tapped);
-    assert!(runner.state().objects[&harbor_b].tapped);
-    assert!(!runner.state().objects[&starting_town].tapped);
-    assert_eq!(runner.state().objects[&spell].zone, Zone::Exile);
     assert!(runner.state().stack.is_empty());
 }
 
@@ -1785,8 +1893,10 @@ fn simultaneous_shock_land_payment_still_updates_affordability_on_co_entrants() 
 // ---------------------------------------------------------------------------
 // R3-F1: a v0.147.1 save whose battlefield lost a permanent during the batch
 // (Land Equilibrium sacrificing P1's pre-existing Forest after new Forest
-// entered, saved at Breeding Pool's choice) cannot reconstruct the pre-entry
-// board from `live_battlefield \ already_entered` and must be refused at load.
+// entered, saved at Breeding Pool's choice) is refused at load, with and
+// without the deferred copy of the departure event: Hinterland Harbor is still
+// to deliver, and the save does not record the board from before the lands
+// entered together.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1972,6 +2082,7 @@ fn v0_147_1_save_refused_when_battlefield_lost_permanent_mid_batch() {
 
         let wire = serde_json::to_string(&PersistedGameState::capture(state.clone()))
             .expect("v0.147.1 departure save serializes");
+        let wire = declare_v0_147_1_wire(&wire);
         let raw: serde_json::Value = serde_json::from_str(&wire).unwrap();
         let batch_frame = raw["state"]["resolution_frames"]["frames"]
             .as_array()
@@ -1991,13 +2102,8 @@ fn v0_147_1_save_refused_when_battlefield_lost_permanent_mid_batch() {
             "{label}: v0.147.1 Dig pause writes RevealRestPile"
         );
 
-        let err = serde_json::from_str::<PersistedGameState>(&wire)
-            .expect_err("CR 614.12 + CR 110.1: v0.147.1 save with mid-batch battlefield departure must be refused on load")
-            .to_string();
-        assert!(
-            err.contains("RESTORE_INCOMPATIBLE_BATTLEFIELD_BATCH"),
-            "{label}: expected RESTORE_INCOMPATIBLE_BATTLEFIELD_BATCH error, got: {err}"
-        );
+        // CR 614.12 + CR 110.1: the departed Forest cannot be recovered.
+        assert_battlefield_batch_save_refused(&wire, &label);
     }
 }
 
@@ -2239,290 +2345,4 @@ fn lakeside_shack_ignores_already_eliminated_player() {
         runner.state().objects[&shack].tapped,
         "CR 104.3a — Lakeside Shack must enter TAPPED because eliminated P2 is no longer a player in the game"
     );
-}
-
-// ---------------------------------------------------------------------------
-// R3-F3: Land Equilibrium must sacrifice an arriving land even while an active
-// pre-entry battlefield snapshot excludes that arriving land (the only land
-// the player controls). Reverting `is_devour_sacrifice_for_ability` in
-// `sacrifice_candidates` causes Breeding Pool and Hinterland Harbor to survive.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn land_equilibrium_sacrifices_arriving_land_while_pre_entry_snapshot_is_active() {
-    let db = crate::support::shared_card_db().unwrap();
-    for pay_life in [false, true] {
-        let label = format!("pay_life={pay_life}");
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        // Both players start with ZERO lands; P0 controls Land Equilibrium.
-        scenario.add_real_card(P0, "Land Equilibrium", Zone::Battlefield, db);
-        add_ultimatum_moxen(&mut scenario, P1);
-
-        let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
-        let pool = scenario.add_real_card(P1, "Breeding Pool", Zone::Library, db);
-        let harbor = scenario.add_real_card(P1, "Hinterland Harbor", Zone::Library, db);
-        let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Library, db);
-        let unkept_plains = scenario.add_real_card(P1, "Plains", Zone::Library, db);
-        let spell = scenario.add_real_card(P1, "Genesis Ultimatum", Zone::Hand, db);
-        let mut runner = scenario.build();
-        set_active_player(&mut runner, P1);
-
-        let kept = vec![bears, pool, harbor];
-        let unkept = vec![bolt, unkept_plains];
-        let mut top = kept.clone();
-        top.extend_from_slice(&unkept);
-        place_on_library_top(&mut runner, P1, &top);
-        let card_id = runner.state().objects[&spell].card_id;
-        runner
-            .act(GameAction::CastSpell {
-                object_id: spell,
-                card_id,
-                targets: vec![],
-                payment_mode: CastPaymentMode::Auto,
-            })
-            .expect("P1 casts Genesis Ultimatum");
-
-        let mut reached_pool_pay_prompt = false;
-        for _ in 0..32 {
-            match runner.state().waiting_for.clone() {
-                WaitingFor::DigChoice { player, .. } => {
-                    assert_eq!(player, P1, "{label}");
-                    runner
-                        .act(GameAction::SelectCards {
-                            cards: kept.clone(),
-                        })
-                        .expect("P1 keeps Grizzly Bears, Breeding Pool, Hinterland Harbor");
-                }
-                WaitingFor::ReplacementDecisionOrder { player, objects } => {
-                    assert_eq!(player, P1, "{label}");
-                    assert!(
-                        objects.contains(&pool),
-                        "{label}: expected pool in {objects:?}"
-                    );
-                    runner
-                        .act(GameAction::SelectCards { cards: vec![pool] })
-                        .expect("P1 answers Breeding Pool first");
-                }
-                WaitingFor::ReplacementChoice {
-                    player, candidates, ..
-                } => {
-                    assert_eq!(player, P1, "{label}");
-                    let pending = runner
-                        .state()
-                        .pending_replacement
-                        .as_ref()
-                        .expect("pending replacement");
-                    assert_eq!(pending.proposed.affected_object_id(), Some(pool), "{label}");
-                    if pending.is_optional {
-                        reached_pool_pay_prompt = true;
-                        break;
-                    }
-                    let idx = candidates
-                        .iter()
-                        .position(|c| c.source_id == pool)
-                        .expect("Breeding Pool shock candidate present");
-                    runner
-                        .act(GameAction::ChooseReplacement { index: idx })
-                        .expect("order Breeding Pool shock replacement first");
-                }
-                WaitingFor::Priority { .. } => {
-                    runner.act(GameAction::PassPriority).expect("pass priority");
-                }
-                other => panic!("{label}: unexpected prompt before Breeding Pool pause: {other:?}"),
-            }
-        }
-        assert!(
-            reached_pool_pay_prompt,
-            "{label}: reach — Breeding Pool prompt"
-        );
-
-        // Build an authentic v0.147.1 save where Grizzly Bears already entered
-        // (nothing left the battlefield during the batch, so load succeeds and
-        // installs `pre_entry_battlefield` with zero lands, excluding Bears,
-        // Breeding Pool, and Hinterland Harbor).
-        let state = runner.state_mut();
-        let mut bears_events = Vec::new();
-        engine::game::zones::move_to_zone(state, bears, Zone::Battlefield, &mut bears_events);
-        let bears_entry = bears_events
-            .iter()
-            .find(|e| {
-                matches!(
-                    e,
-                    GameEvent::ZoneChanged {
-                        object_id,
-                        to: Zone::Battlefield,
-                        ..
-                    } if *object_id == bears
-                )
-            })
-            .cloned()
-            .expect("Grizzly Bears entry event");
-
-        let staged_batch = state
-            .resolution_stack
-            .take_active_batch_delivery()
-            .expect("staged batch owns the active frame")
-            .expect("staged batch exists");
-        let mut group = staged_batch.logical_zone_change_group.clone();
-        group
-            .append_delivery_events(&[bears_entry])
-            .expect("record Grizzly Bears occurrence");
-        group
-            .record_delivery_completion(bears, engine::types::game_state::ZoneMoveCompletion::Moved)
-            .expect("record Grizzly Bears terminal");
-
-        let pool_identity = ObjectIncarnationRef::from_object(&state.objects[&pool]);
-        let pool_event =
-            ProposedEvent::zone_change(pool, Zone::Library, Zone::Battlefield, Some(spell));
-        let paused_current = PendingZoneChangeDelivery::new(pool_identity, pool_event);
-        let staged_members = staged_batch
-            .staged
-            .as_ref()
-            .expect("staged batch")
-            .members
-            .clone();
-        let harbor_req = staged_members
-            .iter()
-            .find(|m| m.identity.object_id == harbor)
-            .expect("Harbor staged member")
-            .request
-            .clone();
-
-        let legacy_batch = PendingBatchDeliveries {
-            component_delivery_parent: None,
-            staged: None,
-            library_reorder: None,
-            logical_zone_change_group: group,
-            paused_current: Some(paused_current),
-            remaining: vec![harbor],
-            destination: Zone::Battlefield,
-            source_id: Some(spell),
-            enter_tapped: EtbTapState::Unspecified,
-            exile_tracking: ZoneDeliveryExileTracking::None,
-            library_placement: None,
-            completion: staged_batch.completion,
-            replacement_applied: HashSet::new(),
-            requests: vec![harbor_req],
-            attempted: kept,
-            zone_change_record_start: staged_batch.zone_change_record_start,
-            deferred_events: bears_events,
-            pre_entry_battlefield: None,
-        };
-        state.push_batch_delivery(legacy_batch);
-
-        let wire = serde_json::to_string(&PersistedGameState::capture(state.clone()))
-            .expect("clean v0.147.1 Land Equilibrium save serializes");
-        let restored = serde_json::from_str::<PersistedGameState>(&wire)
-            .expect("clean v0.147.1 save deserializes")
-            .into_game_state()
-            .expect("clean v0.147.1 save restores");
-
-        // Reach-guard: the reconstructed pre-entry snapshot MUST be active on
-        // the restored state and MUST leave out the arriving lands (and Bears).
-        let active_snapshot = restored
-            .active_pre_entry_battlefield_snapshot()
-            .expect("reconstructed pre-entry snapshot must be active after load");
-        assert!(
-            !active_snapshot.contains(&bears)
-                && !active_snapshot.contains(&pool)
-                && !active_snapshot.contains(&harbor),
-            "{label}: active snapshot must leave out Bears and both arriving lands"
-        );
-        assert!(
-            active_snapshot.iter().all(|id| {
-                !restored.objects[id]
-                    .card_types
-                    .core_types
-                    .contains(&engine::types::card_type::CoreType::Land)
-            }),
-            "{label}: pre-entry snapshot has zero lands"
-        );
-
-        let mut runner = GameRunner::from_state(restored);
-        let mut all_events = Vec::new();
-        let res = runner
-            .act(GameAction::ChooseReplacement {
-                index: if pay_life { 0 } else { 1 },
-            })
-            .expect("answer Breeding Pool shock choice");
-        all_events.extend(res.events);
-
-        for _ in 0..32 {
-            match runner.state().waiting_for.clone() {
-                WaitingFor::ReplacementChoice {
-                    player, candidates, ..
-                } => {
-                    assert_eq!(player, P1, "{label}");
-                    // If Hinterland Harbor asks to order its enters-tapped vs
-                    // Land Equilibrium, order Harbor's own replacement first.
-                    let idx = candidates
-                        .iter()
-                        .position(|c| c.source_id == harbor)
-                        .unwrap_or(0);
-                    let r = runner
-                        .act(GameAction::ChooseReplacement { index: idx })
-                        .expect("answer replacement ordering");
-                    all_events.extend(r.events);
-                }
-                WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
-                WaitingFor::Priority { .. } => {
-                    let r = runner.act(GameAction::PassPriority).expect("pass priority");
-                    all_events.extend(r.events);
-                }
-                other => panic!("{label}: unexpected prompt while finishing batch: {other:?}"),
-            }
-        }
-
-        // Land Equilibrium requires two land sacrifices after the simultaneous
-        // entry. Both lands must reach the graveyard. The legacy delivery path
-        // offers each arriving land as it resolves that sacrifice (CR 701.21a).
-        assert_eq!(
-            runner.state().objects[&pool].zone,
-            Zone::Graveyard,
-            "{label}: Breeding Pool must be sacrificed to Land Equilibrium despite active pre-entry snapshot"
-        );
-        assert!(
-            all_events.iter().any(|e| matches!(
-                e,
-                GameEvent::PermanentSacrificed {
-                    object_id,
-                    player_id,
-                } if *object_id == pool && *player_id == P1
-            )),
-            "{label}: Breeding Pool sacrifice event must fire"
-        );
-        assert_eq!(
-            runner.state().objects[&harbor].zone,
-            Zone::Graveyard,
-            "{label}: Hinterland Harbor must be sacrificed to Land Equilibrium despite active pre-entry snapshot"
-        );
-        assert!(
-            all_events.iter().any(|e| matches!(
-                e,
-                GameEvent::PermanentSacrificed {
-                    object_id,
-                    player_id,
-                } if *object_id == harbor && *player_id == P1
-            )),
-            "{label}: Hinterland Harbor sacrifice event must fire"
-        );
-        assert_eq!(
-            runner.state().objects[&bears].zone,
-            Zone::Battlefield,
-            "{label}"
-        );
-        assert_eq!(runner.state().objects[&bolt].zone, Zone::Hand, "{label}");
-        assert_eq!(
-            runner.state().objects[&unkept_plains].zone,
-            Zone::Hand,
-            "{label}"
-        );
-        assert_eq!(runner.state().objects[&spell].zone, Zone::Exile, "{label}");
-        assert!(runner.state().stack.is_empty(), "{label}");
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::Priority { .. }
-        ));
-    }
 }

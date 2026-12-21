@@ -6620,7 +6620,17 @@ impl ResolutionStack {
 /// (`damage_source`); an earlier save decodes with none.
 /// Version 26 serializes `SettledDiscardReceipt` as `{discards, ledger_binding}`;
 /// earlier writers serialize a bare array and decode with `DiscardLedgerBinding::Current`.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 26;
+/// Version 27 decides every entry replacement of a multi-member battlefield
+/// batch in staged approval, against the pre-entry board and the life totals
+/// from before the batch's first choice. Earlier writers delivered those
+/// members one at a time; their paused batches with an entrant still to
+/// deliver are refused (`refuse_legacy_unstaged_battlefield_batches`).
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 27;
+
+/// The last writer that delivered a multi-member battlefield batch one member
+/// at a time, deciding each member's entry replacements after the previous
+/// member had entered.
+const LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION: u64 = 26;
 
 /// The last writer without per-reader coordinated reveal bindings.
 const LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION: u64 = 23;
@@ -8131,6 +8141,7 @@ impl ResolutionStateWire {
             | LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION
             | 24
             | 25
+            | LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -8607,8 +8618,10 @@ impl ResolutionStateWire {
                 if version <= LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION && !terminal {
                     migrate_legacy_coordinated_reveal(&mut wire.state)?;
                 }
-                if !terminal {
-                    reconcile_legacy_battlefield_batch_snapshots(&mut wire.state)?;
+                if version <= LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION
+                    && !terminal
+                {
+                    refuse_legacy_unstaged_battlefield_batches(&wire.state)?;
                 }
                 crate::game::turns::validate_cleanup_prompt(&wire.state)?;
                 if version > LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
@@ -8634,54 +8647,46 @@ impl ResolutionStateWire {
 
 const LEGACY_COORDINATED_REVEAL_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_COORDINATED_REVEAL: This saved game paused during a two-player reveal and does not identify both revealed cards. The remaining life loss cannot be determined.";
 
-const LEGACY_BATTLEFIELD_BATCH_DEPARTURE_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_BATTLEFIELD_BATCH: This saved game paused mid-way through a simultaneous battlefield entry without a pre-entry battlefield snapshot, and the battlefield changed during the batch so the pre-entry board cannot be reconstructed.";
+const LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_BATTLEFIELD_BATCH: This saved game paused while several cards were entering the battlefield at the same time, and an earlier version decided their entries one card at a time. The board and life totals those entries must be decided against cannot be recovered from this save.";
 
-/// CR 614.12 + CR 110.1: Reconcile legacy unstaged multi-member battlefield
-/// batch frames (e.g. v0.147.1) that lack `pre_entry_battlefield`.
+/// CR 614.12 + CR 614.12a + CR 110.1: refuse an older writer's paused
+/// unstaged battlefield batch that still has an entrant to deliver while
+/// another member of the same simultaneous entry has entered or is paused.
 ///
-/// Rebuilding the pre-entry battlefield as `live_battlefield \ already_entered`
-/// is exact only when the turn ledger and batch event stream prove that no
-/// permanent left the battlefield and no non-batch permanent entered during the
-/// batch. If anything left (e.g. Land Equilibrium forcing a pre-existing land
-/// to be sacrificed before the save) or the ledger cannot prove the batch's
-/// history, refuse the save at load time rather than resuming with a wrong
-/// pre-entry board.
-fn reconcile_legacy_battlefield_batch_snapshots(state: &mut GameState) -> Result<(), String> {
-    let battlefield = state.battlefield.clone();
-    let zone_changes = &state.zone_changes_this_turn;
-
-    for frame in state.resolution_stack.frames.iter_mut() {
+/// Writers up to `LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION`
+/// delivered such a batch one member at a time: each later member's entry
+/// replacements were checked after the earlier members had entered, after
+/// their life payments (Breeding Pool) and after their post-entry effects
+/// (Land Equilibrium's sacrifice). The save records neither the board nor the
+/// life totals from before the cards entered together, and resuming would
+/// keep checking later members against a board and life totals that earlier
+/// members already changed (Hinterland Harbor, Lakeside Shack). Those entries
+/// cannot be decided correctly from the save, so it is refused at load.
+///
+/// A batch with at most one battlefield entrant, or whose battlefield
+/// entrants have all been delivered, resumes unchanged: no remaining entry
+/// decision depends on a co-entrant. Staged batches already decide every
+/// member before delivery and are not affected.
+fn refuse_legacy_unstaged_battlefield_batches(state: &GameState) -> Result<(), String> {
+    for frame in state.resolution_stack.frames.iter() {
         let ResolutionFrame::BatchDelivery(batch) = frame else {
             continue;
         };
-        if batch.staged.is_some() || batch.pre_entry_battlefield.is_some() {
+        if batch.staged.is_some() {
             continue;
         }
-        let paused_is_battlefield = batch.paused_current.as_ref().is_some_and(|paused| {
-            matches!(
-                paused.expected_event,
-                ProposedEvent::ZoneChange {
-                    to: Zone::Battlefield,
-                    ..
-                }
-            ) && paused.terminal_completion.is_none()
-        });
-        let suffix_has_battlefield = batch
-            .requests
-            .iter()
-            .any(|req| req.destination == Zone::Battlefield)
-            || (batch.requests.is_empty()
-                && !batch.remaining.is_empty()
-                && batch.destination == Zone::Battlefield);
-        if !paused_is_battlefield && !suffix_has_battlefield {
-            continue;
-        }
-
-        let mut already_entered: HashSet<ObjectId> = batch
+        let mut entered: HashSet<ObjectId> = batch
             .logical_zone_change_group
             .all_origin_occurrences
             .iter()
-            .filter_map(|occurrence| match occurrence.event {
+            .map(|occurrence| &occurrence.event)
+            .chain(
+                batch
+                    .paused_current
+                    .iter()
+                    .flat_map(|paused| paused.delivery_events.iter()),
+            )
+            .filter_map(|event| match *event {
                 GameEvent::ZoneChanged {
                     object_id,
                     from,
@@ -8691,85 +8696,36 @@ fn reconcile_legacy_battlefield_batch_snapshots(state: &mut GameState) -> Result
                 _ => None,
             })
             .collect();
-        if let Some(paused) = batch.paused_current.as_ref() {
-            for event in &paused.delivery_events {
-                if let GameEvent::ZoneChanged {
-                    object_id,
-                    from,
-                    to: Zone::Battlefield,
-                    ..
-                } = *event
-                {
-                    if from != Some(Zone::Battlefield) {
-                        already_entered.insert(object_id);
+        let paused_entrant = batch.paused_current.as_ref().filter(|paused| {
+            paused.terminal_completion.is_none()
+                && matches!(
+                    paused.expected_event,
+                    ProposedEvent::ZoneChange {
+                        to: Zone::Battlefield,
+                        ..
                     }
-                }
-            }
-        }
-
-        let needs_snapshot =
-            !already_entered.is_empty() || (paused_is_battlefield && suffix_has_battlefield);
-        if !needs_snapshot {
-            continue;
-        }
-
-        if batch.zone_change_record_start > zone_changes.len() {
-            return Err(LEGACY_BATTLEFIELD_BATCH_DEPARTURE_RESTORE_ERROR.to_string());
-        }
-        let all_entries_in_ledger = already_entered.iter().all(|id| {
-            zone_changes
-                .iter()
-                .skip(batch.zone_change_record_start)
-                .any(|record| {
-                    record.object_id == *id
-                        && record.to_zone == Zone::Battlefield
-                        && record.from_zone != Some(Zone::Battlefield)
-                })
+                )
         });
-        let ledger_has_unsafe_change = zone_changes
-            .iter()
-            .skip(batch.zone_change_record_start)
-            .any(|record| {
-                record.from_zone == Some(Zone::Battlefield)
-                    || (record.to_zone == Zone::Battlefield
-                        && !already_entered.contains(&record.object_id))
-            });
-        let events_have_unsafe_change = batch
-            .deferred_events
-            .iter()
-            .chain(
-                batch
-                    .paused_current
-                    .as_ref()
-                    .into_iter()
-                    .flat_map(|paused| paused.delivery_events.iter()),
-            )
-            .any(|event| match event {
-                GameEvent::ZoneChanged {
-                    from: Some(Zone::Battlefield),
-                    ..
-                }
-                | GameEvent::PlayerEliminated { .. } => true,
-                GameEvent::ZoneChanged {
-                    object_id,
-                    to: Zone::Battlefield,
-                    ..
-                } => !already_entered.contains(object_id),
-                _ => false,
-            });
-
-        if !all_entries_in_ledger || ledger_has_unsafe_change || events_have_unsafe_change {
-            return Err(LEGACY_BATTLEFIELD_BATCH_DEPARTURE_RESTORE_ERROR.to_string());
+        if let Some(paused) = paused_entrant {
+            entered.remove(&paused.member.object_id);
         }
-
-        let reconstructed: HashSet<ObjectId> = battlefield
-            .iter()
-            .copied()
-            .filter(|id| !already_entered.contains(id))
-            .collect();
-        batch.pre_entry_battlefield = Some(reconstructed);
+        let undelivered_entrants = if batch.requests.is_empty() {
+            if batch.destination == Zone::Battlefield {
+                batch.remaining.len()
+            } else {
+                0
+            }
+        } else {
+            batch
+                .requests
+                .iter()
+                .filter(|request| request.destination == Zone::Battlefield)
+                .count()
+        } + usize::from(paused_entrant.is_some());
+        if undelivered_entrants > 0 && entered.len() + undelivered_entrants >= 2 {
+            return Err(LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESTORE_ERROR.to_string());
+        }
     }
-
     Ok(())
 }
 
@@ -15439,7 +15395,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 26);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 27);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -15455,6 +15411,7 @@ mod tests {
             LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION,
             24,
             25,
+            LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
