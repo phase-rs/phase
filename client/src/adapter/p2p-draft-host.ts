@@ -1046,6 +1046,12 @@ export class P2PDraftHost {
   private dispatchedIntergameCommands = new Set<string>();
   private emittedBothSideboards = new Set<string>();
   /**
+   * The receipted intergame commands whose continuation (play/draw or game
+   * start) a committed receipt still owes: set before the receipt's save,
+   * cleared when the continuation runs.
+   */
+  private pendingReceiptContinuationsPostSave = new Set<string>();
+  /**
    * The publications a committed result still owes, keyed by `owedKey`. A
    * delivery removes what it delivers; a gate that drops one leaves it here.
    */
@@ -3793,6 +3799,29 @@ export class P2PDraftHost {
       },
       whilePaused: "run",
     },
+    {
+      owes: () => [...this.bo3State].some(([matchId, state]) => this.intergameStepOwed(matchId, state)),
+      run: async () => {
+        for (const [matchId, state] of [...this.bo3State]) {
+          if (this.bo3State.get(matchId) !== state) continue;
+          if (this.sideboardStepOwed(matchId, state)) await this.settleSubmittedSideboards(matchId, state);
+          const playDraw = this.playDrawCommandOf(matchId, state);
+          if (playDraw && this.intergameCommandUnsettled(playDraw)) await this.continueIntergameCommand(playDraw);
+        }
+      },
+      whilePaused: "run",
+    },
+    {
+      owes: () => this.pendingReceiptContinuationsPostSave.size > 0,
+      run: async () => {
+        for (const commandId of [...this.pendingReceiptContinuationsPostSave]) {
+          const command = this.intergameCommands.snapshot().find((candidate) => candidate.commandId === commandId);
+          if (command) await this.continueReceiptedIntergameCommand(command);
+          else this.pendingReceiptContinuationsPostSave.delete(commandId);
+        }
+      },
+      whilePaused: "run",
+    },
   ];
 
   private async continueHealedTransitions(epoch: number): Promise<void> {
@@ -4957,11 +4986,21 @@ export class P2PDraftHost {
       return;
     }
 
-    // Persist the intent before invoking the draft reducer. A recovered pod
-    // can retry this record without applying a second result.
-    this.settlementOutbox.set(settlement.receiptId, settlement);
-    await this.persistSessionStrict();
-    await this.reportMatchResult(binding.matchId, settlement.winnerSeat);
+    // A retry whose result is already committed (the reducer ran but no
+    // receipt was recorded, because the save after it failed) settles from
+    // the committed state, as a restored outbox does.
+    const recorded = this.settlementOutbox.get(settlement.receiptId);
+    const committed = recorded !== undefined
+      && this.sameBinding(recorded.binding, settlement.binding)
+      && recorded.winnerSeat === settlement.winnerSeat
+      && !isOpenPairing(view, pairing);
+    if (!committed) {
+      // Persist the intent before invoking the draft reducer. A recovered pod
+      // can retry this record without applying a second result.
+      this.settlementOutbox.set(settlement.receiptId, settlement);
+      await this.persistSessionStrict();
+      await this.reportMatchResult(binding.matchId, settlement.winnerSeat);
+    }
     const accepted = { receiptId: settlement.receiptId, revision: binding.revision };
     this.settlementReceipts.set(binding.matchId, accepted);
     this.settlementOutbox.delete(settlement.receiptId);
@@ -5857,10 +5896,7 @@ export class P2PDraftHost {
         else state.submittedB = true;
         await this.persistSessionStrict();
         if (state.submittedA && state.submittedB) {
-          await this.settleBothSideboardsSubmitted(held.matchId, state);
-          if (this.timerContext === "sideboard" && this.timerTargetMatchId === held.matchId) {
-            this.clearActiveTimer();
-          }
+          await this.settleSubmittedSideboards(held.matchId, state);
         }
         break;
       case "ChoosePlayDraw":
@@ -5908,6 +5944,62 @@ export class P2PDraftHost {
     this.deliverAuthorizedIntergameCommand(command);
   }
 
+  /** Moves a held command one step along authorize, execute and deliver. */
+  private async continueIntergameCommand(command: DraftIntergameCommand): Promise<void> {
+    if (command.status === "Pending") {
+      await this.authorizeIntergameCommand(command);
+    } else if (command.status === "Authorized") {
+      await this.completeAuthorizedIntergameCommand(command);
+    } else if (command.status === "Executing") {
+      this.deliverAuthorizedIntergameCommand(command);
+    }
+  }
+
+  /**
+   * Whether a held command still owes a step: authorization, execution, or the
+   * delivery of an authorization not yet accepted by a seat that can be sent one.
+   */
+  private intergameCommandUnsettled(command: DraftIntergameCommand): boolean {
+    return command.status === "Pending"
+      || command.status === "Authorized"
+      || (command.status === "Executing"
+        && !this.dispatchedIntergameCommands.has(command.commandId)
+        && this.canReceiveSeatMessages(command.seat));
+  }
+
+  private sideboardStepOwed(matchId: string, state: Bo3MatchState): boolean {
+    if (!state.submittedA || !state.submittedB) return false;
+    const sideboards = this.intergameCommands.snapshot().filter((candidate) =>
+      candidate.matchId === matchId
+        && candidate.gameNumber === state.gameNumber
+        && candidate.payload.type === "SubmitSideboard");
+    return sideboards.some((candidate) => this.intergameCommandUnsettled(candidate))
+      || (!this.emittedBothSideboards.has(`${matchId}:${state.gameNumber}`)
+        && sideboards.some((candidate) => candidate.status !== "Receipted"));
+  }
+
+  private intergameStepOwed(matchId: string, state: Bo3MatchState): boolean {
+    const playDraw = this.playDrawCommandOf(matchId, state);
+    return this.sideboardStepOwed(matchId, state)
+      || (playDraw !== undefined && this.intergameCommandUnsettled(playDraw));
+  }
+
+  private playDrawCommandOf(matchId: string, state: Bo3MatchState): DraftIntergameCommand | undefined {
+    return this.intergameCommands.snapshot().find(
+      (candidate) =>
+        candidate.matchId === matchId
+        && candidate.gameNumber === state.gameNumber
+        && candidate.payload.type === "ChoosePlayDraw",
+    );
+  }
+
+  private async settleSubmittedSideboards(matchId: string, state: Bo3MatchState): Promise<void> {
+    await this.settleBothSideboardsSubmitted(matchId, state);
+    if (this.timerContext === "sideboard" && this.timerTargetMatchId === matchId) {
+      this.clearActiveTimer();
+    }
+  }
+
   private async settleBothSideboardsSubmitted(matchId: string, state: Bo3MatchState): Promise<void> {
     for (const candidate of this.intergameCommands.snapshot()) {
       if (
@@ -5917,13 +6009,7 @@ export class P2PDraftHost {
       ) {
         continue;
       }
-      if (candidate.status === "Pending") {
-        await this.authorizeIntergameCommand(candidate);
-      } else if (candidate.status === "Authorized") {
-        await this.completeAuthorizedIntergameCommand(candidate);
-      } else if (candidate.status === "Executing") {
-        this.deliverAuthorizedIntergameCommand(candidate);
-      }
+      await this.continueIntergameCommand(candidate);
     }
     const key = `${matchId}:${state.gameNumber}`;
     if (!this.emittedBothSideboards.has(key)) {
@@ -5960,13 +6046,30 @@ export class P2PDraftHost {
               && candidate.payload.type === "SubmitSideboard"
               && candidate.status === "Receipted"),
         );
+        if (complete) this.pendingReceiptContinuationsPostSave.add(receipted.commandId);
         await this.persistSessionStrict();
-        if (complete && state) await this.transitionToPlayDraw(receipted.matchId, state);
+        await this.continueReceiptedIntergameCommand(receipted);
         break;
       }
       case "ChoosePlayDraw":
+        this.pendingReceiptContinuationsPostSave.add(receipted.commandId);
         await this.persistSessionStrict();
-        await this.resolvePlayDrawChoice(receipted.matchId, receipted.payload.playFirst);
+        await this.continueReceiptedIntergameCommand(receipted);
+        break;
+    }
+  }
+
+  /** What a committed receipt moves the match to: the play/draw step or the game start. */
+  private async continueReceiptedIntergameCommand(command: DraftIntergameCommand): Promise<void> {
+    if (!this.pendingReceiptContinuationsPostSave.delete(command.commandId)) return;
+    const state = this.bo3State.get(command.matchId);
+    if (!state || state.gameNumber !== command.gameNumber) return;
+    switch (command.payload.type) {
+      case "SubmitSideboard":
+        await this.transitionToPlayDraw(command.matchId, state);
+        break;
+      case "ChoosePlayDraw":
+        await this.resolvePlayDrawChoice(command.matchId, command.payload.playFirst);
         break;
     }
   }
@@ -6000,20 +6103,9 @@ export class P2PDraftHost {
   private async autoChoosePlayDraw(matchId: string): Promise<void> {
     const state = this.bo3State.get(matchId);
     if (!state || state.loserSeat === null) return;
-    const existing = this.intergameCommands.snapshot().find(
-      (candidate) =>
-        candidate.matchId === matchId
-        && candidate.gameNumber === state.gameNumber
-        && candidate.payload.type === "ChoosePlayDraw",
-    );
+    const existing = this.playDrawCommandOf(matchId, state);
     if (existing) {
-      if (existing.status === "Pending") {
-        await this.authorizeIntergameCommand(existing);
-      } else if (existing.status === "Authorized") {
-        await this.completeAuthorizedIntergameCommand(existing);
-      } else if (existing.status === "Executing") {
-        this.deliverAuthorizedIntergameCommand(existing);
-      }
+      await this.continueIntergameCommand(existing);
       return;
     }
     await this.submitDefaultIntergameCommand(matchId, state, state.loserSeat, {
@@ -6675,6 +6767,7 @@ export class P2PDraftHost {
     this.clearOwedPublications();
     this.dispatchedIntergameCommands.clear();
     this.emittedBothSideboards.clear();
+    this.pendingReceiptContinuationsPostSave.clear();
     this.pendingSharedStackPostSave = false;
     this.pendingBotTurnsPostSave = null;
     this.perSeatWorkspaceSnapshots = new Map(
@@ -7032,6 +7125,7 @@ export class P2PDraftHost {
     this.clearOwedPublications();
     this.dispatchedIntergameCommands.clear();
     this.emittedBothSideboards.clear();
+    this.pendingReceiptContinuationsPostSave.clear();
     this.pendingSharedStackPostSave = false;
     this.pendingBotTurnsPostSave = null;
     this.guestLandSuggestionReservations.clear();

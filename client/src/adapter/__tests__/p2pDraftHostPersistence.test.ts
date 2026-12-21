@@ -6512,6 +6512,45 @@ describe("P2PDraftHost persistence disposal", () => {
       await settle(pod.priv);
       await pod.priv.mutationQueue;
     };
+    /** The host state the between-games heal rows read, beside the seat-message state. */
+    type HealedHost = SeatHost & {
+      resultState: { kind: string };
+      timerContext: string | null;
+      settlementOutbox: Map<string, unknown>;
+      settlementReceipts: Map<string, unknown>;
+      startSideboardTimer: (matchId: string, ms: number) => void;
+    };
+    const healedHost = (pod: { priv: OwedHost }) => pod.priv as unknown as HealedHost;
+    /** The host's own durability retry, whose pre-flush is the heal. */
+    const retryHeal = async (pod: Bo3Pod) => {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await settledAuthorizations(pod);
+    };
+    /** Queues the outcomes of the next saves; every later save succeeds. */
+    const saves = (...outcomes: Array<"ok" | "fail">) => {
+      saveDraftHostSession.mockReset();
+      for (const outcome of outcomes) {
+        if (outcome === "ok") saveDraftHostSession.mockResolvedValueOnce(undefined);
+        else saveDraftHostSession.mockRejectedValueOnce(new Error("save failed"));
+      }
+      saveDraftHostSession.mockResolvedValue(undefined);
+    };
+    const liveCommand = (pod: Bo3Pod, id: string) =>
+      pod.priv.intergameCommands.snapshot().find((c) => c.commandId === id)!;
+    const commandStatus = (pod: Bo3Pod, id: string) =>
+      pod.priv.intergameCommands.snapshot().find((c) => c.commandId === id)?.status;
+    const hostReceipt = (pod: Bo3Pod, id: string, receiptId: string) =>
+      pod.host.submitAuthorized(0, { ...liveCommand(pod, id), status: "Receipted", receiptId });
+    const guestReceipt = (pod: Bo3Pod, seat: number, id: string, receiptId: string) =>
+      pod.priv.handleGuestSessionMessage(seat, {
+        type: "draft_bo3_intergame_receipt", acknowledgement: commandAcknowledgement(liveCommand(pod, id)), receiptId,
+      }, pod.priv.guestSessions.get(seat));
+    /** Reopens the sideboard step of `m1`: neither side has submitted. */
+    const unsubmitted = (pod: Bo3Pod) => {
+      const state = pod.priv.bo3State.get("m1") as unknown as { submittedA: boolean; submittedB: boolean };
+      state.submittedA = false;
+      state.submittedB = false;
+    };
 
     it("delivers a play/draw authorization that met an overlapping persist once, built from the live command", async () => {
       vi.useFakeTimers();
@@ -6577,47 +6616,427 @@ describe("P2PDraftHost persistence disposal", () => {
       await pod.host.dispose();
     });
 
-    /** Two sideboard commands; the third save (the first authorization) fails, then storage heals. */
+    /**
+     * Two sideboard commands, the host's then the guest's; the third save (the first
+     * authorization) fails, and the host's own durability retry heals storage.
+     */
     async function failedSideboardAuthorization(policy: "Competitive" | "Casual") {
       const pod = intergamePod(policy);
-      if (policy === "Competitive") {
-        (pod.priv as unknown as { startSideboardTimer: (m: string, ms: number) => void }).startSideboardTimer("m1", 1_000);
-      }
-      pod.priv.bo3State.get("m1")!.gameNumber = 2;
-      const state = pod.priv.bo3State.get("m1") as unknown as { submittedA: boolean; submittedB: boolean };
-      state.submittedA = false;
-      state.submittedB = false;
-      saveDraftHostSession
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined)
-        .mockRejectedValueOnce(new Error("sideboard auth save failed"))
-        .mockResolvedValue(undefined);
+      if (policy === "Competitive") healedHost(pod).startSideboardTimer("m1", 30_000);
+      unsubmitted(pod);
+      saves("ok", "ok", "fail");
       pod.host.submitAuthorized(0, sideboardCommand(pod, 0, "sb-0"));
       pod.host.submitAuthorized(1, sideboardCommand(pod, 1, "sb-1"));
       await settledAuthorizations(pod);
+      // Reach guards: the first authorization's save failed and the guest's command is held.
+      expect(healedHost(pod).resultState.kind).not.toBe("clean");
+      expect(commandStatus(pod, "sb-1")).toBe("Pending");
+      await retryHeal(pod);
       return pod;
     }
 
-    it("delivers a sideboard authorization whose save failed once storage heals, in a pod with no clock", async () => {
+    it("resumes the held sideboard authorization after the first authorization's save heals, in a pod with no clock", async () => {
       vi.useFakeTimers();
       const pod = await failedSideboardAuthorization("Casual");
-      expect(authorizations(pod, "sb-0")).toHaveLength(0);
-      await heal(pod);
+      const guest = pod.sessions.get(1)!;
       expect(authorizations(pod, "sb-0")).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(130_000);
+      expect(countOf(guest, "draft_bo3_intergame_authorized")).toBe(1);
+      expect(eventCount(pod.events, "bo3BothSideboardsSubmitted")).toBe(1);
+      hostReceipt(pod, "sb-0", "r0");
+      guestReceipt(pod, 1, "sb-1", "r1");
+      await settledAuthorizations(pod);
+      expect(commandStatus(pod, "sb-0")).toBe("Receipted");
+      expect(commandStatus(pod, "sb-1")).toBe("Receipted");
+      expect(countOf(guest, "draft_bo3_play_draw_prompt")).toBe(1);
       expect(authorizations(pod, "sb-0")).toHaveLength(1);
+      expect(countOf(guest, "draft_bo3_intergame_authorized")).toBe(1);
       await pod.host.dispose();
     });
 
-    it("delivers a failed sideboard authorization once at the heal and not again at the clock's tick", async () => {
+    it("resumes the held sideboard authorization at the heal and leaves the sideboard clock nothing to do", async () => {
       vi.useFakeTimers();
       const pod = await failedSideboardAuthorization("Competitive");
-      expect(authorizations(pod, "sb-0")).toHaveLength(0);
-      await heal(pod);
+      const guest = pod.sessions.get(1)!;
       expect(authorizations(pod, "sb-0")).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(1_000);
+      expect(countOf(guest, "draft_bo3_intergame_authorized")).toBe(1);
+      expect(healedHost(pod).timerContext).toBeNull();
+      await vi.advanceTimersByTimeAsync(40_000);
       await settledAuthorizations(pod);
+      expect(pod.priv.intergameCommands.snapshot()).toHaveLength(2);
       expect(authorizations(pod, "sb-0")).toHaveLength(1);
+      expect(countOf(guest, "draft_bo3_intergame_authorized")).toBe(1);
+      hostReceipt(pod, "sb-0", "r0");
+      guestReceipt(pod, 1, "sb-1", "r1");
+      await settledAuthorizations(pod);
+      expect(countOf(guest, "draft_bo3_play_draw_prompt")).toBe(1);
+      expect(healedHost(pod).timerContext).toBe("playdraw");
+      await pod.host.dispose();
+    });
+
+    it("does not send the drain's queued authorization again from the resumed walk, and executes it once", async () => {
+      vi.useFakeTimers();
+      const pod = intergamePod("Casual");
+      unsubmitted(pod);
+      const guest = pod.sessions.get(1)!;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let held = false;
+      guest.send.mockImplementation(async (message: DraftP2PMessage) => {
+        if (message.type === "draft_bo3_intergame_authorized" && !held) {
+          held = true;
+          await gate;
+        }
+        guest.sent.push(message);
+      });
+      const attempts = () => guest.send.mock.calls
+        .filter(([message]) => (message as DraftP2PMessage).type === "draft_bo3_intergame_authorized").length;
+      try {
+        saves("ok", "ok", "fail");
+        pod.host.submitAuthorized(1, sideboardCommand(pod, 1, "sb-1"));
+        pod.host.submitAuthorized(0, sideboardCommand(pod, 0, "sb-0"));
+        await settledAuthorizations(pod);
+        // Reach guards: the guest's command is Executing and unsent; the host's is held.
+        expect(commandStatus(pod, "sb-1")).toBe("Executing");
+        expect(commandStatus(pod, "sb-0")).toBe("Pending");
+        expect(attempts()).toBe(0);
+        await retryHeal(pod);
+        // The drain's send is still in flight when the walk reaches the Executing command.
+        expect(held).toBe(true);
+        expect(authorizations(pod, "sb-0")).toHaveLength(1);
+        expect(attempts()).toBe(1);
+        expect(pod.priv.dispatchedIntergameCommands.has("sb-1")).toBe(false);
+        release();
+        await settledAuthorizations(pod);
+        expect(pod.priv.dispatchedIntergameCommands.has("sb-1")).toBe(true);
+        guestReceipt(pod, 1, "sb-1", "r1");
+        await settledAuthorizations(pod);
+        expect(commandStatus(pod, "sb-1")).toBe("Receipted");
+        expect(attempts()).toBe(1);
+      } finally {
+        release();
+      }
+      await pod.host.dispose();
+    });
+
+    it("heals a failed second sideboard save into both authorizations and the both-submitted event, once", async () => {
+      vi.useFakeTimers();
+      const pod = intergamePod("Casual");
+      unsubmitted(pod);
+      saves("ok", "fail");
+      pod.host.submitAuthorized(0, sideboardCommand(pod, 0, "sb-0"));
+      pod.host.submitAuthorized(1, sideboardCommand(pod, 1, "sb-1"));
+      await settledAuthorizations(pod);
+      // Reach guards: the second side's save failed with both commands held.
+      expect(commandStatus(pod, "sb-0")).toBe("Pending");
+      expect(commandStatus(pod, "sb-1")).toBe("Pending");
+      await retryHeal(pod);
+      expect(authorizations(pod, "sb-0")).toHaveLength(1);
+      expect(countOf(pod.sessions.get(1)!, "draft_bo3_intergame_authorized")).toBe(1);
+      expect(eventCount(pod.events, "bo3BothSideboardsSubmitted")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("heals the last authorization's failed save into the both-submitted event, once", async () => {
+      vi.useFakeTimers();
+      const pod = intergamePod("Casual");
+      unsubmitted(pod);
+      saves("ok", "ok", "ok", "fail");
+      pod.host.submitAuthorized(0, sideboardCommand(pod, 0, "sb-0"));
+      pod.host.submitAuthorized(1, sideboardCommand(pod, 1, "sb-1"));
+      await settledAuthorizations(pod);
+      // Reach guard: the last authorization was recorded before its save failed.
+      expect(commandStatus(pod, "sb-1")).toBe("Executing");
+      await retryHeal(pod);
+      expect(countOf(pod.sessions.get(1)!, "draft_bo3_intergame_authorized")).toBe(1);
+      expect(eventCount(pod.events, "bo3BothSideboardsSubmitted")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it.each(["Casual", "Competitive"] as const)(
+      "heals the completing sideboard receipt's failed save into one play/draw prompt (%s)",
+      async (policy) => {
+        vi.useFakeTimers();
+        const pod = intergamePod(policy);
+        unsubmitted(pod);
+        pod.host.submitAuthorized(0, sideboardCommand(pod, 0, "sb-0"));
+        pod.host.submitAuthorized(1, sideboardCommand(pod, 1, "sb-1"));
+        await settledAuthorizations(pod);
+        hostReceipt(pod, "sb-0", "r0");
+        await settledAuthorizations(pod);
+        saveDraftHostSession.mockRejectedValueOnce(new Error("receipt save failed"));
+        guestReceipt(pod, 1, "sb-1", "r1");
+        await settledAuthorizations(pod);
+        const guest = pod.sessions.get(1)!;
+        // Reach guards: the receipt is committed and no prompt went out.
+        expect(commandStatus(pod, "sb-1")).toBe("Receipted");
+        expect(countOf(guest, "draft_bo3_play_draw_prompt")).toBe(0);
+        await retryHeal(pod);
+        expect(countOf(guest, "draft_bo3_play_draw_prompt")).toBe(1);
+        const prompt = guest.sent.find((m) => m.type === "draft_bo3_play_draw_prompt");
+        expect(prompt).toMatchObject({ timerMs: policy === "Competitive" ? 10_000 : 0 });
+        expect(healedHost(pod).timerContext).toBe(policy === "Competitive" ? "playdraw" : null);
+        await retryHeal(pod);
+        expect(countOf(guest, "draft_bo3_play_draw_prompt")).toBe(1);
+        await pod.host.dispose();
+      },
+    );
+
+    it("heals a drawn game's completing receipt save into one game start", async () => {
+      vi.useFakeTimers();
+      const pod = bo3Pod({ podPolicy: "Casual", seatA: 0, seatB: 1 });
+      bo3Entry(pod, null);
+      unsubmitted(pod);
+      pod.host.submitAuthorized(0, sideboardCommand(pod, 0, "sb-0"));
+      pod.host.submitAuthorized(1, sideboardCommand(pod, 1, "sb-1"));
+      await settledAuthorizations(pod);
+      hostReceipt(pod, "sb-0", "r0");
+      await settledAuthorizations(pod);
+      saveDraftHostSession.mockRejectedValueOnce(new Error("receipt save failed"));
+      guestReceipt(pod, 1, "sb-1", "r1");
+      await settledAuthorizations(pod);
+      // Reach guard: the game state still stands after the failed receipt save.
+      expect(pod.priv.bo3State.has("m1")).toBe(true);
+      await retryHeal(pod);
+      expect(countOf(pod.sessions.get(1)!, "draft_bo3_game_start")).toBe(1);
+      expect(eventCount(pod.events, "bo3GameStart")).toBe(1);
+      expect(pod.priv.bo3State.has("m1")).toBe(false);
+      await pod.host.dispose();
+    });
+
+    it("heals the play/draw receipt's failed save into one game start with the chosen first player", async () => {
+      vi.useFakeTimers();
+      const pod = intergamePod("Casual");
+      pod.host.submitAuthorized(1, playDrawCommand(pod, 1, "pd-1"));
+      await settledAuthorizations(pod);
+      saveDraftHostSession.mockRejectedValueOnce(new Error("receipt save failed"));
+      guestReceipt(pod, 1, "pd-1", "r1");
+      await settledAuthorizations(pod);
+      // Reach guard: the receipt is committed.
+      expect(commandStatus(pod, "pd-1")).toBe("Receipted");
+      await retryHeal(pod);
+      const starts = pod.sessions.get(1)!.sent.filter((m) => m.type === "draft_bo3_game_start");
+      expect(starts).toHaveLength(1);
+      const choice = liveCommand(pod, "pd-1").payload;
+      const playFirst = choice.type === "ChoosePlayDraw" && choice.playFirst;
+      // The loser, seat 1, made the choice: it plays first when it chose to.
+      expect(starts[0]).toMatchObject({ firstPlayerSeat: playFirst ? 1 : 0 });
+      await pod.host.dispose();
+    });
+
+    it("adds nothing at the heal of an unrelated failed save in the play/draw window", async () => {
+      vi.useFakeTimers();
+      const pod = intergamePod("Casual");
+      unsubmitted(pod);
+      pod.host.submitAuthorized(0, sideboardCommand(pod, 0, "sb-0"));
+      pod.host.submitAuthorized(1, sideboardCommand(pod, 1, "sb-1"));
+      await settledAuthorizations(pod);
+      hostReceipt(pod, "sb-0", "r0");
+      guestReceipt(pod, 1, "sb-1", "r1");
+      await settledAuthorizations(pod);
+      const guest = pod.sessions.get(1)!;
+      expect(countOf(guest, "draft_bo3_play_draw_prompt")).toBe(1);
+      saveDraftHostSession.mockRejectedValueOnce(new Error("unrelated save failed"));
+      await expect(inQueue(pod, () => pod.priv.persistSessionStrict())).rejects.toThrow("unrelated save failed");
+      await settledAuthorizations(pod);
+      expect(healedHost(pod).resultState.kind).not.toBe("clean");
+      await retryHeal(pod);
+      expect(healedHost(pod).resultState.kind).toBe("clean");
+      expect(countOf(guest, "draft_bo3_play_draw_prompt")).toBe(1);
+      expect(countOf(guest, "draft_bo3_intergame_authorized")).toBe(1);
+      expect(authorizations(pod, "sb-0")).toHaveLength(1);
+      expect(eventCount(pod.events, "bo3BothSideboardsSubmitted")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    /** A four-seat pod with two matches between games: the host against seat 1, seat 2 against seat 3. */
+    async function twoMatchPod() {
+      const pod = owedPod({ podPolicy: "Casual", podSize: 4 });
+      const priv = pod.priv as unknown as SeatHost;
+      const launchOf = (matchId: string, seat: number) => ({
+        type: seat === 0 ? "HumanHost" : "HumanGuest", matchId, localSeat: seat,
+      });
+      const emptyDeck = { main_deck: [], sideboard: [], commander: [] };
+      for (const [matchId, seats] of [["m1", [0, 1]], ["m2", [2, 3]]] as const) {
+        priv.matchLaunches.set(matchId, new Map(seats.map((seat) => [seat, launchOf(matchId, seat)])));
+        priv.launchDigests.set(matchId, new Map(seats.map((seat) => [seat, draftIntergameDigest(launchOf(matchId, seat))])));
+        priv.matchDecks.set(matchId, new Map(seats.map((seat) => [seat, emptyDeck])));
+      }
+      await inQueue({ priv }, () => priv.handleMatchBetweenGamesDurably("m1", 2, matchScore, 1, 0, 1));
+      await inQueue({ priv }, () => priv.handleMatchBetweenGamesDurably("m2", 2, matchScore, 3, 2, 3));
+      const command = (matchId: string, seat: number, id: string): DraftIntergameCommand => ({
+        commandId: id,
+        matchId,
+        gameNumber: 2,
+        seat,
+        payload: { type: "SubmitSideboard", main: [], sideboard: [] },
+        launchPayload: launchOf(matchId, seat) as never,
+        launchDigest: draftIntergameDigest(launchOf(matchId, seat)),
+        payloadDigest: draftIntergameDigest({ type: "SubmitSideboard", main: [], sideboard: [] }),
+        status: "Pending",
+      });
+      return { ...pod, priv, command };
+    }
+
+    it("resumes only the owing match: a match with one sideboard submitted keeps its held command", async () => {
+      vi.useFakeTimers();
+      const pod = await twoMatchPod();
+      const status = (id: string) => pod.priv.intergameCommands.snapshot().find((c) => c.commandId === id)?.status;
+      saves("ok", "ok", "ok", "fail");
+      pod.host.submitAuthorized(2, pod.command("m2", 2, "sb-2"));
+      pod.host.submitAuthorized(0, pod.command("m1", 0, "sb-0"));
+      pod.host.submitAuthorized(1, pod.command("m1", 1, "sb-1"));
+      await settle(pod.priv);
+      await pod.priv.mutationQueue;
+      // Reach guards: m1's first authorization save failed with sb-1 held; m2 holds one submitted side.
+      expect(healedHost(pod).resultState.kind).not.toBe("clean");
+      expect(status("sb-1")).toBe("Pending");
+      expect(status("sb-2")).toBe("Pending");
+      expect(pod.priv.bo3State.get("m2")).toMatchObject({ submittedA: true, submittedB: false });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await settle(pod.priv);
+      await pod.priv.mutationQueue;
+      expect(countOf(pod.sessions.get(1)!, "draft_bo3_intergame_authorized")).toBe(1);
+      expect(status("sb-2")).toBe("Pending");
+      expect(countOf(pod.sessions.get(2)!, "draft_bo3_intergame_authorized")).toBe(0);
+      expect(pod.events.flatMap((e) => (e.type === "bo3BothSideboardsSubmitted" ? [e.matchId] : []))).toEqual(["m1"]);
+      await pod.host.dispose();
+    });
+
+    /** A settlement pod whose engine admits a result as `match_result_admission` does. */
+    function settlementPod(options: { podSize: number; authoritySeat: number; pairings: PairingView[] }) {
+      const binding = {
+        podId: "p", matchId: "m1", round: 0, sessionKey: "k", lease: "l", nonce: "n", revision: 1,
+        matchAuthoritySeat: options.authoritySeat,
+      };
+      let podStatus = "MatchInProgress";
+      let pairings = options.pairings;
+      const view = () => simpleDraftingView({ status: podStatus, pairings, current_round: 0 });
+      // A result is taken only while a match is in progress or the round is complete.
+      const reportMatchResult = vi.fn(async (matchId: string, winnerSeat: number | null) => {
+        if (podStatus !== "MatchInProgress" && podStatus !== "RoundComplete") {
+          throw new Error(`InvalidTransition from ${podStatus}`);
+        }
+        pairings = pairings.map((p): PairingView => (
+          p.match_id === matchId ? { ...p, status: "Complete", winner_seat: winnerSeat } : p
+        ));
+        if (pairings.every((p) => p.status === "Complete")) podStatus = "Complete";
+        return view();
+      });
+      const pod = owedPod({
+        podSize: options.podSize,
+        adapter: { reportMatchResult, getViewForSeat: vi.fn(async () => view()) },
+      });
+      internals(pod).matchBindings.set("m1", binding);
+      return { ...pod, binding, reportMatchResult };
+    }
+    const settlementPairing = (table: number, seatA: number, seatB: number, matchId: string): PairingView => ({
+      round: 0, table, seat_a: seatA, name_a: "A", seat_b: seatB, name_b: "B", match_id: matchId,
+      status: "Pending", winner_seat: null, score_a: null, score_b: null,
+    });
+
+    it.each([
+      { final: true, kind: "final" },
+      { final: false, kind: "non-final" },
+    ])(
+      "acknowledges a settlement retried after a failed result save from committed state, with one reducer call ($kind match)",
+      async ({ final }) => {
+        vi.useFakeTimers();
+        const pod = settlementPod({
+          podSize: 4,
+          authoritySeat: 1,
+          pairings: [settlementPairing(0, 1, 2, "m1"), ...(final ? [] : [settlementPairing(1, 0, 3, "m2")])],
+        });
+        const settlement = { binding: pod.binding, receiptId: "r1", winnerSeat: 1 };
+        const submitter = pod.sessions.get(1)!;
+        const errors: string[] = [];
+        pod.host.onEvent((e) => { if (e.type === "error") errors.push(e.message); });
+        saves("ok", "fail");
+        pod.priv.handleGuestSessionMessage(1, { type: "draft_match_settlement", settlement }, submitter);
+        await settle(pod.priv);
+        // Reach guards: the reducer ran once and its save failed, leaving no acknowledgement.
+        expect(pod.reportMatchResult).toHaveBeenCalledOnce();
+        expect(countOf(submitter, "draft_match_settlement_ack")).toBe(0);
+        await vi.advanceTimersByTimeAsync(1_000);
+        await settle(pod.priv);
+        expect(healedHost(pod).resultState.kind).toBe("clean");
+        pod.priv.handleGuestSessionMessage(1, { type: "draft_match_settlement", settlement }, submitter);
+        await settle(pod.priv);
+        expect(pod.reportMatchResult).toHaveBeenCalledOnce();
+        expect(countOf(submitter, "draft_match_settlement_ack")).toBe(1);
+        expect(errors.filter((message) => message.includes("InvalidTransition"))).toEqual([]);
+        expect(healedHost(pod).settlementOutbox.size).toBe(0);
+        expect(healedHost(pod).settlementReceipts.get("m1")).toEqual({ receiptId: "r1", revision: 1 });
+        pod.priv.handleGuestSessionMessage(1, { type: "draft_match_settlement", settlement }, submitter);
+        await settle(pod.priv);
+        expect(pod.reportMatchResult).toHaveBeenCalledOnce();
+        expect(countOf(submitter, "draft_match_settlement_ack")).toBe(2);
+        await pod.host.dispose();
+      },
+    );
+
+    it("settles the host's own settlement retried after a failed result save once", async () => {
+      vi.useFakeTimers();
+      const pod = settlementPod({ podSize: 2, authoritySeat: 0, pairings: [settlementPairing(0, 0, 1, "m1")] });
+      const settlement = { binding: pod.binding, receiptId: "r0", winnerSeat: 0 };
+      saves("ok", "fail");
+      await expect(pod.host.submitHostMatchSettlement(settlement)).rejects.toThrow("save failed");
+      // Reach guard: the reducer ran before the failed save.
+      expect(pod.reportMatchResult).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await settle(pod.priv);
+      await expect(pod.host.submitHostMatchSettlement(settlement)).resolves.toBeUndefined();
+      expect(pod.reportMatchResult).toHaveBeenCalledOnce();
+      expect(healedHost(pod).settlementReceipts.get("m1")).toEqual({ receiptId: "r0", revision: 1 });
+      expect(healedHost(pod).settlementOutbox.size).toBe(0);
+      await pod.host.dispose();
+    });
+
+    it("applies the result once on a settlement retried after a failed intent save", async () => {
+      vi.useFakeTimers();
+      const pod = settlementPod({ podSize: 3, authoritySeat: 1, pairings: [settlementPairing(0, 1, 2, "m1")] });
+      const settlement = { binding: pod.binding, receiptId: "r1", winnerSeat: 1 };
+      const submitter = pod.sessions.get(1)!;
+      saves("fail");
+      pod.priv.handleGuestSessionMessage(1, { type: "draft_match_settlement", settlement }, submitter);
+      await settle(pod.priv);
+      // Reach guard: the intent's save failed before the reducer ran.
+      expect(pod.reportMatchResult).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await settle(pod.priv);
+      pod.priv.handleGuestSessionMessage(1, { type: "draft_match_settlement", settlement }, submitter);
+      await settle(pod.priv);
+      expect(pod.reportMatchResult).toHaveBeenCalledOnce();
+      expect(countOf(submitter, "draft_match_settlement_ack")).toBe(1);
+      await pod.host.dispose();
+    });
+
+    it("does not send a seat replaced by a bot while connected its authorization again at later heals once its match's step is settled", async () => {
+      vi.useFakeTimers();
+      const pod = intergamePod("Casual");
+      unsubmitted(pod);
+      const guest = pod.sessions.get(1)!;
+      pod.priv.adapter.replaceSeatWithBot = vi.fn(async () => ({ ...pod.shared.view, status: "MatchInProgress" }));
+      pod.host.submitAuthorized(1, sideboardCommand(pod, 1, "sb-1"));
+      await settledAuthorizations(pod);
+      await pod.host.replaceSeatWithBot(1);
+      await settledAuthorizations(pod);
+      pod.host.submitAuthorized(0, sideboardCommand(pod, 0, "sb-0"));
+      await settledAuthorizations(pod);
+      // Reach guards: the seat lost its token and kept its session; the walk sent its authorization once, unmarked.
+      expect(pod.priv.seatTokens.has(1)).toBe(false);
+      expect(pod.priv.guestSessions.has(1)).toBe(true);
+      expect(commandStatus(pod, "sb-1")).toBe("Executing");
+      expect(countOf(guest, "draft_bo3_intergame_authorized")).toBe(1);
+      expect(pod.priv.dispatchedIntergameCommands.has("sb-1")).toBe(false);
+      for (let heal = 1; heal <= 2; heal++) {
+        saveDraftHostSession.mockRejectedValueOnce(new Error("unrelated save failed"));
+        await expect(inQueue(pod, () => pod.priv.persistSessionStrict())).rejects.toThrow("unrelated save failed");
+        await settledAuthorizations(pod);
+        expect(healedHost(pod).resultState.kind).not.toBe("clean");
+        await retryHeal(pod);
+        expect(healedHost(pod).resultState.kind).toBe("clean");
+      }
+      expect(countOf(guest, "draft_bo3_intergame_authorized")).toBe(1);
       await pod.host.dispose();
     });
 
@@ -7086,6 +7505,44 @@ describe("P2PDraftHost persistence disposal", () => {
         hold.release();
         await quiesce(pod);
       }
+
+      it("a heal's resumed sideboard authorization rejected by a close reaches the reconnected seat once and executes once", async () => {
+        vi.useFakeTimers();
+        const pod = intergamePod("Casual");
+        unsubmitted(pod);
+        const first = productionSeat(pod, 1);
+        saves("ok", "ok", "fail");
+        pod.host.submitAuthorized(0, sideboardCommand(pod, 0, "sb-0"));
+        pod.host.submitAuthorized(1, sideboardCommand(pod, 1, "sb-1"));
+        await quiesce(pod);
+        // Reach guard: the first authorization's save failed with the guest's command held.
+        expect(commandStatus(pod, "sb-1")).toBe("Pending");
+        const hold = holdEncode("draft_bo3_intergame_authorized");
+        try {
+          await vi.advanceTimersByTimeAsync(1_000);
+          await quiesce(pod);
+          // Reach guards: the heal's pass attempted the send, the close rejected it, and the seat is away.
+          expect(hold.isStarted()).toBe(true);
+          await rejectHeld(first, hold, pod);
+        } finally {
+          hold.release();
+          hold.restore();
+        }
+        expect(pod.priv.disconnectedSeats.has(1)).toBe(true);
+        expect(await wireCount(first.conn, "draft_bo3_intergame_authorized")).toBe(0);
+
+        const second = await productionReconnect(pod, 1, "t1");
+        expect(await wireCount(second.conn, "draft_bo3_intergame_authorized")).toBe(1);
+        await second.conn.receiveRaw(await encodeDraftWireMessage({
+          type: "draft_bo3_intergame_receipt",
+          acknowledgement: commandAcknowledgement(liveCommand(pod, "sb-1")),
+          receiptId: "receipt-1",
+        }));
+        await quiesce(pod);
+        expect(commandStatus(pod, "sb-1")).toBe("Receipted");
+        expect(await wireCount(second.conn, "draft_bo3_intergame_authorized")).toBe(1);
+        await pod.host.dispose();
+      });
 
       it("a queued authorization rejected by a close reaches the reconnected seat once and executes once", async () => {
         vi.useFakeTimers();
