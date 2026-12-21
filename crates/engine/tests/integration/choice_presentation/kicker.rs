@@ -133,6 +133,11 @@ pub(super) fn finished<'a>(
     assert_eq!(*actual_mana_spent, spent, "{}", obj.name);
     if let Some(a) = ability {
         assert_eq!(a.context.kickers_paid, paid);
+        assert_eq!(
+            a.context.additional_cost_payments, obj.additional_cost_payments,
+            "{}",
+            obj.name
+        );
     }
     ability.as_deref()
 }
@@ -148,7 +153,7 @@ fn multi(n: u32) -> Value {
 pub(super) fn typed(r: &GameRunner, id: ObjectId, c: &str, family: Value) -> Value {
     expected_offer(r, id, c, family, None)
 }
-fn expected_offer(
+pub(super) fn expected_offer(
     r: &GameRunner,
     id: ObjectId,
     c: &str,
@@ -715,15 +720,27 @@ fn localized_kickers() {
     finished(&r, id, &[First; 3], 6);
 }
 
-use engine::types::ability::{AdditionalCostInstanceKey, AdditionalCostOrigin as Origin};
+use engine::types::ability::{
+    AdditionalCostInstanceKey, AdditionalCostInstancePayment as Payment,
+    AdditionalCostOrigin as Origin,
+};
 pub(super) fn queued(
     r: &GameRunner,
     id: ObjectId,
     want: Origin,
     n: u32,
 ) -> AdditionalCostInstanceKey {
-    let (cost, p) = offer(r, id);
     legacy(r);
+    queue_key(r, id, want, n)
+}
+
+pub(super) fn queue_key(
+    r: &GameRunner,
+    id: ObjectId,
+    want: Origin,
+    n: u32,
+) -> AdditionalCostInstanceKey {
+    let (cost, p) = offer(r, id);
     let key = p.additional_cost_prompt.expect("active queue key");
     assert_eq!(key.origin, want);
     assert_eq!(p.additional_cost_queue[0].key(), key);
@@ -785,11 +802,13 @@ pub(super) fn target_if_needed(r: &mut GameRunner, id: ObjectId) {
 fn response_costs(name: &str, budget: &str, origin: Origin) {
     for i in [0, 1] {
         let (mut r, id, shock, bears) = response(name, budget);
-        target_if_needed(&mut r, shock);
         if origin == Origin::Other {
+            target_if_needed(&mut r, shock);
+            assert_eq!(offer(&r, id).1.ability.targets, [TargetRef::Object(shock)]);
             legacy(&r);
             assert!(matches!(offer(&r,id).0,AdditionalCost::Choice(v) if v.len()==2));
         } else {
+            assert!(offer(&r, id).1.ability.targets.is_empty());
             queued(&r, id, origin, 0);
         }
         answer(&mut r, i);
@@ -880,7 +899,14 @@ fn unless_payment() {
         );
     }
 }
-pub(super) fn queued_and_printed(name: &str, budget: &str, origin: Origin, base: i32, extra: i32) {
+pub(super) fn queued_and_printed(
+    name: &str,
+    budget: &str,
+    origin: Origin,
+    base: i32,
+    extra: i32,
+    offspring_price: Option<&str>,
+) {
     for i in [0, 1] {
         let (mut s, id) = board(name, budget);
         let fodder = card(
@@ -904,6 +930,9 @@ pub(super) fn queued_and_printed(name: &str, budget: &str, origin: Origin, base:
                     && !p.deferred_target_selection
             );
             None
+        } else if let Some(price) = offspring_price {
+            super::offspring::presented(&r, id, price);
+            Some(queue_key(&r, id, origin, 0))
         } else {
             Some(queued(&r, id, origin, 0))
         };
@@ -916,16 +945,26 @@ pub(super) fn queued_and_printed(name: &str, budget: &str, origin: Origin, base:
         if origin == Origin::Replicate {
             target_if_needed(&mut r, fodder);
         }
-        finished(&r, id, &[], (base + if i == 0 { extra } else { 0 }) as u32);
+        let spent = (base + if i == 0 { extra } else { 0 }) as u32;
+        let ability = finished(&r, id, &[], spent);
+        assert_eq!(
+            r.state().players[0].mana_pool.total(),
+            budget.len() - spent as usize,
+            "{name}"
+        );
+        if origin == Origin::Replicate {
+            assert_eq!(ability.unwrap().targets, [TargetRef::Object(fodder)]);
+        }
         if let Some(key) = key {
+            assert_eq!(key.origin_ordinal, 0);
+            let mut expected = Payment::new(origin, 1);
+            if matches!(origin, Origin::Printed | Origin::Bargain) {
+                expected.objects_paid = 1;
+            }
             assert_eq!(
-                r.state().objects[&id]
-                    .additional_cost_payments
-                    .iter()
-                    .any(|p| p.origin == key.origin
-                        && p.origin_ordinal == key.origin_ordinal
-                        && p.count == 1),
-                i == 0
+                r.state().objects[&id].additional_cost_payments,
+                &[expected][..1 - i],
+                "{name}"
             );
         }
         if matches!(origin, Origin::Printed | Origin::Bargain) || extra < 0 {
@@ -936,37 +975,44 @@ pub(super) fn queued_and_printed(name: &str, budget: &str, origin: Origin, base:
 
 #[test]
 fn offspring_queue() {
-    queued_and_printed("Agate Instigator", "CCRR", Origin::Offspring, 2, 2);
+    queued_and_printed(
+        "Agate Instigator",
+        "CCRR",
+        Origin::Offspring,
+        2,
+        2,
+        Some("{1}{R}"),
+    );
 }
 
 #[test]
 fn squad_queue() {
-    queued_and_printed("Arco-Flagellant", "CCCCCCB", Origin::Squad, 3, 2);
+    queued_and_printed("Arco-Flagellant", "CCCCCCB", Origin::Squad, 3, 2, None);
 }
 
 #[test]
 fn replicate_queue() {
-    queued_and_printed("Shattering Spree", "RRR", Origin::Replicate, 1, 1);
+    queued_and_printed("Shattering Spree", "RRR", Origin::Replicate, 1, 1, None);
 }
 
 #[test]
 fn bargain_queue() {
-    queued_and_printed("Beseech the Mirror", "CBBB", Origin::Bargain, 4, 0);
+    queued_and_printed("Beseech the Mirror", "CBBB", Origin::Bargain, 4, 0, None);
 }
 
 #[test]
 fn linked_queue() {
-    queued_and_printed("Plumb the Forbidden", "CB", Origin::Printed, 2, 0);
+    queued_and_printed("Plumb the Forbidden", "CB", Origin::Printed, 2, 0, None);
 }
 
 #[test]
 fn printed_optional() {
-    queued_and_printed("Undergrowth", "CCRG", Origin::Other, 1, 3);
+    queued_and_printed("Undergrowth", "CCRG", Origin::Other, 1, 3, None);
 }
 
 #[test]
 fn offering_optional() {
-    queued_and_printed("Patron of the Akki", "CCCCRR", Origin::Other, 6, -1);
+    queued_and_printed("Patron of the Akki", "CCCCRR", Origin::Other, 6, -1, None);
 }
 
 #[test]
@@ -1088,17 +1134,22 @@ fn copy_kicked() {
         }
     }
 }
+pub(super) fn teamwork_offer() -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
+    let (mut s, id) = board("Too Evil to Stay Dead", "CCB");
+    let tapper = card(&mut s, P0, "Serra Angel", Zone::Battlefield);
+    let high = card(&mut s, P0, "Serra Angel", Zone::Graveyard);
+    let low = card(&mut s, P0, BEARS, Zone::Graveyard);
+    // Keep two legal choices on decline so the engine cannot auto-select.
+    card(&mut s, P0, LION, Zone::Graveyard);
+    let r = start(s, id);
+    assert!(offer(&r, id).1.ability.targets.is_empty());
+    queued(&r, id, Origin::Teamwork, 0);
+    (r, id, tapper, high, low)
+}
 #[test]
 fn teamwork_targets() {
     for i in [0, 1] {
-        let (mut s, id) = board("Too Evil to Stay Dead", "CCB");
-        let tapper = card(&mut s, P0, "Serra Angel", Zone::Battlefield);
-        let high = card(&mut s, P0, "Serra Angel", Zone::Graveyard);
-        let low = card(&mut s, P0, BEARS, Zone::Graveyard);
-        // Keep two legal choices on decline so the engine cannot auto-select.
-        card(&mut s, P0, LION, Zone::Graveyard);
-        let mut r = start(s, id);
-        queued(&r, id, Origin::Teamwork, 0);
+        let (mut r, id, tapper, high, low) = teamwork_offer();
         answer(&mut r, i);
         payment(&mut r, &[tapper]);
         if i == 1 {
@@ -1144,27 +1195,31 @@ fn teamwork_modes() {
     answer(&mut r, 1);
     finished(&r, id, &[], 7);
 }
+pub(super) fn conspire_offer() -> (GameRunner, ObjectId, [ObjectId; 2]) {
+    let (mut s, id) = board("Aethertow", "");
+    for n in ["Wastes", "Wastes", "Wastes", "Plains"] {
+        card(&mut s, P0, n, Zone::Battlefield);
+    }
+    let bears = card(&mut s, P1, BEARS, Zone::Battlefield);
+    let lions = [0, 1].map(|_| card(&mut s, P0, LION, Zone::Battlefield));
+    let mut r = build(s);
+    r.state_mut().active_player = P1;
+    r.state_mut().priority_player = P1;
+    r.state_mut()
+        .set_waiting_for(WaitingFor::Priority { player: P1 });
+    r.advance_to_phase(Phase::DeclareAttackers);
+    r.declare_attackers(&[(bears, AttackTarget::Player(P0))])
+        .unwrap();
+    r.act(GameAction::PassPriority).unwrap();
+    cast(&mut r, id);
+    assert_eq!(offer(&r, id).1.ability.targets, [TargetRef::Object(bears)]);
+    queued(&r, id, Origin::Conspire, 0);
+    (r, id, lions)
+}
 #[test]
 fn conspire_queue() {
     for i in [0, 1] {
-        let (mut s, id) = board("Aethertow", "");
-        for n in ["Wastes", "Wastes", "Wastes", "Plains"] {
-            card(&mut s, P0, n, Zone::Battlefield);
-        }
-        let bears = card(&mut s, P1, BEARS, Zone::Battlefield);
-        let lions = [0, 1].map(|_| card(&mut s, P0, LION, Zone::Battlefield));
-        let mut r = build(s);
-        r.state_mut().active_player = P1;
-        r.state_mut().priority_player = P1;
-        r.state_mut()
-            .set_waiting_for(WaitingFor::Priority { player: P1 });
-        r.advance_to_phase(Phase::DeclareAttackers);
-        r.declare_attackers(&[(bears, AttackTarget::Player(P0))])
-            .unwrap();
-        r.act(GameAction::PassPriority).unwrap();
-        cast(&mut r, id);
-        assert_eq!(offer(&r, id).1.ability.targets, [TargetRef::Object(bears)]);
-        queued(&r, id, Origin::Conspire, 0);
+        let (mut r, id, lions) = conspire_offer();
         answer(&mut r, i);
         payment(&mut r, &lions);
         finished(&r, id, &[], 4);
@@ -1307,20 +1362,25 @@ fn nonmana_offers() {
         }
     }
 }
+pub(super) fn mandatory_offer() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let (mut s, id) = board("Bone Shards", "B");
+    let bears = card(&mut s, P0, BEARS, Zone::Battlefield);
+    let shock = card(&mut s, P0, "Shock", Zone::Hand);
+    let lion = card(&mut s, P1, LION, Zone::Battlefield);
+    let mut r = start(s, id);
+    select(&mut r, vec![TargetRef::Object(lion)]);
+    let AdditionalCost::Choice(costs) = offer(&r, id).0 else {
+        panic!()
+    };
+    assert_eq!(costs.len(), 2);
+    assert_eq!(offer(&r, id).1.ability.targets, [TargetRef::Object(lion)]);
+    legacy(&r);
+    (r, id, bears, shock)
+}
 #[test]
 fn mandatory_branches() {
     for i in [0, 1] {
-        let (mut s, id) = board("Bone Shards", "B");
-        let bears = card(&mut s, P0, BEARS, Zone::Battlefield);
-        let shock = card(&mut s, P0, "Shock", Zone::Hand);
-        let lion = card(&mut s, P1, LION, Zone::Battlefield);
-        let mut r = start(s, id);
-        select(&mut r, vec![TargetRef::Object(lion)]);
-        let AdditionalCost::Choice(costs) = offer(&r, id).0 else {
-            panic!()
-        };
-        assert_eq!(costs.len(), 2);
-        legacy(&r);
+        let (mut r, id, bears, shock) = mandatory_offer();
         answer(&mut r, i);
         payment(&mut r, &[[bears, shock][i]]);
         finished(&r, id, &[], 1);
@@ -1684,7 +1744,9 @@ fn permission_identity() {
 pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     let (mut s, gonti) = board(
         "Gonti, Lord of Luxury",
-        if name == buyback::DRAW {
+        if name == "Agate Instigator" {
+            "CCBBCCRR"
+        } else if name == buyback::DRAW {
             "CCBBCCCCCU"
         } else {
             "CCBBCCCRR"
@@ -1713,7 +1775,7 @@ pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     assert!(r.state().objects[&id].face_down);
     let grants = r.state().objects[&id].casting_permissions.clone();
     cast(&mut r, id);
-    if name != KAVU && name != buyback::DRAW {
+    if name != KAVU && name != buyback::DRAW && name != "Agate Instigator" {
         select(&mut r, vec![TargetRef::Player(P1)]);
     }
     let p = offer(&r, id).1;
@@ -1802,6 +1864,8 @@ pub(super) fn kicker_with_controller(
     for _ in 0..lands {
         card(&mut s, P0, land, Zone::Battlefield);
     }
+    // Give the decision controller an independent mana source to detect a wrong payer.
+    card(&mut s, P1, land, Zone::Battlefield);
     pool(&mut s, P1, "CCCC");
     let mut r = build(s);
     bind_interaction_authority(r.state_mut(), InteractionSessionId("wire".into())).unwrap();

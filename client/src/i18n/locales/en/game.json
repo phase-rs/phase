@@ -981,7 +981,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} mana",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}} colors",
+    "paidColorsSpent_one": "{{count}} color",
+    "paidColorsSpent_few": "{{count}} colors",
+    "paidColorsSpent_many": "{{count}} colors",
+    "paidColorsSpent_other": "{{count}} colors",
     "paidKicked": "kicked",
     "paidKickedTimes": "kicked ×{{count}}",
     "paidAdditionalCost": "extra cost",
@@ -2327,6 +2330,11 @@
     "attachments": "With {{names}}"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "Pay offspring {{cost}}?",
+      "pay": "Pay offspring",
+      "without": "Continue without offspring"
+    },
     "buyback": {
       "question": "Pay buyback {{cost}}?",
       "pay": "Pay buyback",

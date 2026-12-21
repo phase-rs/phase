@@ -63,18 +63,18 @@ function damageAmount(value: unknown): number | undefined {
   if (typeof amount === "number" && Number.isInteger(amount) && amount > 0 && amount <= 0x7fffffff) return amount;
 }
 
-function buybackOptions(
+function keywordOptions(
   { cost, pending_cast, origin, gift_kind, times_kicked }: OptionalCostWaitingFor["data"],
   view: ChoicePresentation,
   opportunity: string | undefined,
   t: TFunction<"game">,
 ) {
   const { question, source, outcomes, interaction_id: id } = view;
-  if (question?.type !== "PayBuyback" || cost.type !== "Optional"
+  if (question?.type !== "PayKeywordCost" || cost.type !== "Optional"
     || cost.data?.cost?.type !== "Mana" || !matchesCost(question.cost, cost.data.cost.cost)
     || (cost.data.repeatable !== undefined && cost.data.repeatable !== false)
     || cost.data.printed_additional_cost_ordinal != null || times_kicked !== 0
-    || (origin != null && origin !== "Other") || gift_kind != null
+    || gift_kind != null
     || (opportunity !== undefined && opportunity !== id)
     || (source != null && (typeof source.name !== "string" || !source.name.trim()))
     || (source?.object_id != null && (!Number.isSafeInteger(source.object_id)
@@ -85,9 +85,22 @@ function buybackOptions(
       && (row.answer?.type === "Accept" || row.answer?.type === "Decline")
       && row.label?.type === row.answer.type)) return;
 
-  const labels = { Accept: t("optionalCost.buyback.pay"), Decline: t("optionalCost.buyback.without") };
+  let key: "buyback" | "offspring";
+  switch (question.keyword) {
+    case "Buyback":
+      if (origin != null && origin !== "Other") return;
+      key = "buyback";
+      break;
+    case "Offspring":
+      if (origin !== "Offspring") return;
+      key = "offspring";
+      break;
+    default:
+      return;
+  }
+  const labels = { Accept: t(`optionalCost.${key}.pay`), Decline: t(`optionalCost.${key}.without`) };
   return {
-    title: t("optionalCost.buyback.question", { cost: symbols(question.cost) }),
+    title: t(`optionalCost.${key}.question`, { cost: symbols(question.cost) }),
     options: outcomes.map(({ answer, tone }) => ({ id: answer.type, label: labels[answer.type], tone })),
   };
 }
@@ -151,11 +164,11 @@ export function OptionalCostModalContent({
 }: OptionalCostModalProps) {
   const { t } = useTranslation("game");
   if (presentation && (!opportunity || !presentation.interaction_id || opportunity === presentation.interaction_id)) {
-    const buyback = presentation.question?.type === "PayBuyback";
-    const prompt = buyback
-      ? buybackOptions(waitingFor.data, presentation, opportunity, t)
+    const fixedKeyword = presentation.question?.type === "PayKeywordCost";
+    const prompt = fixedKeyword
+      ? keywordOptions(waitingFor.data, presentation, opportunity, t)
       : kickerOptions(waitingFor.data, presentation, t);
-    const source = buyback && presentation.source?.object_id == null ? null : presentation.source;
+    const source = fixedKeyword && presentation.source?.object_id == null ? null : presentation.source;
     if (prompt) return (
       <ChoiceModal
         {...prompt}

@@ -3618,19 +3618,22 @@ struct Declaration<'a> {
     announcement: &'a StackEntry,
 }
 
-fn declaration(state: &GameState) -> Option<Declaration<'_>> {
+fn declaration(state: &GameState, expected: AdditionalCostOrigin) -> Option<Declaration<'_>> {
     use crate::types::game_state::SpellAlternativeCostElection::{Legacy, Offered};
     let WaitingFor::OptionalCostChoice {
         player,
         cost,
         times_kicked,
         pending_cast: pending,
-        origin: AdditionalCostOrigin::Other,
+        origin,
         gift_kind: None,
     } = &state.waiting_for
     else {
         return None;
     };
+    if *origin != expected {
+        return None;
+    }
     let spell = state.objects.get(&pending.object_id)?;
     // CR 601.2a: proposing the spell moves its card to the stack. This entry
     // represents it there; the engine keeps `obj.zone` at the origin until
@@ -3648,9 +3651,7 @@ fn declaration(state: &GameState) -> Option<Declaration<'_>> {
         || spell.card_id != pending.card_id
         || pending.ability.controller != *player
         || pending.ability.source_id != spell.id
-        || pending.additional_cost_prompt.is_some()
         || pending.paying_additional_cost.is_some()
-        || !pending.additional_cost_queue.is_empty()
         || matches!(pending.alternative_cost_election, Offered | Legacy)
     {
         return None;
@@ -3663,6 +3664,12 @@ fn declaration(state: &GameState) -> Option<Declaration<'_>> {
         pending,
         announcement,
     })
+}
+
+fn unkeyed_declaration(state: &GameState) -> Option<Declaration<'_>> {
+    let d = declaration(state, AdditionalCostOrigin::Other)?;
+    (d.pending.additional_cost_prompt.is_none() && d.pending.additional_cost_queue.is_empty())
+        .then_some(d)
 }
 
 // CR 702.27a: the printed optional slot mirrors the keyword's cost.
@@ -3685,10 +3692,14 @@ pub(super) fn unique_buyback(keywords: &[Keyword], offered: &AbilityCost) -> boo
         && instances.next().is_none()
 }
 
-/// CR 702.27a + CR 601.2b: prove only the declared addition. Prior keyed
-/// payments and changes to the total do not identify this keyword.
-pub(super) fn buyback_declaration(state: &GameState) -> Option<ManaCost> {
-    use crate::types::ability::{AdditionalCostRepeatability::Once, CharacteristicSetRef};
+/// CR 601.2a + CR 601.2b: a fixed optional addition belongs to one
+/// provisional spell, after any alternative price election. Kicker retains
+/// its own sequencing and announcement policy.
+fn fixed_keyword_offer<'a>(
+    state: &GameState,
+    declaration: &Declaration<'a>,
+) -> Option<(&'a AbilityCost, &'a ManaCost)> {
+    use crate::types::ability::AdditionalCostRepeatability::Once;
     use crate::types::game_state::SpellAlternativeCostElection::Undecided;
     let Declaration {
         player,
@@ -3696,7 +3707,7 @@ pub(super) fn buyback_declaration(state: &GameState) -> Option<ManaCost> {
         times_kicked: 0,
         pending: p,
         announcement,
-    } = declaration(state)?
+    } = *declaration
     else {
         return None;
     };
@@ -3729,7 +3740,15 @@ pub(super) fn buyback_declaration(state: &GameState) -> Option<ManaCost> {
     {
         return None;
     }
-    let spell = &state.objects[&p.object_id];
+    Some((offered, price))
+}
+
+fn printed_declaration_face<'a>(
+    state: &'a GameState,
+    declaration: &Declaration<'_>,
+) -> Option<&'a crate::types::card::CardFace> {
+    use crate::types::ability::CharacteristicSetRef;
+    let spell = &state.objects[&declaration.pending.object_id];
     let printed = spell.printed_ref.as_ref()?;
     let face = state.card_db.as_ref()?.get_face_by_printed_ref(printed)?;
     if spell.face_down
@@ -3738,15 +3757,31 @@ pub(super) fn buyback_declaration(state: &GameState) -> Option<ManaCost> {
         || spell.characteristic_set() != CharacteristicSetRef::Own
         || spell.base_printed_ref.as_ref() != Some(printed)
         || spell.name != printed.face_name
-        || ![&face.card_type, &spell.base_card_types, &spell.card_types]
-            .iter()
-            .all(|ty| {
-                ty.core_types
-                    .iter()
-                    .any(|t| matches!(t, CoreType::Instant | CoreType::Sorcery))
-            })
-        || face.additional_cost.as_ref() != Some(cost)
-        || spell.additional_cost.as_ref() != Some(cost)
+        || face.additional_cost.as_ref() != Some(declaration.cost)
+        || spell.additional_cost.as_ref() != Some(declaration.cost)
+    {
+        return None;
+    }
+    Some(face)
+}
+
+/// CR 702.27a + CR 601.2b: prove only the declared addition. Prior keyed
+/// payments and changes to the total do not identify this keyword.
+pub(super) fn buyback_declaration(state: &GameState) -> Option<ManaCost> {
+    let d = unkeyed_declaration(state)?;
+    let (offered, price) = fixed_keyword_offer(state, &d)?;
+    let Declaration {
+        player, pending: p, ..
+    } = d;
+    let spell = &state.objects[&p.object_id];
+    let face = printed_declaration_face(state, &d)?;
+    if ![&face.card_type, &spell.base_card_types, &spell.card_types]
+        .iter()
+        .all(|ty| {
+            ty.core_types
+                .iter()
+                .any(|t| matches!(t, CoreType::Instant | CoreType::Sorcery))
+        })
         || ![&face.keywords, &spell.base_keywords, &spell.keywords]
             .iter()
             .all(|ks| unique_buyback(ks, offered))
@@ -3755,6 +3790,80 @@ pub(super) fn buyback_declaration(state: &GameState) -> Option<ManaCost> {
             &super::casting::effective_spell_keywords(state, player, p.object_id),
             offered,
         )
+    {
+        return None;
+    }
+    Some(price.clone())
+}
+
+/// CR 601.2b: a restored prompt key identifies an instance, not its price.
+/// Reproduce the one-shot producer's policy without advancing the queue.
+fn keyed_declaration(
+    state: &GameState,
+    origin: AdditionalCostOrigin,
+) -> Option<(Declaration<'_>, &ManaCost)> {
+    let d = declaration(state, origin)?;
+    let (offered, price) = fixed_keyword_offer(state, &d)?;
+    let p = d.pending;
+    let head = p.additional_cost_queue.first()?;
+    let context = &p.ability.context;
+    if head.origin != origin
+        || p.additional_cost_prompt != Some(head.key())
+        || head.cost != *d.cost
+        || p.additional_cost_decided
+        || !p.declared_mana_additions.is_empty()
+        || !context.additional_cost_payments.is_empty()
+        || context.additional_cost_paid
+        || context.additional_cost_payment_count != 0
+    {
+        return None;
+    }
+
+    // Only a singleton declaration with no other outstanding obligation
+    // has a proven history here. Keep ordinals from the original queue.
+    let effective = build_effective_additional_cost_queue(state, d.player, p.object_id);
+    let position = effective
+        .iter()
+        .position(|instance| instance.key() == head.key())?;
+    let remaining = &effective[position..];
+    if remaining != p.additional_cost_queue.as_slice()
+        || remaining.len() != 1
+        || effective
+            .iter()
+            .filter(|instance| instance.origin == origin)
+            .count()
+            != 1
+        || !additional_cost_declaration_is_offerable(state, d.player, p, offered.clone()).ok()?
+    {
+        return None;
+    }
+    Some((d, price))
+}
+
+pub(super) fn unique_offspring(keywords: &[Keyword], price: &ManaCost) -> bool {
+    keywords
+        .iter()
+        .filter_map(|keyword| match keyword {
+            Keyword::Offspring(cost) => Some(cost),
+            _ => None,
+        })
+        .eq(std::iter::once(price))
+}
+
+/// CR 702.175a + CR 702.175b: each instance has its own election. The
+/// effective queue uses the instance-preserving grant collector, including
+/// equal and transient grants. A missing grant source alone proves nothing.
+pub(super) fn offspring_declaration(state: &GameState) -> Option<ManaCost> {
+    let (d, price) = keyed_declaration(state, AdditionalCostOrigin::Offspring)?;
+    let Declaration { pending: p, .. } = d;
+    let spell = &state.objects[&p.object_id];
+    let face = printed_declaration_face(state, &d)?;
+    if ![&face.card_type, &spell.base_card_types, &spell.card_types]
+        .iter()
+        .all(|ty| ty.core_types.contains(&CoreType::Creature))
+        || ![&face.keywords, &spell.base_keywords, &spell.keywords]
+            .iter()
+            .all(|ks| unique_offspring(ks, price))
     {
         return None;
     }
@@ -3777,7 +3886,7 @@ pub(super) fn kicker_declaration(
         times_kicked,
         pending,
         ..
-    } = declaration(state)?;
+    } = unkeyed_declaration(state)?;
     let AdditionalCost::Kicker {
         costs: offered,
         repeatability,

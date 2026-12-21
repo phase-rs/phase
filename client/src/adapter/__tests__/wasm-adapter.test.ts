@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { onTestFinished, describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import digChoiceFixture from "../../../../fixtures/adapter-contract/waiting_for_dig_choice.json";
 import {
   WasmAdapter,
@@ -1044,6 +1044,11 @@ describe("WasmAdapter", () => {
     const { declarationCases, declarationProjection } = await import("./buybackFixture");
     if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
     await adapter.initialize();
+    const submit = path === "worker" ? mockWorkerClient.submitAction : submitActionJs;
+    if (path !== "worker") {
+      submitActionJs.mockReturnValue({ status: "applied", result: { events: [], log_entries: [] } });
+      onTestFinished(() => { submitActionJs.mockReset(); });
+    }
     for (const name of declarationCases) {
       const { deriveChoice, expectChoice, chooser } = declarationProjection(name);
       const envelope = { state: buildGameState(), derived: deriveChoice(0) };
@@ -1058,11 +1063,11 @@ describe("WasmAdapter", () => {
       }
       expectChoice(await adapter.getState(), chooser === 0);
       expectChoice((await adapter.getViewerTransitionSnapshot(1, [])).state, chooser === 1);
-    }
-    for (const action of kickerActions) {
-      if (path !== "worker") submitActionJs.mockReturnValueOnce({ status: "applied", result: { events: [], log_entries: [] } });
-      await adapter.submitAction(action, 0);
-      expect(path === "worker" ? mockWorkerClient.submitAction : submitActionJs).toHaveBeenLastCalledWith(0, action);
+      for (const action of kickerActions) {
+        const before = submit.mock.calls.length;
+        await adapter.submitAction(action, chooser);
+        expect(submit.mock.calls.slice(before), name).toEqual([[chooser, action]]);
+      }
     }
   });
 
