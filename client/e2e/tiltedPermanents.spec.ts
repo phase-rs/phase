@@ -257,6 +257,10 @@ async function loadBoard(page: Page, setup: Setup, state = boardState(setup)) {
         animationSpeedMultiplier: motion ? 1 : 0, masterVolume: 0, sfxVolume: 0, musicVolume: 0,
         battlefieldCardDisplay: display, tapRotation, logPanelLastChoice: log,
         cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false, priorityPassingMode: "FullControl",
+        // First-run tips stay hidden: the FlowHelpNudge tip ("Phase skips are automatic … Learn Flow") sits in the bottom-right
+        // corner and, once the land row is lower on the taller board, covers the exiled Glass Casket ghost, so "every control in a
+        // seat still gets its tap" failed with "the exile ghost has no exposed point". The tips are not what this spec tests.
+        dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
       },
     }));
   }, { display: setup.display, tapRotation: setup.tapRotation, layout: setup.layout, cardSize: setup.cardSize ?? "medium", log: setup.log ?? "closed", motion: setup.motion ?? false });
