@@ -1,16 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction } from "../../adapter/types.ts";
+import type { DispatchOutcome } from "../dispatch.ts";
 
-// A plain function, not `vi.fn`: a `vi.fn` mock attaches its own handlers to
-// every promise it returns (to record settled results), which would hide a
-// rejection the pointer boundary leaves unhandled.
-let dispatchImpl: (action: GameAction) => Promise<void> = () => Promise.resolve();
+// A plain function, not `vi.fn`: the tests control the outcome promise directly.
+let dispatchImpl: (action: GameAction) => Promise<DispatchOutcome> = () => Promise.resolve({ status: "applied" });
 const dispatched: GameAction[] = [];
+const reported: { error: unknown; action?: GameAction }[] = [];
 vi.mock("../dispatch.ts", () => ({
-  dispatchAction: (action: GameAction) => {
+  dispatchActionWithOutcome: (action: GameAction) => {
     dispatched.push(action);
     return dispatchImpl(action);
+  },
+  reportActionError: (error: unknown, action?: GameAction) => {
+    reported.push({ error, action });
   },
 }));
 
@@ -24,18 +27,6 @@ vi.mock("../../components/animation/cardVfx/cardAnchors.ts", async () => {
 
 const { ATTACHMENT_CONTROL_ATTRIBUTE, retainTouchTracking, UN_TOUCH_ATTRIBUTE } = await import("../unTouch.ts");
 
-/** A refused dispatch that records whether anyone handles its rejection. */
-class Refusal extends Promise<void> {
-  handled = false;
-  override then<A = void, B = never>(
-    onFulfilled?: ((value: void) => A | PromiseLike<A>) | null,
-    onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null,
-  ): Promise<A | B> {
-    if (onRejected) this.handled = true;
-    return super.then(onFulfilled, onRejected);
-  }
-}
-
 const touchAction: GameAction = {
   type: "UnAction",
   data: { action: { type: "TouchObject", data: { target: { object_id: 1, incarnation: 0 } } } },
@@ -48,7 +39,8 @@ describe("Un-card touch pointer boundary", () => {
 
   beforeEach(() => {
     dispatched.length = 0;
-    dispatchImpl = () => Promise.resolve();
+    reported.length = 0;
+    dispatchImpl = () => Promise.resolve({ status: "applied" });
     card = document.createElement("div");
     card.setAttribute("data-permanent-card", "1");
     card.setAttribute(UN_TOUCH_ATTRIBUTE, "1");
@@ -72,13 +64,13 @@ describe("Un-card touch pointer boundary", () => {
     document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId, buttons: 1, pointerType: "touch" }));
   }
 
-  it("consumes a refused touch on both pointer routes, and a later entry still touches", () => {
-    const refusals: Refusal[] = [];
-    dispatchImpl = () => {
-      const refusal = new Refusal((_, reject) => reject(new Error("Too many of your touches are still waiting to resolve")));
-      refusals.push(refusal);
-      return refusal;
-    };
+  it("consumes a refused touch on both pointer routes, and a later entry still touches", async () => {
+    const errors = [
+      new Error("Too many of your touches are still waiting to resolve"),
+      new Error("Too many of your touches are still waiting to resolve"),
+    ];
+    let created = 0;
+    dispatchImpl = () => Promise.resolve({ status: "refused", error: errors[created++] });
 
     // Uncaptured route, then captured route: both refused by the engine.
     over(card, 1);
@@ -86,10 +78,11 @@ describe("Un-card touch pointer boundary", () => {
     Object.defineProperty(document, "elementFromPoint", { value: () => under, configurable: true });
     capturedMove(5);
     expect(dispatched).toEqual([touchAction, touchAction]);
-    expect(refusals.map((refusal) => refusal.handled)).toEqual([true, true]);
+    await Promise.resolve();
+    expect(reported).toEqual(errors.map((error) => ({ error, action: touchAction })));
 
     // A later valid entry on each route still sends exactly one touch.
-    dispatchImpl = () => Promise.resolve();
+    dispatchImpl = () => Promise.resolve({ status: "applied" });
     over(elsewhere, 1);
     over(card, 1);
     under = elsewhere;
@@ -97,6 +90,22 @@ describe("Un-card touch pointer boundary", () => {
     under = card;
     capturedMove(5);
     expect(dispatched).toEqual([touchAction, touchAction, touchAction, touchAction]);
+    await Promise.resolve();
+    expect(reported).toHaveLength(2);
+  });
+
+  it("reports an engine-refused touch once and an applied touch not at all", async () => {
+    const error = new Error("refused");
+    dispatchImpl = () => Promise.resolve({ status: "refused", error });
+    over(card, 3);
+    await Promise.resolve();
+    expect(reported).toEqual([{ error, action: touchAction }]);
+
+    dispatchImpl = () => Promise.resolve({ status: "applied" });
+    over(elsewhere, 3);
+    over(card, 3);
+    await Promise.resolve();
+    expect(reported).toHaveLength(1);
   });
 
   it("treats an attachment control inside a touchable card as outside the touch region", () => {
