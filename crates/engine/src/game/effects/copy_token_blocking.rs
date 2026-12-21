@@ -15,8 +15,9 @@ use crate::types::zones::Zone;
 /// For each attacking creature matched by `source_filter`, create a token that's
 /// a copy of it (CR 707.2) and put that token onto the battlefield blocking the
 /// attacker it copies (CR 506.3e + CR 509.1g). Mirror Match is the canonical
-/// card. The created token ids are republished to `state.last_created_token_ids`
-/// so a composed delayed trigger can exile "those tokens" at end of combat via
+/// card. Each copy batch's ids are published to `state.last_created_token_ids`
+/// (and adopted into the parked owner across a replacement pause) so a composed
+/// delayed trigger can exile "those tokens" at end of combat via
 /// `TargetFilter::LastCreated`.
 pub fn resolve(
     state: &mut GameState,
@@ -57,7 +58,7 @@ pub fn resolve(
         .filter(|id| matches_target_filter(state, *id, &source_filter, &filter_ctx))
         .collect();
 
-    let mut all_created: Vec<ObjectId> = Vec::new();
+    let mut requests = Vec::with_capacity(attacker_ids.len());
     for attacker_id in attacker_ids {
         // CR 707.2: create one token copy of this specific attacker, delegating
         // to the single-authority token-copy resolver so copiable values,
@@ -79,7 +80,9 @@ pub fn resolve(
         // CR 509.4 + CR 614.1a + CR 614.6: pin the attacker each copy enters
         // blocking. The pin rides the copy spec through the replacement
         // pipeline, so a creation that pauses on an optional replacement still
-        // places its block when token entry happens.
+        // places its block when token entry happens. The attacker ids come from
+        // the battlefield scan at resolution start and nothing mutates the
+        // board before this capture, so the pin is live at this instant.
         let Some(blocking_attacker) = state
             .objects
             .get(&attacker_id)
@@ -87,27 +90,21 @@ pub fn resolve(
         else {
             continue;
         };
-        crate::game::effects::token_copy::resolve_blocking(
-            state,
-            &copy_ability,
-            blocking_attacker,
-            events,
-        )?;
-
-        // CR 506.3a + CR 707.2: an animated attacker's copy may be a noncreature.
-        // Track every created token for the delayed exile even if it can't block;
-        // eligible copies already enter blocking their original through the pin.
-        all_created.extend(state.last_created_token_ids.iter().copied());
+        requests.push((copy_ability, blocking_attacker));
     }
 
-    // CR 603.7c + CR 701.36a: republish the full created-token set so a composed
-    // "exile those tokens at end of combat" delayed trigger snapshots all copies
-    // via `TargetFilter::LastCreated` rather than just the last loop iteration's.
-    // A paused creation publishes its ids when it resumes; a completed effect
-    // that created nothing must still clear a stale ledger from an earlier
-    // effect so "those tokens" cannot bind them.
-    if !super::waits_for_resolution_choice(&state.waiting_for) || !all_created.is_empty() {
-        state.last_created_token_ids = all_created;
+    // CR 603.7a + CR 608.2c: this effect owns only the token ids
+    // its own creation publishes. Clear the shared ledger before proposing so
+    // a pause on an optional replacement cannot leave an earlier effect's ids
+    // for a downstream "those tokens" anaphor; the parked CopyToken owner
+    // republishes only its own batch ids when it resumes
+    // (`drain_copy_token_resolution`'s `state.last_created_token_ids =
+    // pending.created_ids`). All attackers' copy batches ride one CreateToken
+    // event so a replacement pause parks a single owner covering every
+    // attacker instead of a second drive running under the live prompt.
+    state.last_created_token_ids.clear();
+    if !requests.is_empty() {
+        crate::game::effects::token_copy::resolve_blocking_attackers(state, requests, events)?;
     }
 
     events.push(GameEvent::EffectResolved {

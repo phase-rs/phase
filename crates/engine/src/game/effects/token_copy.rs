@@ -392,28 +392,110 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    resolve_with_blocking_attacker(state, ability, None, events)
+    let Some(batches) = collect_copy_batches(state, ability, None, events)? else {
+        return Ok(());
+    };
+    finish_copy_token_batches(state, ability, batches, events)
 }
 
-/// CR 509.4 + CR 614.1a + CR 614.6: [`resolve`] for a copy instruction whose
-/// copies enter blocking `blocking_attacker` (Mirror Match). The pin rides each
-/// [`CopyTokenSpec::blocking_attacker`] so token entry places the block even
-/// when creation pauses on an optional replacement first.
-pub(crate) fn resolve_blocking(
+/// CR 509.4 + CR 614.1a + CR 614.6: resolve one Mirror Match instruction whose
+/// per-attacker copies enter blocking the attacker they copy. Each request is a
+/// `CopyTokenOf` ability for one attacker plus the live attacker incarnation
+/// pin; all requests' batches are proposed through one `CreateToken` event so a
+/// replacement pause parks one owner for every attacker and resumes them
+/// together. The pin rides each [`CopyTokenSpec::blocking_attacker`] so token
+/// entry places the block even after a replacement pause.
+pub(crate) fn resolve_blocking_attackers(
     state: &mut GameState,
-    ability: &ResolvedAbility,
-    blocking_attacker: ObjectIncarnationRef,
+    requests: Vec<(ResolvedAbility, ObjectIncarnationRef)>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    resolve_with_blocking_attacker(state, ability, Some(blocking_attacker), events)
+    let mut batches: Vec<PendingCopyTokenBatch> = Vec::new();
+    let mut effect_kind = EffectKind::CopyTokenOf;
+    let mut source_id = ObjectId(0);
+    for (index, (ability, blocking_attacker)) in requests.into_iter().enumerate() {
+        if index == 0 {
+            effect_kind = EffectKind::from(&ability.effect);
+            source_id = ability.source_id;
+        }
+        // `resolve_token_owner` reads the same owner filter for every request;
+        // if the creator has left, `no_token` already emitted the applicable
+        // EffectResolved and cleared the ledger.
+        let Some(mut request_batches) =
+            collect_copy_batches(state, &ability, Some(blocking_attacker), events)?
+        else {
+            return Ok(());
+        };
+        batches.append(&mut request_batches);
+    }
+    if batches.is_empty() {
+        state.last_created_token_ids.clear();
+        events.push(GameEvent::EffectResolved {
+            kind: effect_kind,
+            source_id,
+            subject: None,
+        });
+        return Ok(());
+    }
+    drive_copy_token_batches(
+        state,
+        VecDeque::from(batches),
+        effect_kind,
+        source_id,
+        events,
+    );
+    Ok(())
 }
 
-fn resolve_with_blocking_attacker(
+fn finish_copy_token_batches(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    batches: Vec<PendingCopyTokenBatch>,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    if batches.is_empty() {
+        // CR 609.3 + CR 101.3: "Do as much as possible" — when the copy source
+        // resolves empty, `CopyTokenOf` is a clean zero-token no-op rather than an
+        // error. This is required for an unattached Springheart Nantuko: its
+        // `target: AttachedTo` host resolves empty when the card is not bestowed
+        // onto a creature, so the copy makes nothing and the chained
+        // `Not(IfYouDo)` Insect-token fallback can still fire. `EffectResolved` is
+        // still emitted so the chain treats the effect as resolved.
+        //
+        // No tokens created — clear the per-resolution token-id ledger so a
+        // downstream "the token created this way" anaphor does not pick up a
+        // stale id from an earlier resolution. Engine bookkeeping, not a
+        // CR-specified rule.
+        state.last_created_token_ids = Vec::new();
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::from(&ability.effect),
+            source_id: ability.source_id,
+            subject: None,
+        });
+        return Ok(());
+    }
+
+    // CR 707.2 + CR 115.1d: Create `count` independent copy-tokens per copy
+    // source. All source values were read in Step 1, before the first creation,
+    // so later SBAs (e.g., legendary rule) see identical copies. The drain can
+    // pause and resume when the `CreateToken` replacement pipeline requires a
+    // CR 616.1 choice.
+    drive_copy_token_batches(
+        state,
+        VecDeque::from(batches),
+        EffectKind::from(&ability.effect),
+        ability.source_id,
+        events,
+    );
+    Ok(())
+}
+
+fn collect_copy_batches(
     state: &mut GameState,
     ability: &ResolvedAbility,
     blocking_attacker: Option<ObjectIncarnationRef>,
     events: &mut Vec<GameEvent>,
-) -> Result<(), EffectError> {
+) -> Result<Option<Vec<PendingCopyTokenBatch>>, EffectError> {
     // Extract the owner filter from the effect; the entry state (and the
     // per-source count) resolves through the shared `CopyEntryState::resolve`
     // so an in-event substitute reads the same values.
@@ -433,7 +515,8 @@ fn resolve_with_blocking_attacker(
     let Some(token_owner) =
         crate::game::effects::token::resolve_token_owner(state, ability, owner_filter)
     else {
-        return crate::game::effects::token::no_token(state, ability, events);
+        crate::game::effects::token::no_token(state, ability, events)?;
+        return Ok(None);
     };
 
     // Steps 1–2 (copy-source resolution + spec build) are the shared
@@ -445,50 +528,16 @@ fn resolve_with_blocking_attacker(
         }
     }
 
-    // CR 609.3 + CR 101.3: "Do as much as possible" — when the copy source
-    // resolves empty, `CopyTokenOf` is a clean zero-token no-op rather than an
-    // error. This is required for an unattached Springheart Nantuko: its
-    // `target: AttachedTo` host resolves empty when the card is not bestowed
-    // onto a creature, so the copy makes nothing and the chained
-    // `Not(IfYouDo)` Insect-token fallback can still fire. `EffectResolved` is
-    // still emitted so the chain treats the effect as resolved.
-    if specs.is_empty() {
-        // No tokens created — clear the per-resolution token-id ledger so a
-        // downstream "the token created this way" anaphor does not pick up a
-        // stale id from an earlier resolution. Engine bookkeeping, not a
-        // CR-specified rule.
-        state.last_created_token_ids = Vec::new();
-        events.push(GameEvent::EffectResolved {
-            kind: EffectKind::from(&ability.effect),
-            source_id: ability.source_id,
-            subject: None,
-        });
-        return Ok(());
-    }
-
-    // CR 707.2 + CR 115.1d: Create `count` independent copy-tokens per copy
-    // source. All source values were read in Step 1, before the first creation,
-    // so later SBAs (e.g., legendary rule) see identical copies. The drain can
-    // pause and resume when the `CreateToken` replacement pipeline requires a
-    // CR 616.1 choice.
-    let mut remaining = VecDeque::with_capacity(specs.len());
-    for spec in specs {
-        remaining.push_back(PendingCopyTokenBatch {
-            owner: token_owner,
-            count,
-            copy: Box::new(spec),
-        });
-    }
-
-    drive_copy_token_batches(
-        state,
-        remaining,
-        EffectKind::from(&ability.effect),
-        ability.source_id,
-        events,
-    );
-
-    Ok(())
+    Ok(Some(
+        specs
+            .into_iter()
+            .map(|spec| PendingCopyTokenBatch {
+                owner: token_owner,
+                count,
+                copy: Box::new(spec),
+            })
+            .collect(),
+    ))
 }
 
 /// CR 707.2 + CR 608.2h: which copy source a copy effect reads.
