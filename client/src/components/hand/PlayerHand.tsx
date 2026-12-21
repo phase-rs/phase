@@ -47,7 +47,7 @@ import {
 } from "./handInsertionSlot.ts";
 import { useCastableZoneObjects } from "../../hooks/useCastableZoneObjects.ts";
 import { pendingCastForSeat } from "../../viewmodel/pendingCast.ts";
-import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
+import { useFlightVeil, useHandFlightVeil } from "../../hooks/useFlightVeil.ts";
 import { useStillPendingCast } from "../../hooks/useStillPendingCast.ts";
 import { useRestingHover } from "../../hooks/useRestingHover.ts";
 import { ZONE_THEME, type ZoneTheme } from "../../viewmodel/zoneAffordance.ts";
@@ -1258,7 +1258,8 @@ const HandCard = memo(function HandCard({
     (s) =>
       s.mobileHandGesture?.objectId === objectId && s.mobileHandGesture.phase !== "preview",
   );
-  const flightHidden = useFlightVeil(objectId, "hand");
+  const veil = useHandFlightVeil(objectId);
+  const flightHidden = veil.hidden;
   // While a draw is being brought into the hand, the neighbours must open room
   // together: a per-card stagger would keep the last card moving after the
   // draw commits, and the flight waits on the fan settling.
@@ -1453,7 +1454,7 @@ const HandCard = memo(function HandCard({
   // any castable wings. `index`/`handSize` remain purely for the reorder system.
 
   const instantHover = !isMobile && !slimBar;
-  const click = useClickPointerType(gesture.surface.onPointerDownCapture);
+  const click = useClickPointerType(gesture.surface.onPointerDownCapture, veil.interrupt);
   const layer = useFanCardLayer(gesture, {
     position: fanIndex, slimBar, expanded, active: isSelected || lifted, instantHover,
   });
@@ -1568,17 +1569,17 @@ const HandCard = memo(function HandCard({
       onMouseLeave={isMobile || slimBar ? undefined : (event) => onMouseLeave(objectId, event.relatedTarget)}
       data-hand-held-source={isMobileDragged || undefined}
       aria-hidden={isMobileDragged || undefined}
-      // The class keeps the veil: a layout projection resets an inline
-      // visibility while the fan re-lays out around an exiting card.
+      // Keep concealment independent of Motion's layout projection and opacity
+      // animation. Only the cancel return leaves the real box hit-testable.
       className={`relative leading-[0] select-none${slimBar ? " [&:not([data-carry-slot])]:[pointer-events:var(--tap-through-events,auto)]" : ""} ${
         isMobileDragged ? "w-0 overflow-hidden opacity-0" : ""
       } ${
         isMobile ? "" : "cursor-pointer"
-      }${flightHidden ? " invisible" : ""}`}
+      }${veil.invisible ? " invisible" : veil.interrupt ? " opacity-0!" : ""}`}
       style={{
         marginLeft: isMobileDragged ? 0 : marginLeft,
         zIndex: slimBar ? undefined : zIndex,
-        visibility: flightHidden ? "hidden" : undefined,
+        visibility: veil.invisible ? "hidden" : undefined,
       }}
       {...(isMobile ? {
         // A tablet hold can outlive the layout switch. Only its own click

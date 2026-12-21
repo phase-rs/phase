@@ -9,6 +9,7 @@ import type {
   ShardChoice,
 } from "../../adapter/types.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import {
   abilityCostToManaShards,
@@ -43,6 +44,9 @@ export function ManaPaymentUI() {
   const waitingFor = useGameStore((s) => s.waitingFor);
   const gameState = useGameStore((s) => s.gameState);
   const dispatch = useGameStore((s) => s.dispatch);
+  // CR 733.1: CancelCast carries SpellCastCancelled, so it goes through the
+  // animation pipeline instead of the store's direct commit.
+  const cancelDispatch = useGameDispatch();
   const canAct = useCanActForWaitingState();
 
   const isManaPayment = waitingFor?.type === "ManaPayment";
@@ -322,8 +326,8 @@ export function ManaPaymentUI() {
   }, [dispatch, isPhyrexianPayment, phyrexianChoices, phyrexianShards]);
 
   const handleCancel = useCallback(() => {
-    dispatch({ type: "CancelCast" });
-  }, [dispatch]);
+    void cancelDispatch({ type: "CancelCast" });
+  }, [cancelDispatch]);
 
   // Total life cost from phyrexian choices
   const lifeCost = useMemo(() => {
