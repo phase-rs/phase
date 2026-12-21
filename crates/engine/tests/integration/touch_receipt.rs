@@ -13,9 +13,7 @@ use engine::game::layers::flush_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::takeback::{RewindTarget, TakebackLedger, TakebackOutcome, TakebackResolution};
-use engine::types::ability::{
-    ChosenAttribute, ControllerRef, StaticDefinition, TargetFilter, TypedFilter,
-};
+use engine::types::ability::{AbilityKind, ChosenAttribute, Effect};
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
@@ -27,7 +25,6 @@ use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
 use engine::types::player::PlayerId;
-use engine::types::statics::{ActivationExemption, CostModifyMode, StaticMode};
 use engine::types::un_actions::{PhysicalTell, UnAction, UnTell};
 use engine::types::zones::Zone;
 
@@ -642,76 +639,73 @@ fn a_rejected_action_after_a_touch_keeps_the_receipt() {
     assert!(own_touch(runner.state(), Some(P0)).is_some());
 }
 
-fn reducer(amount: u32, minimum_mana: Option<u32>) -> StaticDefinition {
-    StaticDefinition::new(StaticMode::ReduceAbilityCost {
-        mode: CostModifyMode::Reduce,
-        keyword: "activated".to_string(),
-        amount,
-        minimum_mana,
-        dynamic_count: None,
-        exemption: ActivationExemption::None,
-        activator: None,
-        targets: None,
-        frequency: None,
-    })
-    .affected(TargetFilter::Typed(
-        TypedFilter::creature().controller(ControllerRef::You),
-    ))
-}
-
-/// A reversed action raises the revision and clears the receipt. A reversal
-/// only answers an open cast/activation prompt, so the test reaches the real
-/// OrderCostReductions prompt, installs a current receipt there, and elects the
-/// unpayable order.
+/// A reversed action raises the revision and clears the receipt. The board is
+/// the printed Golden Egg under P0 along with the printed Sam, Loyal Attendant
+/// ("Activated abilities of Foods you control cost {1} less to activate.") and
+/// Forensic Gadgeteer ("Activated abilities of artifacts you control cost {1}
+/// less to activate. This effect can't reduce the mana in that cost to less
+/// than one mana."). P0 has no mana. Golden Egg's life ability costs
+/// {2}, {T}, Sacrifice this artifact: You gain 3 life. Applying Forensic
+/// Gadgeteer then Sam reduces it to {0}; applying Sam then Forensic Gadgeteer
+/// reduces it to {1}, which P0 cannot pay (CR 601.2f). Activating that ability
+/// opens WaitingFor::OrderCostReductions directly, with no X announcement.
+///
+/// In play no current receipt can exist while this prompt is open: opening the
+/// prompt is itself an action, which clears the receipt and raises the
+/// revision. The test installs a receipt by hand only to check that electing
+/// the unpayable order reverses and cleans it up.
 #[test]
 fn a_reversed_action_raises_the_revision_and_clears_the_receipt() {
+    let db = load_db().expect("integration card fixture must load");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    // Constructed because the OrderCostReductions prompt needs two differently floored reducers.
-    scenario
-        .add_creature(P0, "Floored reducer", 1, 1)
-        .with_static_definition(reducer(2, Some(2)));
-    scenario
-        .add_creature(P0, "Unfloored reducer", 1, 1)
-        .with_static_definition(reducer(3, None));
-    let source = scenario
-        .add_creature_from_oracle(P0, "Activator", 2, 2, "{X}{5}, {T}: You gain X life.")
-        .id();
-    scenario.with_mana_pool(
-        P0,
-        vec![ManaUnit::new(
-            ManaType::Colorless,
-            ObjectId(0),
-            false,
-            vec![],
-        )],
-    );
+    let egg = scenario.add_real_card(P0, "Golden Egg", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Sam, Loyal Attendant", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Forensic Gadgeteer", Zone::Battlefield, db);
     let mut runner = scenario.build();
-    let ability_index = runner.state().objects[&source]
+    let ability_index = runner.state().objects[&egg]
         .abilities
         .iter()
-        .position(|ability| matches!(ability.kind, engine::types::ability::AbilityKind::Activated))
-        .expect("the activator has an activated ability");
+        .position(|ability| {
+            matches!(ability.kind, AbilityKind::Activated)
+                && matches!(&*ability.effect, Effect::GainLife { .. })
+        })
+        .expect("Golden Egg has its {2} life ability");
+    let life_before = runner.life(P0);
     runner
         .act(GameAction::ActivateAbility {
-            source_id: source,
+            source_id: egg,
             ability_index,
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("the activation reaches its X announcement");
-    runner
-        .act(GameAction::ChooseX { value: 0 })
-        .expect("a legal X");
+        .expect("the activation reaches its cost election");
     let state = runner.state_mut();
-    let order = match &state.waiting_for {
-        WaitingFor::OrderCostReductions { outcomes, .. } => outcomes[1].order.clone(),
+    let (order, hybrid_announcement) = match &state.waiting_for {
+        WaitingFor::OrderCostReductions { outcomes, .. } => {
+            assert_eq!(
+                outcomes.len(),
+                2,
+                "the two orders lock two distinct costs: {outcomes:?}"
+            );
+            let mut costs: Vec<u32> = outcomes
+                .iter()
+                .map(|outcome| outcome.locked_cost.mana_value())
+                .collect();
+            costs.sort_unstable();
+            assert_eq!(costs, vec![0, 1]);
+            let outcome = outcomes
+                .iter()
+                .find(|outcome| outcome.locked_cost.mana_value() == 1)
+                .expect("one order locks {1}");
+            (outcome.order.clone(), outcome.hybrid_announcement.clone())
+        }
         other => panic!("expected the cost election, got {other:?}"),
     };
     let revision = state.state_revision;
-    let incarnation = state.objects[&source].incarnation;
+    let incarnation = state.objects[&egg].incarnation;
     state.touch_receipt = Some(TouchReceipt {
         actor: P0,
-        target: ObjectIncarnationRef::of(source, incarnation),
+        target: ObjectIncarnationRef::of(egg, incarnation),
         from_revision: revision.saturating_sub(1),
         at_revision: revision,
     });
@@ -725,7 +719,7 @@ fn a_reversed_action_raises_the_revision_and_clears_the_receipt() {
         P0,
         GameAction::OrderCostReductions {
             order,
-            hybrid_announcement: Vec::new(),
+            hybrid_announcement,
         },
     )
     .expect("a legal election is not an error");
@@ -733,6 +727,10 @@ fn a_reversed_action_raises_the_revision_and_clears_the_receipt() {
     assert_eq!(runner.state().state_revision, revision + 1);
     assert_eq!(runner.state().touch_receipt, None);
     assert_eq!(own_touch(runner.state(), Some(P0)), None);
+    let egg_after = &runner.state().objects[&egg];
+    assert_eq!(egg_after.zone, Zone::Battlefield);
+    assert!(!egg_after.tapped);
+    assert_eq!(runner.life(P0), life_before);
 }
 
 /// An error after the revision bump leaves no receipt behind. A fresh scene
