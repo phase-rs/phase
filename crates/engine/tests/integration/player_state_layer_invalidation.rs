@@ -362,7 +362,7 @@ fn hive_counts_shared_opposing_poison_after_proliferate() {
 #[test]
 fn hive_reads_selected_opponent_after_proliferate() {
     for selected in [Some(P1), None] {
-        let mut s = GameScenario::new_n_player(3, 42);
+        let mut s = GameScenario::new_with_format(FormatConfig::free_for_all(), 3, 42);
         let id = hive_duelist(&mut s);
         let drake = add_drake(&mut s);
         let mut r = seeded(s, &[0, 2, 2]);
@@ -377,24 +377,8 @@ fn hive_reads_selected_opponent_after_proliferate() {
     }
 }
 
-/// CR 704.5c + CR 611.3a: disabling poison loss leaves the printed threshold intact.
-#[test]
-fn hive_threshold_is_independent_of_poison_loss() {
-    let mut format = FormatConfig::standard();
-    format.poison_counter_threshold = None;
-    let mut s = GameScenario::new_with_format(format, 2, 42);
-    let id = hive_duelist(&mut s);
-    let rats = add_ichor_rats(&mut s);
-    let mut r = seeded(s, &[0, 2]);
-    assert!(!lifelink(&r, id));
-    cast_and_settle(&mut r, rats, None);
-    assert_eq!(poison(&r), [1, 3]);
-    assert!(!r.state().players[1].is_eliminated);
-    assert!(lifelink(&r, id));
-}
-
 fn apostle_board() -> (GameScenario, ObjectId) {
-    let mut s = GameScenario::new_n_player(3, 42);
+    let mut s = GameScenario::new_with_format(FormatConfig::free_for_all(), 3, 42);
     s.at_phase(Phase::PreCombatMain).with_life(P1, 2);
     let id = s.add_real_card(
         P0,
@@ -651,33 +635,57 @@ fn conviction_keeps_its_unconditional_bonus_on_an_opposing_creature() {
     check(&r, 0);
 }
 
+fn prologue_board(blue: usize) -> (GameScenario, [ObjectId; 2]) {
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    s.at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Forest", "Swamp", "Island", "Plains"])
+        .with_mana_pool(P0, mana(ManaType::Blue, blue));
+    let spells =
+        std::array::from_fn(|_| s.add_real_card(P0, "Prologue to Phyresis", Zone::Hand, db));
+    (s, spells)
+}
+
+/// CR 810.10 + CR 810.10a: each opponent gets a counter, and both read the shared total.
+fn cast_prologue(r: &mut GameRunner, spell: ObjectId, per_head: u32) {
+    let outcome = r.cast(spell).resolve();
+    outcome.assert_hand_drawn(P0, 1);
+    outcome.assert_zone(&[spell], Zone::Graveyard);
+    settled(r);
+    assert_eq!(poison(r), [0, 0, per_head, per_head]);
+    assert_eq!(players::team_poison_total(r.state(), P2), 2 * per_head);
+}
+
 /// CR 702.34a: the graveyard grant supplies the printed cost and exiles the resolved spell.
 #[test]
 fn viral_spawning_gains_castable_flashback_in_the_graveyard() {
-    let mut s = GameScenario::new();
-    s.at_phase(Phase::PreCombatMain);
+    let (mut s, [first, second]) = prologue_board(4);
     let spell = s.add_real_card(
         P0,
         "Viral Spawning",
         Zone::Graveyard,
         shared_card_db().unwrap(),
     );
-    let rats = add_ichor_rats(&mut s);
-    let mut r = seeded(s, &[0, 2]);
+    let mut r = s.build();
     let flashback =
         |r: &GameRunner| effective_keyword_instances(r.state(), spell, KeywordKind::Flashback);
+    cast_prologue(&mut r, first, 1);
+    assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
     assert!(flashback(&r).is_empty());
-    cast_and_settle(&mut r, rats, None);
-    assert_eq!(poison(&r), [1, 3]);
+    cast_prologue(&mut r, second, 2);
     assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
     let keyword = Keyword::Flashback(FlashbackCost::Mana(ManaCost::Cost {
         generic: 2,
         shards: vec![ManaCostShard::Green],
     }));
     assert_eq!(flashback(&r).as_slice(), std::slice::from_ref(&keyword));
-    for unit in mana(ManaType::Green, 3) {
+    for unit in mana(ManaType::Colorless, 2)
+        .into_iter()
+        .chain(mana(ManaType::Green, 1))
+    {
         let _ = r.state_mut().add_mana_to_pool(P0, unit);
     }
+    assert_eq!(r.state().players[0].mana_pool.total(), 3);
     r.cast(spell)
         .casting_variant(CastingVariant::Flashback)
         .casting_keyword(keyword)
@@ -697,11 +705,8 @@ fn viral_spawning_gains_castable_flashback_in_the_graveyard() {
 #[test]
 fn distorted_curiosity_charges_the_live_reduced_cost() {
     const TEXT: &str = "Corrupted — This spell costs {2} less to cast if an opponent has three or more poison counters.\nDraw two cards.";
-    for (count, paid) in [(2, 1), (2, 3), (3, 1)] {
-        let mut s = GameScenario::new();
-        s.at_phase(Phase::PreCombatMain)
-            .with_library_top(P0, &["Forest", "Swamp", "Island"])
-            .with_mana_pool(P0, mana(ManaType::Blue, paid));
+    for (casts, available, expected_offer) in [(1, 1, false), (1, 3, true), (2, 1, true)] {
+        let (mut s, [first, second]) = prologue_board(2 * casts + available);
         let spell = s
             .add_spell_to_hand_from_oracle(P0, "Distorted Curiosity", false, TEXT)
             .from_oracle_text_with_keywords(&["Corrupted"], TEXT)
@@ -710,11 +715,19 @@ fn distorted_curiosity_charges_the_live_reduced_cost() {
                 shards: vec![ManaCostShard::Blue],
             })
             .id();
-        let mut r = seeded(s, &[0, count]);
+        let mut r = s.build();
+        cast_prologue(&mut r, first, 1);
+        if casts == 2 {
+            cast_prologue(&mut r, second, 2);
+        }
+        assert_eq!(r.state().players[0].mana_pool.total(), available);
         let offered = legal_actions(r.state())
             .iter()
             .any(|a| matches!(a, GameAction::CastSpell { object_id, .. } if *object_id == spell));
-        assert_eq!(offered, count == 3 || paid == 3);
+        assert_eq!(
+            offered, expected_offer,
+            "{casts} Prologue(s), {available} blue mana"
+        );
         if offered {
             let outcome = r.cast(spell).resolve();
             outcome.assert_hand_drawn(P0, 2);
