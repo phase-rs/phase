@@ -118853,7 +118853,7 @@ fn single_target_die_exile_distinguishes_delivery_from_declared_target() {
 }
 
 #[test]
-fn compound_damage_and_creature_source_keep_their_existing_die_exile_binding() {
+fn compound_damage_keeps_its_binding_and_a_creature_source_reads_recipients() {
     let spike = parse_oracle_text(
         "Devoid (This card has no color.)\nSerpentine Spike deals 2 damage to target creature, 3 damage to another target creature, and 4 damage to a third target creature. If a creature dealt damage this way would die this turn, exile it instead.",
         "Serpentine Spike",
@@ -118879,7 +118879,18 @@ fn compound_damage_and_creature_source_keep_their_existing_die_exile_binding() {
         .find(|def| def.mode == TriggerMode::Attacks)
         .expect("attack trigger");
     let attack_damage = attack.execute.as_deref().expect("attack damage");
-    for (head, damage_nodes) in [(spike_damage, 3), (attack_damage, 1)] {
+    for (head, damage_nodes, expected) in [
+        (
+            spike_damage,
+            3,
+            ReplacementRecipient::Filter(TargetFilter::Any),
+        ),
+        (
+            attack_damage,
+            1,
+            ReplacementRecipient::PriorDamageRecipients,
+        ),
+    ] {
         let mut node = head;
         for _ in 0..damage_nodes {
             assert!(
@@ -118892,17 +118903,10 @@ fn compound_damage_and_creature_source_keep_their_existing_die_exile_binding() {
                 .as_deref()
                 .expect("damage continues to the die-exile rider");
         }
-        assert!(
-            matches!(
-                node.effect.as_ref(),
-                Effect::AddTargetReplacement {
-                    target: ReplacementRecipient::Filter(TargetFilter::Any),
-                    ..
-                }
-            ),
-            "{:?}",
-            node.effect
-        );
+        let Effect::AddTargetReplacement { target, .. } = node.effect.as_ref() else {
+            panic!("expected the die-exile rider, got {:?}", node.effect);
+        };
+        assert_eq!(*target, expected);
     }
 }
 

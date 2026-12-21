@@ -9911,3 +9911,37 @@ mod chain_description_backfill_tests {
 pub struct InstructionCardTypeBinding {
     pub answer: Option<CoreType>,
 }
+
+#[cfg(test)]
+mod exact_damage_receipt_serde_tests {
+    use super::*;
+    use crate::types::identifiers::ObjectId;
+
+    /// CR 608.2c: a save made after a paused instruction has already dealt some
+    /// of its damage keeps who was dealt it.
+    #[test]
+    fn recorded_recipients_survive_a_round_trip() {
+        let pin = ObjectIncarnationRef {
+            object_id: ObjectId(7),
+            incarnation: 2,
+        };
+        let pins = std::sync::Arc::new(vec![pin]);
+        for result in [
+            DamageInstructionResult::Dealt {
+                recipient: Some(pin),
+                exact_recipients: Some(pins.clone()),
+            },
+            DamageInstructionResult::AwaitingDelivery {
+                amount: 2,
+                excess: None,
+                recipient: AwaitedDamageRecipient::Single { recipient: pin },
+                exact_recipients: Some(pins.clone()),
+                fight_fought_creature: None,
+            },
+        ] {
+            let saved = serde_json::to_string(&result).expect("save");
+            let restored: DamageInstructionResult = serde_json::from_str(&saved).expect("restore");
+            assert_eq!(restored, result);
+        }
+    }
+}

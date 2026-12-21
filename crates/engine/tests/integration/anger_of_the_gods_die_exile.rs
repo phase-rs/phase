@@ -1382,7 +1382,8 @@ fn pillar_of_flame_exile_rider_resumes_after_original_hit_replacement_order() {
     assert_damage(paused.events(), pillar, original, &[]);
     assert_damage(paused.events(), pillar, recipient, &[]);
 
-    // Save and restore at the pause: the parked rider must keep its damage receipts.
+    // Save and restore at the pause. No damage is recorded yet, so this covers the parked
+    // rider and its empty receipt list; a recorded list is covered in types/ability.rs.
     let saved = serde_json::to_string(runner.state()).expect("save at the replacement choice");
     assert!(
         saved.contains("\"exact_recipients\""),

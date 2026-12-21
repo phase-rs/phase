@@ -36331,7 +36331,7 @@ fn preceding_damage_effect(clauses: &[ClauseIr]) -> Option<&Effect> {
 ///
 /// CR 608.2c + CR 614.9: "a creature / a permanent dealt damage this way"
 /// reads the actual deliveries of the preceding damage instruction. Keep the
-/// existing lowering for compound damage chains and creature sources.
+/// existing lowering for compound damage chains (several damage nodes).
 ///
 /// Unchanged (`Any`) when the preceding clause announces no target, its last
 /// declared slot is the antecedent, or it holds the chain's only declared slot
@@ -36352,20 +36352,17 @@ fn bind_die_exile_rider_antecedent(
         if let Some(producer) = preceding_damage_clause(clauses) {
             let exact = matches!(
                 producer.disposition,
-                ClauseDisposition::Emit { followup: None, intrinsic: None }
-            )
-                && matches!(producer.parsed.effect, Effect::DealDamage { .. } | Effect::DamageAll { .. })
-                && producer.parsed.sub_ability.is_none()
+                ClauseDisposition::Emit {
+                    followup: None,
+                    intrinsic: None
+                }
+            ) && matches!(
+                producer.parsed.effect,
+                Effect::DealDamage { .. } | Effect::DamageAll { .. }
+            ) && producer.parsed.sub_ability.is_none()
                 && producer.parsed.distribute.is_none()
                 && producer.parsed.multi_target.is_none()
-                && producer.multi_target.is_none()
-                && !ctx.source_core_types.contains(&CoreType::Creature)
-                // Assembly can also copy an absorbed rider to the base clause
-                // of a bargain override; that is not one proven direct producer.
-                && !clauses.iter().any(|clause| {
-                    matches!(clause.condition, Some(AbilityCondition::AdditionalCostPaidInstead))
-                        || matches!(clause.parsed.condition, Some(AbilityCondition::AdditionalCostPaidInstead))
-                });
+                && producer.multi_target.is_none();
             if let Effect::AddTargetReplacement { target, .. } = &mut *rider.effect {
                 if exact {
                     *target = ReplacementRecipient::PriorDamageRecipients;
