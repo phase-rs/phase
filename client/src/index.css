@@ -3280,8 +3280,9 @@ html:root :is([data-density="3"], [data-density="4"]) .two-mains-step-slot { mar
   }
 }
 
-/* The hand's fan and the bar sit on the page's centre, not on the centre of the room between the piles and the
-   rail (useBandCentring publishes the move, limited to the room there is). The move glides when a resize changes it. */
+/* The hand's fan and the bar sit centred in the free room between the piles and the rail, keeping equal clear gaps
+   (useBandCentring publishes the move, or the board column's centre where the gaps stay equal). The move glides
+   when the target changes. */
 @media (min-width: 64rem) {
   /* A clip is a stacking context, which would hold a carried card's layer below the bar. While one is carried the
      band is not clipped: nothing shows that the clip hid (it ends at the screen's edge, or under the bar's opaque surface). */
