@@ -124,6 +124,9 @@ export function useKeyboardShortcuts({
     // window is unfocused must not let a still-held key's repeats activate
     // another control.
     const heldActivationCodes = new Map<string, Element>();
+    // Held keys whose repeat reached a control they did not start on. That press
+    // is swallowed until its keyup, so no custom key handler acts on it either.
+    const movedCodes = new Set<string>();
 
     const handler = (e: KeyboardEvent) => {
       // Don't fire shortcuts when typing in input fields
@@ -409,6 +412,13 @@ export function useKeyboardShortcuts({
       ) {
         suppressedKeys.add(e.code || e.key);
       }
+      const heldCode = e.code || e.key;
+      if (!e.repeat) movedCodes.delete(heldCode);
+      else if (movedCodes.has(heldCode)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       // A chooser peeked off-screen is not in front of the player: it owns no
       // keys, so controls and dialogs on the visible page keep theirs.
       const choosing = ui.pendingAbilityChoice != null && !ui.abilityChoicePeeked;
@@ -446,32 +456,28 @@ export function useKeyboardShortcuts({
             && (claimingElement !== undefined
               || (keyboardMode && isActivationTarget(e.key, target)))
           ) {
-            // A held Enter's repeat never reaches a control: Enter activates on
-            // keydown, so it either started on a control that already took it
-            // or keyboard mode moved focus onto one while a game shortcut key
-            // was still down. It must not press that control.
-            if (e.key === "Enter") {
-              e.preventDefault();
-              e.stopPropagation();
-              return;
-            }
-            // A held Space activates on keyup, so its repeat must still reach a
-            // focused control (a ChoiceModal row needs it to cancel the release
-            // click). Prevent the native release activation unless the repeat
-            // is still on the element that claimed the key: a Space held on one
-            // control and Tabbed to another must not click the other.
-            if (
-              target !== null
-              && isActivationTarget(e.key, target)
-              && target !== claimingElement
-            ) {
-              e.preventDefault();
-            }
+            // A held Space activates on keyup, so its repeat must still reach
+            // the control that claimed it (a ChoiceModal row needs it to cancel
+            // the release click).
+            if (e.key !== "Enter" && target === claimingElement) return;
+            // Anything else is kept from the control. Enter activates on
+            // keydown, so no repeat of it may press one. A Space now on another
+            // control, or one a game shortcut held before focus arrived, must
+            // not reach a key handler or click on release.
+            if (e.key !== "Enter") movedCodes.add(activationCode);
+            e.preventDefault();
+            e.stopPropagation();
             return;
           }
           if (!e.repeat) {
             heldActivationCodes.delete(activationCode);
-            if (keyboardMode && target !== null && isActivationTarget(e.key, target)) {
+            // A dismiss control that keeps its own keys claims the press in any
+            // mode: it unmounts on keydown, and the repeats must not reach the game.
+            if (
+              target !== null
+              && (keyboardMode || target.closest("[data-claims-activation]") !== null)
+              && isActivationTarget(e.key, target)
+            ) {
               heldActivationCodes.set(activationCode, target);
             }
           }
@@ -493,6 +499,10 @@ export function useKeyboardShortcuts({
     // Capture also covers controls that stop bubbling.
     const keyupHandler = (e: KeyboardEvent) => {
       heldActivationCodes.delete(e.code || e.key);
+      if (movedCodes.delete(e.code || e.key)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
       if (suppressedKeys.delete(e.code || e.key)
         && useUiStore.getState().pendingAbilityChoice == null) {
         e.preventDefault();

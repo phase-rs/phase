@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -280,6 +280,46 @@ describe("real board buttons own Enter and Space reached with the keyboard", () 
       expect(legacyDispatchMock).not.toHaveBeenCalled();
     },
   );
+
+  it.each(["{Enter}", " "])(
+    "closes the real drawer with %s on its backdrop, reached by Shift+Tab, without a game action",
+    async (key) => {
+      const user = userEvent.setup();
+      renderRealDrawerWithKeyboard();
+      await user.click(screen.getByRole("button", { name: /open lands drawer/i }));
+      const dialog = await screen.findByRole("dialog", { name: /lands/i });
+      // The backdrop is the dialog's preceding sibling; both dismiss buttons are named "Close".
+      const backdrop = dialog.previousElementSibling as HTMLElement;
+      act(() => within(dialog).getByRole("button", { name: "Close" }).focus());
+
+      await user.tab({ shift: true });
+      expect(backdrop).toHaveFocus();
+
+      await user.keyboard(key);
+
+      expect(screen.queryByRole("dialog", { name: /lands/i })).not.toBeInTheDocument();
+      expect(dispatchActionMock).not.toHaveBeenCalled();
+      expect(legacyDispatchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a held Enter's repeats from the game after its backdrop closes the drawer", async () => {
+    const user = userEvent.setup();
+    renderRealDrawerWithKeyboard();
+    await user.click(screen.getByRole("button", { name: /open lands drawer/i }));
+    const dialog = await screen.findByRole("dialog", { name: /lands/i });
+    act(() => within(dialog).getByRole("button", { name: "Close" }).focus());
+    await user.tab({ shift: true });
+
+    await user.keyboard("{Enter>}");
+    expect(screen.queryByRole("dialog", { name: /lands/i })).not.toBeInTheDocument();
+    const repeatAllowed = fireEvent.keyDown(document.activeElement ?? document.body, { key: "Enter", code: "Enter", repeat: true });
+    await user.keyboard("{/Enter}");
+
+    expect(repeatAllowed).toBe(false);
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+    expect(legacyDispatchMock).not.toHaveBeenCalled();
+  });
 
   it("passes priority on Space after a mouse click opens and closes the real drawer", async () => {
     const user = userEvent.setup();

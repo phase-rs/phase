@@ -468,7 +468,7 @@ describe("Enter and Space on keyboard-focused controls", () => {
     expect(dispatchAction).not.toHaveBeenCalled();
   });
 
-  it("cancels a game-held Space Tabbed onto a button without swallowing its repeat", async () => {
+  it("keeps a game-held Space Tabbed onto a button from it", async () => {
     const user = userEvent.setup();
     const view = render(
       <>
@@ -487,8 +487,7 @@ describe("Enter and Space on keyboard-focused controls", () => {
     expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" });
 
     // Tab moves focus (and keyboard mode) onto the next button while Space is
-    // still held: its repeat must not click the button, but a focused control
-    // still sees the repeat.
+    // still held: its repeat must not click the button or reach its handlers.
     await user.tab();
     expect(document.activeElement).toBe(second);
     vi.mocked(dispatchAction).mockClear();
@@ -499,11 +498,12 @@ describe("Enter and Space on keyboard-focused controls", () => {
     second.addEventListener("keydown", onKeyDown);
     expect(keydownOn(second, " ", { code: "Space", repeat: true })).toBe(false);
     second.removeEventListener("keydown", onKeyDown);
-    expect(sawRepeat).toBe(true);
+    expect(sawRepeat).toBe(false);
+    expect(keyupOn(second, " ", { code: "Space" })).toBe(false);
     expect(dispatchAction).not.toHaveBeenCalled();
   });
 
-  it("prevents a held Space repeat on a control Tabbed to from another control and keeps it propagating", async () => {
+  it("swallows a held Space, until its keyup, on a control Tabbed to from another control", async () => {
     const user = userEvent.setup();
     const firstClick = vi.fn();
     const secondClick = vi.fn();
@@ -533,7 +533,7 @@ describe("Enter and Space on keyboard-focused controls", () => {
     const repeatAllowed = keydownOn(second, " ", { code: "Space", repeat: true });
     second.removeEventListener("keydown", onKeyDown);
     expect(repeatAllowed).toBe(false);
-    expect(sawRepeat).toBe(true);
+    expect(sawRepeat).toBe(false);
 
     // A default-prevented keydown cancels the browser's keyup activation.
     const releaseAllowed = keyupOn(second, " ", { code: "Space" });
@@ -542,9 +542,12 @@ describe("Enter and Space on keyboard-focused controls", () => {
         second.click();
       });
     }
+    expect(releaseAllowed).toBe(false);
     expect(firstClick).not.toHaveBeenCalled();
     expect(secondClick).not.toHaveBeenCalled();
     expect(dispatchAction).not.toHaveBeenCalled();
+    // The next press is a fresh one.
+    expect(keydownOn(second, " ", { code: "Space" })).toBe(true);
   });
 
   it("leaves a held Space repeat on the control that claimed it unprevented", async () => {
