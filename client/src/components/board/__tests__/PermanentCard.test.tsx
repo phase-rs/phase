@@ -13,7 +13,7 @@ import type {
   InteractionId,
   ViewerInteraction,
 } from "../../../adapter/generated/interaction";
-import { dispatchAction, dispatchInteraction } from "../../../game/dispatch.ts";
+import { dispatchAction, dispatchActionWithOutcome, dispatchInteraction } from "../../../game/dispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { isValidFinalView } from "../../../services/fullTerminalResult.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -40,7 +40,9 @@ import { PermanentCard } from "../PermanentCard.tsx";
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
+  dispatchActionWithOutcome: vi.fn(),
   dispatchInteraction: vi.fn(),
+  reportActionError: vi.fn(),
 }));
 
 vi.mock("../../../components/animation/cardVfx/cardAnchors.ts", async () => {
@@ -1157,7 +1159,7 @@ describe("PermanentCard", () => {
     });
     const touchAction = touchOf(1);
     const touches = () =>
-      vi.mocked(dispatchAction).mock.calls.filter(([action]) => action.type === "UnAction");
+      vi.mocked(dispatchActionWithOutcome).mock.calls.filter(([action]) => action.type === "UnAction");
 
     function setUnActions(
       enabledPlayers: number[],
@@ -1179,7 +1181,8 @@ describe("PermanentCard", () => {
     let elsewhere: HTMLElement;
 
     beforeEach(() => {
-      vi.mocked(dispatchAction).mockResolvedValue(undefined);
+      vi.mocked(dispatchActionWithOutcome).mockClear();
+      vi.mocked(dispatchActionWithOutcome).mockResolvedValue({ status: "applied" });
       elsewhere = document.createElement("div");
       document.body.appendChild(elsewhere);
     });

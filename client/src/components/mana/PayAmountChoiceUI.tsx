@@ -119,6 +119,9 @@ export function PayAmountChoiceUI() {
                       resource: resourceLabel,
                     })}
             </button>
+            {/* Withdrawing a turn-face-up announcement returns to priority with no
+                SpellCastCancelled event (engine.rs CancelCast arm), so there is no
+                return flight to animate: use the store's direct dispatch. */}
             {turnFaceUp && (
               <button
                 onClick={() => dispatch({ type: "CancelCast" })}
