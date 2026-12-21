@@ -577,6 +577,7 @@ mod ozai_phoenix_king_unspent_mana;
 mod p1_9354_draw_accounting_35;
 mod p1_9354_oracle_owner_contract_30;
 mod p3_referent_predicates;
+mod pack_leader_attack_trigger_shields_only_dogs;
 mod pact_of_negation_upkeep_payment;
 mod padeem_consul_of_innovation;
 mod painbringer_exile_any_number;
