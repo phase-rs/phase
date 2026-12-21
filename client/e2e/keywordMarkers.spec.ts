@@ -694,9 +694,12 @@ for (const pointer of ["mouse", "finger"] as const) {
       }
       await expect(page.getByRole("button", { name: "Collapse Vile Bile group", exact: true })).toBeVisible();
       if (pointer === "mouse") {
-        // Expanding the fan slides the first face under the stationary mouse.
-        await expect.poll(touchTargets).toEqual([bileIds[0]]);
-        expect(await anchor.evaluate((el, { point: { x, y }, faceObstructions }) => {
+        // Opening exposes the anchor; the stack can briefly cover it and cause re-entry.
+        await expect.poll(async () => {
+          const targets = await touchTargets();
+          return targets.length > 0 && targets.every(id => id === bileIds[0]);
+        }).toBe(true);
+        await expect.poll(() => anchor.evaluate((el, { point: { x, y }, faceObstructions }) => {
           const hit = document.elementFromPoint(x, y);
           return hit?.closest("[data-permanent-card]") === el && !hit.closest(faceObstructions);
         }, { point, faceObstructions })).toBe(true);
@@ -729,9 +732,18 @@ for (const pointer of ["mouse", "finger"] as const) {
         }
         throw new Error("No unobstructed point on the settled second Vile Bile face");
       }, faceObstructions);
-      if (pointer === "mouse") await page.mouse.move(facePoint.x, facePoint.y);
-      else await page.touchscreen.tap(facePoint.x, facePoint.y);
-      await expect.poll(touchTargets).toEqual(pointer === "mouse" ? [...bileIds] : [bileIds[1]]);
+      if (pointer === "mouse") {
+        await page.mouse.move(facePoint.x, facePoint.y);
+        await expect.poll(async () => {
+          const targets = await touchTargets();
+          const firstFrontTouch = targets.indexOf(bileIds[1]);
+          return targets.at(-1) === bileIds[1] && targets.every((id, index) =>
+            id === bileIds[0] || (index >= firstFrontTouch && id === bileIds[1]));
+        }).toBe(true);
+      } else {
+        await page.touchscreen.tap(facePoint.x, facePoint.y);
+        await expect.poll(touchTargets).toEqual([bileIds[1]]);
+      }
     });
   });
 }
