@@ -2758,10 +2758,12 @@ pub(super) fn change_zone_selects_battlefield_permanent(
 /// subject prefix like "Target player …", which would false-positive the
 /// `"target "` scan and force Stack.
 ///
-/// Used by `target_choice_timing_for_clause` (`ChangeZone` only — mass
-/// `ChangeZoneAll` keeps the historical Stack default there) and by the
-/// `"target player" + ChangeZone/ChangeZoneAll` TargetOnly wrap (Strategic
-/// Betrayal #6505, Relic of Progenitus #6446).
+/// Used by `target_choice_timing_for_clause` / `target_choice_timing_for_parsed`
+/// (`ChangeZone` only — mass `ChangeZoneAll` keeps the historical Stack default
+/// there) and by the `"target player" + ChangeZone/ChangeZoneAll` TargetOnly
+/// wrap (Strategic Betrayal #6505, Relic of Progenitus #6446). A non-targeted
+/// pick from a published tracked set ("a creature card exiled this way",
+/// "a land card from among them") is a resolution choice.
 pub(super) fn change_zone_target_choice_timing(
     origin: Option<Zone>,
     target: &TargetFilter,
@@ -2789,6 +2791,10 @@ pub(super) fn change_zone_target_choice_timing(
         }
     } else if nom_primitives::scan_contains(fragment_lower, "target ") {
         TargetChoiceTiming::Stack
+    } else if matches!(target, TargetFilter::TrackedSetFiltered { .. }) {
+        // CR 608.2d + CR 115.10a: a member of a published tracked set is chosen
+        // while the effect is applied; it is not a target.
+        TargetChoiceTiming::Resolution
     } else if change_zone_selects_battlefield_permanent(origin, target) {
         // CR 115.1: battlefield non-targeted picks (Sothera / Strategic Betrayal
         // edict class) resolve via EffectZoneChoice after player_scope rebinding,

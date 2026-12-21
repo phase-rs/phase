@@ -34,6 +34,7 @@ use crate::types::ability::{
     PossessionAxis, QuantityModification, RepeatContinuation, RuntimeHandler, SeatDirection,
     TurnJournalKind, VoteTally, VoteVisibility, VoterScope,
 };
+use crate::types::ability_visit::{nodes, DefinitionNode};
 use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::mana::{CouldProduceMeasure, ManaCost, ManaCostShard};
 use crate::types::statics::CostModifyMode;
@@ -126149,4 +126150,249 @@ fn gollum_damage_history_subject_uses_printed_order_and_commits_to_gaps() {
             "{source}: {effect:?}"
         );
     }
+}
+
+/// Every `ChangeZone` / `ChangeZoneAll` put over a tracked set in a parsed card,
+/// with its choice timing, in tree order. The shared definition walk reaches
+/// trigger bodies, die rows and sub-ability chains.
+fn tracked_set_put_nodes(parsed: &ParsedAbilities) -> Vec<(Effect, TargetChoiceTiming)> {
+    let mut out = Vec::new();
+    let mut visit = |node: DefinitionNode<'_>| {
+        let DefinitionNode::Ability(def) = node else {
+            return std::ops::ControlFlow::Continue(());
+        };
+        if matches!(
+            &*def.effect,
+            Effect::ChangeZone {
+                target: TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. },
+                ..
+            } | Effect::ChangeZoneAll {
+                target: TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. },
+                ..
+            }
+        ) {
+            out.push(((*def.effect).clone(), def.target_choice_timing));
+        }
+        std::ops::ControlFlow::Continue(())
+    };
+    for ability in &parsed.abilities {
+        let _ = nodes::visit_ability_def(ability, &mut visit);
+    }
+    for trigger in &parsed.triggers {
+        let _ = nodes::visit_trigger(trigger, &mut visit);
+    }
+    out
+}
+
+const ANZRAGS_RAMPAGE: &str = "Destroy all artifacts you don't control, then exile the top X cards of your library, where X is the number of artifacts that were put into graveyards from the battlefield this turn. You may put a creature card exiled this way onto the battlefield. It gains haste. Return it to your hand at the beginning of the next end step.";
+
+/// CR 608.2c + CR 608.2d: a singular indefinite tracked-set put ("a creature
+/// card exiled this way") is ONE member chosen while the effect is applied:
+/// a single `ChangeZone` over the tracked set, still optional, forwarding the
+/// moved object to "It gains haste" / "Return it", timed at resolution.
+/// Plural and counted forms keep their existing lowering.
+#[test]
+fn put_singular_tracked_set_member_is_a_single_pick() {
+    // Positive: Anzrag's Rampage (verbatim).
+    let def = parse_effect_chain(ANZRAGS_RAMPAGE, AbilityKind::Spell);
+    let mut node = Some(&def);
+    let mut pick = None;
+    while let Some(current) = node {
+        if matches!(
+            &*current.effect,
+            Effect::ChangeZone {
+                target: TargetFilter::TrackedSetFiltered { .. },
+                ..
+            } | Effect::ChangeZoneAll {
+                target: TargetFilter::TrackedSetFiltered { .. },
+                ..
+            }
+        ) {
+            pick = Some(current);
+            break;
+        }
+        node = current.sub_ability.as_deref();
+    }
+    let pick = pick.expect("Anzrag's Rampage must lower a tracked-set put");
+    let Effect::ChangeZone {
+        destination,
+        target: TargetFilter::TrackedSetFiltered { filter, .. },
+        up_to,
+        ..
+    } = &*pick.effect
+    else {
+        panic!(
+            "\"a creature card exiled this way\" must be a single ChangeZone, got {:?}",
+            pick.effect
+        );
+    };
+    assert_eq!(*destination, Zone::Battlefield);
+    assert!(
+        !up_to,
+        "the pick is optional through \"you may\", not up-to"
+    );
+    assert!(
+        typed_leg(filter).is_some_and(|tf| tf.type_filters == vec![TypeFilter::Creature]),
+        "the pick keeps its creature filter, got {filter:?}"
+    );
+    assert!(pick.optional, "\"You may put\" stays optional");
+    assert!(
+        pick.forward_result,
+        "the moved creature is forwarded to \"It gains haste\" / \"Return it\""
+    );
+    assert_eq!(pick.target_choice_timing, TargetChoiceTiming::Resolution);
+
+    // Negative (printed): Zimone's Experiment's "put all … revealed this way"
+    // puts stay whole-set moves.
+    let zimone = parse_printed(
+        "Zimone's Experiment",
+        &["Sorcery"],
+        &[],
+        "Look at the top five cards of your library. You may reveal up to two creature and/or land cards from among them, then put the rest on the bottom of your library in a random order. Put all land cards revealed this way onto the battlefield tapped and put all creature cards revealed this way into your hand.",
+    );
+    let nodes = tracked_set_put_nodes(&zimone);
+    assert_eq!(nodes.len(), 2, "{nodes:?}");
+    assert!(
+        nodes
+            .iter()
+            .all(|(effect, _)| matches!(effect, Effect::ChangeZoneAll { .. })),
+        "{nodes:?}"
+    );
+
+    // Negative (printed): Mind Roots' counted "up to one" pick stays a
+    // single up-to ChangeZone.
+    let mind_roots = parse_printed(
+        "Mind Roots",
+        &["Sorcery"],
+        &[],
+        "Target player discards two cards. Put up to one land card discarded this way onto the battlefield tapped under your control.",
+    );
+    let nodes = tracked_set_put_nodes(&mind_roots);
+    assert_eq!(nodes.len(), 1, "{nodes:?}");
+    assert!(
+        matches!(&nodes[0].0, Effect::ChangeZone { up_to: true, .. }),
+        "Mind Roots' pick stays up-to: {nodes:?}"
+    );
+}
+
+/// CR 608.2c: each printed singular "a/an <type> card … this way" / "from
+/// among them" put whose lowering this change moves is a single `ChangeZone`
+/// pick over the tracked set, and no tracked-set node of the card stays a
+/// whole-set `ChangeZoneAll`.
+#[test]
+fn singular_from_among_and_this_way_puts_are_single_picks() {
+    let cases: [(&str, &str, &[&str], &[&str]); 7] = [
+        (
+            "Aminatou's Augury",
+            "Exile the top eight cards of your library. You may put a land card from among them onto the battlefield. Until end of turn, for each nonland card type, you may cast a spell of that type from among the exiled cards without paying its mana cost.",
+            &["Sorcery"],
+            &[],
+        ),
+        (
+            "Elvish Elegy",
+            "Mill three cards, then each creature card in your graveyard perpetually gets +1/+1. You may put an Elf or land card from among the milled cards into your hand.",
+            &["Kindred", "Sorcery"],
+            &["Elf"],
+        ),
+        (
+            "Glint Raker",
+            "Flying\nThis creature gets +X/+0, where X is the greatest mana value among artifacts you control.\nWhenever this creature deals combat damage to a player, you may reveal that many cards from the top of your library. Put an artifact card revealed this way into your hand and the rest into your graveyard.",
+            &["Creature"],
+            &["Drake"],
+        ),
+        (
+            "Itazura, Lingering Wick",
+            "At the beginning of your upkeep, exile the top three cards of your library. Each opponent secretly chooses a number 0 or greater. Then those numbers are revealed. Choose an opponent with the highest number. Itazura deals that much damage to them, then they may cast a spell from among those cards without paying its mana cost. You put a card from among them that wasn't cast this way into your hand.",
+            &["Legendary", "Creature"],
+            &["Spirit"],
+        ),
+        (
+            "Journey to the Lost City",
+            "At the beginning of your upkeep, exile the top four cards of your library, then roll a d20.\n1\u{2014}9 | You may put a land card from among those cards onto the battlefield.\n10\u{2014}19 | Create a 2/2 green Wolf creature token, then put a +1/+1 counter on it for each creature card among those cards.\n20 | Put all permanent cards exiled with this enchantment onto the battlefield, then sacrifice it.",
+            &["Enchantment"],
+            &[],
+        ),
+        (
+            "Lonis, Cryptozoologist",
+            "Whenever another nontoken creature you control enters, investigate.\n{T}, Sacrifice X Clues: Target opponent reveals the top X cards of their library. You may put a nonland permanent card with mana value X or less from among them onto the battlefield under your control. That player puts the rest on the bottom of their library in a random order.",
+            &["Legendary", "Creature"],
+            &["Snake", "Elf", "Scout"],
+        ),
+        (
+            "Lord of the Void",
+            "Flying\nWhenever this creature deals combat damage to a player, exile the top seven cards of that player's library, then put a creature card from among them onto the battlefield under your control.",
+            &["Creature"],
+            &["Demon"],
+        ),
+    ];
+    for (name, oracle, types, subtypes) in cases {
+        let nodes = tracked_set_put_nodes(&parse_printed(name, types, subtypes, oracle));
+        assert!(
+            nodes.iter().any(|(effect, timing)| matches!(
+                (effect, timing),
+                (Effect::ChangeZone { .. }, TargetChoiceTiming::Resolution)
+            )),
+            "{name}: expected a resolution-timed single ChangeZone pick, got {nodes:?}"
+        );
+        assert!(
+            nodes
+                .iter()
+                .all(|(effect, _)| !matches!(effect, Effect::ChangeZoneAll { .. })),
+            "{name}: the singular put must not lower to a whole-set move, got {nodes:?}"
+        );
+    }
+}
+
+/// CR 608.2d + CR 115.10a: a non-targeted pick from a published tracked set is
+/// chosen while the effect is applied, so it is `Resolution`-timed even with
+/// no singular change (Xenagos's "any number of", Mind Roots' "up to one").
+/// A mill-continuation pick builds its own definition and keeps its timing.
+#[test]
+fn tracked_set_member_picks_are_resolution_timed() {
+    let xenagos = parse_printed(
+        "Xenagos, the Reveler",
+        &["Legendary", "Planeswalker"],
+        &["Xenagos"],
+        "[+1]: Add X mana in any combination of {R} and/or {G}, where X is the number of creatures you control.\n[0]: Create a 2/2 red and green Satyr creature token with haste.\n[\u{2212}6]: Exile the top seven cards of your library. You may put any number of creature and/or land cards from among them onto the battlefield.",
+    );
+    let mind_roots = parse_printed(
+        "Mind Roots",
+        &["Sorcery"],
+        &[],
+        "Target player discards two cards. Put up to one land card discarded this way onto the battlefield tapped under your control.",
+    );
+    let anzrag = parse_printed("Anzrag's Rampage", &["Sorcery"], &[], ANZRAGS_RAMPAGE);
+    for (name, parsed) in [
+        ("Xenagos, the Reveler", &xenagos),
+        ("Mind Roots", &mind_roots),
+        ("Anzrag's Rampage", &anzrag),
+    ] {
+        let nodes = tracked_set_put_nodes(parsed);
+        assert_eq!(nodes.len(), 1, "{name}: {nodes:?}");
+        assert!(
+            matches!(
+                &nodes[0],
+                (Effect::ChangeZone { .. }, TargetChoiceTiming::Resolution)
+            ),
+            "{name}: {nodes:?}"
+        );
+    }
+
+    // Negative: Ravenous Gigamole's mill-continuation pick is built by the
+    // continuation, not the timing classifier, and keeps its Stack default.
+    let gigamole = parse_printed(
+        "Ravenous Gigamole",
+        &["Creature"],
+        &["Mole", "Horror"],
+        "When this creature enters, mill three cards. You may put a creature card from among the cards milled this way into your hand. If you don't, put a +1/+1 counter on this creature. (To mill a card, put the top card of your library into your graveyard.)",
+    );
+    let nodes = tracked_set_put_nodes(&gigamole);
+    assert_eq!(nodes.len(), 1, "{nodes:?}");
+    assert!(
+        matches!(
+            &nodes[0],
+            (Effect::ChangeZone { .. }, TargetChoiceTiming::Stack)
+        ),
+        "{nodes:?}"
+    );
 }

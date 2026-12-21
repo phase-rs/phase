@@ -38057,6 +38057,9 @@ fn resolve_chain_body(
             && !state.last_zone_changed_ids.is_empty()
             && matches!(ability.effect, Effect::ExileTop { .. })
             && !effect_uses_implicit_tracked_set_targets(&sub.effect)
+            // CR 608.2d: a resolution-owned zone choice announces its own pick
+            // from the exiled cards; the producer's moved ids are not its targets.
+            && !has_resolution_owned_zone_choice(sub)
         {
             // CR 309.4c + CR 607.1: Forward exiled card IDs to sub-ability
             // (linked ability pair — second refers to cards exiled by the first).

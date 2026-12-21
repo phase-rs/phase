@@ -8590,16 +8590,10 @@ fn parse_object_put_into_graveyard_from_battlefield_this_turn(
     input: &str,
 ) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = parse_article(input)?;
-    let suffix = " was put into a graveyard from the battlefield this turn";
-    let (rest, type_text) = take_until(suffix).parse(rest)?;
-    let (rest, _) = tag(suffix).parse(rest)?;
-    let (filter, leftover) = parse_type_phrase_folding(type_text.trim());
-    if !leftover.trim().is_empty() || filter == TargetFilter::Any {
-        return Err(nom::Err::Error(nom::error::Error::new(
-            input,
-            nom::error::ErrorKind::Fail,
-        )));
-    }
+    // CR 400.7 + CR 608.2h: the shared typed tail owns the departing object's
+    // type phrase and the "put into a graveyard from the battlefield" cluster.
+    let (rest, filter) = nom_quantity::parse_put_into_graveyard_from_battlefield_population(rest)?;
+    let (rest, _) = tag(" this turn").parse(rest)?;
 
     Ok((
         rest,
