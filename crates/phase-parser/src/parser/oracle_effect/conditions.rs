@@ -2090,21 +2090,65 @@ pub(super) fn parse_you_reveal_this_way_condition(guard: &str) -> Option<Ability
     let lower = guard.to_lowercase();
     let pair = TextPair::new(guard, &lower);
     let rest = parse_leading_conditional_prefix(&lower)?;
-    let (desc_lower, _) = (
-        tag::<_, _, OracleError<'_>>("you reveal "),
-        nom_primitives::parse_article,
-    )
+    let (desc, _) = (tag("you reveal "), nom_primitives::parse_article)
         .parse(rest)
         .ok()?;
-    let (tail_lower, _) = take_until::<_, _, OracleError<'_>>(" this way")
-        .parse(desc_lower)
-        .ok()?;
-    all_consuming((tag::<_, _, OracleError<'_>>(" this way"), opt(tag("."))))
-        .parse(tail_lower)
-        .ok()?;
+    let tail = nom_primitives::scan_at_word_boundaries(desc, |i| {
+        all_consuming(recognize((tag("this way"), opt(tag("."))))).parse(i)
+    })?;
+    revealed_description_condition(pair, desc, tail)
+}
+
+/// CR 608.2c + CR 701.20a: preserve the established type-list and property
+/// route (Delver, Runo). The passive form also admits composite descriptions
+/// such as "basic land card" and "permanent card".
+pub(super) fn single_reveal_guard(text: &str) -> Option<(AbilityCondition, String)> {
+    let (guard, body) = split_leading_conditional(text)?;
+    if let Some(condition) = parse_you_reveal_this_way_condition(&guard) {
+        return Some((condition, body));
+    }
+    let lower = guard.to_lowercase();
+    let rest = parse_leading_conditional_prefix(&lower)?;
+    let (desc, _) = nom_primitives::parse_article(rest).ok()?;
+    let tail = nom_primitives::scan_at_word_boundaries(desc, |i| {
+        all_consuming(recognize((
+            alt((tag("is "), tag("was "))),
+            tag("revealed this way"),
+            opt(tag(".")),
+        )))
+        .parse(i)
+    })?;
+    if parse_if_revealed_card_type_conditional(text).is_some() {
+        return None;
+    }
+    let condition = revealed_description_condition(TextPair::new(&guard, &lower), desc, tail)?;
+    // A bare name can describe a match anywhere in a hand or pile.
+    let AbilityCondition::TargetMatchesFilter {
+        filter: TargetFilter::Typed(typed),
+        ..
+    } = &condition
+    else {
+        return None;
+    };
+    if typed.type_filters.is_empty()
+        || typed
+            .properties
+            .iter()
+            .any(|p| matches!(p, FilterProp::Named { .. }))
+    {
+        return None;
+    }
+    Some((condition, body))
+}
+
+fn revealed_description_condition(
+    pair: TextPair<'_>,
+    desc_lower: &str,
+    tail_lower: &str,
+) -> Option<AbilityCondition> {
     let from_desc = pair.original_remainder(desc_lower)?;
     let tail = pair.original_remainder(tail_lower)?;
-    let description = from_desc.strip_suffix(tail)?; // allow-noncombinator: split at a TextPair-mapped boundary, as split_leading_conditional does (conditions.rs:175)
+    let description = from_desc.strip_suffix(tail)?.trim_end(); // allow-noncombinator: split at a TextPair-mapped boundary, as split_leading_conditional does (conditions.rs:175)
     let (filter, unconsumed) = parse_type_phrase_folding(description);
     if !unconsumed.trim().is_empty() {
         return None;
@@ -5621,7 +5665,7 @@ pub(super) fn strip_suffix_conditional(
     ctx: &mut ParseContext,
 ) -> (Option<AbilityCondition>, String) {
     let (routed, body) =
-        strip_routed_suffix_conditional(text, ctx, GatedInstructionPosition::ChainRoot);
+        strip_routed_suffix_conditional(text, ctx, GatedInstructionPosition::ChainRoot, &[]);
     (routed.map(|(condition, _)| condition), body)
 }
 
@@ -5657,6 +5701,24 @@ fn has_anaphoric_free_cast_ceiling(lower: &str) -> bool {
     .is_ok()
 }
 
+/// CR 701.20e + CR 608.2c: the private look alone cannot satisfy this rider.
+pub(super) fn has_reveal_performance_suffix(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    find_trailing_condition_start(&lower).is_some_and(|pos| {
+        reveal_performance_condition(lower[pos + " if ".len()..].trim_end_matches('.').trim())
+    })
+}
+
+fn reveal_performance_condition(input: &str) -> bool {
+    all_consuming((
+        tag::<_, _, OracleError<'_>>("you revealed "),
+        tag("it"),
+        tag(" this way"),
+    ))
+    .parse(input)
+    .is_ok()
+}
+
 /// Strip a trailing "<effect> if <condition>" rider into a clause-level gate,
 /// also naming the recognizer family ([`LeadingConditionRoute`]) that produced
 /// it, so the chain parser applies the same route-specific binding guard it
@@ -5665,6 +5727,7 @@ pub(super) fn strip_routed_suffix_conditional(
     text: &str,
     ctx: &mut ParseContext,
     position: GatedInstructionPosition,
+    preceding: &[super::ClauseIr],
 ) -> (Option<(AbilityCondition, LeadingConditionRoute)>, String) {
     let general = |condition| Some((condition, LeadingConditionRoute::General));
     let lower = text.to_lowercase();
@@ -5676,6 +5739,17 @@ pub(super) fn strip_routed_suffix_conditional(
     };
 
     let condition_text = lower[if_pos + " if ".len()..].trim_end_matches('.').trim();
+    if reveal_performance_condition(condition_text) {
+        if !super::optional_reveal_of_peek(preceding) {
+            return (None, text.to_owned());
+        }
+        return (
+            general(AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::OptionalEffectPerformed,
+            }),
+            text[..if_pos].trim().to_owned(),
+        );
+    }
     // CR 608.2c + CR 603.4: trailing "if ~ dealt damage to it this turn" is
     // a resolution-time rider, not an intervening-if. The event target is
     // carried by the resolving trigger entry.
@@ -12064,6 +12138,7 @@ mod tests {
                 printed,
                 &mut event,
                 GatedInstructionPosition::AfterInstruction,
+                &[],
             ),
             (None, printed.to_owned())
         );

@@ -40,6 +40,7 @@ mod restricted_mana_x_cost_only;
 mod retarget_group_restriction_kept_illegal_target;
 mod retarget_prompt_softlock;
 mod reveal_hand_trailing_conjunct;
+mod reveal_outcome_checks;
 mod reveal_this_way_single_execution;
 mod reveal_until_routed_damage_count;
 mod reveal_until_simultaneous_kept_delivery;

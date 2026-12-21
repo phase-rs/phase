@@ -1022,7 +1022,6 @@ face = [
   { key = "iridian maelstrom", class = "dropped_qualifier", clauses = ["Destroy each creature that isn't all colors."] },
   { key = "iron man armor", class = "missing_effect", clauses = ["When this Equipment enters, attach it to target creature you control.", "{2}: If this Equipment isn't a creature, it becomes a 0/0 Construct Hero artifact creature with flying and \"This creature gets +1/+1 for each artifact you control\" until end of turn."] },
   { key = "isamaru and yoshimaru", class = "trigger_wrong", clauses = ["Whenever another legendary creature or creature with mana value one enters the battlefield under your control, put a +1/+1 counter on Isamaru and Yoshimaru."] },
-  { key = "isolated watchtower", class = "condition_wrong", clauses = ["If a basic land card is revealed this way, put it onto the battlefield tapped."] },
   { key = "isu the abominable", class = "missing_effect", clauses = ["You may play snow lands and cast snow spells from the top of your library."] },
   { key = "itazura, lingering wick", class = "wrong_count", clauses = ["Each opponent secretly chooses a number 0 or greater.", "Choose an opponent with the highest number.", "then they may cast a spell from among those cards without paying its mana cost.", "You put a card from among them that wasn't cast this way into your hand."] },
   { key = "ivory gargoyle", class = "wrong_player", clauses = ["When this creature dies, return it to the battlefield under its owner's control at the beginning of the next end step"] },
