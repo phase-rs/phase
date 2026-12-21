@@ -1035,11 +1035,14 @@ for (const viewport of [
             overflows.add(text);
             const box = cell.getBoundingClientRect();
             if (Math.abs(box.width - box.height) > 0.5) problems.push(`${text} is not round: ${box.width}×${box.height}`);
-            const face = getComputedStyle(cell, "::before");
-            const inset = parseFloat(face.top);
-            const rim = (Number.isFinite(inset) ? inset : parseFloat(getComputedStyle(cell).borderTopWidth)) * cell.currentCSSZoom;
-            const radius = Math.min(box.width, box.height) / 2 - rim;
-            const { advance, top, bottom } = measureInk(cell.firstElementChild ?? cell);
+            const ring = cell.querySelector("svg circle");
+            if (!ring) {
+              problems.push(`${text} has no ring`);
+              continue;
+            }
+            const attribute = (name: string) => parseFloat(ring.getAttribute(name)!);
+            const radius = Math.min(box.width, box.height) * (attribute("r") - attribute("stroke-width") / 2) / 32;
+            const { advance, top, bottom } = measureInk(cell.querySelector(".permanent-badge-text")!);
             const cx = (box.left + box.right) / 2;
             const cy = (box.top + box.bottom) / 2;
             const corner = Math.hypot(Math.max(cx - advance.left, advance.right - cx), Math.max(cy - top, bottom - cy));
@@ -1206,6 +1209,55 @@ for (const viewport of [{ width: 844, height: 390 }, { width: 1920, height: 1080
     test.use({ viewport, deviceScaleFactor: 2, ...(touch && { isMobile: true, hasTouch: true }) });
 
     for (const display of ["art_crop", "full_card"] as const) {
+      test(`${display}: the +N ring is as even as an icon's`, async ({ page }) => {
+        await loadBoard(page, 2, { display, counted: true });
+        // Only the rings and their discs paint: a light card behind a gap, a glyph or a digit cannot pass for the ring.
+        await page.addStyleTag({ content: `
+          *, *::before, *::after { animation: none !important; transition: none !important; visibility: hidden !important; opacity: 1 !important }
+          html, body { background: #000 !important }
+          .permanent-keyword-overflow, .permanent-keyword-overflow::before,
+          :is(.permanent-keyword-overflow, [data-marker-shape]) > svg, :is(.permanent-keyword-overflow, [data-marker-shape]) > svg * { visibility: visible !important }
+        ` });
+        const cells = page.locator(".permanent-keyword-trigger > span");
+        let overflows = 0;
+        let icons = 0;
+        for (const cell of await cells.all()) {
+          const drawing = cell.locator("[data-marker-shape] > svg");
+          const box = await (await drawing.count() ? drawing : cell).boundingBox();
+          if (!box) continue;
+          const text = (await cell.textContent())?.trim() ?? "";
+          if (/^\+\d+$/.test(text)) overflows++;
+          else if (await cell.locator("[data-marker-shape=circle]").count() > 0) icons++;
+          else continue;
+          const clip = { x: Math.floor(box.x) - 1, y: Math.floor(box.y) - 1, width: Math.ceil(box.width) + 3, height: Math.ceil(box.height) + 3 };
+          const png = (await page.screenshot({ clip, animations: "disabled", scale: "device" })).toString("base64");
+          const peaks = await page.evaluate(async ({ png, clip, box }) => {
+            const image = new Image();
+            image.src = `data:image/png;base64,${png}`;
+            await image.decode();
+            const canvas = new OffscreenCanvas(image.width, image.height);
+            const ctx = canvas.getContext("2d")!;
+            ctx.drawImage(image, 0, 0);
+            const { data } = ctx.getImageData(0, 0, image.width, image.height);
+            const dpr = image.width / clip.width;
+            // The brightest pixel along each of eight rays, from well inside the ring to the drawing's edge.
+            return Array.from({ length: 8 }, (_, i) => {
+              let peak = 0;
+              for (let r = 0.38; r <= 0.5; r += 0.01) {
+                const x = Math.floor((box.x + box.width * (0.5 + r * Math.cos(i * Math.PI / 4)) - clip.x) * dpr);
+                const y = Math.floor((box.y + box.height * (0.5 + r * Math.sin(i * Math.PI / 4)) - clip.y) * dpr);
+                peak = Math.max(peak, data[(y * image.width + x) * 4 + 2]);
+              }
+              return peak;
+            });
+          }, { png, clip, box });
+          // The stroke is #cbd5e1 on #080f20; under a device pixel wide it can lose up to half its light.
+          expect(Math.min(...peaks), `${text || "icon"} ring, blue at eight angles: ${peaks}`).toBeGreaterThanOrEqual(110);
+        }
+        expect(overflows, "+N cells on the board").toBeGreaterThan(1);
+        expect(icons, "round icons on the board").toBeGreaterThan(1);
+      });
+
       for (const [language, ringName] of [["en", "Ring-bearer"], ["de", "Ringträger"]] as const) {
         test(`${display} (${language}): ink is centred and the Ring-bearer word is not clipped`, async ({ page }) => {
           await loadBoard(page, 2, {
@@ -1548,7 +1600,8 @@ test.describe("coarse pointer", () => {
 
   for (const display of ["art_crop", "full_card"] as const) {
     test(`${display}: Serra Angel's on-card status leaves the tapped Mountain fan count tappable`, async ({ page }) => {
-      // At 1024×660, only art crop puts the Mountain count in Serra's old below-card hit area.
+      // At 1024×660, only art crop puts the Mountain count in Serra's old below-card hit area. A settled full-card
+      // board leaves the fan beside Serra: asking for the overlap there passed only while the board was still moving.
       await page.setViewportSize({ width: 1024, height: 660 });
       await loadBoard(page, 2, { display, mountainFan: true });
       if (display === "art_crop") await expectMountainUnderSerra(page);

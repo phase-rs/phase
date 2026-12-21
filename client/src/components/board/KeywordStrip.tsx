@@ -6,7 +6,7 @@ import type { DerivedViews, KeywordOriginView, KeywordView, ObjectId } from "../
 import { useGameStore } from "../../stores/gameStore";
 import { getKeywordDisplayText, getKeywordOriginText, keywordIdentity } from "../../viewmodel/keywordProps";
 import { getKeywordRows } from "../../viewmodel/keywordRows";
-import { KeywordMarker } from "./KeywordMarker";
+import { KeywordMarker, MarkerCircle } from "./KeywordMarker";
 import { MarkerDetails } from "./MarkerDetails";
 import { KEYWORD_STRIP_GEOMETRY } from "./tapGeometry.ts";
 import { KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
@@ -83,8 +83,9 @@ export const KeywordStrip = memo(function KeywordStrip({
   const heightCap = availableHeight ? `calc(${availableHeight} / var(--marker-zoom))` : `${maxHeight * 100}%`;
   const overflow = (count: number, fitsCells: number) => (
     <span data-keyword-overflow={counted ? fitsCells : undefined}
-      className={`permanent-keyword-overflow relative flex items-center justify-center rounded-full bg-slate-300 font-bold leading-none text-amber-200${counted ? ` permanent-keyword-overflow-${fitsCells}` : ""}`}
+      className={`permanent-keyword-overflow relative flex items-center justify-center font-bold leading-none text-amber-200${counted ? ` permanent-keyword-overflow-${fitsCells}` : ""}`}
       style={{ "--keyword-overflow-size": `min(100cqw, (100cqh - ${(fitsCells - 1) * gapPx}px) / ${fitsCells})` } as CSSProperties}>
+      <svg viewBox="0 0 32 32" className="absolute inset-0 h-full w-full" aria-hidden="true"><MarkerCircle /></svg>
       {/* The three-character ratio leaves room for the corners inside the rim. */}
       <span className="permanent-badge-text relative whitespace-nowrap" style={{ fontSize: count < 10 ? "46cqw" : `calc(36cqw * 3 / ${String(count).length + 1})` }}>
         +{count}

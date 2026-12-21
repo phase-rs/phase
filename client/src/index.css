@@ -1253,15 +1253,6 @@ button.permanent-count-badge:hover {
   height: var(--keyword-overflow-size);
 }
 
-.permanent-keyword-overflow::before {
-  /* Keep even a compressed circle's rim inside the size queried by its text. */
-  content: "";
-  position: absolute;
-  inset: min(1px, 5cqw);
-  border-radius: inherit;
-  background: var(--color-slate-950);
-}
-
 /* 11px per cell plus 2px between cells. Keep a single overflow cell even
    when only a compressed cell fits, so the full keyword list is reachable. */
 .counted-keyword-strip :where(.permanent-keyword-overflow-1, .permanent-keyword-overflow-2) {
