@@ -1,6 +1,11 @@
 //! Pins the committed integration fixture's current Commander bracket signals.
 
-use engine::database::{integration_fixture, BracketSignals, CardDatabase};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use engine::database::{
+    integration_fixture, BracketCardClass, BracketLists, BracketSignals, CardDatabase,
+};
 
 const AGGRAVATED_ASSAULT: &str = "Aggravated Assault";
 const ANCIENT_TOMB: &str = "Ancient Tomb";
@@ -128,13 +133,25 @@ fn subset_invariant_holds_over_every_committed_record() {
         .get("ancient tomb")
         .expect("ancient tomb present in committed fixture");
     assert!(flag(ancient_tomb, "permanent_fast_mana"));
-    let stamped = records
-        .values()
-        .filter(|record| flag(record, "permanent_fast_mana"))
-        .count();
-    assert!(
-        stamped >= 12,
-        "expected every Permanent Fast Mana card stamped, found {stamped}"
+    let stamped: BTreeSet<&str> = records
+        .iter()
+        .filter(|(_, record)| flag(record, "permanent_fast_mana"))
+        .map(|(key, _)| key.as_str())
+        .collect();
+    let repository_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bundled = BracketLists::from_json_path(&repository_root.join("data/bracket_lists.json"))
+        .expect("bundled bracket lists should parse");
+    let listed_in_fixture: BTreeSet<&str> = bundled
+        .get(BracketCardClass::PermanentFastMana)
+        .expect("bundled lists should name Permanent Fast Mana")
+        .names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| records.contains_key(*name))
+        .collect();
+    assert_eq!(
+        stamped, listed_in_fixture,
+        "Permanent Fast Mana stamps must match data/bracket_lists.json exactly"
     );
 
     for (key, record) in &records {

@@ -227,9 +227,12 @@ pub struct CardDatabase {
     pub(crate) rulings_index: HashMap<String, Vec<Ruling>>,
     pub(crate) errors: Vec<(PathBuf, String)>,
     /// Non-MTGJSON bracket-axis name lists, attached by `with_bracket_lists`.
-    /// A database loaded from an export holds only the engine's compiled-in
-    /// list revision (`BracketLists::bundled_revision`) and reads its signals
-    /// from each entry's stamps; that function says when the two can differ.
+    /// A database loaded from an export holds the full compiled-in lists when
+    /// the export predates a signal field entirely
+    /// (`BracketLists::bundled_lists`), and only the engine's compiled-in list
+    /// revision (`BracketLists::bundled_revision`) otherwise, reading its
+    /// signals from each entry's stamps; that function says when the two can
+    /// differ.
     pub(crate) bracket_lists: BracketLists,
     /// Stamped during `from_export_entries` from each `CardExportEntry`'s
     /// `bracket_signals` field. Keyed by lowercased card name. Read by
@@ -462,6 +465,20 @@ impl CardDatabase {
             face_index.headers().map(|(_, header)| header.card_type),
         );
 
+        // An export that stamps no record with Permanent Fast Mana predates the
+        // field, so its silence is absence of data, not absence of fast mana:
+        // backfill the category (and every other curated axis) from the
+        // compiled-in lists. An export that stamps the field keeps its stamps
+        // alone, exactly as before.
+        let export_has_permanent_fast_mana = bracket_signals_by_name
+            .values()
+            .any(|signals| signals.permanent_fast_mana);
+        let bracket_lists = if export_has_permanent_fast_mana {
+            BracketLists::bundled_revision()
+        } else {
+            BracketLists::bundled_lists()
+        };
+
         Self {
             cards: HashMap::new(),
             face_index,
@@ -474,7 +491,7 @@ impl CardDatabase {
             printings_index,
             rulings_index,
             errors: Vec::new(),
-            bracket_lists: BracketLists::bundled_revision(),
+            bracket_lists,
             bracket_signals_by_name,
             creature_type_vocabulary,
             valid_subtypes: OnceLock::new(),

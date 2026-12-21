@@ -33,7 +33,7 @@ Designed rows never occupy a train or held-out slot. Disputed population rows ke
 
 Axis columns are Game Changers / Permanent Fast Mana / Mass Land Denial / Extra Turns / Efficient Tutors. Engine readings are the rows recorded in `expectations.json` at ratchet 0.146.1 (2026-12-18). Citations are the recorded basis for the label, not an explanation retrofitted to the engine output.
 
-The labels are historically dated: they were captured before WotC published the Permanent Fast Mana category and the 2026-12-14 Game Changers list, so no label counts Permanent Fast Mana and Inalla's label predates Demonic Consultation and Mana Drain joining the Game Changers list. The resulting Count misses (Permanent Fast Mana on `population-001-bundled-heliod`, `population-002-bundled-inalla` and `population-003-bundled-winota`; Game Changers 9 vs 11 on `population-002-bundled-inalla`) are expected, and the labels stay as captured.
+The labels are historically dated: they were captured before WotC published the Permanent Fast Mana category and the 2026-12-14 Game Changers list, so no label counts Permanent Fast Mana and Inalla's label predates Demonic Consultation and Mana Drain joining the Game Changers list. Each axis is scored only over the rows that label it — an absent label is neither a hit nor a miss, while an explicit zero still counts — so the historic Permanent Fast Mana gaps produce no misses at all. The remaining Count miss (Game Changers 9 vs 11 on `population-002-bundled-inalla`) is expected, and the labels stay as captured.
 
 | Fixture | Label | Citation | Current engine reading and note |
 |---|---:|---|---|

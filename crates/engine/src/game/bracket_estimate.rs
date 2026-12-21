@@ -684,6 +684,25 @@ pub fn reconcile(declared: CommanderBracketTier, estimate: &BracketEstimate) -> 
         // Only `BASE_FLOOR` can stand unraised: nothing in the deck establishes it.
         return DeclarationVerdict::AtOrAboveFloor;
     }
+    // A measured pair the owner ruled out is evidence, not a violation: the
+    // B1–B3 combo line bars *intentional* two-card combos, so a `NoneIntended`
+    // answer over a floor that rests solely on the table-backed standalone row
+    // reports `AtOrAboveFloor`. The pair still fires its check, so it stays in
+    // `why` as evidence, and any card axis that independently reaches the floor
+    // still reports `BelowFloor` above. (`NoneIntended` implies no declared-combo
+    // floor, so `raised_by_declared_combo` is false here by construction.)
+    if raised_by.is_empty()
+        && matches!(
+            raised_by_combo_floor,
+            Some(ComboFloorTrigger::StandaloneTwoCard)
+        )
+        && matches!(
+            estimate.combo_barometer.declaration,
+            ComboDeclaration::NoneIntended
+        )
+    {
+        return DeclarationVerdict::AtOrAboveFloor;
+    }
     DeclarationVerdict::BelowFloor {
         floor: estimate.tier,
         raised_by,
@@ -1212,6 +1231,71 @@ mod tests {
         CardDatabase::from_json_str(CARD_DATA_WITH_KNOWN_FACES)
             .unwrap()
             .with_bracket_lists(BracketLists::from_pairs("faces-1", &[]))
+    }
+
+    /// A stale export that predates the Permanent Fast Mana field: no record
+    /// carries `bracket_signals` at all, so every stamp reads false.
+    const CARD_DATA_WITHOUT_PFM_FIELD: &str = r#"{
+        "known commander": {
+            "name": "Known Commander", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Creature"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": []
+        },
+        "ancient tomb": {
+            "name": "Ancient Tomb", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Land"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": []
+        },
+        "chrome mox": {
+            "name": "Chrome Mox", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Artifact"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": []
+        },
+        "mana vault": {
+            "name": "Mana Vault", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Artifact"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": []
+        },
+        "mox diamond": {
+            "name": "Mox Diamond", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Artifact"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": []
+        }
+    }"#;
+
+    /// An export without the Permanent Fast Mana field cannot suppress the
+    /// floors: the loader backfills the category from the bundled lists, so
+    /// one fast-mana card still floors to B3 and four still floor to B5.
+    #[test]
+    fn stale_export_without_the_pfm_field_still_floors_fast_mana() {
+        let db = CardDatabase::from_json_str(CARD_DATA_WITHOUT_PFM_FIELD).unwrap();
+        let one = estimate_bracket(
+            &deck(vec!["Known Commander"], vec!["Ancient Tomb"]),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(one.tier, CommanderBracketTier::Optimized);
+        let four = estimate_bracket(
+            &deck(
+                vec!["Known Commander"],
+                vec!["Ancient Tomb", "Chrome Mox", "Mana Vault", "Mox Diamond"],
+            ),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(four.tier, CommanderBracketTier::Cedh);
     }
 
     #[test]

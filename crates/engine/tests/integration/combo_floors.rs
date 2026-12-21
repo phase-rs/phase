@@ -10,7 +10,8 @@ use engine::database::{
 use engine::game::bracket_estimate::reconcile;
 use engine::game::{
     estimate_bracket, Barometer, BarometerAuthority, BracketAxis, BracketCheckOutcome,
-    BracketEstimate, ComboFloorTrigger, CommanderBracketTier, DeclarationVerdict, PlayerDeckList,
+    BracketEstimate, ComboDeclaration, ComboFloorTrigger, CommanderBracketTier, DeclarationVerdict,
+    PlayerDeckList,
 };
 
 const DRUID: &str = "Devoted Druid";
@@ -98,9 +99,17 @@ fn table_with_entries(entries: Vec<ComboEntry>) -> ComboTable {
 }
 
 fn deck_with(main_deck: &[&str]) -> PlayerDeckList {
+    deck_with_declaration(main_deck, ComboDeclaration::Undeclared)
+}
+
+fn deck_with_declaration(
+    main_deck: &[&str],
+    combo_declaration: ComboDeclaration,
+) -> PlayerDeckList {
     PlayerDeckList {
         commander: vec!["Test Commander".to_owned()],
         main_deck: main_deck.iter().map(|name| (*name).to_owned()).collect(),
+        combo_declaration,
         ..Default::default()
     }
 }
@@ -242,6 +251,52 @@ fn kiki_jiki_and_zealous_conscripts_floor_to_optimized() {
         BracketCheckOutcome::Fired
     );
     assert_eq!(estimate.tier, CommanderBracketTier::Optimized);
+}
+
+/// A measured Kiki-Jiki + Zealous Conscripts pair with no stated intent: the
+/// December 14 line bars *intentional* two-card combos, so the pair is evidence
+/// but not a violation — a Bracket 3 declaration stands. The same pair floors
+/// to B4 when intended, and violates a B3 declaration when the owner never
+/// answered, since nobody ruled it out.
+#[test]
+fn ruled_out_pair_is_evidence_not_a_violation() {
+    let table = table_with(pair_entry(
+        KIKI,
+        CONSCRIPTS,
+        ComboRelevance::Standalone,
+        ComboSetup::AsPrinted,
+        10,
+        ComboOutcome::Unbounded(ComboResource::Tokens),
+        &[],
+    ));
+    for declaration in [
+        ComboDeclaration::NoneIntended,
+        ComboDeclaration::Intended { window: None },
+        ComboDeclaration::Undeclared,
+    ] {
+        let deck = deck_with_declaration(&[KIKI, CONSCRIPTS], declaration);
+        let estimate = estimate_bracket(&deck, &db(), &table).unwrap();
+
+        assert_eq!(estimate.tier, CommanderBracketTier::Optimized, "{declaration:?}");
+        assert_eq!(estimate.combos.len(), 1, "{declaration:?}");
+        assert_eq!(
+            combo_check(&estimate, ComboFloorTrigger::StandaloneTwoCard).outcome,
+            BracketCheckOutcome::Fired,
+            "{declaration:?}"
+        );
+        let verdict = reconcile(CommanderBracketTier::Upgraded, &estimate);
+        match declaration {
+            ComboDeclaration::NoneIntended => assert_eq!(
+                verdict,
+                DeclarationVerdict::AtOrAboveFloor,
+                "a ruled-out pair is evidence without a violation"
+            ),
+            _ => assert!(
+                matches!(verdict, DeclarationVerdict::BelowFloor { .. }),
+                "an unruly pair violates a B3 declaration: {declaration:?}"
+            ),
+        }
+    }
 }
 
 /// Isochron Scepter + Dramatic Reversal loops only with nonland mana sources

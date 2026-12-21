@@ -258,6 +258,23 @@ impl BracketLists {
         }
     }
 
+    /// The full compiled-in revision: every curated list with its names. Export
+    /// loaders attach this when the export predates a signal field entirely (no
+    /// record stamps it), so a stale export cannot silently suppress floors the
+    /// bundled revision prices. When the export stamps a field, its stamps win
+    /// as-is through the union in `CardDatabase::bracket_signals_for`; the two
+    /// agree when engine and export come from one commit.
+    pub(crate) fn bundled_lists() -> Self {
+        static LISTS: OnceLock<BracketLists> = OnceLock::new();
+        LISTS
+            .get_or_init(|| {
+                Self::from_json_str(BUNDLED_LISTS_JSON).unwrap_or_else(|error| {
+                    panic!("compiled-in bracket lists are invalid: {error}")
+                })
+            })
+            .clone()
+    }
+
     /// Test/builder constructor that avoids hand-writing schema JSON.
     pub fn from_pairs(version: &str, pairs: &[(BracketCardClass, &[&str])]) -> Self {
         let lists = pairs

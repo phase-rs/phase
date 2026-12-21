@@ -12,6 +12,7 @@ use engine::game::{
     HELD_OUT_RESIDUE, HELD_OUT_RULE_SENTENCE, MIN_AXIS_POPULATION_N, MIN_BAND_POPULATION_N,
 };
 use serde_json::Value;
+use strum::IntoEnumIterator;
 
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -143,17 +144,28 @@ fn designed_fixtures_are_excluded_from_every_population_rate() {
         ]
     );
     assert_eq!(score.band_agreement.denominator, 3);
-    assert!(score
-        .per_axis
-        .values()
-        .all(|axis| axis.agreement.denominator == 3));
-    assert!(score.per_axis.values().all(|axis| {
-        axis.regime
-            == GateRegime::ReportOnly {
-                n: 3,
+    // Every population row labels every axis except Permanent Fast Mana, which
+    // no row labels: that axis scores over zero rows. An absent label is
+    // neither a hit nor a miss.
+    for axis in BracketAxis::iter() {
+        let expected = if axis == BracketAxis::PermanentFastMana {
+            0
+        } else {
+            3
+        };
+        assert_eq!(
+            score.per_axis[&axis].agreement.denominator, expected,
+            "{axis:?} denominator counts only labelling rows"
+        );
+        assert_eq!(
+            score.per_axis[&axis].regime,
+            GateRegime::ReportOnly {
+                n: expected as usize,
                 min_n: MIN_AXIS_POPULATION_N,
-            }
-    }));
+            },
+            "{axis:?} regime follows its own denominator"
+        );
+    }
     assert_eq!(
         score.band_regime,
         GateRegime::ReportOnly {
@@ -331,9 +343,11 @@ fn known_misses_are_reported_with_their_citations() {
     };
     let fixtures = fixtures();
     let score = score_corpus(&fixtures, db);
-    // The labels are historically dated: they predate the Permanent Fast Mana
-    // category and the 2026-12-14 Game Changers list, so these Count misses are
-    // expected and the labels stay as captured.
+    // The labels are historically dated: Inalla's label predates Demonic
+    // Consultation and Mana Drain joining the 2026-12-14 Game Changers list,
+    // so this Count miss is expected and the label stays as captured. Rows
+    // that do not label an axis are neither hits nor misses, so the historic
+    // Permanent Fast Mana gaps (no row labels that axis) no longer appear.
     let axis_misses: Vec<_> = score
         .misses
         .iter()
@@ -341,40 +355,14 @@ fn known_misses_are_reported_with_their_citations() {
         .collect();
     assert_eq!(
         axis_misses,
-        [
-            (
-                "population-001-bundled-heliod",
-                BracketAxis::PermanentFastMana,
-                AxisMiss::Count {
-                    labelled: 0,
-                    observed: 1,
-                },
-            ),
-            (
-                "population-002-bundled-inalla",
-                BracketAxis::GameChangers,
-                AxisMiss::Count {
-                    labelled: 9,
-                    observed: 11,
-                },
-            ),
-            (
-                "population-002-bundled-inalla",
-                BracketAxis::PermanentFastMana,
-                AxisMiss::Count {
-                    labelled: 0,
-                    observed: 3,
-                },
-            ),
-            (
-                "population-003-bundled-winota",
-                BracketAxis::PermanentFastMana,
-                AxisMiss::Count {
-                    labelled: 0,
-                    observed: 3,
-                },
-            ),
-        ],
+        [(
+            "population-002-bundled-inalla",
+            BracketAxis::GameChangers,
+            AxisMiss::Count {
+                labelled: 9,
+                observed: 11,
+            },
+        )],
         "unexpected axis misses: {:#?}",
         score.misses
     );
