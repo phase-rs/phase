@@ -27437,15 +27437,7 @@ mod stage2_injector_tests {
     /// (obj 541, incarnation 0) whose triggered ability drains `target opponent`.
     fn load_dellian_dump() -> GameState {
         use crate::types::game_state::PersistedGameState;
-        use std::io::Read;
-        let gz: &[u8] = include_bytes!("../../tests/fixtures/dellian_emblem_conqueror_4p.json.gz");
-        let mut json = String::new();
-        flate2::read::GzDecoder::new(gz)
-            .read_to_string(&mut json)
-            .expect("fixture inflates");
-        let mut envelope: serde_json::Value = serde_json::from_str(&json).expect("envelope parses");
-        // Committed pre-onset capture; onset-independent test (see record_captured_onsets).
-        crate::types::game_state::record_captured_onsets(&mut envelope);
+        let envelope = crate::types::game_state::dellian_loop_test_scenario();
         // Cross the dump through the PRODUCTION decoder rather than a bare `GameState`
         // decode wrapped in `Raw`: `PersistedGameState`'s own `Deserialize` runs
         // `reject_legacy_raw_prompt_authority` and `decode_persisted_resolution_state`

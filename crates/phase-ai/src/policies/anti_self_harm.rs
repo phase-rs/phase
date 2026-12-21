@@ -1912,7 +1912,7 @@ mod tests {
     use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
     use engine::types::player::PlayerId;
     use engine::types::replacements::ReplacementEvent;
-    use engine::types::statics::StaticMode;
+    use engine::types::statics::{RuleModExemptionAction, StaticMode};
     use engine::types::triggers::{AttackTargetFilter, TriggerMode};
     use engine::types::zones::Zone;
     use rand::rngs::SmallRng;
@@ -4956,7 +4956,9 @@ mod tests {
             .get_mut(&gallery)
             .unwrap()
             .static_definitions
-            .push(StaticDefinition::new(StaticMode::LegendRuleDoesntApply));
+            .push(StaticDefinition::new(StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::LegendRule,
+            }));
 
         // AI tries to cast a second copy from hand.
         let spell_id = create_object(

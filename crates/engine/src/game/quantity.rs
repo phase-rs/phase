@@ -37,7 +37,7 @@ use crate::types::ability::{
     SpellCastingOption, StaticCondition, StaticDefinition, SubtypeExclusion,
     TargetDamageSourceBinding, TargetFilter, TargetRef, ThisWayCause, TrackedAnaphorSource,
     TriggerCondition, TriggerDefinition, TurnJournalKind, TurnWindow, TypeFilter, TypedFilter,
-    ZoneRef,
+    ZoneChangeOccurrence, ZoneRef,
 };
 use crate::types::card_type::{noncreature_subtype_set, CoreType, SubtypeSet};
 use crate::types::counter::{positive_counter_types, CounterType};
@@ -1881,6 +1881,7 @@ pub fn trigger_definition_is_cast_stable_for_pre_cast(definition: &TriggerDefini
         expend_threshold: _,
         attack_target_filter: _,
         attack_declaration_ordinal: _,
+        zone_change_occurrence: None | Some(ZoneChangeOccurrence::Any),
         // CR 509.3e: a blocker filter, checked like the other matcher filters.
         blocker_count,
         player_actions: _,
@@ -27634,6 +27635,7 @@ mod tests {
         state.current_trigger_event = Some(crate::types::events::GameEvent::CreatureDestroyed {
             object_id: dead_id,
             source_id: None,
+            incarnation: None,
         });
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::Power {

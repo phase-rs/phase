@@ -12396,7 +12396,24 @@ fn filter_prop_refs_parent_target(prop: &FilterProp) -> bool {
 /// it covers both scalar `InZone` (Broken Bond) and mixed `InAnyZone`
 /// (Worldsoul's Rage), while context references such as Beseech the Mirror's
 /// exile-linked card remain bound continuations rather than fresh choices.
+///
+/// CR 608.2d: a resolution-timed pick of one member of a published tracked set
+/// ("a creature card exiled this way", "a land card from among them") also owns
+/// a fresh choice. The tracked set is its provenance marker: it is the
+/// published set's id, not a reference to an object an earlier instruction
+/// chose, so the producer's moved objects are never its pick.
 pub fn effect_owns_resolution_zone_choice(effect: &Effect, timing: TargetChoiceTiming) -> bool {
+    if timing == TargetChoiceTiming::Resolution
+        && matches!(
+            effect,
+            Effect::ChangeZone {
+                target: TargetFilter::TrackedSetFiltered { .. },
+                ..
+            }
+        )
+    {
+        return true;
+    }
     let (target, origin) = match effect {
         Effect::ChangeZone { origin, target, .. } if timing == TargetChoiceTiming::Resolution => {
             (target, *origin)
@@ -12442,6 +12459,40 @@ mod r2_resolution_choice_authority_tests {
             TargetChoiceTiming::Stack
         ));
         assert_eq!(effect.target_filter(), Some(&target));
+        let Effect::ChangeZone { target: slot, .. } = &mut effect else {
+            unreachable!()
+        };
+        *slot = TargetFilter::ParentTarget;
+        assert!(!effect_owns_resolution_zone_choice(
+            &effect,
+            TargetChoiceTiming::Resolution
+        ));
+    }
+
+    /// CR 608.2d: a resolution-timed pick of one member of a published tracked
+    /// set ("a creature card exiled this way") owns a fresh choice; the same
+    /// node announced on the stack does not, and a parent-target reference
+    /// stays a bound continuation.
+    #[test]
+    fn tracked_set_member_pick_owns_a_resolution_choice_only_at_resolution() {
+        let mut effect: Effect =
+            serde_json::from_str(r#"{"type":"ChangeZone","destination":"Battlefield"}"#).unwrap();
+        let Effect::ChangeZone { target: slot, .. } = &mut effect else {
+            unreachable!()
+        };
+        *slot = TargetFilter::TrackedSetFiltered {
+            id: crate::types::identifiers::TrackedSetId(0),
+            filter: Box::new(TargetFilter::Typed(TypedFilter::creature())),
+            caused_by: Some(ThisWayCause::Exiled),
+        };
+        assert!(effect_owns_resolution_zone_choice(
+            &effect,
+            TargetChoiceTiming::Resolution
+        ));
+        assert!(!effect_owns_resolution_zone_choice(
+            &effect,
+            TargetChoiceTiming::Stack
+        ));
         let Effect::ChangeZone { target: slot, .. } = &mut effect else {
             unreachable!()
         };
@@ -24714,7 +24765,10 @@ pub enum PerpetualGrantModification {
     /// as a synthetic self-affecting `StaticDefinition` onto `static_definitions`
     /// + `base_static_definitions`.
     AddStaticMode {
-        #[serde(deserialize_with = "crate::types::statics::deserialize_static_mode_fwd")]
+        #[serde(
+            serialize_with = "crate::types::statics::serialize_static_mode_compat",
+            deserialize_with = "crate::types::statics::deserialize_static_mode_fwd"
+        )]
         mode: StaticMode,
     },
     /// A full spell/activated ability body (Topsoil Turner's "{T}: Add {G}{G}."
@@ -29239,6 +29293,11 @@ pub enum Effect {
     /// source exiled). Reveals the card's real characteristics; any conditional
     /// follow-up ("if it's a creature card, put it onto the battlefield …")
     /// chains as a sub-ability.
+    ///
+    /// CR 115.10a: this turn-face-up instruction declares a target when it says "target";
+    /// an untargeted described form ("turn a creature you control face up") chooses
+    /// its object while the effect is applied (CR 608.2d). CR 608.2b: a targeted
+    /// form is checked for target legality as it resolves.
     TurnFaceUp {
         #[serde(default = "default_target_filter_exiled_by_source")]
         target: TargetFilter,
@@ -30640,6 +30699,7 @@ pub fn effect_stack_target_declaration_matching(
         || (effect_needs_parent_target_combat_relation_slot(effect)
             && predicate(&parent_target_combat_relation_slot_filter()))
         || become_copy_recipient_slot_filter(effect).is_some_and(predicate)
+        || give_control_recipient_slot_filter(effect).is_some_and(predicate)
         || (!effect_target_filter_references_chosen_player(effect)
             && extract_target_filter_from_effect(effect).is_some_and(predicate))
 }
@@ -30667,6 +30727,142 @@ pub fn become_copy_recipient_slot_filter(effect: &Effect) -> Option<&TargetFilte
     match effect {
         Effect::BecomeCopy { recipient, .. } => recipient.announced_filter(),
         _ => None,
+    }
+}
+
+/// CR 115.1: the declared-opponent recipient SHAPE shared by the
+/// announcement gate (`give_control_recipient_slot_filter` below) and the
+/// untargeted-recipient normalization (c1 in
+/// `phase-parser/.../oracle_effect/mod.rs::inject_subject_target`): the
+/// typeless-propertyless `Typed{controller: Some(Opponent)}` filter printed
+/// by "target opponent" — and, pre-normalization, by untargeted "an
+/// opponent" (the Vislor trap). Bare `TargetFilter::Opponent` is NOT this
+/// shape. Filter-level so both consumers delegate instead of re-deriving
+/// the `matches!`; a future gate widening without a lockstep c1 edit can't
+/// silently reopen the trap.
+pub fn is_declared_opponent_recipient_shape(filter: &TargetFilter) -> bool {
+    matches!(
+        filter,
+        TargetFilter::Typed(tf)
+            if tf.type_filters.is_empty()
+                && tf.properties.is_empty()
+                && matches!(tf.controller, Some(ControllerRef::Opponent))
+    )
+}
+
+/// CR 115.1 + CR 601.2c: the `Effect::GiveControl` RECIPIENT filter that must be
+/// announced as its own target slot, or `None` when the recipient needs no
+/// announcement (an untargeted CR 115.10a population, a resolution-time choice,
+/// or an event-context anaphor).
+///
+/// **Single authority.** Every site that asks "does this recipient claim a slot"
+/// delegates here and never re-derives the shape: `collect_target_slots_inner`,
+/// `collect_target_slot_specs`, `assign_targets_recursive`,
+/// `assign_selected_slots_recursive`, `node_has_target_sink`,
+/// `minimum_targets_in_chain`, `node_slot_filters` (Arm 9),
+/// `validate_targets_in_chain_inner`, `give_control_recipient` (the resolver
+/// guard), `give_control_recipient_is_unbound` (the coverage gap predicate),
+/// `effect_stack_target_declaration_matching` below, and `inject_subject_target`'s
+/// GiveControl arm (c1 — via `is_declared_opponent_recipient_shape`, which this
+/// gate also uses for its opponent arm, so the shape is derived once).
+///
+/// The recipient is declared FIRST (before the object) as an internal
+/// convention matching printed order in all 29 gate-reached wordings ("Target
+/// opponent gains control of target permanent you control"); no rule orders
+/// target announcement, so positional parity across the slot, assign,
+/// validate, and retarget arms is what keeps targets[0] the recipient.
+///
+/// Fires only for `Player` ("target player", the Donate class) and the
+/// typeless+propertyless `Typed{controller: Some(Opponent)}` ("target
+/// opponent", the Harmless Offering class). Bare `TargetFilter::Opponent`
+/// ("an opponent", Vislor/Khârn post-normalization) and every other shape —
+/// `ChoiceAssignment`, `ScopedPlayer`, `Triggering*`, `PlayerMatching`,
+/// `Neighbor`, `SpecificPlayer`, `ParentTarget*`, `DefendingPlayer` — resolve
+/// at resolution time and claim no slot.
+///
+/// Named neighbor, distinguished: `payer_is_declared_target` below shares the
+/// `Typed{typeless,propertyless,None|Opponent}` structural shape test, but
+/// there `Player` is anaphoric ("they pay") while here it is a declared
+/// target. Corpus surveys (re-run queries in the #8057 plan):
+/// `optional_targeting=true` on zero GiveControl nodes, and no
+/// untargeted-`Player` producer exists — so every gate-shaped node announces at
+/// Stack timing. The Vislor trap: untargeted "an opponent" parses to the same
+/// `Typed{Opponent}` shape as declared "target opponent" until the parser
+/// normalizes it to bare `Opponent`; the gate must never fire on the bare form.
+pub fn give_control_recipient_slot_filter(effect: &Effect) -> Option<&TargetFilter> {
+    match effect {
+        Effect::GiveControl {
+            recipient: recipient @ TargetFilter::Player,
+            ..
+        } => Some(recipient),
+        Effect::GiveControl {
+            recipient: recipient @ TargetFilter::Typed(_),
+            ..
+        } if is_declared_opponent_recipient_shape(recipient) => Some(recipient),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod give_control_recipient_slot_authority_tests {
+    use super::*;
+
+    fn gate(recipient: TargetFilter) -> Option<TargetFilter> {
+        let effect = Effect::GiveControl {
+            target: TargetFilter::SelfRef,
+            recipient,
+        };
+        give_control_recipient_slot_filter(&effect).cloned()
+    }
+
+    fn untyped(controller: Option<ControllerRef>) -> TargetFilter {
+        TargetFilter::Typed(TypedFilter {
+            type_filters: vec![],
+            controller,
+            properties: vec![],
+        })
+    }
+
+    /// CR 115.1: declared recipients claim a slot — the positive rows are the
+    /// reach-guards for the negative rows below.
+    #[test]
+    fn declared_recipients_claim_a_slot() {
+        assert_eq!(gate(TargetFilter::Player), Some(TargetFilter::Player));
+        let opponent = untyped(Some(ControllerRef::Opponent));
+        assert_eq!(gate(opponent.clone()), Some(opponent));
+    }
+
+    /// CR 115.10a + CR 608.2d: untargeted, chosen, scoped, event-context, and
+    /// anaphoric recipients claim no slot.
+    #[test]
+    fn untargeted_and_contextual_recipients_claim_no_slot() {
+        for recipient in [
+            TargetFilter::Opponent,
+            TargetFilter::ChoiceAssignment {
+                side: ChoiceAssignmentSide::PlayerForObject,
+            },
+            TargetFilter::ScopedPlayer,
+            TargetFilter::TriggeringPlayer,
+            TargetFilter::TriggeringSourceController,
+            TargetFilter::TriggeringSpellController,
+            // Risky Move node 2 (no bare `ChosenPlayer` filter exists).
+            untyped(Some(ControllerRef::ChosenPlayer { index: 0 })),
+            TargetFilter::PlayerMatching {
+                player: Box::new(PlayerFilter::Controller),
+            },
+            TargetFilter::Neighbor {
+                direction: SeatDirection::Right,
+            },
+            TargetFilter::SpecificPlayer { id: PlayerId(1) },
+            TargetFilter::ParentTargetController,
+            TargetFilter::ParentTarget,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            untyped(Some(ControllerRef::You)),
+        ] {
+            assert_eq!(gate(recipient.clone()), None, "no slot for {recipient:?}");
+        }
     }
 }
 
@@ -35700,6 +35896,14 @@ impl Effect {
             // cast-time target slot is built and CR 608.2b re-validates it at
             // resolution.
             | Effect::TurnFaceDown { target, .. }
+            // CR 115.1 + CR 115.1a + CR 115.1c + CR 115.1d + CR 708.7 + CR 608.2b:
+            // "Turn target face-down ... face up" declares a real target at
+            // announcement; surface it so the cast/activation/trigger target slot
+            // is built and re-validated at resolution. Described untargeted forms
+            // ("turn a creature you control face up") are parser Resolution-timed
+            // and surface no stack slot; context refs are filtered by
+            // extract_target_filter_from_effect's is_context_ref guard.
+            | Effect::TurnFaceUp { target }
             // CR 709.5f-g: the Room is a real declared target ("target Room you
             // control"); surface it so the cast/trigger-time target slot is
             // built and CR 608.2b re-validates it at resolution.
@@ -36149,7 +36353,6 @@ impl Effect {
             | Effect::Manifest { .. }
             | Effect::ManifestDread
             | Effect::Cloak { .. }
-            | Effect::TurnFaceUp { .. }
             | Effect::RollDie { .. }
             | Effect::FlipCoins { .. }
             | Effect::RingTemptsYou
@@ -36373,6 +36576,7 @@ impl Effect {
             | Effect::Goad { target, .. }
             | Effect::Detain { target, .. }
             | Effect::TurnFaceDown { target, .. }
+            | Effect::TurnFaceUp { target }
             | Effect::SetRoomDoorLock { target, .. }
             | Effect::ExtraTurn { target, .. }
             | Effect::GrantExtraLoyaltyActivations { target, .. }
@@ -36656,7 +36860,6 @@ impl Effect {
             | Effect::Manifest { .. }
             | Effect::ManifestDread
             | Effect::Cloak { .. }
-            | Effect::TurnFaceUp { .. }
             | Effect::RollDie { .. }
             | Effect::FlipCoins { .. }
             | Effect::RingTemptsYou
@@ -41231,15 +41434,28 @@ pub fn chosen_player_mana_production(ability: &AbilityDefinition) -> Option<&Abi
 /// ability resolves (Victory Chimes, Valleymaker; see
 /// [`chosen_player_mana_production`]) is not a target, so that branch stays a
 /// mana ability.
+/// CR 605.1a / CR 605.1b: true when a single effect within an ability's
+/// own resolution declares a stack target — either a `ManaTargetRole` filter
+/// on `Effect::Mana` (including count sources) or any target slot surfaced by
+/// `effect_has_stack_target_declaration` (including `GiveControl`'s declared
+/// recipient opponent, e.g. Witch Engine).
+fn effect_declares_mana_ability_disqualifying_target(effect: &Effect) -> bool {
+    match effect {
+        Effect::Mana { target, .. } => target
+            .as_ref()
+            .and_then(|r| r.declared_filters().next())
+            .is_some(),
+        _ => effect_has_stack_target_declaration(effect),
+    }
+}
+
 pub fn produces_mana_on_activation(ability_def: &AbilityDefinition) -> bool {
-    // CR 605.1a: A mana ability "doesn't require a target." For a root
-    // `Effect::Mana`, read the ROLE's declared filters: this classifier treats
-    // ANY declared role — recipient or count source — as a target, so the
-    // ability uses the stack (Jeska's Will
-    // mode 1: "Add {R} for each card in target opponent's hand").
-    // `declared_filters`, not `surfaced_filters`: a context-ref recipient still
-    // makes this not-a-mana-ability under today's behavior, and this change
-    // must not widen mana-ability status for any shipping card.
+    // CR 605.1a: A mana ability "doesn't require a target." For any effect in
+    // the ability's `OwnResolutionOnly` tree, read declared mana roles and
+    // stack-target declarations (CR 115.6), excluding `chosen_player_mana_production`
+    // (CR 115.10a: Victory Chimes / Valleymaker choose their recipient on
+    // resolution rather than targeting) and separately registered delayed or
+    // reflexive payloads (CR 603.7 / CR 603.12).
     //
     // CR 605.1a: "it could add mana to a player's mana pool when it resolves".
     // The production is the root `Effect::Mana`, or — CR 107.1c + CR 701.20a —
@@ -41251,46 +41467,40 @@ pub fn produces_mana_on_activation(ability_def: &AbilityDefinition) -> bool {
     // Add X mana ...") also meets CR 605.1a. CR 608.2c: its instructions run in
     // written order, so the immediate resolver performs that leading chain
     // (`inline_mana_preamble`) before it produces mana.
-    let target_attached = match &*ability_def.effect {
-        Effect::Mana { target, .. } => target
-            .as_ref()
-            .and_then(|r| r.declared_filters().next())
-            .is_some(),
+    let produces_mana = match &*ability_def.effect {
         Effect::RevealHand {
             cardinality: ObjectSelectionCardinality::AnyNumber,
             ..
-        } => match ability_def.sub_ability.as_deref().map(|sub| &*sub.effect) {
-            Some(Effect::Mana { target, .. }) => {
-                extract_target_filter_from_effect(&ability_def.effect).is_some()
-                    || target
-                        .as_ref()
-                        .and_then(|r| r.declared_filters().next())
-                        .is_some()
-            }
-            _ => return false,
-        },
-        // CR 605.1a + CR 701.10f: doubling a pool's mana adds mana; it requires a
-        // target only when the shared target-slot authority surfaces one ("you" is a
-        // context reference — Doubling Cube).
-        effect if effect.adds_mana_on_resolution() => {
-            extract_target_filter_from_effect(effect).is_some()
-        }
+        } => matches!(
+            ability_def.sub_ability.as_deref().map(|sub| &*sub.effect),
+            Some(Effect::Mana { .. })
+        ),
+        effect if effect.adds_mana_on_resolution() => true,
         // CR 115.10a + CR 605.1a: The chosen recipient creates no target requirement.
-        Effect::Choose { .. } if chosen_player_mana_production(ability_def).is_some() => false,
+        Effect::Choose { .. } if chosen_player_mana_production(ability_def).is_some() => true,
         // CR 605.1a + CR 608.2c: a chain of non-targeting, choice-free instructions
         // that ends in mana production (Empowered Autogenerator); the leading
         // links were already checked target-free by `inline_mana_preamble`.
-        _ => match inline_mana_preamble(ability_def) {
-            Some(mana) => match &*mana.effect {
-                Effect::Mana { target, .. } => target
-                    .as_ref()
-                    .and_then(|r| r.declared_filters().next())
-                    .is_some(),
-                _ => return false,
-            },
-            None => return false,
-        },
+        _ => inline_mana_preamble(ability_def).is_some(),
     };
+    if !produces_mana {
+        return false;
+    }
+
+    let mut target_attached = false;
+    if chosen_player_mana_production(ability_def).is_none() {
+        let _ = visit_ability_def_scoped(
+            ability_def,
+            ResolutionScope::OwnResolutionOnly,
+            &mut |effect| {
+                if effect_declares_mana_ability_disqualifying_target(effect) {
+                    target_attached = true;
+                    return ControlFlow::Break(());
+                }
+                ControlFlow::Continue(())
+            },
+        );
+    }
     // CR 605.1a: A targeted mana-producing ability is not a mana ability.
     // Reject both the explicit `multi_target` mechanism and the embedded
     // `Effect::Mana::target` field (Jeska's Will mode 1: "Add {R} for each
@@ -41392,15 +41602,7 @@ pub fn could_be_triggered_mana_ability_body(def: &AbilityDefinition) -> bool {
         if effect.adds_mana_on_resolution() {
             adds_mana = true;
         }
-        if let Effect::Mana { target, .. } = effect {
-            if target
-                .as_ref()
-                .is_some_and(|role| role.declared_filters().next().is_some())
-            {
-                targets = true;
-            }
-        }
-        if extract_target_filter_from_effect(effect).is_some() {
+        if effect_declares_mana_ability_disqualifying_target(effect) {
             targets = true;
         }
         ControlFlow::Continue(())
@@ -46158,6 +46360,16 @@ impl DamageReceivedGrouping {
     }
 }
 
+/// CR 603.1 + CR 603.2c: which matching zone-change events qualify,
+/// independent of how often the ability triggers on a qualifying event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ZoneChangeOccurrence {
+    #[default]
+    Any,
+    /// The first matching group this turn, even if it preceded the source.
+    FirstEachTurn,
+}
+
 /// Trigger definition with typed fields. Zero params HashMap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
@@ -46304,6 +46516,11 @@ pub struct TriggerDefinition {
     /// CR 508.3a: Required attack declaration ordinal for the attacking creature this turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attack_declaration_ordinal: Option<u32>,
+    /// CR 603.2: an event qualifier. Omission normally means Any. A grouped
+    /// arrival from anywhere with a triggering-spent OncePerTurn must encode
+    /// Any explicitly to distinguish it from the legacy first-event encoding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone_change_occurrence: Option<ZoneChangeOccurrence>,
     /// CR 509.3e: the attacker-side "becomes blocked by N or more <noun>"
     /// blocker-count threshold. Read only by `TriggerMode::BecomesBlocked`.
     /// When `Some`, the trigger fires once for an attacker whose matching
@@ -47274,6 +47491,7 @@ impl TriggerDefinition {
             expend_threshold: None,
             attack_target_filter: None,
             attack_declaration_ordinal: None,
+            zone_change_occurrence: None,
             blocker_count: None,
             player_actions: None,
             scry_bottom_count: None,
@@ -47418,7 +47636,10 @@ impl TriggerDefinition {
 /// Static ability definition with typed fields. Zero params HashMap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaticDefinition {
-    #[serde(deserialize_with = "crate::types::statics::deserialize_static_mode_fwd")]
+    #[serde(
+        serialize_with = "crate::types::statics::serialize_static_mode_compat",
+        deserialize_with = "crate::types::statics::deserialize_static_mode_fwd"
+    )]
     pub mode: StaticMode,
     #[serde(default)]
     pub affected: Option<TargetFilter>,
@@ -49805,7 +50026,10 @@ pub enum ContinuousModification {
     /// Grants a rule-modification static mode (e.g. MustBeBlocked, CantBeBlocked)
     /// to the affected object. Applied at layer 6 (ability-modifying).
     AddStaticMode {
-        #[serde(deserialize_with = "crate::types::statics::deserialize_static_mode_fwd")]
+        #[serde(
+            serialize_with = "crate::types::statics::serialize_static_mode_compat",
+            deserialize_with = "crate::types::statics::deserialize_static_mode_fwd"
+        )]
         mode: StaticMode,
     },
     /// CR 113.3d + CR 604.1 + CR 613.1f: Grant a full static ability to the
@@ -54957,6 +55181,30 @@ mod tests {
     // --- Serde roundtrip tests for new typed definitions ---
 
     #[test]
+    fn zone_change_occurrence_roundtrip() {
+        use ZoneChangeOccurrence::{Any, FirstEachTurn};
+        let mut trigger = TriggerDefinition::new(TriggerMode::ChangesZoneAll);
+        trigger.batched = true;
+        trigger.destination = Some(Zone::Graveyard);
+        for (occurrence, encoded) in [
+            (None, None),
+            (Some(Any), Some("Any")),
+            (Some(FirstEachTurn), Some("FirstEachTurn")),
+        ] {
+            trigger.zone_change_occurrence = occurrence;
+            let wire = serde_json::to_value(&trigger).unwrap();
+            assert_eq!(
+                wire.get("zone_change_occurrence"),
+                encoded.map(serde_json::Value::from).as_ref()
+            );
+            assert_eq!(
+                serde_json::from_value::<TriggerDefinition>(wire).unwrap(),
+                trigger
+            );
+        }
+    }
+
+    #[test]
     fn trigger_definition_roundtrip() {
         let trigger = TriggerDefinition {
             mode: TriggerMode::ChangesZone,
@@ -54998,6 +55246,7 @@ mod tests {
             expend_threshold: None,
             attack_target_filter: None,
             attack_declaration_ordinal: None,
+            zone_change_occurrence: None,
             blocker_count: None,
             player_actions: None,
             scry_bottom_count: None,
@@ -60608,6 +60857,378 @@ mod counter_removal_scope_tests {
             }
         ));
         assert!(serde_json::to_value(single).unwrap().get("scope").is_none());
+    }
+}
+
+#[cfg(test)]
+mod mana_ability_sub_target_tests {
+    use super::*;
+
+    fn fixed_mana(color: ManaColor, count: usize) -> Effect {
+        Effect::Mana {
+            produced: ManaProduction::Fixed {
+                colors: vec![color; count],
+                contribution: ManaContribution::Base,
+            },
+            restrictions: vec![],
+            grants: vec![],
+            expiry: None,
+            target: None,
+        }
+    }
+
+    fn colorless_mana(count: i32) -> Effect {
+        Effect::Mana {
+            produced: ManaProduction::Colorless {
+                count: QuantityExpr::Fixed { value: count },
+            },
+            restrictions: vec![],
+            grants: vec![],
+            expiry: None,
+            target: None,
+        }
+    }
+
+    #[test]
+    fn witch_engine_give_control_sub_ability_disqualifies_mana_ability() {
+        let witch_engine =
+            AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Black, 4))
+                .cost(AbilityCost::Tap)
+                .sub_ability(AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::GiveControl {
+                        target: TargetFilter::SelfRef,
+                        recipient: TargetFilter::Typed(TypedFilter {
+                            controller: Some(ControllerRef::Opponent),
+                            ..Default::default()
+                        }),
+                    },
+                ));
+        assert!(
+            !produces_mana_on_activation(&witch_engine),
+            "CR 605.1a: Witch Engine declares a target opponent in GiveControl sub_ability"
+        );
+        assert!(!is_mana_ability(&witch_engine));
+
+        // Printed positive witness: Llanowar Elves ("{T}: Add {G}.") IS a mana ability.
+        let llanowar_elves =
+            AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Green, 1))
+                .cost(AbilityCost::Tap);
+        assert!(produces_mana_on_activation(&llanowar_elves));
+        assert!(is_mana_ability(&llanowar_elves));
+
+        // Synthetic ablation of Witch Engine without GiveControl: untargeted {T}: Add {B}{B}{B}{B}
+        // stays a mana ability.
+        let witch_ablation =
+            AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Black, 4))
+                .cost(AbilityCost::Tap);
+        assert!(produces_mana_on_activation(&witch_ablation));
+        assert!(is_mana_ability(&witch_ablation));
+    }
+
+    #[test]
+    fn victory_chimes_delayed_triggers_preambles_and_doublers_stay_mana_abilities() {
+        // CR 115.10a: Victory Chimes / Valleymaker chosen recipient is not a target.
+        let victory_chimes = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Choose {
+                chooser: ControllerRef::You,
+                choice_type: ChoiceType::Player {
+                    distinctness: PlayerChoiceDistinctness::Independent,
+                },
+                persist: false,
+                selection: TargetSelectionMode::Chosen,
+            },
+        )
+        .cost(AbilityCost::Tap)
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Mana {
+                produced: ManaProduction::Colorless {
+                    count: QuantityExpr::Fixed { value: 1 },
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: Some(ManaTargetRole::Recipient {
+                    recipient: TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::ChosenPlayer { index: 0 }),
+                    ),
+                }),
+            },
+        ));
+        assert!(produces_mana_on_activation(&victory_chimes));
+        assert!(is_mana_ability(&victory_chimes));
+
+        // CR 603.7: Ether ("{T}, Exile this artifact: Add {U}. When you next cast an
+        // instant or sorcery spell this turn, copy that spell. You may choose new
+        // targets for the copy.") stays a mana ability. The trigger's "you" is left out:
+        // the classifier stops at the delayed trigger and never reads its caster.
+        let ether = AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Blue, 1))
+            .cost(AbilityCost::Composite {
+                costs: vec![
+                    AbilityCost::Tap,
+                    AbilityCost::Exile {
+                        count: 1,
+                        zone: None,
+                        filter: Some(TargetFilter::SelfRef),
+                    },
+                ],
+            })
+            .sub_ability(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::CreateDelayedTrigger {
+                    condition: DelayedTriggerCondition::WhenNextEvent {
+                        trigger: Box::new(
+                            TriggerDefinition::new(TriggerMode::SpellCast).valid_card(
+                                TargetFilter::Or {
+                                    filters: vec![
+                                        TargetFilter::Typed(TypedFilter::new(TypeFilter::Instant)),
+                                        TargetFilter::Typed(TypedFilter::new(TypeFilter::Sorcery)),
+                                    ],
+                                },
+                            ),
+                        ),
+                        or_trigger: None,
+                        lifetime: DelayedTriggerLifetime::ThisTurn,
+                    },
+                    effect: Box::new(AbilityDefinition::new(
+                        AbilityKind::Spell,
+                        Effect::CopySpell {
+                            target: TargetFilter::TriggeringSource,
+                            retarget: CopyRetargetPermission::MayChooseNewTargets,
+                            copier: None,
+                            additional_modifications: vec![],
+                            starting_loyalty_from_casualty_sacrifice: false,
+                        },
+                    )),
+                    uses_tracked_set: false,
+                },
+            ));
+        assert!(produces_mana_on_activation(&ether));
+        assert!(is_mana_ability(&ether));
+
+        // Synthetic shape (nearest printed cards: Ether, Sunken Palace): delayed trigger
+        // whose inner effect targets a creature — verifies ResolutionScope::OwnResolutionOnly
+        // stops at CreateDelayedTrigger.
+        let synthetic_delayed_target =
+            AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Blue, 1))
+                .cost(AbilityCost::Tap)
+                .sub_ability(AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::CreateDelayedTrigger {
+                        condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                        effect: Box::new(AbilityDefinition::new(
+                            AbilityKind::Spell,
+                            Effect::DealDamage {
+                                amount: QuantityExpr::Fixed { value: 1 },
+                                target: TargetFilter::Typed(TypedFilter::creature()),
+                                damage_source: None,
+                                excess: None,
+                            },
+                        )),
+                        uses_tracked_set: false,
+                    },
+                ));
+        assert!(produces_mana_on_activation(&synthetic_delayed_target));
+        assert!(is_mana_ability(&synthetic_delayed_target));
+
+        // Adarkar Wastes ("{T}: Add {C}.\n{T}: Add {W} or {U}. This land deals 1 damage
+        // to you."), built here as its second ability — self-damage (Controller
+        // context ref) stays a mana ability.
+        let adarkar = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Mana {
+                produced: ManaProduction::AnyOneColor {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    color_options: vec![ManaColor::White, ManaColor::Blue],
+                    contribution: ManaContribution::Base,
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+        )
+        .cost(AbilityCost::Tap)
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+                damage_source: None,
+                excess: None,
+            },
+        ));
+        assert!(produces_mana_on_activation(&adarkar));
+        assert!(is_mana_ability(&adarkar));
+
+        // Synthetic shape (nearest printed card: Empowered Autogenerator, "{T}: Put a
+        // charge counter on this artifact. Add X mana of any one color, where X is the
+        // number of charge counters on this artifact."): a fixed {G} stands in for the
+        // counted amount, so the row covers a leading non-mana instruction only.
+        let autogenerator = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::PutCounter {
+                counter_type: CounterType::Generic("charge".to_string()),
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::SelfRef,
+            },
+        )
+        .cost(AbilityCost::Tap)
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            fixed_mana(ManaColor::Green, 1),
+        ));
+        assert!(produces_mana_on_activation(&autogenerator));
+        assert!(is_mana_ability(&autogenerator));
+
+        // CR 701.10f: Doubling Cube ("{3}, {T}: Double the amount of each type of
+        // unspent mana you have.") stays a mana ability.
+        let doubling_cube = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Double {
+                target_kind: DoubleTarget::ManaPool { color: None },
+                target: TargetFilter::Controller,
+            },
+        )
+        .cost(AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Mana {
+                    cost: ManaCost::generic(3),
+                },
+                AbilityCost::Tap,
+            ],
+        });
+        assert!(produces_mana_on_activation(&doubling_cube));
+        assert!(is_mana_ability(&doubling_cube));
+
+        // CR 605.1a: Millikin ("{T}, Mill a card: Add {C}.") — produces_mana_on_activation
+        // stays true while is_mana_ability is false (library clause).
+        let millikin = AbilityDefinition::new(AbilityKind::Activated, colorless_mana(1)).cost(
+            AbilityCost::Composite {
+                costs: vec![AbilityCost::Tap, AbilityCost::Mill { count: 1 }],
+            },
+        );
+        assert!(produces_mana_on_activation(&millikin));
+        assert!(!is_mana_ability(&millikin));
+
+        // CR 605.1a: Chromatic Sphere ("{1}, {T}, Sacrifice this artifact: Add one mana
+        // of any color. Draw a card.") — produces_mana_on_activation stays true while
+        // is_mana_ability is false.
+        let chromatic = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Mana {
+                produced: ManaProduction::AnyOneColor {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    color_options: vec![
+                        ManaColor::White,
+                        ManaColor::Blue,
+                        ManaColor::Black,
+                        ManaColor::Red,
+                        ManaColor::Green,
+                    ],
+                    contribution: ManaContribution::Base,
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+        )
+        .cost(AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Mana {
+                    cost: ManaCost::generic(1),
+                },
+                AbilityCost::Tap,
+                AbilityCost::Sacrifice(SacrificeCost::count(TargetFilter::SelfRef, 1)),
+            ],
+        })
+        .activation_restrictions(vec![ActivationRestriction::AsInstant])
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        ));
+        assert!(produces_mana_on_activation(&chromatic));
+        assert!(!is_mana_ability(&chromatic));
+
+        // Synthetic shape (nearest printed card: Selvala, Explorer Returned):
+        // RevealHand { AnyNumber } -> non-Mana still returns false.
+        let reveal_non_mana = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::RevealHand {
+                target: TargetFilter::Controller,
+                card_filter: TargetFilter::Any,
+                count: None,
+                selection: CardSelectionMode::Chosen,
+                choice_optional: false,
+                reveal: true,
+                cardinality: ObjectSelectionCardinality::AnyNumber,
+                choice_count: None,
+            },
+        )
+        .cost(AbilityCost::Tap)
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        ));
+        assert!(!produces_mana_on_activation(&reveal_non_mana));
+
+        // Synthetic shape (nearest printed card: Selvala, Explorer Returned):
+        // RevealHand { AnyNumber } -> Mana stays true.
+        let reveal_mana = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::RevealHand {
+                target: TargetFilter::Controller,
+                card_filter: TargetFilter::Any,
+                count: None,
+                selection: CardSelectionMode::Chosen,
+                choice_optional: false,
+                reveal: true,
+                cardinality: ObjectSelectionCardinality::AnyNumber,
+                choice_count: None,
+            },
+        )
+        .cost(AbilityCost::Tap)
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            fixed_mana(ManaColor::Green, 1),
+        ));
+        assert!(produces_mana_on_activation(&reveal_mana));
+    }
+
+    #[test]
+    fn triggered_mana_ability_body_rejects_give_control_recipient_target() {
+        // Synthetic shape (nearest printed card: Witch Engine's GiveControl sub-ability):
+        // triggered-ability body that adds mana and targets an opponent via GiveControl.
+        let targeted_trigger =
+            AbilityDefinition::new(AbilityKind::Spell, fixed_mana(ManaColor::Black, 1))
+                .sub_ability(AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::GiveControl {
+                        target: TargetFilter::SelfRef,
+                        recipient: TargetFilter::Typed(TypedFilter {
+                            controller: Some(ControllerRef::Opponent),
+                            ..Default::default()
+                        }),
+                    },
+                ));
+        assert!(
+            !could_be_triggered_mana_ability_body(&targeted_trigger),
+            "CR 605.1b: triggered mana ability body must reject GiveControl recipient targets"
+        );
+
+        // Synthetic ablation without GiveControl: untargeted mana body is admissible.
+        let untargeted_trigger =
+            AbilityDefinition::new(AbilityKind::Spell, fixed_mana(ManaColor::Black, 1));
+        assert!(could_be_triggered_mana_ability_body(&untargeted_trigger));
     }
 }
 
