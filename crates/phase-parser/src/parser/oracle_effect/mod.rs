@@ -53189,6 +53189,84 @@ fn filtered_decline_condition(tail: &FilteredDeclineTail) -> AbilityCondition {
     }
 }
 
+/// CR 601.2c + CR 608.2c + CR 705.2: a lost outcome's bare "it" can
+/// refer to the single object the won outcome names at announcement. Record
+/// that exact declaration for the coin fold; bare self-references and other
+/// pronouns do not prove this binding.
+fn bind_coin_loss_to_won_target(
+    clauses: &mut [ClauseIr],
+    win_index: usize,
+    lose: &mut AbilityDefinition,
+    text: &str,
+) {
+    if lose.declares_chosen_group.is_some()
+        || lose.reads_chosen_group.is_some()
+        || tag_no_case::<_, _, OracleError<'_>>("it ")
+            .parse(text)
+            .is_err()
+    {
+        return;
+    }
+    let Some(lost_target @ TargetFilter::SelfRef) = lose.effect.target_filter_mut() else {
+        return;
+    };
+    let (earlier, current) = clauses.split_at_mut(win_index);
+    // These two outcome stubs must follow the same bare flip.
+    let has_bare_flip = earlier
+        .iter()
+        .rev()
+        .find(|clause| !matches!(clause.disposition, ClauseDisposition::Continue { .. }))
+        .is_some_and(|clause| {
+            matches!(
+                &clause.parsed.effect,
+                Effect::FlipCoins { flips, win_effect: None, lose_effect: None, .. }
+                    if flips.is_single_flip()
+            )
+        });
+    if !has_bare_flip {
+        return;
+    }
+    let won = &mut current[0];
+    let Effect::FlipCoins {
+        flips,
+        win_effect: Some(win),
+        lose_effect: None,
+        ..
+    } = &mut won.parsed.effect
+    else {
+        return;
+    };
+    if !flips.is_single_flip()
+        || win.target_choice_timing != TargetChoiceTiming::Stack
+        || win.target_selection_mode != TargetSelectionMode::Chosen
+        || win.target_chooser.is_some()
+        || win.multi_target.is_some()
+        || win.optional_targeting
+        || !win.target_constraints.is_empty()
+        || win.distribute.is_some()
+        || win.sub_ability.is_some()
+        || win.else_ability.is_some()
+        || win.declares_chosen_group.is_some()
+        || win.reads_chosen_group.is_some()
+    {
+        return;
+    }
+    let Ok(Some(filter @ TargetFilter::Typed(_))) =
+        single_declared_slot_filter(&win.effect, DeclaredSlotPolicy::ObjectAnaphor)
+    else {
+        return;
+    };
+    if filter.is_context_ref() || filter_names_only_players(filter) {
+        return;
+    }
+
+    let group = ChosenGroupId(won.id.0);
+    win.declares_chosen_group = Some(group);
+    lose.reads_chosen_group = Some(group);
+    *lost_target = TargetFilter::ParentTarget;
+    lose.description.get_or_insert_with(|| text.to_owned());
+}
+
 pub fn parse_effect_chain(text: &str, kind: AbilityKind) -> AbilityDefinition {
     lower_ability_ir(&parse_ability_ir_standalone(text, kind))
 }
@@ -57278,27 +57356,33 @@ fn parse_effect_chain_ir_body(
             // else-branch anaphor authority Repeat Offender's "Otherwise, suspect it"
             // uses. A bare "Flip a coin." carries no outcome, so an outcome never
             // binds through a separate, earlier flip.
-            let previous_outcome_acts_on_source = builder
-                .clauses()
-                .iter()
-                .rev()
-                .find(|clause| !matches!(clause.disposition, ClauseDisposition::Continue { .. }))
-                .is_some_and(|clause| {
-                    let Effect::FlipCoins {
-                        win_effect,
-                        lose_effect,
-                        ..
-                    } = &clause.parsed.effect
-                    else {
-                        return false;
-                    };
-                    win_effect
-                        .iter()
-                        .chain(lose_effect.iter())
-                        .any(|outcome| definition_targets_self_source(outcome))
-                });
+            let previous = builder.clauses().iter().rposition(|clause| {
+                !matches!(clause.disposition, ClauseDisposition::Continue { .. })
+            });
+            let previous_outcome_acts_on_source = previous.is_some_and(|index| {
+                let clause = &builder.clauses()[index];
+                let Effect::FlipCoins {
+                    win_effect,
+                    lose_effect,
+                    ..
+                } = &clause.parsed.effect
+                else {
+                    return false;
+                };
+                win_effect
+                    .iter()
+                    .chain(lose_effect.iter())
+                    .any(|outcome| definition_targets_self_source(outcome))
+            });
             if previous_outcome_acts_on_source {
                 rewrite_else_parent_target_to_self_ref(&mut branch_def);
+            } else if let (CoinFlipResult::Lost, Some(index)) = (result, previous) {
+                bind_coin_loss_to_won_target(
+                    builder.clauses_mut(),
+                    index,
+                    &mut branch_def,
+                    effect_text,
+                );
             }
             let (win_effect, lose_effect) = match result {
                 CoinFlipResult::Won => (Some(Box::new(branch_def)), None),

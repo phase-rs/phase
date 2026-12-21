@@ -75,6 +75,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "lion umbra",
     "loot, the anomaly",
     "momentary blink",
+    "orcish captain",
     "prowl, stoic strategist",
     "rona, disciple of gix",
     "runescale stormbrood",

@@ -76627,6 +76627,76 @@ const SORCERERS_STRONGBOX: &str =
     "{2}, {T}: Flip a coin. If you win the flip, sacrifice this artifact and draw three cards.";
 const INVERT_POLARITY: &str = "Choose target spell, then flip a coin. If you win the flip, gain control of that spell and you may choose new targets for it. If you lose the flip, counter that spell.";
 const DURKWOOD_TRACKER: &str = "{1}{G}, {T}: If this creature is on the battlefield, it deals damage equal to its power to target attacking creature. That creature deals damage equal to its power to this creature.";
+// Verbatim Oracle text (Scryfall).
+const ORCISH_CAPTAIN: &str = "{1}: Flip a coin. If you win the flip, target Orc creature gets +2/+0 until end of turn. If you lose the flip, it gets -0/-2 until end of turn.";
+
+/// SHAPE. CR 602.2b + CR 601.2c + CR 608.2c: both outcomes refer to the
+/// same Orc announced before the flip.
+#[test]
+fn coin_outcome_orcish_captain_moves_the_shared_declaration_above_the_flip() {
+    let parsed = parse_printed(
+        "Orcish Captain",
+        &["Creature"],
+        &["Orc", "Warrior"],
+        ORCISH_CAPTAIN,
+    );
+    let [root] = parsed.abilities.as_slice() else {
+        panic!("expected one activated ability");
+    };
+    assert_tree_has_no_unimplemented(root, "Orcish Captain");
+    let Effect::TargetOnly { target } = root.effect.as_ref() else {
+        panic!("expected a shared Orc declaration, got {root:#?}");
+    };
+    let (expected, remainder) = parse_target("target Orc creature");
+    assert!(remainder.is_empty());
+    assert_eq!(target, &expected);
+    let group = root
+        .declares_chosen_group
+        .expect("the head publishes the group");
+    assert_eq!(root.kind, AbilityKind::Activated);
+    assert_eq!(
+        root.cost,
+        Some(AbilityCost::Mana {
+            cost: ManaCost::generic(1)
+        })
+    );
+    assert_eq!(root.target_choice_timing, TargetChoiceTiming::Stack);
+    assert_eq!(root.target_selection_mode, TargetSelectionMode::Chosen);
+    assert_eq!(root.target_chooser, None);
+    assert_eq!(root.multi_target, None);
+    assert!(!root.optional_targeting);
+    assert!(root.target_constraints.is_empty());
+
+    let flip = root
+        .sub_ability
+        .as_deref()
+        .expect("the declaration runs before the flip");
+    assert_eq!(flip.sub_link, SubAbilityLink::SequentialSibling);
+    assert_eq!(flip.cost, None);
+    assert_eq!(flip.declares_chosen_group, None);
+    let Effect::FlipCoins {
+        win_effect: Some(win),
+        lose_effect: Some(lose),
+        ..
+    } = flip.effect.as_ref()
+    else {
+        panic!("expected both outcomes, got {flip:#?}");
+    };
+    for branch in [win, lose] {
+        assert!(matches!(
+            branch.effect.as_ref(),
+            Effect::Pump {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ));
+        assert_eq!(branch.reads_chosen_group, Some(group));
+        assert_eq!(
+            branch.declares_chosen_group, None,
+            "only the TargetOnly head publishes the group"
+        );
+    }
+}
 
 /// Every `Effect::FlipCoins` node reachable from `def`, outcome bodies and
 /// delayed payloads included.
