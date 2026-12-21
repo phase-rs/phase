@@ -4,7 +4,7 @@
 /// <reference lib="es2024.promise" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import type { GameAction, GameState } from "../src/adapter/types";
+import type { GameState, LocalMutationRequest } from "../src/adapter/types";
 import { openOnlineFixture } from "./onlineGameFixture";
 
 // Keyword markers and status pills on the battlefield. The Load Game State tests
@@ -633,9 +633,10 @@ for (const pointer of ["mouse", "finger"] as const) {
         const send = Worker.prototype.postMessage as (...args: PostArguments) => void;
         Worker.prototype.postMessage = function (this: Worker, ...args: PostArguments) {
           send.apply(this, args);
-          const message = args[0] as { type?: string; action?: GameAction } | null;
-          if (message?.type === "submitAction" && message.action?.type === "UnAction") {
-            const action = message.action.data.action;
+          const message = args[0] as { type?: string; request?: LocalMutationRequest } | null;
+          const command = message?.type === "mutateLocal" ? message.request?.command : undefined;
+          if (command?.kind === "action" && command.action.type === "UnAction") {
+            const action = command.action.data.action;
             if (action.type === "TouchObject") observed.touchTargets.push(action.data.target.object_id);
           }
         };
@@ -666,6 +667,7 @@ for (const pointer of ["mouse", "finger"] as const) {
       expect(point.y).toBeGreaterThan(firstFace.y);
       expect(point.y).toBeLessThan(firstFace.y + firstFace.height);
       expect(await count.evaluate((el, { x, y }) => el.contains(document.elementFromPoint(x, y)), point)).toBe(true);
+      const faceObstructions = '[data-permanent-count], [data-keyword-badge], [data-status-badge], [data-marker-list], [data-testid="stack-panel"]';
 
       if (pointer === "mouse") {
         const outside = { x: 1, y: point.y };
@@ -677,24 +679,52 @@ for (const pointer of ["mouse", "finger"] as const) {
         await page.mouse.move(point.x, point.y, { steps: 1 });
         expect(await touchTargets()).toEqual([]);
         await page.mouse.down();
+        expect(await touchTargets()).toEqual([]);
         await page.mouse.up();
       } else {
         expect(await touchTargets()).toEqual([]);
         await page.touchscreen.tap(point.x, point.y);
       }
       await expect(page.getByRole("button", { name: "Collapse Vile Bile group", exact: true })).toBeVisible();
-      expect(await touchTargets()).toEqual([]);
+      if (pointer === "mouse") {
+        // Expanding the fan slides the first face under the stationary mouse.
+        await expect.poll(touchTargets).toEqual([bileIds[0]]);
+        expect(await anchor.evaluate((el, { point: { x, y }, faceObstructions }) => {
+          const hit = document.elementFromPoint(x, y);
+          return hit?.closest("[data-permanent-card]") === el && !hit.closest(faceObstructions);
+        }, { point, faceObstructions })).toBe(true);
+        await expect(page.getByTestId("stack-panel")).toBeVisible();
+      } else {
+        expect(await touchTargets()).toEqual([]);
+      }
 
-      const face = await front.boundingBox();
-      if (!face) throw new Error("Expanded Vile Bile has no face");
-      const center = { x: face.x + face.width / 2, y: face.y + face.height / 2 };
-      expect(await front.evaluate((el, { x, y }) => {
-        const hit = document.elementFromPoint(x, y);
-        return hit?.closest("[data-permanent-card]") === el && !hit.closest("[data-permanent-count]");
-      }, center)).toBe(true);
-      if (pointer === "mouse") await page.mouse.move(center.x, center.y);
-      else await page.touchscreen.tap(center.x, center.y);
-      await expect.poll(touchTargets).toEqual([bileIds[1]]);
+      const facePoint = await front.evaluate(async (el, faceObstructions) => {
+        const nextRect = () => {
+          const { promise, resolve } = Promise.withResolvers<DOMRect>();
+          requestAnimationFrame(() => resolve(el.getBoundingClientRect()));
+          return promise;
+        };
+        const deadline = performance.now() + 5000;
+        let previous = await nextRect();
+        while (performance.now() < deadline) {
+          const rect = await nextRect();
+          const { x, y, width, height } = rect;
+          if (x === previous.x && y === previous.y && width === previous.width && height === previous.height) {
+            for (const row of [0.5, 0.25, 0.75]) {
+              for (const column of [0.5, 0.25, 0.75]) {
+                const point = { x: Math.round(x + width * column), y: Math.round(y + height * row) };
+                const hit = document.elementFromPoint(point.x, point.y);
+                if (hit?.closest("[data-permanent-card]") === el && !hit.closest(faceObstructions)) return point;
+              }
+            }
+          }
+          previous = rect;
+        }
+        throw new Error("No unobstructed point on the settled second Vile Bile face");
+      }, faceObstructions);
+      if (pointer === "mouse") await page.mouse.move(facePoint.x, facePoint.y);
+      else await page.touchscreen.tap(facePoint.x, facePoint.y);
+      await expect.poll(touchTargets).toEqual(pointer === "mouse" ? [...bileIds] : [bileIds[1]]);
     });
   });
 }
@@ -1453,7 +1483,7 @@ test("a keyboard-opened drawer marker list stays in the modal and paints above i
   for (const viewport of [{ width: 1366, height: 768 }, { width: 844, height: 390 }]) {
     await test.step(`${viewport.width}×${viewport.height}`, async () => {
       await page.setViewportSize(viewport);
-      await launcher.press("Enter");
+      await launcher.click();
       await expect(drawer).toHaveAttribute("aria-modal", "true");
       await trigger.focus();
       await page.keyboard.press("Enter");
