@@ -1670,7 +1670,7 @@ fn reiterating_bolt_settles_replicate_at_deferred_sacrifice_commit() {
     let events = act(&mut runner, GameAction::PassPriority);
     assert!(events
         .iter()
-        .any(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id: P0 } if *object_id == memnite)));
+        .any(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id: P0, .. } if *object_id == memnite)));
     assert_bolt_replicate_settled(&mut runner, spell, creature, &events);
 }
 

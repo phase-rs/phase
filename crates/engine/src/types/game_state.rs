@@ -17581,6 +17581,207 @@ pub enum ManaAbilityResume {
     },
 }
 
+impl GameState {
+    /// CR 400.7 + CR 603.10a: stamp the destroy and sacrifice reports a paused
+    /// payment keeps for its resume (`deferred_cost_events`, not yet collected
+    /// for triggers) with the incarnation that left the battlefield, when an
+    /// earlier writer saved them without it. The co-departed collection pass
+    /// reads only stamped reports, so an unstamped one would lose the trigger
+    /// of a permanent that left with the reported one (Mazirek, Kraul Death
+    /// Priest sacrificed after a Clue in the same payment). A report is stamped
+    /// from its departure, as the live publisher reads it
+    /// (`GameEvent::permanent_sacrificed`): the battlefield `ZoneChanged` kept
+    /// before it in the same list, else the object's terminal battlefield
+    /// departure row. A report whose object is on the battlefield names a move
+    /// that did not happen and stays unstamped, as the publisher writes it. One
+    /// whose object left but whose departure is not the terminal row is
+    /// refused rather than guessed. Stamped reports are left as they are.
+    pub(crate) fn restore_legacy_departure_report_incarnations(
+        &mut self,
+    ) -> Result<(), PersistedRestoreError> {
+        let Some(mut resume) = self.pending_cost_move_resume.take() else {
+            return Ok(());
+        };
+        let stamped = match &mut resume {
+            PendingCostMoveResume::Cast {
+                deferred_cost_events,
+                ..
+            }
+            | PendingCostMoveResume::SacrificeForCost {
+                deferred_cost_events,
+                ..
+            }
+            | PendingCostMoveResume::TurnFaceUpCostMove {
+                deferred_cost_events,
+                ..
+            } => stamp_legacy_departure_reports(self, deferred_cost_events),
+            PendingCostMoveResume::ManaAbilityPayment { cursor, .. } => {
+                stamp_legacy_departure_reports_in_cursor(self, cursor)
+            }
+            PendingCostMoveResume::CollectEvidencePayment { .. }
+            | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+            | PendingCostMoveResume::ChosenDiscardUnlessPayment(_)
+            | PendingCostMoveResume::RandomDiscardUnlessPayment(_)
+            | PendingCostMoveResume::PlayerScopeUnlessSettlement(_)
+            | PendingCostMoveResume::WardSacrificePayment { .. }
+            | PendingCostMoveResume::ReplacementMayCost { .. }
+            | PendingCostMoveResume::ReplacementMayCostInnerChoice { .. }
+            | PendingCostMoveResume::Foretell { .. }
+            | PendingCostMoveResume::UnlessBouncePayment { .. }
+            | PendingCostMoveResume::ActivationMillPayment { .. }
+            | PendingCostMoveResume::CounterCostRemovalPayment { .. }
+            | PendingCostMoveResume::LoyaltyActivation { .. } => Ok(()),
+        };
+        self.pending_cost_move_resume = Some(resume);
+        stamped
+    }
+}
+
+/// A parked mana ability's cost cursor and each parked parent cursor.
+fn stamp_legacy_departure_reports_in_cursor(
+    state: &GameState,
+    cursor: &mut ManaAbilityCostCursor,
+) -> Result<(), PersistedRestoreError> {
+    stamp_legacy_departure_reports(state, &mut cursor.deferred_cost_events)?;
+    match cursor.parent.as_deref_mut() {
+        Some(parent) => stamp_legacy_departure_reports_in_cursor(state, &mut parent.cursor),
+        None => Ok(()),
+    }
+}
+
+/// CR 400.7 + CR 603.10a: one deferred event list of
+/// [`GameState::restore_legacy_departure_report_incarnations`].
+fn stamp_legacy_departure_reports(
+    state: &GameState,
+    events: &mut [GameEvent],
+) -> Result<(), PersistedRestoreError> {
+    for index in 0..events.len() {
+        let object_id = match &events[index] {
+            GameEvent::CreatureDestroyed {
+                object_id,
+                incarnation: None,
+                ..
+            }
+            | GameEvent::PermanentSacrificed {
+                object_id,
+                incarnation: None,
+                ..
+            } => *object_id,
+            _ => continue,
+        };
+        let paired = events[..index].iter().rev().find_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id: moved,
+                from: Some(Zone::Battlefield),
+                record,
+                ..
+            } if *moved == object_id => Some(
+                record
+                    .trigger_source_context
+                    .as_ref()
+                    .map(|context| context.identity.reference.incarnation),
+            ),
+            _ => None,
+        });
+        let departed = match paired {
+            Some(incarnation) => incarnation,
+            None if state
+                .objects
+                .get(&object_id)
+                .is_some_and(|object| object.zone == Zone::Battlefield) =>
+            {
+                None
+            }
+            None => match terminal_battlefield_departure_row(state, object_id) {
+                Some(row) => row
+                    .trigger_source_context
+                    .as_ref()
+                    .map(|context| context.identity.reference.incarnation),
+                None if state.zone_changes_this_turn.iter().any(|row| {
+                    row.object_id == object_id && row.from_zone == Some(Zone::Battlefield)
+                }) =>
+                {
+                    return Err(PersistedRestoreError::LegacyDepartureReportNotRestorable {
+                        object_id,
+                    });
+                }
+                None => None,
+            },
+        };
+        if let GameEvent::CreatureDestroyed { incarnation, .. }
+        | GameEvent::PermanentSacrificed { incarnation, .. } = &mut events[index]
+        {
+            *incarnation = departed;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod legacy_departure_report_tests {
+    use super::*;
+    use crate::game::scenario::{GameScenario, P0};
+    use crate::game::zones::move_to_zone;
+
+    fn legacy_sacrifice(object_id: ObjectId) -> GameEvent {
+        GameEvent::PermanentSacrificed {
+            object_id,
+            player_id: P0,
+            incarnation: None,
+        }
+    }
+
+    fn stamped(event: &GameEvent) -> Option<u64> {
+        match event {
+            GameEvent::PermanentSacrificed { incarnation, .. } => *incarnation,
+            other => panic!("expected a sacrifice report, got {other:?}"),
+        }
+    }
+
+    /// CR 400.7: without a paired `ZoneChanged`, the report is stamped from
+    /// the object's terminal battlefield departure row, which names the
+    /// incarnation that left.
+    #[test]
+    fn a_report_without_its_zone_change_is_stamped_from_the_terminal_row() {
+        let mut scenario = GameScenario::new();
+        let bears = scenario.add_vanilla(P0, 2, 2);
+        let mut runner = scenario.build();
+        let left = runner.state().objects[&bears].incarnation;
+        move_to_zone(runner.state_mut(), bears, Zone::Graveyard, &mut Vec::new());
+        let mut events = vec![legacy_sacrifice(bears)];
+        stamp_legacy_departure_reports(runner.state(), &mut events).expect("stamped");
+        assert_eq!(stamped(&events[0]), Some(left));
+    }
+
+    /// A report whose object is still on the battlefield names a move that did
+    /// not happen; it stays unstamped, as the live publisher writes it.
+    #[test]
+    fn a_report_of_a_permanent_still_on_the_battlefield_stays_unstamped() {
+        let mut scenario = GameScenario::new();
+        let bears = scenario.add_vanilla(P0, 2, 2);
+        let runner = scenario.build();
+        let mut events = vec![legacy_sacrifice(bears)];
+        stamp_legacy_departure_reports(runner.state(), &mut events).expect("left as is");
+        assert_eq!(stamped(&events[0]), None);
+    }
+
+    /// The object left the battlefield and moved again, so its battlefield
+    /// departure is not its terminal row and cannot be singled out: refused.
+    #[test]
+    fn a_report_whose_departure_cannot_be_singled_out_is_refused() {
+        let mut scenario = GameScenario::new();
+        let bears = scenario.add_vanilla(P0, 2, 2);
+        let mut runner = scenario.build();
+        move_to_zone(runner.state_mut(), bears, Zone::Graveyard, &mut Vec::new());
+        move_to_zone(runner.state_mut(), bears, Zone::Exile, &mut Vec::new());
+        let mut events = vec![legacy_sacrifice(bears)];
+        assert_eq!(
+            stamp_legacy_departure_reports(runner.state(), &mut events),
+            Err(PersistedRestoreError::LegacyDepartureReportNotRestorable { object_id: bears })
+        );
+    }
+}
+
 /// CR 104.4b: the trigger events (and deferred cost events) a paused payment
 /// resume retains, for `GameState::for_each_trigger_event_carrier_mut`.
 /// Exhaustive on purpose: a variant that starts retaining an event must be
@@ -28005,6 +28206,12 @@ pub enum PersistedRestoreError {
     /// CR 118.3 + CR 608.2d: the saved menu offers an option that cannot be paid.
     #[error("RESTORE_INCOMPATIBLE_OPTIONAL_PAYMENT_CHOICE: This saved game's optional payment menu is no longer valid. Load a save from before the payment choice or start a new game.")]
     LegacyOptionalPaymentChoiceNotRestorable,
+    /// CR 400.7 + CR 603.10a: a paused payment kept a destroy or sacrifice
+    /// report from a writer that did not stamp the incarnation that left, and
+    /// the object's departure cannot be singled out on the restored board
+    /// (`GameState::restore_legacy_departure_report_incarnations`).
+    #[error("RESTORE_INCOMPATIBLE_DEPARTURE_REPORT: This saved game was paused while paying a cost, and it was made by an earlier version of the game that did not record which permanent with id {object_id:?} the payment destroyed or sacrificed. Abilities that look back at that permanent cannot tell it apart from an earlier one with the same id, so the payment cannot be continued. Load a save from before the payment or start a new game.")]
+    LegacyDepartureReportNotRestorable { object_id: ObjectId },
     /// CR 601.2b + CR 107.3a: a cast saved by an earlier writer, which recorded
     /// no printed X floor, announced (or can only announce) an X below the floor
     /// the card prints, or was offered a kicker payable only at such an X, so the
@@ -28710,6 +28917,7 @@ impl PersistedGameState {
         state.restore_discard_nouns()?;
         state.restore_or_refuse_legacy_face_down_pending_casts()?;
         state.restore_or_refuse_legacy_activation_commitment()?;
+        state.restore_legacy_departure_report_incarnations()?;
         crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(&mut state);
         // The recovery checkpoint becomes the game when its payment settles,
         // so it must pass the same repair or refusal.
@@ -28736,6 +28944,9 @@ impl PersistedGameState {
             checkpoint
                 .state
                 .restore_or_refuse_legacy_activation_commitment()?;
+            checkpoint
+                .state
+                .restore_legacy_departure_report_incarnations()?;
             crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(
                 &mut checkpoint.state,
             );
@@ -53793,6 +54004,19 @@ impl GameState {
                     object_id,
                     cast_incarnation: Some(incarnation),
                     ..
+                }
+                // CR 400.7 + CR 603.10a: the incarnation a destroy or sacrifice
+                // report says left the battlefield is the same class of pin as a
+                // tap stamp.
+                | GameEvent::CreatureDestroyed {
+                    object_id,
+                    incarnation: Some(incarnation),
+                    ..
+                }
+                | GameEvent::PermanentSacrificed {
+                    object_id,
+                    incarnation: Some(incarnation),
+                    ..
                 } => f(*object_id, incarnation),
                 // CR 400.7 + CR 608.2h (#9754): the source and target stamps a
                 // damage event carries are the same class of pin as a tap stamp.
@@ -53912,8 +54136,12 @@ impl GameState {
                 | GameEvent::TokenCreated { .. }
                 | GameEvent::ObjectConjured { .. }
                 | GameEvent::CardCopyCreated { .. }
-                | GameEvent::CreatureDestroyed { .. }
-                | GameEvent::PermanentSacrificed { .. }
+                | GameEvent::CreatureDestroyed {
+                    incarnation: None, ..
+                }
+                | GameEvent::PermanentSacrificed {
+                    incarnation: None, ..
+                }
                 | GameEvent::ControllerChanged { .. }
                 | GameEvent::EffectResolved { .. }
                 | GameEvent::Attached { .. }
@@ -74685,6 +74913,174 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(
             !normalized_equal(&early, &empty),
             "a granted trigger on one side only is a real gate difference"
+        );
+    }
+
+    /// CR 400.7 + CR 603.10a + CR 732.2a: the incarnation a sacrifice report
+    /// stamps is ranked like a tap stamp. Thraximundar ("Whenever a player
+    /// sacrifices a creature, you may put a +1/+1 counter on Thraximundar.")
+    /// watches P0 sacrifice Gravecrawler ("You may cast this card from your
+    /// graveyard as long as you control a Zombie.") to Phyrexian Altar
+    /// ("Sacrifice a creature: Add one mana of any color.") for {B}, decline
+    /// the counter and recast Gravecrawler with that {B}. Each recast is a new
+    /// object (CR 400.7), so the two samples taken with Thraximundar's trigger
+    /// on the stack name different raw incarnations, and they are the same
+    /// position. Control: a trigger whose report names a different incarnation,
+    /// relative to the live one, is a different position.
+    #[test]
+    fn normalize_for_loop_ranks_a_sacrifice_report_incarnation_across_loop_samples() {
+        use crate::game::scenario::{GameRunner, GameScenario, P0};
+        use crate::types::actions::GameAction;
+
+        const THRAXIMUNDAR: &str = "Haste\nWhenever Thraximundar attacks, defending player sacrifices a creature of their choice.\nWhenever a player sacrifices a creature, you may put a +1/+1 counter on Thraximundar.";
+        const PHYREXIAN_ALTAR: &str = "Sacrifice a creature: Add one mana of any color.";
+        const GRAVECRAWLER: &str = "This creature can't block.\nYou may cast this card from your graveyard as long as you control a Zombie.";
+
+        fn act(runner: &mut GameRunner, action: GameAction) {
+            let shown = format!("{action:?}");
+            if let Err(error) = runner.act(action) {
+                panic!("{shown} rejected: {error:?}");
+            }
+        }
+
+        /// Sacrifices Gravecrawler to the Altar for {B}; stops with
+        /// Thraximundar's trigger on the stack and P0 holding priority.
+        fn sacrifice(runner: &mut GameRunner, altar: ObjectId, gravecrawler: ObjectId) {
+            act(
+                runner,
+                GameAction::ActivateAbility {
+                    source_id: altar,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
+            for _ in 0..8 {
+                let action = match &runner.state().waiting_for {
+                    WaitingFor::Priority { .. } => break,
+                    WaitingFor::PayCost { .. } => GameAction::SelectCards {
+                        cards: vec![gravecrawler],
+                    },
+                    WaitingFor::ChooseManaColor { .. } => GameAction::ChooseManaColor {
+                        choice: ManaChoice::SingleColor(crate::types::mana::ManaType::Black),
+                        count: 1,
+                    },
+                    other => panic!("the sacrifice has no answer to {other:?}"),
+                };
+                act(runner, action);
+            }
+        }
+
+        /// Declines the counter, then recasts Gravecrawler from the graveyard
+        /// with the {B} and resolves it.
+        fn recast(runner: &mut GameRunner, gravecrawler: ObjectId) {
+            for _ in 0..8 {
+                let action = match &runner.state().waiting_for {
+                    WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+                    WaitingFor::Priority { .. } => GameAction::PassPriority,
+                    WaitingFor::OptionalEffectChoice { .. } => {
+                        GameAction::DecideOptionalEffect { accept: false }
+                    }
+                    other => panic!("the trigger has no answer to {other:?}"),
+                };
+                act(runner, action);
+            }
+            let card_id = runner.state().objects[&gravecrawler].card_id;
+            act(
+                runner,
+                GameAction::CastSpell {
+                    object_id: gravecrawler,
+                    card_id,
+                    targets: Vec::new(),
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
+            for _ in 0..8 {
+                let action = match &runner.state().waiting_for {
+                    WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+                    WaitingFor::Priority { .. } | WaitingFor::ManaPayment { .. } => {
+                        GameAction::PassPriority
+                    }
+                    other => panic!("the recast has no answer to {other:?}"),
+                };
+                act(runner, action);
+            }
+        }
+
+        /// The incarnation the trigger on the stack says was sacrificed.
+        fn reported(state: &mut GameState) -> &mut u64 {
+            let Some(StackEntry {
+                kind:
+                    StackEntryKind::TriggeredAbility {
+                        trigger_event:
+                            Some(GameEvent::PermanentSacrificed {
+                                incarnation: Some(incarnation),
+                                ..
+                            }),
+                        ..
+                    },
+                ..
+            }) = state.stack.back_mut()
+            else {
+                panic!("Thraximundar's trigger is on the stack: {:?}", state.stack);
+            };
+            incarnation
+        }
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario
+            .add_creature(P0, "Thraximundar", 6, 6)
+            .as_legendary()
+            .with_subtypes(vec!["Zombie", "Assassin"])
+            .from_oracle_text(THRAXIMUNDAR);
+        let altar = scenario
+            .add_artifact_from_oracle(P0, "Phyrexian Altar", PHYREXIAN_ALTAR)
+            .id();
+        let gravecrawler = scenario
+            .add_creature(P0, "Gravecrawler", 2, 1)
+            .with_subtypes(vec!["Zombie"])
+            .with_mana_cost(crate::types::mana::ManaCost::Cost {
+                shards: vec![crate::types::mana::ManaCostShard::Black],
+                generic: 0,
+            })
+            .from_oracle_text(GRAVECRAWLER)
+            .id();
+        let mut runner = scenario.build();
+
+        sacrifice(&mut runner, altar, gravecrawler);
+        let mut first = runner.state().clone();
+        let first_stamp = *reported(&mut first);
+        recast(&mut runner, gravecrawler);
+        assert_eq!(
+            runner.state().objects[&gravecrawler].zone,
+            Zone::Battlefield,
+            "reach guard: Gravecrawler was recast"
+        );
+        sacrifice(&mut runner, altar, gravecrawler);
+        let mut second = runner.state().clone();
+        let second_stamp = *reported(&mut second);
+
+        assert_ne!(
+            first_stamp, second_stamp,
+            "reach guard: each sample's report names that cycle's Gravecrawler"
+        );
+        // CR 732.2a: the comparator loop detection runs on two samples.
+        let same_position = crate::analysis::resource::loop_states_equal_modulo_resources;
+        assert!(
+            same_position(&first, &second),
+            "two samples of one cycle, each with Thraximundar's trigger on the stack, are the same position"
+        );
+        // The report names the incarnation that left, ranked below the live
+        // Gravecrawler card; naming the live card instead is another position.
+        let live = second.objects[&gravecrawler].incarnation;
+        assert_ne!(
+            second_stamp, live,
+            "reach guard: the report names the departed incarnation"
+        );
+        *reported(&mut second) = live;
+        assert!(
+            !same_position(&first, &second),
+            "a report naming a different relative incarnation is a different position"
         );
     }
 

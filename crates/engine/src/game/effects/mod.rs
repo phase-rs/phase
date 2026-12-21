@@ -48903,6 +48903,7 @@ mod tests {
         state.current_trigger_event = Some(GameEvent::PermanentSacrificed {
             object_id: subject,
             player_id: PlayerId(1),
+            incarnation: None,
         });
         let mut ability = ResolvedAbility::new(
             effect_from_json(
@@ -54136,6 +54137,7 @@ mod tests {
         state.current_trigger_event = Some(crate::types::events::GameEvent::PermanentSacrificed {
             object_id: victim_id,
             player_id: PlayerId(1),
+            incarnation: None,
         });
 
         let mut ability = ResolvedAbility::new(
@@ -56852,6 +56854,7 @@ mod tests {
             GameEvent::PermanentSacrificed {
                 object_id: sacrificed,
                 player_id: PlayerId(0),
+                incarnation: None,
             },
         ];
         let snapshot = parent_referent_context_from_events(&state, &events, true)
@@ -57595,6 +57598,7 @@ mod tests {
             state.current_trigger_event = Some(GameEvent::PermanentSacrificed {
                 object_id: other,
                 player_id: PlayerId(0),
+                incarnation: None,
             });
             let mut immediate = forwarded_test_grant(source, Keyword::Haste);
             if let Effect::GenericEffect {
@@ -57982,6 +57986,7 @@ mod tests {
             state.current_trigger_event = Some(GameEvent::PermanentSacrificed {
                 object_id: other,
                 player_id: PlayerId(0),
+                incarnation: None,
             });
             let filters = [
                 TargetFilter::SelfRef,
@@ -58947,6 +58952,7 @@ mod tests {
             GameEvent::PermanentSacrificed {
                 object_id: sacrificed,
                 player_id: PlayerId(1),
+                incarnation: None,
             },
         ];
 

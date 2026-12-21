@@ -33130,8 +33130,9 @@ mod dandan_axis_collapse_tests {
         );
     }
 
-    /// A `Destroyed` observer reads the already-moved pile card through the plain door, so a
-    /// bare "you control" leaf keeps one comparison.
+    /// With no battlefield departure row recorded, a `Destroyed` observer falls back to the
+    /// already-moved pile card through the plain door, so a bare "you control" leaf keeps one
+    /// comparison.
     #[test]
     fn a_destroy_observer_ignores_the_other_seats_creature_in_the_shared_graveyard() {
         use crate::types::ability::TriggerDefinition;
@@ -33163,6 +33164,7 @@ mod dandan_axis_collapse_tests {
                 GameEvent::CreatureDestroyed {
                     object_id: id,
                     source_id: None,
+                    incarnation: None,
                 }
             };
             let own = destroyed(P0, 6);

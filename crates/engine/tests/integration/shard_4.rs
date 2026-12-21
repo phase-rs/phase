@@ -226,6 +226,7 @@ mod jadar_ghoulcaller_intervening_if;
 mod jagged_lightning_each_of_two_targets;
 mod jasmine_boreal_blocking;
 mod jaws_of_defeat;
+mod jaws_sacrificed_or_destroyed_trigger;
 mod jeskai_ascendancy_pump_untap_anaphora_6857;
 mod jev_nine_cards;
 mod jill_shiva_cold_snap_return_prompt_pollution;
