@@ -4636,9 +4636,9 @@ fn handle_entry_copy_choice(
             }) => (duration.clone(), additional_modifications.clone()),
             _ => (None, Vec::new()),
         };
-    // CR 707.5 + CR 707.9f: if the chosen donor vanished before the answer
-    // arrived, the copy replacement cannot apply — the card enters uncopied
-    // with none of the copy's exception counters or "if you do" riders.
+    // CR 609.3: if the chosen donor vanished before the answer arrived, there
+    // are no copiable values to install — the card enters uncopied with none
+    // of the copy's exception counters or "if you do" riders.
     let resolved_copy = match super::replacement::pre_event_copy_source_for_entry(
         state,
         source_id,
