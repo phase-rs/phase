@@ -385,8 +385,13 @@ fn encode(key: Key, db: &CardDatabase) -> Option<Vec<u8>> {
         card_names: _,
         damage_readers: _,
     } = db;
-    // An export load leaves these three at these values; decode restores them.
-    if !cards.is_empty() || !errors.is_empty() || *bracket_lists != BracketLists::bundled_revision()
+    // An export load leaves `cards`/`errors` empty and `bracket_lists` at one of
+    // the two `for_export_stamps` outcomes; decode restores the same rule, so
+    // only those shapes are encodable.
+    if !cards.is_empty()
+        || !errors.is_empty()
+        || (*bracket_lists != BracketLists::bundled_revision()
+            && *bracket_lists != BracketLists::bundled_lists())
     {
         return None;
     }
@@ -702,6 +707,13 @@ fn decode(index: &[u8], text: Arc<String>) -> Option<CardDatabase> {
     if !input.0.is_empty() {
         return None;
     }
+    // The cache stores no lists; restore the same rule the export loader
+    // applies so the decoded database observes identical signals.
+    let bracket_lists = BracketLists::for_export_stamps(
+        bracket_signals_by_name
+            .values()
+            .any(|signals| signals.permanent_fast_mana),
+    );
     Some(CardDatabase {
         cards: HashMap::new(),
         face_index: FaceIndex(face_index),
@@ -714,7 +726,7 @@ fn decode(index: &[u8], text: Arc<String>) -> Option<CardDatabase> {
         printings_index,
         rulings_index,
         errors: Vec::new(),
-        bracket_lists: BracketLists::bundled_revision(),
+        bracket_lists,
         bracket_signals_by_name,
         creature_type_vocabulary,
         valid_subtypes: OnceLock::new(),

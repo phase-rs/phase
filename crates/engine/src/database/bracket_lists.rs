@@ -258,12 +258,23 @@ impl BracketLists {
         }
     }
 
-    /// The full compiled-in revision: every curated list with its names. Export
-    /// loaders attach this when the export predates a signal field entirely (no
-    /// record stamps it), so a stale export cannot silently suppress floors the
-    /// bundled revision prices. When the export stamps a field, its stamps win
-    /// as-is through the union in `CardDatabase::bracket_signals_for`; the two
-    /// agree when engine and export come from one commit.
+    /// Which lists an export-loaded database attaches: the full compiled-in
+    /// revision when the export predates the Permanent Fast Mana field
+    /// entirely (no record stamps it), so a stale export cannot silently
+    /// suppress floors the bundled revision prices; the version-only
+    /// revision otherwise, reading the export's stamps alone. Export
+    /// loaders and the fixture-cache decoder share this rule so a cached
+    /// database observes the same signals as the load it stands in for.
+    pub(crate) fn for_export_stamps(export_has_permanent_fast_mana: bool) -> Self {
+        if export_has_permanent_fast_mana {
+            Self::bundled_revision()
+        } else {
+            Self::bundled_lists()
+        }
+    }
+
+    /// The full compiled-in revision: every curated list with its names. See
+    /// [`Self::for_export_stamps`] for when export loaders attach it.
     pub(crate) fn bundled_lists() -> Self {
         static LISTS: OnceLock<BracketLists> = OnceLock::new();
         LISTS
