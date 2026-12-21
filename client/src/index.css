@@ -344,7 +344,8 @@
 }
 
 /* Beside the slim bar the rows keep their sizes whatever their labels: a label too long for its button is drawn
-   smaller, down to 10px, and wraps to two tight lines only past that (useCornerLabelFit). A row never grows for it. */
+   smaller, down to 10px, and wraps to two tight lines only past that (useCornerLabelFit). Where that still does
+   not fit, a secondary row stacks its buttons one per line and any other button grows to its label's height. */
 @media (min-width: 64rem) {
   [data-slim-corner] .corner-action-primary {
     height: var(--corner-primary-height);
