@@ -84,6 +84,21 @@ fn settle(r: &mut GameRunner) {
                 r.act(GameAction::SelectCards { cards })
                     .expect("offered cards are a legal discard");
             }
+            WaitingFor::DeclareAttackers { .. } => {
+                r.act(GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                })
+                .expect("attack with nothing");
+            }
+            // The only cost paid with a pick here is Boast's creature
+            // sacrifice; the first choice is the caster's other creature.
+            WaitingFor::PayCost { choices, .. } => {
+                r.act(GameAction::SelectCards {
+                    cards: vec![choices[0]],
+                })
+                .expect("pay the sacrifice cost");
+            }
             other => panic!("unexpected prompt {other:?}"),
         }
     }
@@ -261,5 +276,51 @@ fn eradicator_valkyrie_boast_makes_each_opponent_sacrifice_their_own() {
     assert_eq!(graveyard([b.one_small, b.one_big]), 1);
     assert_eq!(graveyard([b.two_small, b.two_big]), 1);
     // Only the cost's sacrifice comes from the activating player.
-    assert_eq!(graveyard([b.mine, valkyrie]), 1);
+    assert_eq!(zone(&r, b.mine), Zone::Graveyard);
+    assert_eq!(zone(&r, valkyrie), Zone::Battlefield);
+}
+
+#[test]
+fn arterial_flow_with_no_vampire_changes_no_life() {
+    let mut s = table();
+    let flow = card(&mut s, P0, "Arterial Flow", Zone::Hand);
+    s.with_cards_in_hand(P1, &["One A", "One B", "One C"]);
+    s.with_cards_in_hand(P2, &["Two A", "Two B", "Two C"]);
+    let mut r = s.build();
+    cast(&mut r, flow);
+    assert_eq!(hands(&r), [0, 1, 1]);
+    assert_eq!(lives(&r), [20, 20, 20]);
+}
+
+#[test]
+fn dawnhand_eulogist_without_an_elf_card_changes_no_life() {
+    let mut s = table();
+    let eulogist = card(&mut s, P0, "Dawnhand Eulogist", Zone::Hand);
+    let mut r = s.build();
+    cast(&mut r, eulogist);
+    assert_eq!(lives(&r), [20, 20, 20]);
+}
+
+#[test]
+fn diregraf_scavenger_exiling_a_noncreature_card_changes_no_life() {
+    let mut s = table();
+    let bolt = card(&mut s, P1, "Shock", Zone::Graveyard);
+    let scavenger = card(&mut s, P0, "Diregraf Scavenger", Zone::Hand);
+    let mut r = s.build();
+    r.cast(scavenger).target_object(bolt).resolve();
+    settle(&mut r);
+    assert_eq!(zone(&r, bolt), Zone::Exile);
+    assert_eq!(lives(&r), [20, 20, 20]);
+}
+
+#[test]
+fn diregraf_scavenger_exiling_a_creature_card_drains_each_opponent_once() {
+    let mut s = table();
+    let bears = card(&mut s, P1, "Grizzly Bears", Zone::Graveyard);
+    let scavenger = card(&mut s, P0, "Diregraf Scavenger", Zone::Hand);
+    let mut r = s.build();
+    r.cast(scavenger).target_object(bears).resolve();
+    settle(&mut r);
+    assert_eq!(zone(&r, bears), Zone::Exile);
+    assert_eq!(lives(&r), [22, 18, 18]);
 }
