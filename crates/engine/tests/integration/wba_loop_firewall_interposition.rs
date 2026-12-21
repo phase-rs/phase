@@ -1478,8 +1478,8 @@ pub fn answer_terminal_beat(state: &GameState, why: &str) -> GameState {
     answered
 }
 
-/// **An interposer the replay reaches truncates the collapse to a WHOLE-PERIOD PREFIX, rolls
-/// the aborted iteration back entire, and leaves no stale ∞ mark.**
+/// **An interposer the replay reaches truncates the collapse to a WHOLE-PERIOD PREFIX, performs
+/// the iteration that reached it until it is public, and leaves no stale ∞ mark.**
 ///
 /// CR 732.2a: a shortcut proposal may not "include conditional actions, where the outcome of a
 /// game event determines the next action a player takes", and its ending point "must be a place
@@ -1489,7 +1489,8 @@ pub fn answer_terminal_beat(state: &GameState, why: &str) -> GameState {
 ///
 /// The graft sits at POST-cast depth 1, so the replay reaches it only after one complete
 /// period — which is what makes the delivered prefix strictly interior to `[0, N]` rather than
-/// the degenerate 0 that a depth-0 interposer would produce.
+/// the degenerate 0 that a depth-0 interposer would produce. CR 401.2: the iteration that mills it
+/// is performed until the Narcomoeba is public, to a priority with its trigger on the stack.
 #[test]
 fn an_interposer_truncates_the_collapse_to_a_whole_period_prefix() {
     const N: u32 = 3;
@@ -1518,18 +1519,20 @@ fn an_interposer_truncates_the_collapse_to_a_whole_period_prefix() {
         "the drive commits WHOLE periods, so every victim declines by the same prefix: \
          {declines:?}"
     );
-
-    // The aborted iteration is rolled back ENTIRE: same object, same zone, by id.
     assert_eq!(
-        state.objects.get(&narcomoeba).map(|o| o.zone),
-        Some(Zone::Library),
-        "the iteration that reached the interposer is rolled back whole, so the Narcomoeba is \
-         still in a library"
+        first, 2,
+        "one whole period, and the one that mills the Narcomoeba"
     );
+
+    // The iteration that reached the interposer is performed until it is public, by id.
     assert!(
-        library_ids(&state, P1).contains(&narcomoeba),
-        "rolled back to ITS OWN library, identified by ObjectId — the drive works on a clone, \
-         so identity is preserved by construction rather than by a re-find"
+        state.players[1].graveyard.contains(&narcomoeba),
+        "the Narcomoeba is milled into ITS OWN graveyard, identified by ObjectId"
+    );
+    assert_eq!(
+        state.stack.last().map(|entry| entry.source_id),
+        Some(narcomoeba),
+        "its trigger waits on the stack"
     );
 
     // CR 732.2a: the ending point is a place where a player has priority.
@@ -1555,7 +1558,7 @@ fn an_interposer_truncates_the_collapse_to_a_whole_period_prefix() {
 /// `depth = 1` arm; a drive that ignores interposers makes them equal and reds the `depth = 0`
 /// arm.
 ///
-/// **The `depth = 0` arm pins CR 732.2a's ending point at ZERO delivery**: a taken shortcut's
+/// **The `depth = 0` arm pins CR 732.2a's ending point at ZERO whole periods**: a taken shortcut's
 /// ending point must "be a place where a player has priority", and the granted seat can act there.
 #[test]
 fn the_delivered_prefix_tracks_the_interposers_depth() {
@@ -1582,15 +1585,14 @@ fn the_delivered_prefix_tracks_the_interposers_depth() {
     );
     for (victim, decline) in &zero {
         assert_eq!(
-            *decline, 0,
-            "CR 732.2a: an interposer on TOP aborts before the first iteration commits, so \
-             {victim:?} declines nothing"
+            *decline, 1,
+            "CR 732.2a + CR 401.2: an interposer on TOP stops the first iteration once it is \
+             public, so {victim:?} declines only that iteration's mill"
         );
     }
     assert!(
-        library_ids(&empty, P1).contains(&narcomoeba),
-        "the aborted iteration is rolled back whole, so the interposer is still in P1's own \
-         library, by ObjectId"
+        empty.players[1].graveyard.contains(&narcomoeba),
+        "the interposer is milled into P1's own graveyard, by ObjectId"
     );
     let granted = empty.priority_player;
     assert!(

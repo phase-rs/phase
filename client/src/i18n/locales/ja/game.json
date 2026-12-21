@@ -952,7 +952,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}}マナ",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}}色",
+    "paidColorsSpent_one": "{{count}}色",
+    "paidColorsSpent_few": "{{count}}色",
+    "paidColorsSpent_many": "{{count}}色",
+    "paidColorsSpent_other": "{{count}}色",
     "paidKicked": "キック済み",
     "paidKickedTimes": "キック{{count}}回",
     "paidAdditionalCost": "追加コスト",
@@ -2298,6 +2301,11 @@
     "attachments": "{{names}}がついている"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "新生コスト{{cost}}を支払いますか？",
+      "pay": "新生コストを支払う",
+      "without": "新生なしで続ける"
+    },
     "buyback": {
       "question": "バイバック・コスト{{cost}}を支払いますか？",
       "pay": "バイバックを支払う",

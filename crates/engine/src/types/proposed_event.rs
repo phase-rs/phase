@@ -410,7 +410,8 @@ pub enum CounterPlacement {
         /// proposes this placement ("a modular triggered ability", Zabaz). Stamped
         /// only from `ResolvedAbility.context.ability_tag` by the PutCounter resolver
         /// (`resolved_counter_additions`) and the probes that mirror it
-        /// (`resolution_prompt`'s chooser probe, `stack_reach::proposed_events`);
+        /// (`resolution_prompt`'s chooser probe, `stack_reach::proposed_events`, the
+        /// mill-observer relief in `analysis::resource`);
         /// `None` for every other producer. Survives replacement modification
         /// (appliers move `placement` whole; `promote_counter_placement_cause`
         /// rewrites only `cause`).

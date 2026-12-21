@@ -116,7 +116,7 @@ function OptionalEffectPrompt({
         return question.player.type === "You"
           ? t("choicePrompt.drawQuestion", { count: question.count })
           : t("choicePrompt.drawPlayerQuestion", { player: seat(question.player.id), count: question.count });
-      case "PayBuyback":
+      case "PayKeywordCost":
       case "PayKicker":
       case "PayLifeForEntry":
       case "DiscardLandForEntry":
