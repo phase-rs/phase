@@ -57,6 +57,7 @@ pub(crate) fn assert_same_database(expected: &CardDatabase, actual: &CardDatabas
         errors,
         bracket_lists,
         bracket_signals_by_name,
+        ignore_stamps,
         creature_type_vocabulary,
         valid_subtypes: _,
         card_names: _,
@@ -114,6 +115,10 @@ pub(crate) fn assert_same_database(expected: &CardDatabase, actual: &CardDatabas
     assert!(
         *bracket_signals_by_name == actual.bracket_signals_by_name,
         "bracket_signals_by_name differs"
+    );
+    assert!(
+        *ignore_stamps == actual.ignore_stamps,
+        "ignore_stamps differs"
     );
     assert!(
         *creature_type_vocabulary == actual.creature_type_vocabulary,

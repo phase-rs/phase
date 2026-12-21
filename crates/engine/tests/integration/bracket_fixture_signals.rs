@@ -141,17 +141,16 @@ fn subset_invariant_holds_over_every_committed_record() {
     let repository_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let bundled = BracketLists::from_json_path(&repository_root.join("data/bracket_lists.json"))
         .expect("bundled bracket lists should parse");
-    let listed_in_fixture: BTreeSet<&str> = bundled
+    let listed: BTreeSet<&str> = bundled
         .get(BracketCardClass::PermanentFastMana)
         .expect("bundled lists should name Permanent Fast Mana")
         .names
         .iter()
         .map(String::as_str)
-        .filter(|name| records.contains_key(*name))
         .collect();
     assert_eq!(
-        stamped, listed_in_fixture,
-        "Permanent Fast Mana stamps must match data/bracket_lists.json exactly"
+        stamped, listed,
+        "Permanent Fast Mana stamps must match the full data/bracket_lists.json list exactly"
     );
 
     for (key, record) in &records {

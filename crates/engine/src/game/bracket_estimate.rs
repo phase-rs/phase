@@ -636,7 +636,9 @@ pub enum DeclarationVerdict {
     /// names card-derived axes only and is empty when the floor rests on the
     /// owner's own combo declaration (the panel reads `combo_barometer.floor`
     /// for that case). `raised_by_combo_floor` identifies the table-backed
-    /// combo row when one established the estimate's tier.
+    /// combo row when one established the estimate's tier, except in a rest
+    /// verdict over a ruled-out pair, which always carries `None` even though
+    /// the pair set the tier: the pair is evidence there, not a violation.
     BelowFloor {
         floor: CommanderBracketTier,
         raised_by: Vec<BracketAxis>,
@@ -1292,12 +1294,25 @@ mod tests {
             "power": null, "toughness": null, "loyalty": null, "defense": null,
             "oracle_text": null, "abilities": [], "triggers": [],
             "static_abilities": [], "replacements": [], "keywords": []
+        },
+        "consecrated sphinx": {
+            "name": "Consecrated Sphinx", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Creature"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": [],
+            "bracket_signals": {
+                "game_changer": true, "mass_land_denial": false,
+                "extra_turn": false, "efficient_tutor": false
+            }
         }
     }"#;
 
     /// An export without the Permanent Fast Mana field cannot suppress the
-    /// floors: the loader backfills the category from the bundled lists, so
-    /// one fast-mana card still floors to B4 and four still floor to B5.
+    /// floors: the bundled lists are the authority, so one fast-mana card
+    /// still floors to B4 and four still floor to B5 — while a card the
+    /// December update removed (Consecrated Sphinx, still stamped here as it
+    /// would be in a stale export) reads clean instead of staying flagged.
     #[test]
     fn stale_export_without_the_pfm_field_still_floors_fast_mana() {
         let db = CardDatabase::from_json_str(CARD_DATA_WITHOUT_PFM_FIELD).unwrap();
@@ -1318,6 +1333,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(four.tier, CommanderBracketTier::Cedh);
+        assert!(
+            db.bracket_signals_for("Consecrated Sphinx").is_clean(),
+            "a December-removed card stays clean under the bundled lists"
+        );
     }
 
     #[test]
