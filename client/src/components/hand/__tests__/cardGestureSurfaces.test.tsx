@@ -138,7 +138,9 @@ vi.mock("../../../hooks/useEngineCardData.ts", async (importOriginal) => ({
 
 import { AdapterError, AdapterErrorCode, type CompanionInfo, type GameAction, type GameObject, type GameState } from "../../../adapter/types.ts";
 import { CARD_CARRY_REFAN_DURATION_S } from "../../../animation/cardCarry.ts";
+import { holdFlightVeil } from "../../../animation/presenters/flightVeilHold.ts";
 import { UNPLAYABLE_ROSE_EDGE, UNPLAYABLE_ROSE_MS } from "../../../animation/unplayableCard.ts";
+import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
 import { GAME_Z } from "../../../constants/ui.ts";
 import { abandonPendingDispatches } from "../../../game/dispatch.ts";
 import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress.ts";
@@ -305,6 +307,7 @@ function seed(overrides: {
 
 beforeEach(() => {
   abandonPendingDispatches();
+  useAnimationStore.getState().clearQueue();
   dragDouble.handlers.clear();
   dragDouble.animate.mockClear();
   dragDouble.scope.current = null;
@@ -468,6 +471,71 @@ describe("hand card surface", () => {
     await settle();
     expect(adapter.submitAction).not.toHaveBeenCalled();
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  });
+
+  it("lets a press that ends Lightning Bolt's cancelled return become a drag-to-cast", async () => {
+    const action: GameAction = { type: "CastSpell", data: { object_id: HAND_CARD, card_id: HAND_CARD, targets: [] } };
+    const card = setup({
+      card: gameObjectFactory.instant().withId(HAND_CARD).inHand().named("Lightning Bolt").build(),
+      action,
+    });
+    let release!: () => void;
+    const complete = vi.fn(() => release());
+    act(() => { release = holdFlightVeil(HAND_CARD, { kind: "cancelled-cast-return", complete }); });
+    try {
+      expect(card).toHaveClass("opacity-0!");
+      fireEvent.pointerDown(card, contact);
+      expect(complete).toHaveBeenCalledOnce();
+      expect(card).not.toHaveClass("opacity-0!");
+
+      // Motion's pan callbacks for the same press, not another pointerdown.
+      const handlers = handlersFor(card);
+      const flick = pan({ x: 0, y: -120 });
+      act(() => handlers.onDragStart(pointer("pointerdown"), pan({ x: 0, y: 0 })));
+      act(() => handlers.onDrag(pointer("pointermove"), flick));
+      fireEvent.pointerUp(card, contact);
+      act(() => handlers.onDragEnd(pointer("pointerup"), flick));
+      fireEvent.click(card, { detail: 1 });
+      await settle();
+      expect(adapter.submitAction.mock.calls.map(([submitted]) => submitted)).toEqual([action]);
+    } finally {
+      act(release);
+    }
+  });
+
+  it("plays Lightning Bolt once from a click on its cancelled return and ends the flight", async () => {
+    const action: GameAction = { type: "CastSpell", data: { object_id: HAND_CARD, card_id: HAND_CARD, targets: [] } };
+    const card = setup({
+      card: gameObjectFactory.instant().withId(HAND_CARD).inHand().named("Lightning Bolt").build(),
+      action,
+    });
+    let release!: () => void;
+    const complete = vi.fn(() => release());
+    act(() => { release = holdFlightVeil(HAND_CARD, { kind: "cancelled-cast-return", complete }); });
+    try {
+      expect(flightVeilCovers(useAnimationStore.getState(), HAND_CARD, "Hand")).toBe(true);
+      expect(card).toHaveClass("opacity-0!");
+      expect(card).not.toHaveStyle({ visibility: "hidden" });
+
+      // The first press ends the return; the fan's ordinary click gesture then
+      // selects the card and plays it on the double-click, dispatching once.
+      fireEvent.pointerDown(card, contact);
+      expect(complete).toHaveBeenCalledOnce();
+      expect(flightVeilCovers(useAnimationStore.getState(), HAND_CARD, "Hand")).toBe(false);
+      expect(card).not.toHaveClass("opacity-0!");
+      fireEvent.pointerUp(card, contact);
+      fireEvent.click(card, { detail: 1 });
+      await waitFor(() => expect(useUiStore.getState().inspectedObjectId).toBe(HAND_CARD));
+      expect(adapter.submitAction).not.toHaveBeenCalled();
+      fireEvent.pointerDown(card, contact);
+      fireEvent.pointerUp(card, contact);
+      fireEvent.click(card, { detail: 2 });
+      fireEvent.doubleClick(card, { detail: 2 });
+      await waitFor(() => expect(adapter.submitAction).toHaveBeenCalledExactlyOnceWith(action, 0));
+      expect(complete).toHaveBeenCalledOnce();
+    } finally {
+      act(release);
+    }
   });
 
   it("sends nothing for a short drag", async () => {
