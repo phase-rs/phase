@@ -144,13 +144,14 @@ async function ensureFlowNudgeGone(page: Page): Promise<void> {
   }
 }
 
-async function loadCastablePendingCast(page: Page, boardLayout: "split" | "focused"): Promise<void> {
+async function loadCastablePendingCast(page: Page, boardLayout: "split" | "focused", speed = 1): Promise<void> {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.addInitScript((state) => {
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 42, state }));
-  }, { ...PREFERENCES, multiplayerBoardLayout: boardLayout });
+  }, { ...PREFERENCES, multiplayerBoardLayout: boardLayout, animationSpeedMultiplier: speed });
+  // animationSpeedMultiplier multiplies durations (director.ts durationMs * pace; cardFlight.ts boardFlightMs * pace), so a HIGHER value lengthens the 260 ms return flight; 2 (ANIMATION_SPEED_MAX) makes the press land inside it.
   await observeSends(page);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
@@ -375,7 +376,7 @@ test.describe("desktop fan 1366x768, mouse", () => {
   test.use({ viewport: { width: 1366, height: 768 }, hasTouch: false, isMobile: false });
 
   test("a double-click on the returning fan card ends the flight and casts Lightning Bolt once", async ({ page }, testInfo) => {
-    await loadCastablePendingCast(page, "focused");
+    await loadCastablePendingCast(page, "focused", 2);
     const cancel = page.getByRole("button", { name: "Cancel", exact: true });
     await expect(cancel).toBeVisible({ timeout: 15_000 });
     await cancel.click();
@@ -419,7 +420,7 @@ test.describe("touch fan 1180x820, desktop layout", () => {
   test.use({ viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: false });
 
   test("dragging the returning fan card up casts Lightning Bolt once", async ({ page }, testInfo) => {
-    await loadCastablePendingCast(page, "focused");
+    await loadCastablePendingCast(page, "focused", 2);
     // A CDP session is created before the flight so the touch press starts as
     // soon as the returning state is seen.
     const cdp = await page.context().newCDPSession(page);
