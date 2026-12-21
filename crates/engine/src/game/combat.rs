@@ -1854,6 +1854,38 @@ pub fn choose_entry_attack_target_or_enter(
     }
 }
 
+/// CR 400.7 + CR 506.3e + CR 506.4c: whether `info` is an attacker a creature
+/// entering under `blocker_controller`'s control may block. The single
+/// authority shared by the offered list, the answer revalidation, and block
+/// placement: the attacker is still an attacking creature, its attacked
+/// relation is still current through [`active_attack_target`] (so a
+/// planeswalker or battle that left and came back is a different permanent,
+/// CR 400.7), and that relation is `blocker_controller`, a planeswalker they
+/// control, or a battle they protect.
+fn entry_blocking_attacker_is_live(
+    state: &GameState,
+    info: &AttackerInfo,
+    blocker_controller: PlayerId,
+) -> bool {
+    if !is_attacker_in_play(state, info.object_id) {
+        return false;
+    }
+    let Some((target, _)) = active_attack_target(state, info) else {
+        return false;
+    };
+    match target {
+        AttackTarget::Player(player) => player == blocker_controller,
+        AttackTarget::Planeswalker(id) => state
+            .objects
+            .get(&id)
+            .is_some_and(|object| object.controller == blocker_controller),
+        AttackTarget::Battle(id) => state
+            .objects
+            .get(&id)
+            .is_some_and(|object| object.protector() == Some(blocker_controller)),
+    }
+}
+
 /// CR 509.4 + CR 506.3e: the live attackers a creature put onto the
 /// battlefield blocking may choose: current attackers still in play whose
 /// live attack destination is `blocker_controller`, a planeswalker they
@@ -1869,31 +1901,8 @@ pub fn valid_entry_blocking_attackers(
     combat
         .attackers
         .iter()
-        .filter_map(|info| {
-            let attacker = info.object_id;
-            if !is_attacker_in_play(state, attacker) {
-                return None;
-            }
-            let live_destination = match info.attack_target {
-                AttackTarget::Player(player) => player == blocker_controller,
-                AttackTarget::Planeswalker(id) => state.objects.get(&id).is_some_and(|object| {
-                    object.zone == Zone::Battlefield
-                        && !object.is_phased_out()
-                        && object
-                            .card_types
-                            .core_types
-                            .contains(&CoreType::Planeswalker)
-                        && object.controller == blocker_controller
-                }),
-                AttackTarget::Battle(id) => state.objects.get(&id).is_some_and(|object| {
-                    object.zone == Zone::Battlefield
-                        && !object.is_phased_out()
-                        && object.card_types.core_types.contains(&CoreType::Battle)
-                        && object.protector() == Some(blocker_controller)
-                }),
-            };
-            live_destination.then_some(attacker)
-        })
+        .filter(|info| entry_blocking_attacker_is_live(state, info, blocker_controller))
+        .map(|info| info.object_id)
         .collect()
 }
 
@@ -1909,7 +1918,9 @@ pub fn choose_entry_blocking_attacker_or_enter(
     events: &mut Vec<GameEvent>,
 ) -> Option<PlayerId> {
     // CR 613.1 + CR 614.12: settle continuous type changes before deciding
-    // whether the actual entrant is a creature (CR 506.3a).
+    // whether the actual entrant is a creature (CR 506.3a). The token may be
+    // asked about before its entry has been marked.
+    crate::game::layers::mark_layers_entered(state, object_id);
     crate::game::layers::flush_layers(state);
     let is_creature = state.objects.get(&object_id).is_some_and(|entrant| {
         entrant.zone == Zone::Battlefield
@@ -1922,9 +1933,7 @@ pub fn choose_entry_blocking_attacker_or_enter(
     match valid_attackers.as_slice() {
         [] => None,
         [attacker] => {
-            // CR 509.4: the sole live legal attacker is forced. The named path
-            // keeps `place_token_blocking`'s recorded-defender guard; this
-            // path already validated the live destination.
+            // CR 509.4: the sole live legal attacker is forced.
             let _placed = place_blocking(state, object_id, *attacker, events);
             None
         }
@@ -2137,9 +2146,11 @@ pub(crate) fn record_block_edge(
 /// and must not reuse this function.
 ///
 /// CR 506.3a: a noncreature entrant never becomes a blocking permanent. Per
-/// CR 506.3e, a creature only becomes a blocker if `attacker_id` is attacking its
-/// controller, a planeswalker they control, or a battle they protect (captured
-/// by `AttackerInfo.defending_player`); otherwise it enters without blocking.
+/// CR 506.3e + CR 506.4c, a creature only becomes a blocker if `attacker_id` is
+/// still attacking its controller, a planeswalker they control, or a battle
+/// they protect, decided through the shared `entry_blocking_attacker_is_live`
+/// authority (the attacker's own pin and its current attacked permanent's
+/// incarnation); otherwise it enters without blocking.
 /// CR 509.3a/509.3b + CR 509.4: entering blocking never fires blocker-side
 /// "blocks" abilities, so no `BlockersDeclared`
 /// event is emitted. CR 509.3c/509.3d: attacker-side events distinguish the first
@@ -2151,8 +2162,8 @@ pub fn place_blocking(
     attacker_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> bool {
-    // CR 613.1: entry may only have dirtied layers, so settle continuous type
-    // changes before deciding whether the actual entrant is a creature.
+    // CR 613.1: the token may be placed before its entry has been marked.
+    crate::game::layers::mark_layers_entered(state, blocker_id);
     crate::game::layers::flush_layers(state);
     let Some(blocker) = state.objects.get(&blocker_id) else {
         return false;
@@ -2164,12 +2175,21 @@ pub fn place_blocking(
     }
     let blocker_controller = blocker.controller;
     let reference = ObjectIncarnationRef::from_object(blocker);
+    // CR 400.7 + CR 506.3e + CR 506.4c + CR 509.4a: the same live-destination
+    // check the offering and answer paths use; a planeswalker or battle that
+    // left and came back is a different permanent, so the attacker is no longer
+    // attacking anything. Named-pin callers reach this check too.
+    let attacker_is_live = state
+        .combat
+        .as_ref()
+        .and_then(|combat| combat.attackers.iter().find(|a| a.object_id == attacker_id))
+        .is_some_and(|info| entry_blocking_attacker_is_live(state, info, blocker_controller));
+    if !attacker_is_live {
+        return false;
+    }
     let Some(combat) = state.combat.as_mut() else {
         return false;
     };
-    // CR 506.3e: the entering creature only blocks an attacker that is attacking
-    // its controller, a planeswalker they control, or a battle they protect —
-    // exactly the side recorded as `AttackerInfo.defending_player`.
     let Some(info) = combat
         .attackers
         .iter_mut()
@@ -2177,9 +2197,6 @@ pub fn place_blocking(
     else {
         return false;
     };
-    if info.defending_player != blocker_controller {
-        return false;
-    }
     // CR 509.1h: an attacking creature with one or more blockers becomes blocked.
     // The bit is sticky, so its prior value is recorded rather than recomputed.
     let expected_attacker_blocked = info.blocked;

@@ -20,7 +20,14 @@ import {
   type BoardChoiceView,
 } from "../../viewmodel/gameStateView.ts";
 import { renderDescription } from "../../utils/description.ts";
-import type { CopyRetargetKeepLabel, GameEvent, GameObject, TargetChoiceKind, TargetObjectCategory } from "../../adapter/types.ts";
+import {
+  HIDDEN_CARD_NAME,
+  type CopyRetargetKeepLabel,
+  type GameEvent,
+  type GameObject,
+  type TargetChoiceKind,
+  type TargetObjectCategory,
+} from "../../adapter/types.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { flattenRichLabel, RichLabel } from "../mana/RichLabel.tsx";
 import { PriorZoneChoices } from "../modal/PriorZoneChoices.tsx";
@@ -391,6 +398,19 @@ export function TargetingOverlay({
         : undefined
   );
   const sourceName = sourceId != null ? objects?.[sourceId]?.name : undefined;
+  // CR 509.4: the blocking token is the prompt's subject. Only a visible,
+  // face-up object's public name is shown; a hidden or absent name keeps the
+  // unnamed wording rather than inventing one.
+  const blockingToken = isEntryBlockingAttackerChoice
+    ? objects?.[waitingFor.data.object_id]
+    : undefined;
+  const blockingTokenName = blockingToken != null
+    && blockingToken.face_down !== true
+    && blockingToken.display_visible_to_viewer !== false
+    && blockingToken.name !== HIDDEN_CARD_NAME
+    && blockingToken.name.trim() !== ""
+    ? blockingToken.name
+    : undefined;
 
   const targetPrompt = buildTargetPrompt({
     waitingFor: isTargetSelection ? waitingFor : null,
@@ -485,7 +505,9 @@ export function TargetingOverlay({
             : isChooseTokenHost
               ? t("targeting.chooseTokenHost")
             : isEntryBlockingAttackerChoice
-              ? t("targeting.chooseBlockingAttacker")
+              ? (blockingTokenName != null
+                  ? t("targeting.chooseBlockingAttacker", { name: blockingTokenName })
+                  : t("targeting.chooseBlockingAttackerUnnamed"))
             : isChooseObjectsSinglePick
               ? (waitingFor.data.min === 0
                   ? t("targeting.chooseUpToOneHighlighted")

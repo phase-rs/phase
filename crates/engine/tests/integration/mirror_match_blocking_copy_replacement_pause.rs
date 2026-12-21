@@ -66,7 +66,8 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, PendingTokenBattlefieldEntry, ReplacementChoiceKind, WaitingFor,
+    CastPaymentMode, PendingCounterPostAction, PendingTokenBattlefieldEntry, ReplacementChoiceKind,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectIncarnationRef;
 use engine::types::identifiers::{ObjectId, LEGACY_INCARNATION};
@@ -75,6 +76,7 @@ use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::proposed_event::{CopyTokenSpec, TokenBlockingChoice, TokenSpec};
+use engine::types::resolution::ResolutionFrame;
 use engine::types::zones::Zone;
 
 const CHATTERFANG: &str = "Chatterfang, Squirrel General";
@@ -161,6 +163,88 @@ fn activate_islands_and_cast_mirror_match(
             .expect("activate Island for blue mana");
     }
     let _outcome = runner.cast(mirror).resolve();
+}
+
+/// Activate P0's Islands, cast Mirror Match and drive the cast only through
+/// public actions: answer Displacer Kitten's "up to one target nonland permanent
+/// you control" with `jace` (its trigger resolves above Mirror Match), then
+/// return either Queen Allenal's open `EntryBlockingAttackerChoice` prompt or
+/// `None` once Mirror Match has settled to an empty stack and resolution stack.
+fn cast_mirror_match_and_blink_jace(
+    runner: &mut GameRunner,
+    mirror: ObjectId,
+    islands: &[ObjectId],
+    jace: ObjectId,
+) -> Option<(ObjectId, Vec<ObjectId>)> {
+    for island in islands {
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: *island,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("activate Island for blue mana");
+    }
+    let card_id = runner.state().objects[&mirror].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: mirror,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Mirror Match during the declare blockers step");
+    let mut chose_blink_target = false;
+    for _ in 0..128 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TriggerTargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(jace)),
+                    })
+                    .expect("target Jace Beleren with Displacer Kitten's trigger");
+                chose_blink_target = true;
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                runner
+                    .act(GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    })
+                    .expect("order triggers");
+            }
+            WaitingFor::EntryBlockingAttackerChoice {
+                object_id,
+                valid_attackers,
+                ..
+            } => {
+                assert!(
+                    chose_blink_target,
+                    "Displacer Kitten must have targeted and blinked Jace before Mirror Match resolves"
+                );
+                return Some((object_id, valid_attackers));
+            }
+            WaitingFor::Priority { .. }
+                if runner.state().stack.is_empty()
+                    && runner.state().resolution_stack.is_empty()
+                    && runner.state().objects[&mirror].zone == Zone::Graveyard =>
+            {
+                assert!(
+                    chose_blink_target,
+                    "Displacer Kitten must have targeted and blinked Jace before Mirror Match resolves"
+                );
+                return None;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward Displacer Kitten's trigger and Mirror Match");
+            }
+            other => {
+                panic!("unexpected prompt while blinking Jace through Mirror Match: {other:?}")
+            }
+        }
+    }
+    panic!("Mirror Match never reached its blocking prompt or settled");
 }
 
 struct JinnieCandidates {
@@ -3468,23 +3552,46 @@ fn blocking_attacker_prompt_round_trips_through_serialized_state() {
     let saved = serde_json::to_string(runner.state()).expect("the parked state serializes");
     let restored: engine::types::game_state::GameState =
         serde_json::from_str(&saved).expect("the parked state deserializes");
+    // fails if the restored EntryBlockingAttackerChoice answer stops calling place_blocking (crates/engine/src/game/engine_resolution_choices.rs:3815): each restored Soldier would have no block of its own.
     let mut runner = GameRunner::from_state(restored);
+    let (restored_soldier, restored_offered) = expect_blocking_attacker_choice(&runner, context);
+    assert_eq!(
+        restored_soldier, first_soldier,
+        "the restored prompt is still for the first Soldier, got {restored_soldier:?}"
+    );
+    assert_sorted_sets_equal(
+        &restored_offered,
+        &[attacker_a, attacker_b],
+        "the restored prompt still offers both attackers",
+    );
     assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::EntryBlockingAttackerChoice { .. }
-        ),
-        "the restored state resumes at the blocking prompt"
+        blocking_attackers_of(&runner, first_soldier).is_empty(),
+        "reach guard: the restored Soldier has no block of its own before its answer"
     );
     answer_blocking_attacker_choice(&mut runner, attacker_a, context);
-    let (second_soldier, _) = expect_blocking_attacker_choice(&runner, context);
+    let (second_soldier, second_offered) = expect_blocking_attacker_choice(&runner, context);
     assert_ne!(first_soldier, second_soldier);
+    assert_sorted_sets_equal(
+        &second_offered,
+        &[attacker_a, attacker_b],
+        "the second prompt still offers both attackers",
+    );
     answer_blocking_attacker_choice(&mut runner, attacker_b, context);
     settle_mirror_match_after_blocking_answers(&mut runner, context);
     assert_mirror_match_finished_without_parked_state(&runner, mirror, context);
     let first = &runner.state().objects[&first_soldier];
     let second = &runner.state().objects[&second_soldier];
     assert!(first.is_token && second.is_token);
+    assert_eq!(
+        blocking_attackers_of(&runner, first_soldier),
+        vec![attacker_a],
+        "the restored first Soldier itself blocks the attacker answered for it"
+    );
+    assert_eq!(
+        blocking_attackers_of(&runner, second_soldier),
+        vec![attacker_b],
+        "the restored second Soldier itself blocks the attacker answered for it"
+    );
     assert_attacker_blocked(&runner, attacker_a, context);
     assert_attacker_blocked(&runner, attacker_b, context);
 }
@@ -3523,6 +3630,29 @@ fn conceding_the_choosing_player_retires_the_parked_blocking_entry() {
         runner.state().objects.contains_key(&soldier),
         "{context}: positive reach guard, the provisional entrant exists before the concession"
     );
+    let queue = runner.state().active_counter_additions().expect(
+        "reach guard: a plain Soldier's remaining work waits in the counter-additions queue",
+    );
+    assert!(
+        queue.remaining.is_empty(),
+        "{context}: the Soldier has no queued counters, got {:?}",
+        queue.remaining
+    );
+    assert!(
+        queue
+            .completion
+            .as_ref()
+            .is_some_and(|completion| completion.post_actions.iter().any(|action| matches!(
+                action,
+                PendingCounterPostAction::FinalizeTokenEntry { object_id, .. } if *object_id == soldier
+            ))),
+        "{context}: the Soldier's finalizer is queued in the counter post-actions"
+    );
+    assert!(
+        runner.state().pending_token_battlefield_entry.is_none(),
+        "{context}: reach guard: a plain Soldier never fills pending_token_battlefield_entry"
+    );
+    // fails if settle_entry_blocking_choice_after_departure (engine_resolution_choices.rs) stops settling the departed chooser's prompt: the Soldier's counter post-actions stay queued.
     runner
         .act(GameAction::Concede { player_id: P0 })
         .expect("P0 concedes at the blocking prompt");
@@ -3542,9 +3672,53 @@ fn conceding_the_choosing_player_retires_the_parked_blocking_entry() {
         "{context}: no blocking prompt may remain for the departed chooser, got {:?}",
         runner.state().waiting_for
     );
+    let state = runner.state();
     assert!(
-        runner.state().pending_token_battlefield_entry.is_none(),
+        state.active_counter_additions().is_none()
+            && state
+                .resolution_stack
+                .iter()
+                .all(|frame| !matches!(frame, ResolutionFrame::CounterAdditions(_))),
+        "{context}: the Soldier's counter post-action queue must be retired, got waiting {:?}",
+        state.waiting_for
+    );
+    assert!(
+        state.active_copy_token().is_none()
+            && state
+                .resolution_stack
+                .iter()
+                .all(|frame| !matches!(frame, ResolutionFrame::CopyToken(_))),
+        "{context}: no copy-token owner stays parked after the concession"
+    );
+    assert!(
+        state.active_ability_continuation().is_none(),
+        "{context}: no ability continuation stays parked after the concession"
+    );
+    assert!(
+        state.pending_replacement.is_none(),
+        "{context}: no replacement may remain parked after the concession"
+    );
+    assert!(
+        state.pending_token_battlefield_entry.is_none(),
         "{context}: no parked token entry survives the vanished entrant"
+    );
+    assert!(
+        state.last_created_token_ids.is_empty(),
+        "{context}: no created-token ledger entry may survive the concession, got {:?}",
+        state.last_created_token_ids
+    );
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player } if player == P1),
+        "{context}: the surviving active player P1 holds priority, got {:?}",
+        state.waiting_for
+    );
+    assert!(
+        engine::game::players::is_alive(state, P1),
+        "{context}: the priority seat is a living player"
+    );
+    assert_eq!(
+        state.priority_player, P1,
+        "{context}: priority_player agrees with the living priority seat"
     );
     assert!(
         has_token_controlled_by(&runner, P0).is_empty(),
@@ -4527,15 +4701,21 @@ fn mirror_match_allenal_chatterfang_halving_season_survivors_and_prompt_order() 
 /// batches pin different attackers (CR 614.6 appender rule), so each prompts
 /// with both Walkers offered. With only these two replacements their final
 /// behaviour multisets are equal (each order yields two copies plus one Soldier
-/// plus one Thopter with identical blocking choices), so the engine may auto-
-/// apply the order; when it does raise a CR 616.1 order prompt this test drives
-/// it. The two appended batches sit immediately after the event's own batch
-/// (the first attacker's copy) and are delivered/prompted in event order (D4):
-/// Allenal first then Stridehangar gives Thopter then Soldier; Stridehangar
-/// first then Allenal gives Soldier then Thopter. Each answer seats its own
-/// token; the copies keep their own pins and all four tokens are exiled at end
-/// of combat. Positive reach guard: both appended batches must prompt, both
-/// offered both attackers, distinct entrant ids with distinct answers.
+/// plus one Thopter with identical blocking choices), so the engine auto-applies
+/// the candidate order unless it raises a CR 616.1 order prompt; when it does,
+/// this test answers it deterministically and checks the applied order matched
+/// the pick. The append rule places each newly appended batch immediately after
+/// the event's own batch (the first attacker's copy), ahead of earlier appended
+/// batches: the replacement applied second has its batch appended first and
+/// prompts first (Allenal then Stridehangar gives Thopter then Soldier;
+/// Stridehangar then Allenal gives Soldier then Thopter). The application order
+/// is read from the engine's `ReplacementApplied` events, so the exact prompt
+/// order is asserted whether or not an order prompt appeared. Each answer seats
+/// its own token; the copies keep their own pins and all four tokens are exiled
+/// at end of combat. Positive reach guard: both replacements applied, both
+/// appended batches prompt, both offers contain both attackers, distinct
+/// entrant ids with distinct answers.
+// fails if the compound token event (effects/token.rs, PendingTokenEventDelivery::remaining) stops delivering its plain batches in event order, which reverses the prompt order.
 #[test]
 fn mirror_match_two_walkers_with_queen_allenal_and_stridehangar_appended_batches_prompt_in_event_order(
 ) {
@@ -4545,8 +4725,8 @@ fn mirror_match_two_walkers_with_queen_allenal_and_stridehangar_appended_batches
         scenario.at_phase(Phase::PreCombatMain);
         let attacker_a = scenario.add_real_card(P1, SECOND_ATTACKER_NAME, Zone::Battlefield, db);
         let attacker_b = scenario.add_real_card(P1, SECOND_ATTACKER_NAME, Zone::Battlefield, db);
-        let _queen_allenal = scenario.add_real_card(P0, QUEEN_ALLENAL, Zone::Battlefield, db);
-        let _stridehangar = scenario.add_real_card(P0, STRIDEHANGAR, Zone::Battlefield, db);
+        let queen_allenal = scenario.add_real_card(P0, QUEEN_ALLENAL, Zone::Battlefield, db);
+        let stridehangar = scenario.add_real_card(P0, STRIDEHANGAR, Zone::Battlefield, db);
         let mirror = scenario.add_real_card(P0, MIRROR_MATCH, Zone::Hand, db);
         let islands: Vec<ObjectId> = (0..6)
             .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
@@ -4575,13 +4755,30 @@ fn mirror_match_two_walkers_with_queen_allenal_and_stridehangar_appended_batches
                 (attacker_b, AttackTarget::Player(P0)),
             ],
         );
-        activate_islands_and_cast_mirror_match(&mut runner, mirror, &islands);
+        for island in &islands {
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: *island,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .expect("activate Island for blue mana");
+        }
+        let mirror_card_id = runner.state().objects[&mirror].card_id;
+        let mut drive_events = runner
+            .act(GameAction::CastSpell {
+                object_id: mirror,
+                card_id: mirror_card_id,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("cast Mirror Match during the declare blockers step")
+            .events;
 
         let context = format!(
             "Allenal + Stridehangar vs two Phyrexian Walkers (requested first {requested_first})"
         );
         let mut order_prompted = false;
-        let mut applied_first: Option<&str> = None;
         let mut prompted: Vec<ObjectId> = Vec::new();
         let mut answers: Vec<(ObjectId, ObjectId)> = Vec::new();
         for _ in 0..64 {
@@ -4618,11 +4815,13 @@ fn mirror_match_two_walkers_with_queen_allenal_and_stridehangar_appended_batches
                                     "{context}: {requested_first} must be an offered order candidate"
                                 )
                             });
-                        runner
-                            .act(GameAction::ChooseReplacement { index })
-                            .expect("apply the chosen replacement first");
+                        drive_events.extend(
+                            runner
+                                .act(GameAction::ChooseReplacement { index })
+                                .expect("apply the chosen replacement first")
+                                .events,
+                        );
                         order_prompted = true;
-                        applied_first = Some(requested_first);
                     }
                     other => panic!(
                         "{context}: unexpected replacement choice kind {other:?}: {candidates:?}"
@@ -4652,17 +4851,6 @@ fn mirror_match_two_walkers_with_queen_allenal_and_stridehangar_appended_batches
                         name == "Thopter" || name == "Soldier",
                         "{context}: prompt #{prompt_index} must be for the appended Thopter or Soldier, got {name}"
                     );
-                    if let Some(first) = applied_first {
-                        let expected_names = if first == QUEEN_ALLENAL {
-                            ["Thopter", "Soldier"]
-                        } else {
-                            ["Soldier", "Thopter"]
-                        };
-                        assert_eq!(
-                            name, expected_names[prompt_index],
-                            "{context}: prompt #{prompt_index} must follow the event's batch order for {first} applied first"
-                        );
-                    }
                     let entrant = &runner.state().objects[&object_id];
                     assert!(
                         entrant.is_token,
@@ -4677,8 +4865,14 @@ fn mirror_match_two_walkers_with_queen_allenal_and_stridehangar_appended_batches
                     } else {
                         attacker_b
                     };
-                    let prompt_context = format!("{context}: prompt #{prompt_index} ({name})");
-                    answer_blocking_attacker_choice(&mut runner, answer, &prompt_context);
+                    drive_events.extend(
+                        runner
+                            .act(GameAction::ChooseTarget {
+                                target: Some(TargetRef::Object(answer)),
+                            })
+                            .expect("answer the blocking attacker choice")
+                            .events,
+                    );
                     prompted.push(object_id);
                     answers.push((object_id, answer));
                 }
@@ -4689,16 +4883,22 @@ fn mirror_match_two_walkers_with_queen_allenal_and_stridehangar_appended_batches
                     break;
                 }
                 WaitingFor::Priority { .. } => {
-                    runner
-                        .act(GameAction::PassPriority)
-                        .expect("pass priority while Mirror Match settles");
+                    drive_events.extend(
+                        runner
+                            .act(GameAction::PassPriority)
+                            .expect("pass priority while Mirror Match settles")
+                            .events,
+                    );
                 }
                 WaitingFor::OrderTriggers { triggers, .. } => {
-                    runner
-                        .act(GameAction::OrderTriggers {
-                            order: (0..triggers.len()).collect(),
-                        })
-                        .expect("order trigger(s)");
+                    drive_events.extend(
+                        runner
+                            .act(GameAction::OrderTriggers {
+                                order: (0..triggers.len()).collect(),
+                            })
+                            .expect("order trigger(s)")
+                            .events,
+                    );
                 }
                 other => {
                     panic!("{context}: unexpected prompt while driving appended batches: {other:?}")
@@ -4717,15 +4917,55 @@ fn mirror_match_two_walkers_with_queen_allenal_and_stridehangar_appended_batches
         );
         assert_mirror_match_finished_without_parked_state(&runner, mirror, &context);
 
-        let mut prompted_names: Vec<String> = prompted
+        // Application order comes from the engine's own ReplacementApplied
+        // events; both mandatory appenders must have applied once to the event.
+        let mut applied_order: Vec<ObjectId> = Vec::new();
+        for event in &drive_events {
+            if let GameEvent::ReplacementApplied { source_id, .. } = event {
+                if (*source_id == queen_allenal || *source_id == stridehangar)
+                    && !applied_order.contains(source_id)
+                {
+                    applied_order.push(*source_id);
+                }
+            }
+        }
+        assert_eq!(
+            applied_order.len(),
+            2,
+            "{context}: reach guard: Queen Allenal and Stridehangar both applied, got {applied_order:?}"
+        );
+        let token_name = |source: ObjectId| -> &'static str {
+            if source == queen_allenal {
+                "Soldier"
+            } else {
+                "Thopter"
+            }
+        };
+        if order_prompted {
+            let picked = if requested_first == QUEEN_ALLENAL {
+                queen_allenal
+            } else {
+                stridehangar
+            };
+            assert_eq!(
+                applied_order[0], picked,
+                "{context}: the answered CR 616.1 order must be the replacement applied first"
+            );
+        }
+        // The second-applied replacement's batch is appended immediately after
+        // the event's own batch, ahead of the first-applied batch, so it prompts
+        // first.
+        let expected_prompt_names = [
+            token_name(applied_order[1]).to_string(),
+            token_name(applied_order[0]).to_string(),
+        ];
+        let prompted_names: Vec<String> = prompted
             .iter()
             .map(|token| runner.state().objects[token].name.clone())
             .collect();
-        prompted_names.sort();
         assert_eq!(
-            prompted_names,
-            vec!["Soldier".to_string(), "Thopter".to_string()],
-            "{context}: Queen Allenal's Soldier and Stridehangar's Thopter both prompt"
+            prompted_names, expected_prompt_names,
+            "{context}: the two appended batches must prompt in event order (second-applied batch first)"
         );
 
         let tokens = has_token_controlled_by(&runner, P0);
@@ -4860,6 +5100,647 @@ fn mirror_match_two_walkers_with_queen_allenal_and_stridehangar_appended_batches
             &format!("{context}: Mirror Match exiles all four tokens at end of combat"),
         );
     }
+}
+
+// fails if valid_entry_blocking_attackers or place_blocking (combat.rs) stop routing through entry_blocking_attacker_is_live's active_attack_target pin check: the blinked-Jace attacker is offered again and its copy blocks it.
+/// CR 400.7 + CR 506.3e + CR 506.4c + CR 509.4: P1 attacks P0 with a Yoked Ox
+/// and a Phyrexian Walker and attacks P0's Jace Beleren with another Phyrexian
+/// Walker. P0 controls Queen Allenal of Ruadach and Displacer Kitten and casts
+/// Mirror Match; the Kitten trigger resolves first and blinks Jace (new
+/// incarnation, CR 400.7), so the Walker aimed at the old Jace is no longer
+/// attacking anything (CR 506.4c) even though it stays listed in combat.
+/// Queen Allenal's Soldier may be offered only the two attackers aimed at P0;
+/// the stale Jace attacker is excluded. The copy of that stale attacker enters
+/// unblocking, while the other copies keep their own pins.
+#[test]
+fn mirror_match_blinked_planeswalker_attacker_is_not_offered_and_its_copy_does_not_block() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ox = scenario.add_real_card(P1, ATTACKER_NAME, Zone::Battlefield, db);
+    let walker_p0 = scenario.add_real_card(P1, SECOND_ATTACKER_NAME, Zone::Battlefield, db);
+    let walker_jace = scenario.add_real_card(P1, SECOND_ATTACKER_NAME, Zone::Battlefield, db);
+    let jace = scenario.add_real_card(P0, "Jace Beleren", Zone::Battlefield, db);
+    let _queen_allenal = scenario.add_real_card(P0, QUEEN_ALLENAL, Zone::Battlefield, db);
+    let _kitten = scenario.add_real_card(P0, "Displacer Kitten", Zone::Battlefield, db);
+    let mirror = scenario.add_real_card(P0, MIRROR_MATCH, Zone::Hand, db);
+    let islands: Vec<ObjectId> = (0..6)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+        .collect();
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+    reach_caster_priority_in_declare_blockers(
+        &mut runner,
+        &[
+            (ox, AttackTarget::Player(P0)),
+            (walker_p0, AttackTarget::Player(P0)),
+            (walker_jace, AttackTarget::Planeswalker(jace)),
+        ],
+    );
+    let jace_incarnation = runner.state().objects[&jace].incarnation;
+    let context = "Mirror Match after Displacer Kitten blinks Jace";
+    let prompt = cast_mirror_match_and_blink_jace(&mut runner, mirror, &islands, jace);
+    assert_eq!(
+        runner.state().objects[&jace].zone,
+        Zone::Battlefield,
+        "{context}: Displacer Kitten returned Jace to the battlefield"
+    );
+    assert_eq!(
+        runner.state().objects[&jace].controller,
+        P0,
+        "{context}: P0 still controls the returned Jace"
+    );
+    assert_ne!(
+        runner.state().objects[&jace].incarnation,
+        jace_incarnation,
+        "{context}: CR 400.7: Jace returned as a new object"
+    );
+    {
+        let combat = runner
+            .state()
+            .combat
+            .as_ref()
+            .expect("combat must still be active");
+        assert!(
+            combat
+                .attackers
+                .iter()
+                .any(|info| info.object_id == walker_jace),
+            "{context}: reach guard: the Jace attacker is still listed in combat"
+        );
+        assert!(
+            !combat.attacked_permanents.contains_key(&walker_jace),
+            "{context}: reach guard: the attacked relation to the old Jace incarnation ended"
+        );
+    }
+    let (soldier, offered) =
+        prompt.expect("Queen Allenal's added Soldier must ask which attacker to block");
+    assert_eq!(
+        runner.state().objects[&soldier].controller,
+        P0,
+        "{context}: P0 controls the appended Soldier"
+    );
+    assert!(
+        runner.state().objects[&soldier]
+            .card_types
+            .subtypes
+            .iter()
+            .any(|subtype| subtype == "Soldier"),
+        "{context}: the prompted entrant is Queen Allenal's Soldier, got {:?}",
+        runner.state().objects[&soldier].card_types.subtypes
+    );
+    assert_sorted_sets_equal(
+        &offered,
+        &[ox, walker_p0],
+        &format!(
+            "{context}: only the two attackers aimed at P0 are offered; the blinked-Jace attacker is not"
+        ),
+    );
+    answer_blocking_attacker_choice(&mut runner, ox, context);
+    settle_mirror_match_after_blocking_answers(&mut runner, context);
+    assert_mirror_match_finished_without_parked_state(&runner, mirror, context);
+
+    let tokens = has_token_controlled_by(&runner, P0);
+    assert_eq!(
+        tokens.len(),
+        4,
+        "{context}: three copy tokens (including the stale Jace attacker's) plus Queen Allenal's Soldier, got {tokens:?}"
+    );
+    let ox_copy = only_token_name(&runner, P0, ATTACKER_NAME, context);
+    assert_eq!(
+        blocking_attackers_of(&runner, ox_copy),
+        vec![ox],
+        "{context}: the Ox copy blocks its own attacker"
+    );
+    assert_eq!(
+        blocking_attackers_of(&runner, soldier),
+        vec![ox],
+        "{context}: the Soldier blocks the answered attacker"
+    );
+    let walkers = token_ids_with_name(&runner, P0, SECOND_ATTACKER_NAME);
+    assert_eq!(
+        walkers.len(),
+        2,
+        "{context}: reach guard: one Walker copy per Walker, including the stale Jace attacker's, got {walkers:?}"
+    );
+    let walker_p0_copy = walkers
+        .iter()
+        .copied()
+        .find(|copy| blocking_attackers_of(&runner, *copy) == vec![walker_p0])
+        .unwrap_or_else(|| {
+            panic!("{context}: one Walker copy must block the Walker aimed at P0, got {walkers:?}")
+        });
+    let walker_jace_copy = walkers
+        .iter()
+        .copied()
+        .find(|copy| *copy != walker_p0_copy)
+        .expect("the second Walker copy is the stale Jace attacker's");
+    assert_not_blocking(
+        &runner,
+        walker_jace_copy,
+        &format!("{context}: the copy pinned to the attacker whose Jace blinked enters unblocking"),
+    );
+    let combat = runner
+        .state()
+        .combat
+        .as_ref()
+        .expect("combat must still be active");
+    let jace_attacker = combat
+        .attackers
+        .iter()
+        .find(|info| info.object_id == walker_jace)
+        .expect("the Jace attacker is still listed in combat");
+    assert!(
+        !jace_attacker.blocked,
+        "{context}: the stale Jace attacker must not be marked blocked by a copy"
+    );
+    assert!(
+        blockers_of(&runner, walker_jace).is_empty(),
+        "{context}: no copy blocks the stale Jace attacker, got {:?}",
+        blockers_of(&runner, walker_jace)
+    );
+    assert_sorted_sets_equal(
+        &blockers_of(&runner, walker_p0),
+        &[walker_p0_copy],
+        &format!("{context}: the P0 Walker is blocked by its own copy"),
+    );
+    assert_sorted_sets_equal(
+        &blockers_of(&runner, ox),
+        &[ox_copy, soldier],
+        &format!("{context}: the Ox is blocked by its copy and the Soldier"),
+    );
+    assert_attacker_blocked(&runner, ox, context);
+    assert_attacker_blocked(&runner, walker_p0, context);
+
+    let exiled = advance_to_postcombat_main_collecting_exile(&mut runner);
+    assert_sorted_sets_equal(
+        &exiled,
+        &tokens,
+        &format!("{context}: all four blocking tokens are exiled at end of combat"),
+    );
+}
+
+// fails if valid_entry_blocking_attackers (combat.rs) stops reading the pinned incarnation through entry_blocking_attacker_is_live: two attackers stay legal and the Soldier prompts instead of forcing the sole live attacker.
+/// CR 400.7 + CR 506.3e + CR 506.4c + CR 509.4: with only one attacker aimed at
+/// P0 and a second Walker aimed at P0's Jace that Displacer Kitten blinks, the
+/// sole live legal attacker is forced onto Queen Allenal's Soldier with no
+/// EntryBlockingAttackerChoice prompt. The stale Jace attacker's copy enters
+/// unblocking.
+#[test]
+fn mirror_match_blinked_planeswalker_attacker_sole_live_attacker_is_forced_without_prompt() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let attacker_p0 = scenario.add_real_card(P1, SECOND_ATTACKER_NAME, Zone::Battlefield, db);
+    let attacker_jace = scenario.add_real_card(P1, SECOND_ATTACKER_NAME, Zone::Battlefield, db);
+    let jace = scenario.add_real_card(P0, "Jace Beleren", Zone::Battlefield, db);
+    let _queen_allenal = scenario.add_real_card(P0, QUEEN_ALLENAL, Zone::Battlefield, db);
+    let _kitten = scenario.add_real_card(P0, "Displacer Kitten", Zone::Battlefield, db);
+    let mirror = scenario.add_real_card(P0, MIRROR_MATCH, Zone::Hand, db);
+    let islands: Vec<ObjectId> = (0..6)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+        .collect();
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+    reach_caster_priority_in_declare_blockers(
+        &mut runner,
+        &[
+            (attacker_p0, AttackTarget::Player(P0)),
+            (attacker_jace, AttackTarget::Planeswalker(jace)),
+        ],
+    );
+    let jace_incarnation = runner.state().objects[&jace].incarnation;
+    let context = "Mirror Match sole live attacker after the Jace blink";
+    let prompt = cast_mirror_match_and_blink_jace(&mut runner, mirror, &islands, jace);
+    assert!(
+        prompt.is_none(),
+        "{context}: the sole live legal attacker must be forced without an EntryBlockingAttackerChoice prompt, got {prompt:?}"
+    );
+    assert_ne!(
+        runner.state().objects[&jace].incarnation,
+        jace_incarnation,
+        "{context}: CR 400.7: Displacer Kitten returned Jace as a new object"
+    );
+    assert_mirror_match_finished_without_parked_state(&runner, mirror, context);
+    {
+        let combat = runner
+            .state()
+            .combat
+            .as_ref()
+            .expect("combat must still be active");
+        assert!(
+            combat
+                .attackers
+                .iter()
+                .any(|info| info.object_id == attacker_jace),
+            "{context}: reach guard: the Jace attacker is still listed in combat"
+        );
+    }
+    let tokens = has_token_controlled_by(&runner, P0);
+    assert_eq!(
+        tokens.len(),
+        3,
+        "{context}: two Walker copies plus Queen Allenal's Soldier, got {tokens:?}"
+    );
+    let soldier = only_token_subtype(&runner, P0, "Soldier", context);
+    assert!(
+        runner.state().objects[&soldier].is_token,
+        "{context}: reach guard: Queen Allenal's Soldier entered"
+    );
+    assert_eq!(
+        blocking_attackers_of(&runner, soldier),
+        vec![attacker_p0],
+        "{context}: the Soldier is forced to block the sole live legal attacker"
+    );
+    let walkers = token_ids_with_name(&runner, P0, SECOND_ATTACKER_NAME);
+    assert_eq!(
+        walkers.len(),
+        2,
+        "{context}: reach guard: two Walker copies, got {walkers:?}"
+    );
+    let p0_copy = walkers
+        .iter()
+        .copied()
+        .find(|copy| blocking_attackers_of(&runner, *copy) == vec![attacker_p0])
+        .expect("the P0 Walker's pinned copy blocks it");
+    let jace_copy = walkers
+        .iter()
+        .copied()
+        .find(|copy| *copy != p0_copy)
+        .expect("the second copy is the Jace attacker's");
+    assert_not_blocking(
+        &runner,
+        jace_copy,
+        &format!("{context}: the copy pinned to the attacker whose Jace blinked enters unblocking"),
+    );
+    assert_sorted_sets_equal(
+        &blockers_of(&runner, attacker_p0),
+        &[p0_copy, soldier],
+        &format!("{context}: the P0 Walker is blocked by its copy and the Soldier"),
+    );
+    assert!(
+        blockers_of(&runner, attacker_jace).is_empty(),
+        "{context}: the stale Jace attacker has no blocker, got {:?}",
+        blockers_of(&runner, attacker_jace)
+    );
+    let combat = runner
+        .state()
+        .combat
+        .as_ref()
+        .expect("combat must still be active");
+    let jace_attacker = combat
+        .attackers
+        .iter()
+        .find(|info| info.object_id == attacker_jace)
+        .expect("the Jace attacker is still listed in combat");
+    assert!(
+        !jace_attacker.blocked,
+        "{context}: the stale Jace attacker must not be marked blocked"
+    );
+    assert_attacker_blocked(&runner, attacker_p0, context);
+
+    let exiled = advance_to_postcombat_main_collecting_exile(&mut runner);
+    assert_sorted_sets_equal(
+        &exiled,
+        &tokens,
+        &format!("{context}: all three tokens are exiled at end of combat"),
+    );
+}
+
+// fails if place_blocking (combat.rs) stops applying the shared entry_blocking_attacker_is_live check to named-pin callers: Brimaz's Cat token adds a second block on the Walker whose Jace blinked.
+/// CR 509.4 + CR 506.3e + CR 506.4c + CR 400.7: Brimaz's blocks trigger creates
+/// a Cat Soldier token blocking the Walker Brimaz blocked. Displacer Kitten's
+/// trigger (from casting Fog) resolves above Brimaz's trigger and blinks the
+/// Jace that Walker was attacking, so the Walker is no longer attacking
+/// anything when Brimaz's trigger creates the Cat. The named pin's token must
+/// enter without blocking; Brimaz's declared block itself remains.
+#[test]
+fn brimaz_blocking_token_pinned_to_blinked_planeswalker_attacker_enters_unblocking() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let walker = scenario.add_real_card(P1, SECOND_ATTACKER_NAME, Zone::Battlefield, db);
+    let jace = scenario.add_real_card(P0, "Jace Beleren", Zone::Battlefield, db);
+    let brimaz = scenario.add_real_card(P0, "Brimaz, King of Oreskos", Zone::Battlefield, db);
+    let _kitten = scenario.add_real_card(P0, "Displacer Kitten", Zone::Battlefield, db);
+    let fog = scenario.add_real_card(P0, "Fog", Zone::Hand, db);
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(walker, AttackTarget::Planeswalker(jace))])
+        .expect("P1 attacks P0's Jace with the Walker");
+    let context = "Brimaz named pin after the Jace blink";
+    let mut declared = false;
+    for _ in 0..64 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::DeclareBlockers { .. } => {
+                runner
+                    .declare_blockers(&[(brimaz, walker)])
+                    .expect("P0 declares Brimaz blocking the Walker");
+                declared = true;
+                break;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward the declare blockers step");
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                runner
+                    .act(GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    })
+                    .expect("order triggers");
+            }
+            other => panic!("{context}: unexpected prompt before declare blockers: {other:?}"),
+        }
+    }
+    assert!(declared, "{context}: reached the declare blockers prompt");
+    let jace_incarnation = runner.state().objects[&jace].incarnation;
+    let mut cast_fog = false;
+    let mut chose_blink_target = false;
+    let mut settled = false;
+    for _ in 0..128 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TriggerTargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(jace)),
+                    })
+                    .expect("target Jace Beleren with Displacer Kitten's trigger");
+                chose_blink_target = true;
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                runner
+                    .act(GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    })
+                    .expect("order triggers");
+            }
+            WaitingFor::Priority { player } if !cast_fog && player == P0 => {
+                runner
+                    .act(GameAction::ActivateAbility {
+                        source_id: forest,
+                        ability_index: 0,
+                        payment_mode: CastPaymentMode::Auto,
+                    })
+                    .expect("activate Forest for green mana");
+                let card_id = runner.state().objects[&fog].card_id;
+                runner
+                    .act(GameAction::CastSpell {
+                        object_id: fog,
+                        card_id,
+                        targets: Vec::new(),
+                        payment_mode: CastPaymentMode::Auto,
+                    })
+                    .expect("cast Fog above Brimaz's blocks trigger, triggering Displacer Kitten");
+                cast_fog = true;
+            }
+            WaitingFor::Priority { .. }
+                if cast_fog
+                    && runner.state().stack.is_empty()
+                    && runner.state().resolution_stack.is_empty()
+                    && runner.state().objects[&fog].zone == Zone::Graveyard =>
+            {
+                assert!(
+                    chose_blink_target,
+                    "{context}: Displacer Kitten's trigger must have targeted and blinked Jace"
+                );
+                settled = true;
+                break;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority while Fog and Brimaz's trigger resolve");
+            }
+            other => panic!(
+                "{context}: unexpected prompt while resolving Fog and Brimaz's trigger: {other:?}"
+            ),
+        }
+    }
+    assert!(
+        settled,
+        "{context}: the stack and resolution stack must settle to empty"
+    );
+    assert!(cast_fog, "{context}: Fog was cast above Brimaz's trigger");
+    assert_ne!(
+        runner.state().objects[&jace].incarnation,
+        jace_incarnation,
+        "{context}: CR 400.7: Displacer Kitten returned Jace as a new object"
+    );
+    let cat = only_token_subtype(&runner, P0, "Cat", context);
+    assert!(
+        runner.state().objects[&cat].is_token,
+        "{context}: reach guard: Brimaz's blocks trigger created its Cat Soldier token"
+    );
+    assert_eq!(
+        blocking_attackers_of(&runner, brimaz),
+        vec![walker],
+        "{context}: Brimaz's declared block stands"
+    );
+    assert_not_blocking(
+        &runner,
+        cat,
+        &format!("{context}: the Cat's named pin to an attacker no longer attacking anything adds no block"),
+    );
+    assert_eq!(
+        blockers_of(&runner, walker),
+        vec![brimaz],
+        "{context}: only Brimaz blocks the Walker"
+    );
+    assert_attacker_blocked(&runner, walker, context);
+}
+
+// fails if the Academy Manufactor ensure_specs branch in replacement.rs stops applying appended_blocking.apply_to(extra): the added Clue and Treasure carry no pin and do not block Tough Cookie.
+/// CR 614.6 + CR 509.4 + CR 616.1f: P1 attacks with Tough Cookie (a Food
+/// artifact creature). P0 controls Academy Manufactor, March of the Machines
+/// (so the added noncreature-artifact Clue and Treasure are creatures) and
+/// Glorious Anthem (so both survive). Mirror Match creates a copy of Tough
+/// Cookie; Academy Manufactor adds a Clue and a Treasure token to that same
+/// creation event, and both inherit the creating instruction's blocking rider:
+/// they block Tough Cookie with no prompt, and all three Mirror Match tokens
+/// are exiled at end of combat (Fog prevents combat damage so they live to the
+/// exile). The copy's own enters trigger creates another Food and Manufactor
+/// turns it into one of each; those ETB tokens are not part of Mirror Match's
+/// creation and do not block.
+#[test]
+fn mirror_match_academy_manufactor_added_clue_and_treasure_keep_the_blocking_instruction() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let attacker = scenario.add_real_card(P1, "Tough Cookie", Zone::Battlefield, db);
+    let _manufactor = scenario.add_real_card(P0, "Academy Manufactor", Zone::Battlefield, db);
+    let _march = scenario.add_real_card(P0, "March of the Machines", Zone::Battlefield, db);
+    let _anthem = scenario.add_real_card(P0, "Glorious Anthem", Zone::Battlefield, db);
+    let mirror = scenario.add_real_card(P0, MIRROR_MATCH, Zone::Hand, db);
+    let fog = scenario.add_real_card(P0, "Fog", Zone::Hand, db);
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let islands: Vec<ObjectId> = (0..6)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+        .collect();
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+    reach_caster_priority_in_declare_blockers(&mut runner, &[(attacker, AttackTarget::Player(P0))]);
+    activate_islands_and_cast_mirror_match(&mut runner, mirror, &islands);
+    let context = "Academy Manufactor added Clue and Treasure blocking";
+    assert_mirror_match_finished_without_parked_state(&runner, mirror, context);
+
+    let blockers = blockers_of(&runner, attacker);
+    assert_eq!(
+        blockers.len(),
+        3,
+        "{context}: the copy, the Clue and the Treasure all block Tough Cookie, got {blockers:?}"
+    );
+    let copy = only_token_name(&runner, P0, "Tough Cookie", context);
+    let clue = blockers
+        .iter()
+        .copied()
+        .find(|token| {
+            runner.state().objects[token]
+                .card_types
+                .subtypes
+                .iter()
+                .any(|subtype| subtype == "Clue")
+        })
+        .unwrap_or_else(|| panic!("{context}: the added Clue token must block, got {blockers:?}"));
+    let treasure = blockers
+        .iter()
+        .copied()
+        .find(|token| {
+            runner.state().objects[token]
+                .card_types
+                .subtypes
+                .iter()
+                .any(|subtype| subtype == "Treasure")
+        })
+        .unwrap_or_else(|| {
+            panic!("{context}: the added Treasure token must block, got {blockers:?}")
+        });
+    assert_sorted_sets_equal(
+        &blockers,
+        &[copy, clue, treasure],
+        &format!("{context}: Tough Cookie is blocked by the copy, the Clue and the Treasure"),
+    );
+    for (name, token) in [("Clue", clue), ("Treasure", treasure)] {
+        let object = &runner.state().objects[&token];
+        assert!(object.is_token, "{context}: the {name} is a token");
+        assert_eq!(object.controller, P0, "{context}: P0 controls the {name}");
+        assert!(
+            object.card_types.core_types.contains(&CoreType::Creature),
+            "{context}: reach guard: March of the Machines makes the {name} a creature, got {:?}",
+            object.card_types.core_types
+        );
+        assert!(
+            object
+                .toughness(Reader::Outside)
+                .is_some_and(|toughness| toughness >= 1),
+            "{context}: reach guard: Glorious Anthem keeps the {name} alive, toughness {:?}",
+            object.toughness(Reader::Outside)
+        );
+        assert_eq!(
+            blocking_attackers_of(&runner, token),
+            vec![attacker],
+            "{context}: the added {name} blocks Tough Cookie"
+        );
+    }
+    assert_eq!(
+        blocking_attackers_of(&runner, copy),
+        vec![attacker],
+        "{context}: the Mirror Match copy blocks Tough Cookie"
+    );
+    assert_attacker_blocked(&runner, attacker, context);
+
+    // Fog keeps the blocking tokens alive through combat damage so the
+    // end-of-combat exile is observed for all three.
+    pass_priority_to(&mut runner, P0, context);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: forest,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Forest for green mana");
+    let fog_outcome = runner.cast(fog).resolve();
+    assert_eq!(
+        fog_outcome.zone_of(fog),
+        Zone::Graveyard,
+        "{context}: reach guard: Fog resolved before combat damage"
+    );
+    let exiled = advance_to_postcombat_main_collecting_exile(&mut runner);
+    let mut expected_exiled = vec![copy, clue, treasure];
+    expected_exiled.sort();
+    assert_sorted_sets_equal(
+        &exiled,
+        &expected_exiled,
+        &format!(
+            "{context}: Mirror Match exiles the copy, the Clue and the Treasure at end of combat"
+        ),
+    );
+    for token in &expected_exiled {
+        assert!(
+            runner
+                .state()
+                .objects
+                .get(token)
+                .is_none_or(|object| object.zone != Zone::Battlefield),
+            "{context}: the exiled token {token:?} is gone from the battlefield"
+        );
+    }
+}
+
+// fails if choose_entry_blocking_attacker_or_enter (combat.rs) stops marking the entrant before its creature check: the Food is not yet a creature, gets no prompt and never blocks.
+/// CR 506.3a + CR 509.4 + CR 613.1: Peregrin Took adds one Food to the whole
+/// Mirror Match event, whose two batches pin different attackers, so P0 chooses
+/// what it blocks. The Food is a creature only through March of the Machines,
+/// and Glorious Anthem keeps it alive.
+#[test]
+fn mirror_match_peregrin_took_animated_food_prompts_for_its_attacker() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let attacker_a = scenario.add_real_card(P1, ATTACKER_NAME, Zone::Battlefield, db);
+    let attacker_b = scenario.add_real_card(P1, SECOND_ATTACKER_NAME, Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Peregrin Took", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "March of the Machines", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Glorious Anthem", Zone::Battlefield, db);
+    let mirror = scenario.add_real_card(P0, MIRROR_MATCH, Zone::Hand, db);
+    let islands: Vec<ObjectId> = (0..6)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+        .collect();
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+    reach_caster_priority_in_declare_blockers(
+        &mut runner,
+        &[
+            (attacker_a, AttackTarget::Player(P0)),
+            (attacker_b, AttackTarget::Player(P0)),
+        ],
+    );
+    activate_islands_and_cast_mirror_match(&mut runner, mirror, &islands);
+    let context = "Peregrin Took animated Food";
+
+    let (food, valid) = expect_blocking_attacker_choice(&runner, context);
+    assert_sorted_sets_equal(&valid, &[attacker_a, attacker_b], context);
+    answer_blocking_attacker_choice(&mut runner, attacker_b, context);
+    settle_mirror_match_after_blocking_answers(&mut runner, context);
+    assert_eq!(
+        blocking_attackers_of(&runner, food),
+        vec![attacker_b],
+        "{context}: the Food blocks the chosen attacker"
+    );
 }
 
 /// CR 509.4 + pre-change save compatibility: a `TokenSpec` serialized at the

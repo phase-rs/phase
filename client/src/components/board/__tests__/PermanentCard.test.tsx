@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
@@ -34,10 +35,12 @@ import {
 import { seedBlockRooms, setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { AttachmentFan } from "../AttachmentFan.tsx";
 import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
+import { GameBoard } from "../GameBoard.tsx";
 import { PermanentCard } from "../PermanentCard.tsx";
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
   dispatchInteraction: vi.fn(),
 }));
 
@@ -93,6 +96,26 @@ vi.mock("../KeywordStrip.tsx", async (importOriginal) => {
     ),
   };
 });
+
+// GameBoard render dependencies for the board-path test below; none of these are
+// exercised by the direct PermanentCard/AttachmentFan tests in this file.
+vi.mock("../../../hooks/useEngineCardData.ts", () => ({
+  useEngineCardData: () => null,
+  useLocalizedCardName: (name: string | null) => name,
+  useCardParseDetails: () => null,
+  useCardRulings: () => [],
+}));
+vi.mock("../OpponentSeatHeader.tsx", () => ({ OpponentSeatHeader: () => null }));
+vi.mock("../ArchenemyPanel.tsx", () => ({ ArchenemyPanel: () => null }));
+vi.mock("../CombatLine.tsx", () => ({ CombatLine: () => null }));
+vi.mock("../PlanechasePanel.tsx", () => ({ PlanechasePanel: () => null }));
+vi.mock("../../flexlayout/DraggableWidget.tsx", () => ({
+  DraggableWidget: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+vi.mock("../../hand/OpponentHand.tsx", () => ({ OpponentHand: () => null }));
+vi.mock("../../zone/ExilePile.tsx", () => ({ ExilePile: () => null }));
+vi.mock("../../zone/GraveyardPile.tsx", () => ({ GraveyardPile: () => null }));
+vi.mock("../../zone/LibraryPile.tsx", () => ({ LibraryPile: () => null }));
 
 function makeObject(overrides: Partial<GameObject> = {}): GameObject {
 
@@ -190,6 +213,32 @@ function renderPermanent(
       <PermanentCard objectId={1} />
     </BoardInteractionContext.Provider>,
   );
+}
+
+/**
+ * The board path's EntryBlockingAttackerChoice fixture: attacker 1 is in the
+ * prompt's valid_attackers list; permanent 4 is not.
+ */
+function entryBlockingAttackerState(): { gameState: GameState; waitingFor: WaitingFor } {
+  const offered = makeObject({ id: 1, card_id: 101, name: "Soldier" });
+  const unoffered = makeObject({
+    id: 4,
+    card_id: 104,
+    name: "Thopter",
+    color: ["Blue"],
+    base_color: ["Blue"],
+  });
+  const waitingFor: WaitingFor = {
+    type: "EntryBlockingAttackerChoice",
+    data: { player: 0, object_id: 42, valid_attackers: [1] },
+  };
+  const gameState: GameState = {
+    ...makeState(),
+    objects: buildObjectMap(offered, unoffered),
+    battlefield: [1, 4],
+    waiting_for: waitingFor,
+  };
+  return { gameState, waitingFor };
 }
 
 /**
@@ -354,6 +403,7 @@ describe("PermanentCard", () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
   });
 
   it("badges a face-up card-art token copy as a token", () => {
@@ -2475,25 +2525,55 @@ describe("PermanentCard", () => {
     });
   });
 
-  it("dispatches ChooseTarget for an offered attacker on an entry-blocking attacker choice", () => {
+  // Fails if GameBoard.tsx:182 stops adding getWaitingForObjectChoiceIds(waitingFor) (gameStateView.ts:427's valid_attackers) to validTargetObjectIds.
+  it("highlights and dispatches ChooseTarget for an attacker in an entry-blocking attacker choice's valid_attackers", () => {
     // CR 509.4: the engine offers the live attackers; the board click returns
     // the existing ChooseTarget object pick, not a declare-blockers action.
-    const gameState: GameState = {
-      ...makeState(),
-      waiting_for: {
-        type: "EntryBlockingAttackerChoice",
-        data: { player: 0, object_id: 42, valid_attackers: [1] },
-      },
-    };
-    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const { gameState, waitingFor } = entryBlockingAttackerState();
+    useGameStore.setState({ gameState, waitingFor });
 
-    const { container } = renderPermanent(new Set([1]));
+    const { container } = render(
+      <GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<div />} playerHud={<div />} />,
+    );
+
+    expect(
+      container.querySelector('[data-object-id="1"] [data-card-affordance-highlight="true"]'),
+    ).toHaveClass("ring-lime-300");
+
     fireEvent.click(container.querySelector('[data-object-id="1"]') as HTMLElement);
 
     expect(dispatchAction).toHaveBeenCalledWith({
       type: "ChooseTarget",
       data: { target: { Object: 1 } },
     });
+  });
+
+  // Fails if GameBoard.tsx:182 adds any battlefield permanent beyond gameStateView.ts:427's valid_attackers list to validTargetObjectIds.
+  it("neither highlights nor dispatches ChooseTarget for a permanent outside the entry-blocking attacker choice's valid_attackers", () => {
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const { gameState, waitingFor } = entryBlockingAttackerState();
+    useGameStore.setState({ gameState, waitingFor });
+
+    const { container } = render(
+      <GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<div />} playerHud={<div />} />,
+    );
+
+    expect(
+      container.querySelector('[data-object-id="4"] [data-card-affordance-highlight="true"]'),
+    ).toBeNull();
+
+    fireEvent.click(container.querySelector('[data-object-id="4"]') as HTMLElement);
+
+    expect(dispatchAction).not.toHaveBeenCalled();
   });
 
   it("dispatches a target click even when a stale combat mode lingers during target selection", () => {

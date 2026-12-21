@@ -7482,12 +7482,13 @@ fn apply_create_token_replacement(
         // appended token inherits from the admitted event as the appender
         // sees it (the event's own single view on the whole-event path; the
         // compound path passes the same constructor's decision down).
-        let whole_event_appended_blocking = additional_spec.as_ref().map(|_| {
-            AppendedTokenBlocking::for_appended_token(
-                &[AdmittedBlocking::of_spec(spec.as_ref(), copy.as_deref())],
-                None,
-            )
-        });
+        let whole_event_appended_blocking = (additional_spec.is_some() || ensure_specs.is_some())
+            .then(|| {
+                AppendedTokenBlocking::for_appended_token(
+                    &[AdmittedBlocking::of_spec(spec.as_ref(), copy.as_deref())],
+                    None,
+                )
+            });
         // CR 111.2 + CR 614.1a: Apply controller redirect (Crafty Cutpurse).
         // CR 111.2: "The token enters the battlefield under that player's
         // control" — the default the replacement is overriding.
@@ -7684,6 +7685,11 @@ fn apply_create_token_replacement(
                 .get(&rid.source)
                 .map(|o| o.controller)
                 .unwrap_or(owner);
+            let appended_blocking = compound_adjustment
+                .as_ref()
+                .and_then(|adjustment| adjustment.appended_blocking)
+                .or(whole_event_appended_blocking)
+                .unwrap_or(AppendedTokenBlocking::Unspecified);
             for mut extra in specs {
                 if token_specs_share_subtype(&extra, &spec) {
                     continue;
@@ -7693,6 +7699,11 @@ fn apply_create_token_replacement(
                 // CR 614.1c + CR 614.6: as for an added batch above — its own
                 // entry state, carrying the creating instruction's `tapped`.
                 extra.tapped |= spec.tapped;
+                // CR 614.6 + CR 509.4 + CR 616.1f: the added batch is part of
+                // the one modified event, so it inherits the event-level
+                // blocking request (a unanimous pin or the controller's
+                // choice) exactly like the appending branch above.
+                appended_blocking.apply_to(&mut extra);
                 push_appended_token_batch(
                     &mut appended,
                     &applied,
