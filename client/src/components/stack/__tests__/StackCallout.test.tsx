@@ -408,6 +408,35 @@ describe("StackCallout pointer", () => {
     }
   });
 
+  it("follows a card that starts moving frames after the scroll that woke it", () => {
+    setUp();
+    render(<Harness side="left" cardHeight={232} />);
+    const before = placed();
+    // Woken from rest by a scroll while the card stands still for 10 frames.
+    act(() => window.dispatchEvent(new Event("scroll")));
+    for (let frame = 0; frame < 10; frame += 1) advanceFrame();
+    cardRect = new DOMRect(1216, 200, 168, 232);
+    advanceFrame();
+    const after = placed();
+    expect(after.top + after.tailAt).toBe(before.top + before.tailAt - 100);
+  });
+
+  it("does not take the pointer from re-renders without an animation frame between them", () => {
+    setUp();
+    const { rerender } = render(<Harness side="left" cardHeight={232} />);
+    const bubble = placed().bubble;
+    expect(bubble).not.toHaveClass("pointer-events-none");
+    // One animation frame sees the move, then the loop waits for the next frame.
+    cardRect = new DOMRect(1216, 200, 168, 232);
+    act(() => {
+      window.dispatchEvent(new Event("scroll"));
+      vi.advanceTimersByTime(16);
+    });
+    expect(bubble).toHaveClass("pointer-events-none");
+    for (let render = 0; render < 10; render += 1) rerender(<Harness side="left" cardHeight={232} />);
+    expect(bubble).toHaveClass("pointer-events-none");
+  });
+
   it("takes no pointer while leaving, even with the pointer inside and the card moving", () => {
     setUp();
     const { rerender } = render(<Harness side="left" cardHeight={232} />);

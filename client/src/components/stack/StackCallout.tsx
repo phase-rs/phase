@@ -99,11 +99,9 @@ export function StackCallout({
 }: StackCalloutProps) {
   const [placement, setPlacement] = useState<CalloutPlacement | null>(null);
   const placementRef = useRef<CalloutPlacement | null>(null);
-  // Frames the place has held, across effect reruns and wakes; reset only by a move.
-  const heldFramesRef = useRef(0);
-  // One state for "takes the pointer", changed only when the answer changes.
+  // Animation frames the place has held, reset by every move (not by re-renders).
+  const pointerHeldFramesRef = useRef(0);
   const [takesPointer, setTakesPointer] = useState(false);
-  const takesPointerRef = useRef(false);
   const pointerInsideRef = useRef(false);
   // The board the bubble is drawn in. The bubble renders inside its card, whose ref attaches
   // after this component's layout effects, so the follow loop finds the board once the card is in.
@@ -133,20 +131,30 @@ export function StackCallout({
   // (taking it away there would close the bubble under someone using it); once its place has
   // held for a few frames, it takes the pointer again. Leaving never takes one.
   const syncTakesPointer = () => {
-    const next = isPresent && (pointerInsideRef.current || heldFramesRef.current >= POINTER_REST_FRAMES);
-    if (takesPointerRef.current === next) return;
-    takesPointerRef.current = next;
-    setTakesPointer(next);
+    if (!isPresent) pointerInsideRef.current = false;
+    setTakesPointer(isPresent && (pointerInsideRef.current || pointerHeldFramesRef.current >= POINTER_REST_FRAMES));
+  };
+  const pointerEnter = () => {
+    pointerInsideRef.current = true;
+    syncTakesPointer();
+  };
+  const pointerLeave = () => {
+    pointerInsideRef.current = false;
+    syncTakesPointer();
   };
 
   useLayoutEffect(() => {
     let frame = 0;
+    let stableFrames = 0;
+    if (!isPresent) pointerInsideRef.current = false;
     // Follow the card while it moves (entrance, fan and panel springs, drag, scroll), then
     // rest; scrolling, resizing, pointer movement and every render wake it again.
     const wake = () => {
-      if (frame === 0) frame = requestAnimationFrame(place);
+      stableFrames = 0;
+      if (frame === 0) frame = requestAnimationFrame(onFrame);
     };
-    const place = () => {
+    const onFrame = () => place(true);
+    const place = (countsAsFrame: boolean) => {
       frame = 0;
       const card = anchorRef.current;
       const boardElement = card ? card.closest<HTMLElement>(".contain-paint") ?? document.body : null;
@@ -218,45 +226,25 @@ export function StackCallout({
           next = { left, top: Math.round(top), width, tailAt, tailEdge: below ? "top" : "bottom", originLeft, originTop, maxContentHeight };
         }
         if (samePlacement(placementRef.current, next)) {
-          heldFramesRef.current += 1;
+          stableFrames += 1;
+          if (countsAsFrame) pointerHeldFramesRef.current += 1;
         } else {
-          heldFramesRef.current = 0;
+          stableFrames = 0;
+          pointerHeldFramesRef.current = 0;
           placementRef.current = next;
           setPlacement(next);
         }
         syncTakesPointer();
       }
-      if (heldFramesRef.current < SETTLED_FRAMES) frame = requestAnimationFrame(place);
+      if (stableFrames < SETTLED_FRAMES) frame = requestAnimationFrame(onFrame);
     };
     // Place it before the first paint, so it never shows unplaced, then follow by frames.
-    place();
-    // Native enter/leave on the bubble itself works through the portal and does not fire for
-    // its children. The parent's mouse leave is forwarded from the native mouse leave.
-    const bubbleElement = calloutRef.current;
-    const enter = () => {
-      pointerInsideRef.current = true;
-      syncTakesPointer();
-    };
-    const leave = (notifyParent: boolean) => () => {
-      pointerInsideRef.current = false;
-      syncTakesPointer();
-      if (notifyParent) onMouseLeave?.();
-    };
-    const leavePointer = leave(false);
-    const leaveMouse = leave(true);
-    bubbleElement?.addEventListener("pointerenter", enter);
-    bubbleElement?.addEventListener("pointerleave", leavePointer);
-    bubbleElement?.addEventListener("mouseenter", enter);
-    bubbleElement?.addEventListener("mouseleave", leaveMouse);
+    place(false);
     window.addEventListener("resize", wake);
     window.addEventListener("scroll", wake, true);
     window.addEventListener("pointermove", wake, { passive: true });
     return () => {
       cancelAnimationFrame(frame);
-      bubbleElement?.removeEventListener("pointerenter", enter);
-      bubbleElement?.removeEventListener("pointerleave", leavePointer);
-      bubbleElement?.removeEventListener("mouseenter", enter);
-      bubbleElement?.removeEventListener("mouseleave", leaveMouse);
       window.removeEventListener("resize", wake);
       window.removeEventListener("scroll", wake, true);
       window.removeEventListener("pointermove", wake);
@@ -282,6 +270,9 @@ export function StackCallout({
       onClick={(event) => event.stopPropagation()}
       onKeyDown={onKeyDown}
       onFocus={onFocus}
+      onMouseLeave={onMouseLeave}
+      onPointerEnter={pointerEnter}
+      onPointerLeave={pointerLeave}
       className={`fixed z-[36] rounded-[10px] border border-violet-300/55 bg-slate-900/[0.97] shadow-[0_6px_18px_rgba(0,0,0,0.6)] ${isPresent && takesPointer ? "" : "pointer-events-none"}`}
       // Appears and disappears like the board's other hover bubbles (AvatarHoverPreview).
       variants={stackCalloutVariants(Boolean(shouldReduceMotion))}
