@@ -95,6 +95,7 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         tapped: _,
         face_down: _,
         face_down_cause: _,
+        face_down_marks_public: _,
         flipped: _,
         transformed: _,
         transformation_count: _,

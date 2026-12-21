@@ -1103,6 +1103,17 @@ pub struct GameObject {
     /// Read it gated on `face_down`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face_down_cause: Option<crate::types::ability::FaceDownCause>,
+    /// Whether the Class level or solved status this face-down card carries is public:
+    /// `Some(true)` if it was turned face down on the battlefield, where everyone had
+    /// seen it (CR 716.2b + CR 719.3b: both outlast the visible card), `Some(false)` if
+    /// it entered face down (CR 708.3). It never depends on what the hidden card is.
+    /// `None` for a face-up card, a copy, and a face-down card in a game saved before
+    /// the field.
+    ///
+    /// Written by `zone_pipeline::apply_face_down_entry_profile` and
+    /// `turn_face_down::turn_permanent_face_down`; read through `public_face_down_marks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face_down_marks_public: Option<bool>,
     pub flipped: bool,
     pub transformed: bool,
     /// CR 701.27f: Number of successful transforms/conversions of this object.
@@ -2339,6 +2350,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         tapped: _,
         face_down: _,
         face_down_cause: _,
+        face_down_marks_public: _,
         flipped: _,
         transformed: _,
         transformation_count: _,
@@ -3972,6 +3984,7 @@ impl GameObject {
             tapped: false,
             face_down: false,
             face_down_cause: None,
+            face_down_marks_public: None,
             flipped: false,
             transformed: false,
             transformation_count: 0,
@@ -5078,6 +5091,7 @@ impl GameObject {
         self.pre_merge_is_token = None;
         // CR 730.2e + CR 400.7: component status belongs to this battlefield object.
         self.component_face_down = None;
+        self.face_down_marks_public = None;
         // CR 730.3 + CR 400.7: merge copy effects are battlefield-scoped and are
         // pruned at the battlefield-exit seam before this reset. Clear the stored
         // id so a re-entering object cannot point at a stale transient effect.
@@ -5289,31 +5303,27 @@ impl GameObject {
         self.component_face_down.unwrap_or(self.face_down)
     }
 
-    /// Which stored Class and Case marks, respectively, an observer may see without
-    /// looking at this face-down card. CR 708.5 + CR 708.6 distinguish looking at a card
-    /// from tracking what happened to it in public. Levels and solved status can
-    /// outlast the visible Class or Case (CR 716.2b + CR 719.3b).
-    pub(crate) fn public_face_down_marks(&self) -> (bool, bool) {
-        use crate::types::ability::FaceDownCause;
+    /// Whether an observer may see the Class and Case marks stored on this face-down card
+    /// without looking at it. CR 708.5 + CR 708.6 distinguish looking at a card from
+    /// tracking what happened to it in public. Levels and solved status can outlast the
+    /// visible Class or Case (CR 716.2b + CR 719.3b).
+    pub(crate) fn public_face_down_marks(&self) -> bool {
+        self.face_down_marks_public.unwrap_or_else(|| {
+            // A game saved before the record. Turning a face-up pile face down stamps
+            // this cause even on a component that was already hidden, so in a pile only
+            // a mark beyond the card's starting state is known to be public.
+            self.face_down_cause == Some(crate::types::ability::FaceDownCause::TurnedFaceDown)
+                && (self.component_face_down != Some(true)
+                    || self.level() >= 2
+                    || self.case_state.as_ref().is_some_and(|case| case.is_solved))
+        })
+    }
 
-        match self.face_down_cause {
-            Some(FaceDownCause::TurnedFaceDown) if self.component_face_down == Some(true) => {
-                // CR 730.2e + CR 730.2f: turning a face-up pile face down can stamp
-                // this cause even when the component was already hidden. In a pile,
-                // disclose only a mark beyond the card's starting state.
-                (
-                    self.level() >= 2,
-                    self.case_state.as_ref().is_some_and(|case| case.is_solved),
-                )
-            }
-            Some(FaceDownCause::TurnedFaceDown) => (true, true),
-            Some(
-                FaceDownCause::Manifest
-                | FaceDownCause::Morph
-                | FaceDownCause::Cloak
-                | FaceDownCause::Disguise,
-            )
-            | None => (false, false),
+    /// CR 708.8: a card that is face up again has no hidden marks to record. A component
+    /// that stays marked as face down inside its pile keeps its record.
+    pub(crate) fn clear_face_down_marks_record(&mut self) {
+        if !self.is_face_down_component() {
+            self.face_down_marks_public = None;
         }
     }
 

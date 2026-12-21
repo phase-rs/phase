@@ -94,6 +94,7 @@ pub fn resolve(
         }
         if let Some(obj) = state.objects.get_mut(&id) {
             obj.face_down = false;
+            obj.clear_face_down_marks_record();
             if let Some(back) = obj.back_face.take() {
                 apply_back_face_to_object(obj, back);
             }

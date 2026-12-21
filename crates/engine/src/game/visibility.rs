@@ -7252,11 +7252,8 @@ fn reveal_face_down_printed_identity(obj: &mut crate::game::game_object::GameObj
 }
 
 fn redact_face_down_marks(obj: &mut crate::game::game_object::GameObject) {
-    let (level_public, case_public) = obj.public_face_down_marks();
-    if !level_public {
+    if !obj.public_face_down_marks() {
         obj.class_level = None;
-    }
-    if !case_public {
         obj.case_state = None;
     }
 }

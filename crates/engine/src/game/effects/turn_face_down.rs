@@ -109,6 +109,9 @@ pub(crate) fn turn_permanent_face_down(
         Some(flip_stash) if obj.flipped => flip_stash.clone(),
         _ => crate::game::printed_cards::snapshot_object_base_face(obj),
     };
+    // CR 730.2f: turning a pile down turns down each face-up component. One that was
+    // already hidden keeps what was known of it.
+    let marks_public = !obj.is_face_down_component() || obj.public_face_down_marks();
     // CR 708.2a + CR 205.1a: Apply the effect-specified (or default vanilla
     // 2/2) face-down body.
     crate::game::morph::apply_face_down_creature_characteristics(obj, profile);
@@ -117,6 +120,7 @@ pub(crate) fn turn_permanent_face_down(
     // same field for an ENTERING face-down permanent; this authority turns a
     // permanent already on the battlefield, so it stamps its own.
     obj.face_down_cause = Some(profile.cause);
+    obj.face_down_marks_public = Some(marks_public);
     obj.back_face = Some(snapshot);
     events.push(GameEvent::TurnedFaceDown { object_id });
     // CR 613: the new face-down copiable characteristics (Layer 1) require a

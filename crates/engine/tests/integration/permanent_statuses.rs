@@ -168,6 +168,52 @@ fn opponent_cast_through_ward(
     assert_settled(runner.state(), P1);
 }
 
+/// Mutates Migratory Greathorn onto `host`, on top, and lets its trigger fetch `land`.
+fn mutate_greathorn_onto(
+    runner: &mut GameRunner,
+    greathorn: ObjectId,
+    host: ObjectId,
+    land: ObjectId,
+) {
+    // CR 702.140a: pay only the mutate cost.
+    fund(runner, P0, &[Green, Colorless, Colorless]);
+    let cast = runner.cast(greathorn).target_object(host).commit();
+    assert!(cast.state().objects[&greathorn].mutate_form.is_some());
+    assert_eq!(cast.state().players[0].mana_pool.total(), 0);
+    pass_round(runner);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::MutateMergeChoice { player: P0, merging_id, target_id }
+            if merging_id == greathorn && target_id == host
+    ));
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Top,
+        })
+        .unwrap();
+    let pile = &runner.state().objects[&host];
+    // CR 730.2e: the top is face up but the component under it is not.
+    assert_eq!(pile.merged_components.as_slice(), &[greathorn, host]);
+    assert_eq!(
+        (pile.face_down, pile.component_face_down),
+        (false, Some(true))
+    );
+    assert_trigger(runner.state(), host, |effect| {
+        matches!(effect, Effect::SearchLibrary { .. })
+    });
+    pass_round(runner);
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::SearchChoice { player: P0, count: 1, cards, .. } if cards.contains(&land)
+    ));
+    runner
+        .act(GameAction::SelectCards { cards: vec![land] })
+        .unwrap();
+    assert_settled(runner.state(), P0);
+    let found = &runner.state().objects[&land];
+    assert_eq!((found.zone, found.tapped), (Zone::Battlefield, true));
+}
+
 #[test]
 fn plain_creature_has_no_status_row() {
     let mut scenario = scenario();
@@ -221,8 +267,12 @@ fn solved_case_stays_solved_when_turned_face_down() {
     let rites = card(&mut scenario, P0, "Village Rites", Zone::Hand);
     let opalescence = card(&mut scenario, P0, "Opalescence", Zone::Hand);
     let cyber = card(&mut scenario, P0, "Cyber Conversion", Zone::Hand);
-    card(&mut scenario, P0, "Forest", Zone::Library);
-    card(&mut scenario, P0, "Forest", Zone::Library);
+    let greathorn = card(&mut scenario, P0, "Migratory Greathorn", Zone::Hand);
+    for player in [P0, P1] {
+        for _ in 0..5 {
+            card(&mut scenario, player, "Forest", Zone::Library);
+        }
+    }
     let mut runner = scenario.build();
 
     fund(&mut runner, P0, &[Black, Colorless]);
@@ -277,6 +327,21 @@ fn solved_case_stays_solved_when_turned_face_down() {
     turn_down(&mut runner, cyber, case);
     // Bug: permanentStatusKeys gates Solved on !face_down; being solved survives.
     assert_rows(runner.state(), case, &[Solved]);
+
+    // CR 719.3b: and it stays public under a face-up pile, on P0's next main phase.
+    for player in [P1, P0] {
+        runner.advance_to_phase(Phase::PreCombatMain);
+        assert_eq!(
+            (runner.state().active_player, runner.state().phase),
+            (player, Phase::PreCombatMain)
+        );
+        if player == P1 {
+            runner.advance_to_end_step();
+        }
+    }
+    let land = runner.state().players[0].library[0];
+    mutate_greathorn_onto(&mut runner, greathorn, case, land);
+    assert_rows(runner.state(), case, &[Solved]);
 }
 
 #[test]
@@ -291,6 +356,11 @@ fn hidden_class_and_case_stay_unmarked_through_mutate_and_turn_down() {
         let mut runner = scenario.build();
         assert_eq!(runner.state().players[0].library.front(), Some(&host));
         cloak(&mut runner, coat, host);
+        // CR 708.3: it entered face down, so its record says so and never guesses.
+        assert_eq!(
+            runner.state().objects[&host].face_down_marks_public,
+            Some(false)
+        );
         let controller_view = filter_state_for_viewer(runner.state(), P0);
         let object = &controller_view.objects[&host];
         assert_eq!(object.class_level, (name == CLASS).then_some(1));
@@ -300,53 +370,58 @@ fn hidden_class_and_case_stay_unmarked_through_mutate_and_turn_down() {
         );
         assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
 
-        // CR 702.140a: pay only the mutate cost and select the cloaked non-Human.
-        fund(&mut runner, P0, &[Green, Colorless, Colorless]);
-        let cast = runner.cast(greathorn).target_object(host).commit();
-        assert!(cast.state().objects[&greathorn].mutate_form.is_some());
-        assert_eq!(cast.state().players[0].mana_pool.total(), 0);
-        pass_round(&mut runner);
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::MutateMergeChoice { player: P0, merging_id, target_id }
-                if merging_id == greathorn && target_id == host
-        ));
-        runner
-            .act(GameAction::ChooseMutateMergeSide {
-                side: MergeSide::Top,
-            })
-            .unwrap();
-        let pile = &runner.state().objects[&host];
-        // CR 730.2e: the top is face up but the hidden component is not.
-        assert_eq!(pile.merged_components.as_slice(), &[greathorn, host]);
-        assert_eq!(
-            (pile.face_down, pile.component_face_down),
-            (false, Some(true))
-        );
-        assert_eq!(runner.state().objects[&coat].attached_to, Some(host.into()));
-        assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
-        assert_trigger(runner.state(), host, |effect| {
-            matches!(effect, Effect::SearchLibrary { .. })
-        });
-        pass_round(&mut runner);
-        assert!(matches!(
-            &runner.state().waiting_for,
-            WaitingFor::SearchChoice { player: P0, count: 1, cards, .. } if cards.contains(&land)
-        ));
-        runner
-            .act(GameAction::SelectCards { cards: vec![land] })
-            .unwrap();
-        assert_settled(runner.state(), P0);
-        let found = &runner.state().objects[&land];
-        assert_eq!((found.zone, found.tapped), (Zone::Battlefield, true));
+        mutate_greathorn_onto(&mut runner, greathorn, host, land);
         assert_eq!(runner.state().objects[&coat].attached_to, Some(host.into()));
         assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
         turn_down(&mut runner, cyber, host);
+        assert_eq!(
+            runner.state().objects[&host].face_down_marks_public,
+            Some(false)
+        );
         // Bug on the old raw-data path: the face-up pile exposed hidden marks;
         // permanentStatusKeys could badge that component because the pile was face up.
         assert_eq!(runner.state().objects[&coat].attached_to, Some(host.into()));
         assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
     }
+}
+
+#[test]
+fn public_level_one_stays_visible_under_a_mutated_pile() {
+    let mut scenario = scenario();
+    let class = card(&mut scenario, P0, CLASS, Zone::Hand);
+    let opalescence = card(&mut scenario, P0, "Opalescence", Zone::Hand);
+    let greathorn = card(&mut scenario, P0, "Migratory Greathorn", Zone::Hand);
+    let land = card(&mut scenario, P0, "Forest", Zone::Library);
+    let [first, second] =
+        ["first", "second"].map(|_| card(&mut scenario, P0, "Cyber Conversion", Zone::Hand));
+    let mut runner = scenario.build();
+
+    fund(&mut runner, P0, &[Red]);
+    let outcome = runner.cast(class).resolve();
+    outcome.assert_zone(&[class], Zone::Battlefield);
+    animate(&mut runner, opalescence, class);
+    turn_down(&mut runner, first, class);
+    assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
+    // CR 716.2b: the level a player saw outlasts the visible Class.
+    mutate_greathorn_onto(&mut runner, greathorn, class, land);
+    assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
+
+    // A save written before the record can't tell this level from one that was never seen.
+    let mut save = serde_json::to_value(runner.state()).unwrap();
+    let object = save["objects"][class.0.to_string()]
+        .as_object_mut()
+        .unwrap();
+    assert_eq!(
+        object.remove("face_down_marks_public"),
+        Some(serde_json::Value::Bool(true))
+    );
+    let old: GameState = serde_json::from_value(save).unwrap();
+    assert_eq!(old.objects[&class].class_level, Some(1));
+    assert_rows(&old, class, &[]);
+
+    // CR 730.2f: the pile is turned down with its component already face down.
+    turn_down(&mut runner, second, class);
+    assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
 }
 
 #[test]
@@ -369,12 +444,21 @@ fn public_level_one_after_break_open_stays_visible_when_turned_back_down() {
     // CR 708.8: Break Open restores the face-up characteristics without a new entry.
     assert!(!runner.state().objects[&class].face_down);
     assert_eq!(runner.state().objects[&class].name, CLASS);
+    assert_eq!(
+        runner.state().objects[&class].face_down_marks_public,
+        None,
+        "a face-up card has no record"
+    );
     assert_eq!(runner.state().objects[&coat].attached_to, None);
     assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
     animate(&mut runner, opalescence, class);
     assert_eq!(runner.state().objects[&coat].attached_to, None);
     assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
     turn_down(&mut runner, cyber, class);
+    assert_eq!(
+        runner.state().objects[&class].face_down_marks_public,
+        Some(true)
+    );
     assert_eq!(runner.state().objects[&coat].attached_to, None);
     assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
 }

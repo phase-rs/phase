@@ -584,7 +584,8 @@ fn animate_class(runner: &mut GameRunner, opalescence: ObjectId, subject: Object
 
 #[test]
 fn hidden_class_case_marks_preserve_public_level_through_cyber_conversion_and_mutate() {
-    for name in [CLASS, BEARS] {
+    // Level 1 is as public as level 3: the Class was face up when it was turned down.
+    for (name, level) in [(CLASS, 1), (CLASS, 3), (BEARS, 0)] {
         let mut scenario = main_phase();
         let subject = card(&mut scenario, name, Zone::Battlefield);
         let opalescence = card(&mut scenario, "Opalescence", Zone::Hand);
@@ -592,13 +593,18 @@ fn hidden_class_case_marks_preserve_public_level_through_cyber_conversion_and_mu
         let greathorn = card(&mut scenario, "Migratory Greathorn", Zone::Hand);
         let land = card(&mut scenario, "Forest", Zone::Library);
         let mut runner = scenario.build();
-        if name == CLASS {
-            level_up(&mut runner, subject, 2);
-            level_up(&mut runner, subject, 3);
+        for next in 2..=level {
+            level_up(&mut runner, subject, next);
         }
         animate_class(&mut runner, opalescence, subject, "5, after Opalescence");
         let events = cyber_conversion(&mut runner, cyber, subject, "5, turned down in public");
-        assert_live_mark(runner.state(), subject, name, 3, "5, turned down in public");
+        assert_live_mark(
+            runner.state(),
+            subject,
+            name,
+            level,
+            "5, turned down in public",
+        );
         assert_marks(
             "5, turned down in public",
             runner.state(),
@@ -620,7 +626,7 @@ fn hidden_class_case_marks_preserve_public_level_through_cyber_conversion_and_mu
             runner.state(),
             subject,
             name,
-            3,
+            level,
             "6, public level under the top",
         );
         assert_marks(
