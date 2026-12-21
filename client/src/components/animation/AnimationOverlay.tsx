@@ -268,17 +268,12 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       finish();
       if (release) setActiveCastArcs((previous) => previous.filter((item) => item.id !== arc.id));
     };
-    // A cancelled cast's return to the viewer's own hand is cut when the hand
-    // surface changes (drawer opening/closing), releasing its veil so the
-    // returned card is usable on the surface the player is looking at. Other
-    // returns (another seat's hand, graveyard, Command) keep flying.
-    const finish = trackFlight(
-      board.snapshotSeq,
-      complete,
-      board.flight?.returnsCancelledCast === true
-        && board.flight.route.to === "Hand"
-        && board.flight.route.ownerId === getPerspectivePlayerId(),
-    );
+    // Only a cancelled cast returning to the viewer's own hand yields to a
+    // press on the card or a change of hand surface (fan/drawer).
+    const returnsToOwnHand = board.flight?.returnsCancelledCast === true
+      && board.flight.route.to === "Hand"
+      && board.flight.route.ownerId === getPerspectivePlayerId();
+    const finish = trackFlight(board.snapshotSeq, complete, returnsToOwnHand);
     let fellBack = false;
     let launchedBoard: CastArc["board"] | undefined;
     const boardAtLaunch = (): CastArc["board"] => {
@@ -315,9 +310,11 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
             commitLaunchRef.current = { key: commitKey, at: performance.now() };
           }
           launchedTiming = boardFlightTimingAtLaunch(board.timing, commitLaunchRef.current.at);
-          // The flight holds the object-wide veil until its landing releases it;
-          // a card arriving where the player can act is usable from that landing.
-          release = holdFlightVeil(board.objectId);
+          // The hand can finish its cancelled-cast return early; all other
+          // surfaces remain hidden until the flight releases its veil.
+          release = holdFlightVeil(board.objectId, returnsToOwnHand
+            ? { kind: "cancelled-cast-return", complete }
+            : "all");
           const currentBoard = boardAtLaunch();
           const layer = cardVfxRef.current;
           if (!layer || !board.flight || (currentBoard.layer ?? "board") !== "board" || currentBoard.opponentRow) {

@@ -8,7 +8,7 @@ import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { spellCostDisplay } from "../../viewmodel/costLabel.ts";
 import { useBackFaceSpellCost } from "../../hooks/useBackFaceSpellCost.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
+import { useHandFlightVeil } from "../../hooks/useFlightVeil.ts";
 import { useStillPendingCast } from "../../hooks/useStillPendingCast.ts";
 import { pendingCastForSeat } from "../../viewmodel/pendingCast.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
@@ -434,7 +434,8 @@ const DrawerCard = memo(function DrawerCard({
   const { rose: refusalRose, nudge, roseShadow } = useUnplayableNudge();
   const cardRef = useRef<HTMLButtonElement>(null);
 
-  const { handlers: clickHandlers, takePointerType } = useClickPointerType();
+  const veil = useHandFlightVeil(objectId);
+  const { handlers: clickHandlers, takePointerType } = useClickPointerType(undefined, veil.interrupt);
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
       const pointerType = takePointerType(e);
@@ -464,7 +465,6 @@ const DrawerCard = memo(function DrawerCard({
   // The button clips its children, so the open chooser's ring replaces the
   // button's own glow instead of drawing an overlay that would be cut off.
   const choosing = useAbilityChoiceRing(objectId);
-  const flightHidden = useFlightVeil(objectId, "hand");
   const glowClass = choosing
     ? ABILITY_CHOICE_RING_CLASS
     : showPlayableGlow && hasPriority && isPlayable
@@ -475,7 +475,11 @@ const DrawerCard = memo(function DrawerCard({
     <motion.button
       ref={cardRef}
       className={`relative ${DRAWER_CARD_BOX_CLASS} overflow-hidden rounded-lg bg-gray-800 ${glowClass} ${!isPlayable && refusalRose ? UNPLAYABLE_ROSE_EDGE : ""}`}
-      style={{ boxShadow: !isPlayable ? roseShadow : "", visibility: flightHidden ? "hidden" : undefined }}
+      style={{
+        boxShadow: !isPlayable ? roseShadow : "",
+        visibility: veil.invisible ? "hidden" : undefined,
+        opacity: veil.interrupt ? 0 : 1,
+      }}
       data-object-id={objectId}
       data-draw-hand-card={objectId}
       {...clickHandlers}
@@ -486,7 +490,7 @@ const DrawerCard = memo(function DrawerCard({
       {src ? (
         <CardFoilImage
           ownerFace={ownerFace}
-          foilHidden={flightHidden}
+          foilHidden={veil.hidden}
           foilObjectId={objectId}
           src={src}
           {...getCardImageSrcSetProps(src, rungs)}
