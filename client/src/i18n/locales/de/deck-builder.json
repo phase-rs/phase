@@ -406,8 +406,8 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "Unendliche Zwei-Karten-Kombo",
-    "question": "Beabsichtigte unendliche Zwei-Karten-Kombo?",
+    "ariaLabel": "Zwei-Karten-Kombo, die eine Schleife, eine Sperre oder einen Sieg erzeugt",
+    "question": "Beabsichtigte Zwei-Karten-Kombo, die eine Schleife, eine Sperre oder einen Sieg erzeugt?",
     "undeclared": "Nicht beantwortet",
     "noneIntended": "Keine beabsichtigt",
     "intended": "Beabsichtigt"

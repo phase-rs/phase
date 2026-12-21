@@ -406,8 +406,8 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "2枚の無限コンボ",
-    "question": "意図的な2枚の無限コンボはありますか？",
+    "ariaLabel": "ループ、ロック、または勝利を生み出す2枚コンボ",
+    "question": "ループ、ロック、または勝利を生み出す意図的な2枚コンボはありますか？",
     "undeclared": "未回答",
     "noneIntended": "意図していない",
     "intended": "意図している"

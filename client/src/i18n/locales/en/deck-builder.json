@@ -406,8 +406,8 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "Two-card infinite combo",
-    "question": "Intentional two-card infinite combo?",
+    "ariaLabel": "Two-card combo that creates a loop, lock, or win",
+    "question": "Intentional two-card combo that creates a loop, lock, or win?",
     "undeclared": "Not answered",
     "noneIntended": "None intended",
     "intended": "Intended"

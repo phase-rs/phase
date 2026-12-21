@@ -411,8 +411,9 @@ const FLOOR_RULES: &[FloorRule] = &[
     },
     // The format page lists "0 - 1 intentional extra turns" for Brackets 1-3 and no
     // extra-turn line for Bracket 4. The update article's heuristic makes a second
-    // extra-turn card the countable breach, so one extra-turn card is allowed in
-    // every bracket and raises nothing.
+    // extra-turn card the countable breach. A single stamped card does not raise the
+    // estimate, although the published line limits intentional extra turns, which a
+    // card count cannot read (Time Stretch grants two).
     FloorRule {
         axis: BracketAxis::ExtraTurns,
         comparator: Comparator::GE,

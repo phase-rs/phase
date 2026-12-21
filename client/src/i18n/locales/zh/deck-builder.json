@@ -420,8 +420,8 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "二卡无限组合技",
-    "question": "是否有意使用二卡无限组合技？",
+    "ariaLabel": "能造成循环、锁定或获胜的二卡组合技",
+    "question": "是否有意使用能造成循环、锁定或获胜的二卡组合技？",
     "undeclared": "未回答",
     "noneIntended": "无意使用",
     "intended": "有意使用"

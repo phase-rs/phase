@@ -406,8 +406,8 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "Combo infinito de duas cartas",
-    "question": "Combo infinito intencional de duas cartas?",
+    "ariaLabel": "Combo de duas cartas que cria um loop, uma trava ou uma vitória",
+    "question": "Combo intencional de duas cartas que cria um loop, uma trava ou uma vitória?",
     "undeclared": "Sem resposta",
     "noneIntended": "Nenhum intencional",
     "intended": "Intencional"

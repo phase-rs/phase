@@ -406,8 +406,8 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "Combo infinita di due carte",
-    "question": "Combo infinita intenzionale di due carte?",
+    "ariaLabel": "Combo di due carte che crea un ciclo, un blocco o una vittoria",
+    "question": "Combo intenzionale di due carte che crea un ciclo, un blocco o una vittoria?",
     "undeclared": "Senza risposta",
     "noneIntended": "Nessuna intenzionale",
     "intended": "Intenzionale"

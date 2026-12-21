@@ -406,8 +406,8 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "Combo infinie à deux cartes",
-    "question": "Combo infinie intentionnelle à deux cartes ?",
+    "ariaLabel": "Combo de deux cartes qui crée une boucle, un verrouillage ou une victoire",
+    "question": "Combo intentionnelle de deux cartes qui crée une boucle, un verrouillage ou une victoire ?",
     "undeclared": "Sans réponse",
     "noneIntended": "Aucune prévue",
     "intended": "Prévue"

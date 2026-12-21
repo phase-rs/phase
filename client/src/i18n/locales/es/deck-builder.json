@@ -406,8 +406,8 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "Combo infinito de dos cartas",
-    "question": "¿Combo infinito intencional de dos cartas?",
+    "ariaLabel": "Combo de dos cartas que genera un bucle, un bloqueo o una victoria",
+    "question": "¿Combo intencional de dos cartas que genera un bucle, un bloqueo o una victoria?",
     "undeclared": "Sin respuesta",
     "noneIntended": "Ninguno intencional",
     "intended": "Intencional"

@@ -406,8 +406,8 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "Nieskończona kombinacja dwóch kart",
-    "question": "Celowa nieskończona kombinacja dwóch kart?",
+    "ariaLabel": "Kombinacja dwóch kart prowadząca do pętli, blokady lub zwycięstwa",
+    "question": "Celowa kombinacja dwóch kart prowadząca do pętli, blokady lub zwycięstwa?",
     "undeclared": "Bez odpowiedzi",
     "noneIntended": "Brak zamierzonych",
     "intended": "Zamierzona"
