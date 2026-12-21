@@ -283,9 +283,11 @@ async function cardPressPoint(page: Page, cardSelector: string): Promise<PressPo
   }, cardSelector);
 }
 
-/** The press on the returning card ended the flight: the stack is empty (the
- *  cancelled spell is gone), the held copy is gone, the card is painted, and
- *  only one copy of it exists in the pressed surface. */
+/** The press on the returning card ended the flight: the card is painted, and
+ *  only one copy of it exists in the pressed surface. The snapshot's DOM node
+ *  counts (stackEntries, pendingHolds) are diagnostics only: they are read the
+ *  instant the veil lifts, while the cancelled spell's stack entry is still
+ *  mounted for its exit animation, so they cannot assert emptiness there. */
 async function expectFlightEnded(page: Page, surface: "fan" | "drawer"): Promise<void> {
   await expect.poll(async () => (await readObservation(page)).flightEnd !== null, {
     timeout: 5_000,
@@ -294,8 +296,6 @@ async function expectFlightEnded(page: Page, surface: "fan" | "drawer"): Promise
   const state = await readObservation(page);
   const end = state.flightEnd;
   if (!end) throw new Error("the return flight end snapshot is missing");
-  expect(end.stackEntries, "the cancelled spell was still on the stack when the return flight ended").toBe(0);
-  expect(end.pendingHolds, "a held copy of Lightning Bolt was still drawn when the return flight ended").toBe(0);
   if (surface === "fan") {
     expect(end.handCards, "the fan ended with more than one copy of Lightning Bolt").toBe(1);
     expect(end.handPainted, "the hand card was not painted when the return flight ended").toBe(true);
@@ -326,6 +326,18 @@ async function expectSingleBoltCast(page: Page): Promise<void> {
   expect(boltActions.filter(isBoltCast), `Lightning Bolt's cast was sent more than once: ${JSON.stringify(boltActions)}`)
     .toHaveLength(1);
   expect(boltActions.filter((action) => !isBoltCast(action)), "the press sent another Lightning Bolt action").toEqual([]);
+}
+
+/** Once the recast's target prompt has settled, the cancelled cast has left
+ *  nothing behind. The recast itself is a pending cast while its target prompt
+ *  is up (the same state the fixture loads with), so it legitimately owns one
+ *  stack entry and one held copy; a lingering cancelled copy would make either
+ *  count 2. */
+async function expectSettledCastOnly(page: Page): Promise<void> {
+  await expect(page.locator(STACK_ENTRY), "a stale stack entry for Lightning Bolt remained after settle")
+    .toHaveCount(1, { timeout: 5_000 });
+  await expect(page.locator(PENDING_CAST_HOLD), "a stale held copy of Lightning Bolt remained after settle")
+    .toHaveCount(1, { timeout: 5_000 });
 }
 
 async function attachObservation(testInfo: TestInfo, page: Page, extra: Record<string, unknown>): Promise<void> {
@@ -371,6 +383,7 @@ test.describe("desktop fan 1366x768, mouse", () => {
     await page.mouse.dblclick(at.x, at.y);
     await expectFlightEnded(page, "fan");
     await expectSingleBoltCast(page);
+    await expectSettledCastOnly(page);
     await attachObservation(testInfo, page, { pressPoint: at });
   });
 
@@ -397,6 +410,7 @@ test.describe("desktop fan 1366x768, mouse", () => {
     expect(state.pointerDowns.length, "no press landed on the hand card").toBeGreaterThan(0);
     expect(state.pointerDowns.some((press) => press.returning), "the control press landed on a card still returning").toBe(false);
     expect(state.flightEnd, "the control press interrupted a return flight").toBeNull();
+    await expectSettledCastOnly(page);
     await attachObservation(testInfo, page, { pressPoint: at });
   });
 });
@@ -426,6 +440,7 @@ test.describe("touch fan 1180x820, desktop layout", () => {
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       await expectFlightEnded(page, "fan");
       await expectSingleBoltCast(page);
+      await expectSettledCastOnly(page);
       await attachObservation(testInfo, page, { pressPoint: at });
     } finally {
       await cdp.detach();
@@ -449,6 +464,7 @@ test.describe("phone drawer 390x844", () => {
     await page.touchscreen.tap(at.x, at.y);
     await expectFlightEnded(page, "drawer");
     await expectSingleBoltCast(page);
+    await expectSettledCastOnly(page);
     await attachObservation(testInfo, page, { pressPoint: at });
   });
 });
