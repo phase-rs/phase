@@ -60899,7 +60899,8 @@ mod mana_ability_sub_target_tests {
 
         // CR 603.7: Ether ("{T}, Exile this artifact: Add {U}. When you next cast an
         // instant or sorcery spell this turn, copy that spell. You may choose new
-        // targets for the copy.") stays a mana ability.
+        // targets for the copy.") stays a mana ability. The trigger's "you" is left out:
+        // the classifier stops at the delayed trigger and never reads its caster.
         let ether = AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Blue, 1))
             .cost(AbilityCost::Composite {
                 costs: vec![
@@ -60999,7 +61000,10 @@ mod mana_ability_sub_target_tests {
         assert!(produces_mana_on_activation(&adarkar));
         assert!(is_mana_ability(&adarkar));
 
-        // Empowered Autogenerator preamble stays a mana ability.
+        // Synthetic shape (nearest printed card: Empowered Autogenerator, "{T}: Put a
+        // charge counter on this artifact. Add X mana of any one color, where X is the
+        // number of charge counters on this artifact."): a fixed {G} stands in for the
+        // counted amount, so the row covers a leading non-mana instruction only.
         let autogenerator = AbilityDefinition::new(
             AbilityKind::Activated,
             Effect::PutCounter {
