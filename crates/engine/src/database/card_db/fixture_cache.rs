@@ -808,19 +808,35 @@ mod tests {
 
     #[test]
     fn a_cached_fieldless_export_reads_back_its_backfilled_signals() {
-        // Rhystic Study is curated but stamped clean here, as in an export
-        // that predates the Permanent Fast Mana field: the bundled lists
-        // backfill it, and the cache round-trip must preserve that.
+        // Rhystic Study is curated but unstamped here, while Consecrated
+        // Sphinx carries the stale game_changer stamp an old export would
+        // still have; neither record stamps Permanent Fast Mana, so the
+        // bundled lists are the authority. A decode that fell back to
+        // reading old stamps would keep Sphinx flagged.
         let dir = tempfile::tempdir().unwrap();
-        let fixture = export(&["Rhystic Study"]);
+        let mut records: serde_json::Map<String, serde_json::Value> = ["Rhystic Study"]
+            .iter()
+            .map(|name| {
+                (
+                    name.to_string(),
+                    serde_json::to_value(test_face(name)).unwrap(),
+                )
+            })
+            .collect();
+        let mut sphinx = serde_json::to_value(test_face("Consecrated Sphinx")).unwrap();
+        sphinx["bracket_signals"] = serde_json::json!({
+            "game_changer": true, "mass_land_denial": false,
+            "extra_turn": false, "efficient_tutor": false
+        });
+        records.insert("consecrated sphinx".to_string(), sphinx);
+        let fixture = serde_json::to_vec(&records).unwrap();
         let at = location(dir.path(), &fixture, 7, 11);
         let built = load(&fixture, as_text, Some(&at)).unwrap();
         assert!(built.bracket_signals_for("Rhystic Study").game_changer);
+        assert!(built.bracket_signals_for("Consecrated Sphinx").is_clean());
         let served = read(&at.path, at.key).expect("the miss published a cache");
-        assert!(
-            served.bracket_signals_for("Rhystic Study").game_changer,
-            "a cached backfilled database keeps its curated signals"
-        );
+        assert!(served.bracket_signals_for("Rhystic Study").game_changer);
+        assert!(served.bracket_signals_for("Consecrated Sphinx").is_clean());
     }
 
     #[test]

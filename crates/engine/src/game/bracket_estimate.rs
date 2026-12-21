@@ -1306,6 +1306,13 @@ mod tests {
                 "game_changer": true, "mass_land_denial": false,
                 "extra_turn": false, "efficient_tutor": false
             }
+        },
+        "the one ring": {
+            "name": "The One Ring", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": ["Legendary"], "core_types": ["Artifact"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": []
         }
     }"#;
 
@@ -1336,8 +1343,25 @@ mod tests {
         assert_eq!(four.tier, CommanderBracketTier::Cedh);
         assert!(
             db.bracket_signals_for("Consecrated Sphinx").is_clean(),
-            "a December-removed card stays clean under the bundled lists"
+            "a December-removed card stays clean under the authority list"
         );
+        // A supported short name resolves to the curated spelling before the
+        // bundled lookup, so both spellings estimate identically even though
+        // the export carries no stamps for either.
+        let spelled_out = estimate_bracket(
+            &deck(vec!["Known Commander"], vec!["The One Ring"]),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        let shortened = estimate_bracket(
+            &deck(vec!["Known Commander"], vec!["One Ring"]),
+            &db,
+            &ComboTable::default(),
+        )
+        .unwrap();
+        assert_eq!(spelled_out.tier, CommanderBracketTier::Upgraded);
+        assert_eq!(shortened.tier, spelled_out.tier);
     }
 
     #[test]

@@ -970,7 +970,15 @@ impl CardDatabase {
 
     fn signals_for_single_face(&self, name: &str) -> BracketSignals {
         let key = self.lookup_key(name);
-        let mut axes: BTreeSet<BracketAxis> = self.bracket_lists.signals_for(name).axes();
+        // Query the bundled lists by the resolved printed name so supported
+        // short names ("One Ring") match the curated spelling ("The One
+        // Ring"). Names the database cannot resolve keep the submitted
+        // spelling: a card from a set the export does not know yet can still
+        // be curated.
+        let list_name = self
+            .canonical_name(name)
+            .unwrap_or_else(|| name.to_string());
+        let mut axes: BTreeSet<BracketAxis> = self.bracket_lists.signals_for(&list_name).axes();
         if !self.ignore_stamps {
             if let Some(card_signals) = self.bracket_signals_by_name.get(&key) {
                 axes.extend(card_signals.axes());
