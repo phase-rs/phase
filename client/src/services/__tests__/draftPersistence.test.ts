@@ -62,6 +62,8 @@ import {
   publishDraftHostLocator,
   releaseDraftHostSession,
   reserveDraftHostSession,
+  resolveActiveDraftPod,
+  resolveDraftHostLocatorPredecessor,
   restoreDraftHostLocator,
   saveActiveDraftPod,
   saveDraftHostSession,
@@ -1126,6 +1128,119 @@ describe("draftPersistence", () => {
         "Draft host locator compensation failed",
       );
       noopRestore.mockRestore();
+    });
+
+    describe("a host locator's recorded predecessor", () => {
+      const podMeta = (id: string, roomCode: string) => ({
+        id,
+        roomCode,
+        kind: "Premier" as const,
+        podSize: 8,
+        hostDisplayName: "Alice",
+        tournamentFormat: "Swiss" as const,
+        podPolicy: "Competitive" as const,
+        phase: "drafting" as const,
+        pickCount: 2,
+        updatedAt: Date.now(),
+      });
+      const sessionNaming = (id: string, roomCode: string, draftSessionJson = '{"status":"Drafting"}') => ({
+        ...testSession,
+        persistenceId: id,
+        roomCode,
+        draftSessionJson,
+      });
+      const admitted = (id: string, roomCode: string): DraftHostSessionLoadResult => ({
+        type: "admitted",
+        session: sessionNaming(id, roomCode),
+      });
+      const loaderFrom = (results: Record<string, DraftHostSessionLoadResult>) =>
+        vi.fn(async (id: string): Promise<DraftHostSessionLoadResult> => results[id] ?? { type: "absent" });
+
+      it("records a locator without a predecessor as it is, without reading its record", async () => {
+        const committed = podMeta("pod-A", "AAAAA");
+        const load = loaderFrom({});
+        await expect(resolveDraftHostLocatorPredecessor(JSON.stringify(committed), load)).resolves.toEqual(committed);
+        expect(load).not.toHaveBeenCalled();
+      });
+
+      it("records what a reader would find behind a locator that carries a predecessor, without that predecessor", async () => {
+        const committed = podMeta("pod-A", "AAAAA");
+        const unfinished = podMeta("pod-B", "BBBBB");
+        const previous = prepareDraftHostLocator(null, unfinished, committed).next;
+        expect(JSON.parse(previous)).toHaveProperty("predecessor.pod.id", "pod-A");
+
+        const fallback = await resolveDraftHostLocatorPredecessor(previous, loaderFrom({ "pod-A": admitted("pod-A", "AAAAA") }));
+        expect(fallback).toEqual(committed);
+        expect(fallback).not.toHaveProperty("predecessor");
+
+        const landed = await resolveDraftHostLocatorPredecessor(previous, loaderFrom({
+          "pod-A": admitted("pod-A", "AAAAA"),
+          "pod-B": admitted("pod-B", "BBBBB"),
+        }));
+        expect(landed).toEqual(unfinished);
+        expect(landed).not.toHaveProperty("predecessor");
+      });
+
+      it("refuses to record a predecessor it cannot read and records none behind an ended one", async () => {
+        const previous = prepareDraftHostLocator(null, podMeta("pod-B", "BBBBB"), podMeta("pod-A", "AAAAA")).next;
+        const unreadable = new Error("predecessor unreadable");
+        await expect(resolveDraftHostLocatorPredecessor(previous, loaderFrom({
+          "pod-A": { type: "readFailure", error: unreadable },
+        }))).rejects.toBe(unreadable);
+        const ended = loaderFrom({
+          "pod-A": { type: "terminal", session: sessionNaming("pod-A", "AAAAA", '{"status":"Complete"}') },
+        });
+        await expect(resolveDraftHostLocatorPredecessor(previous, ended)).resolves.toBeNull();
+        // A reader does not follow the ended predecessor either.
+        await expect(resolveActiveDraftPod(JSON.parse(previous), ended))
+          .resolves.toMatchObject({ via: "locator", pod: { id: "pod-B" }, loaded: { type: "absent" } });
+      });
+
+      it("reads a locator an earlier build wrote, with no predecessor, through its own record", async () => {
+        const meta = podMeta("pod-A", "AAAAA");
+        await saveDraftHostSession("pod-A", sessionNaming("pod-A", "AAAAA"));
+        localStorage.setItem(ACTIVE_DRAFT_POD_KEY, JSON.stringify(meta));
+        const active = inspectActiveDraftPod();
+        expect(active.type).toBe("present");
+        if (active.type !== "present") return;
+
+        const resolution = await resolveActiveDraftPod(active.meta, loadDraftHostSession);
+
+        expect(resolution.via).toBe("locator");
+        expect(resolution.pod).toEqual(meta);
+        expect(resolution.loaded).toEqual(await loadDraftHostSession("pod-A"));
+        expect(resolution.loaded.type).toBe("admitted");
+      });
+
+      it("keeps a locator that carries a predecessor readable and clearable by its capture", async () => {
+        const unfinished = podMeta("pod-B", "BBBBB");
+        const publication = prepareDraftHostLocator(null, unfinished, podMeta("pod-A", "AAAAA"));
+        await publishDraftHostLocator(publication);
+
+        const active = inspectActiveDraftPod();
+        expect(active).toMatchObject({
+          type: "present",
+          capture: { id: "pod-B", roomCode: "BBBBB", updatedAt: unfinished.updatedAt },
+        });
+        if (active.type !== "present") return;
+        clearActiveDraftPodIfCurrent(active.capture);
+        expect(captureDraftHostLocator()).toBeNull();
+      });
+
+      it("reads an ended record behind a locator as that pod's end, not as an unfinished publication", async () => {
+        await saveDraftHostSession("pod-B", sessionNaming("pod-B", "BBBBB", '{"status":"Complete"}'));
+        await saveDraftHostSession("pod-A", sessionNaming("pod-A", "AAAAA"));
+        await publishDraftHostLocator(prepareDraftHostLocator(null, podMeta("pod-B", "BBBBB"), podMeta("pod-A", "AAAAA")));
+        const active = inspectActiveDraftPod();
+        expect(active.type).toBe("present");
+        if (active.type !== "present") return;
+        expect(await loadDraftHostSession("pod-A")).toMatchObject({ type: "admitted" });
+
+        const resolution = await resolveActiveDraftPod(active.meta, loadDraftHostSession);
+
+        expect(resolution.via).toBe("locator");
+        expect(resolution.loaded.type).toBe("terminal");
+      });
     });
   });
 

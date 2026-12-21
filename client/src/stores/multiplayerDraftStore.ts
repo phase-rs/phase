@@ -130,6 +130,8 @@ import {
   loadNativeDraftMatch,
   prepareDraftHostLocator,
   releaseNativeDraftMatch,
+  resolveActiveDraftPod,
+  resolveDraftHostLocatorPredecessor,
   sameActiveDraftGuestCapture,
   saveActiveDraftPod,
   saveDraftIntergameCommands,
@@ -3225,6 +3227,7 @@ async function installP2PHostThroughTransaction(input: {
   let abandonDeferred = false;
   let initialPublication = true;
   let expectedLocator: string | null = null;
+  let expectedPredecessor: ActiveDraftPodMeta | null = null;
   let abandoned = false;
 
   const stopAbandonListeners = () => {
@@ -3354,6 +3357,15 @@ async function installP2PHostThroughTransaction(input: {
         throw new Error("Draft host installation superseded during drain");
       }
       expectedLocator = captureDraftHostLocator();
+      // The publication records the last committed pod a reader finds behind
+      // the locator it replaces, so an interruption before its record lands
+      // still leads readers there.
+      if (config.persistenceId && expectedLocator !== null) {
+        expectedPredecessor = await resolveDraftHostLocatorPredecessor(expectedLocator, loadDraftHostSession);
+        if (!isPreparingCurrent()) {
+          throw new Error("Draft host installation superseded during drain");
+        }
+      }
       return releaseTurn;
     } catch (error) {
       releaseTurn();
@@ -3387,7 +3399,7 @@ async function installP2PHostThroughTransaction(input: {
           phase: publication.view ? activePhaseForDraftView(publication.view) ?? "lobby" : "lobby",
           pickCount: publication.view?.pool.length ?? 0,
           updatedAt: Date.now(),
-        })
+        }, expectedPredecessor)
       : null;
 
     phase = "publication-attempted";
@@ -5583,13 +5595,18 @@ export const useMultiplayerDraftStore = create<
       rememberLaunch(get().matchPairing);
       return get().startMatchAttempt(signal);
     }
-    const meta = loadActiveDraftPod();
-    if (!meta || (meta.kind !== "Premier" && meta.kind !== "Sealed")) return { status: "unavailable" };
-    const persisted = await loadDraftHostSession(meta.id);
+    const stored = loadActiveDraftPod();
+    if (!stored) return { status: "unavailable" };
+    const { pod: meta, loaded: persisted } = await resolveActiveDraftPod(stored, loadDraftHostSession);
+    if (meta.kind !== "Premier" && meta.kind !== "Sealed") return { status: "unavailable" };
     if (!isCurrent() || persisted.type !== "admitted" || !persisted.session.matchLaunches?.some(({ launch, seat }) =>
       seat === 0 && isDraftRoomLaunchForRoute(launch, gameId, seat))) return { status: "unavailable" };
     const outcome = await get().resumeHostedDraft({
-      isCurrent: () => isCurrent() && loadActiveDraftPod()?.id === meta.id,
+      isCurrent: () => {
+        if (!isCurrent()) return false;
+        const current = loadActiveDraftPod()?.id;
+        return current === stored.id || current === meta.id;
+      },
       onCommitted: captureInstalledOwner,
       config: {
         poolInput: persisted.session.poolInput,

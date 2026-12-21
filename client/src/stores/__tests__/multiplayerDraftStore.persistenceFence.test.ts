@@ -2282,6 +2282,102 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       }
     });
 
+    /**
+     * Another context starts hosting `persistenceId` over the stored locator and
+     * stops right after its real locator publication, before its record lands.
+     */
+    async function stopHostInstallationAfterPublication(persistenceId: string) {
+      vi.resetModules();
+      let published = false;
+      vi.doMock("../../services/draftPersistence", async (importOriginal) => {
+        const real = await importOriginal<typeof import("../../services/draftPersistence")>();
+        return {
+          ...real,
+          publishDraftHostLocator: async (publication: Parameters<typeof real.publishDraftHostLocator>[0]) => {
+            await real.publishDraftHostLocator(publication);
+            published = true;
+            await new Promise<never>(() => {});
+          },
+        };
+      });
+      try {
+        const other = (await import("../multiplayerDraftStore")).useMultiplayerDraftStore;
+        void other.getState().hostDraft({
+          poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+          kind: "Premier", podSize: 8, hostDisplayName: "Other", tournamentFormat: "Swiss",
+          podPolicy: "Competitive", persistenceId,
+        });
+        await vi.waitFor(() => expect(published).toBe(true), { timeout: 2000 });
+      } finally {
+        vi.doUnmock("../../services/draftPersistence");
+      }
+      expect(loadActiveDraftPod()?.id).toBe(persistenceId);
+      expect(idbState.store.has(`phase-draft-host:${persistenceId}`)).toBe(false);
+    }
+
+    it.each(["intact", "left by a newer installation that stopped after publishing it"] as const)(
+      "opens the committed pod's host from its match route behind a locator %s",
+      async (locator) => {
+        try {
+          const launch = hostRoomLaunch();
+          const installed = await installOwner();
+          await (Reflect.get(installed.hostA, "sendMatchLaunch") as (seat: number, sent: unknown) => Promise<void>)
+            .call(installed.hostA, 0, launch);
+          expect(installed.store.getState()).toMatchObject({ phase: "matchInProgress", matchPairing: { matchId: launch.matchId } });
+          const record = idbState.store.get("phase-draft-host:installed-owner") as PersistedDraftHostSession | undefined;
+          expect(record?.matchLaunches?.some(({ seat, launch: saved }) =>
+            seat === 0 && draftMatchGameId(saved) === draftMatchGameId(launch))).toBe(true);
+          const ownerRoom = loadActiveDraftPod()?.roomCode;
+          expect(ownerRoom).toEqual(expect.any(String));
+          if (locator !== "intact") await stopHostInstallationAfterPublication("pod-B");
+
+          vi.resetModules();
+          const fresh = (await import("../multiplayerDraftStore")).useMultiplayerDraftStore;
+          const podRoomRequests = () => hostRoom.mock.calls
+            .filter(([, options]) => (options as { preferredRoomCode?: string } | undefined)?.preferredRoomCode === ownerRoom)
+            .length;
+          const before = podRoomRequests();
+          const route = new AbortController();
+          const opening = fresh.getState().recoverDraftMatch(draftMatchGameId(launch), route.signal);
+          let settled = false;
+          void opening.then(() => { settled = true; }, () => { settled = true; });
+          await vi.waitFor(() => expect(podRoomRequests() > before || settled).toBe(true));
+          // The route reached the committed pod's host with its own id and room.
+          expect(podRoomRequests() - before).toBe(1);
+          route.abort();
+          await opening.catch(() => undefined);
+        } finally {
+          vi.doUnmock("../../services/draftPersistence");
+          vi.resetModules();
+        }
+      },
+    );
+
+    it("refuses the saved-host entry whose locator leads back to a blocked installed owner", async () => {
+      try {
+        const { store } = await blockInstalledOwner();
+        const podMod = await import("../draftPodStore");
+        const pod = podMod.useDraftPodStore;
+        await stopHostInstallationAfterPublication("pod-B");
+        const locatorBefore = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+        const writesBefore = idbState.writes.length;
+        const checksBefore = checkRestorableSession.mock.calls.length;
+
+        const outcome = await pod.getState().resumeHostedPod({ entry: "host", routeToken: 90 });
+
+        expect(checkRestorableSession.mock.calls.length).toBe(checksBefore);
+        expect(outcome).toBe("initializationFailure");
+        expect(podMod.isHostedPodRecoveryFailureCurrent(pod.getState().hostRecoveryFailure, 90)).toBe(true);
+        expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(locatorBefore);
+        expect(idbState.writes.length).toBe(writesBefore);
+        expect(store.getState()).toMatchObject({ role: "host", hostPersistenceId: "installed-owner" });
+      } finally {
+        wasmState.importHook = null;
+        vi.doUnmock("../../services/draftPersistence");
+        vi.resetModules();
+      }
+    });
+
     it("keeps a blocked installed owner blocked when reset runs without a prior Leave, and clears an ownerless block on reset", async () => {
       try {
         const { store } = await blockInstalledOwner();

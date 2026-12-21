@@ -1,0 +1,511 @@
+import "fake-indexeddb/auto";
+import { clear as idbClear } from "idb-keyval";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
+import { getDraftStore } from "../../services/draftPersistence";
+import { FifoWebLocks } from "../../test/helpers/fifoWebLocks";
+import { installRefusingWebLocks, uninstallWebLocks } from "../../test/helpers/webLocks";
+
+type PersistenceModule = typeof import("../../services/draftPersistence");
+
+/**
+ * Separate browser contexts sharing one IndexedDB (fake-indexeddb) and one
+ * `localStorage`: each context is its own module graph of the real lifecycle
+ * store, pod store, host adapter and persistence. Only `P2PDraftHost` and the
+ * connection layer are faked. The faked host reads the persistence module of
+ * the context that built it, so a context stopped at a point of its
+ * installation or its end stops there with its own storage.
+ */
+const harness = vi.hoisted(() => ({
+  persistence: null as unknown,
+  stopped: 0,
+  gate: null as Promise<void> | null,
+  ignorePreferredRoom: false,
+  roomCodes: [] as string[],
+  terminateEntered: 0,
+  hosts: [] as Array<{ roomCode?: string; emit: (event: unknown) => void }>,
+}));
+
+vi.mock("@wasm/draft", async () => {
+  const { draftProcedureFixture } = await import("../../adapter/__tests__/draftProcedureFixture");
+  return {
+    default: vi.fn(async () => {}),
+    draft_procedure: vi.fn(() => draftProcedureFixture({
+      pod_size: 8, human_seats: 8, min_pod_size: 2, max_pod_size: 8,
+      allowed_pod_sizes: [2, 3, 4, 5, 6, 7, 8], packs_per_player: 3, cards_per_pick: 1,
+      distribution: "PickAndPass", min_deck_size: 40, match_config: { match_type: "Bo1" },
+    } as never)),
+  };
+});
+
+vi.mock("../../network/connection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../network/connection")>()),
+  hostRoom: vi.fn(async (_signal: unknown, options?: { preferredRoomCode?: string }) => {
+    const preferred = harness.ignorePreferredRoom ? undefined : options?.preferredRoomCode;
+    const code = preferred ?? harness.roomCodes.shift() ?? "ZZZZZ";
+    return {
+      roomCode: code,
+      peerId: `phase2-${code}`,
+      peer: { id: `phase2-${code}`, destroy: vi.fn(), on: vi.fn() },
+      onGuestConnected: vi.fn(() => () => {}),
+      destroy: vi.fn(),
+    };
+  }),
+}));
+
+vi.mock("../../adapter/p2p-draft-host", async (importOriginal) => {
+  type Owner = import("../../services/draftPersistence").DraftHostSessionOwner;
+  type Transfer = import("../../services/draftPersistence").DraftHostSessionTransfer;
+  class FakeP2PDraftHost {
+    private readonly persistence = harness.persistence as PersistenceModule;
+    private readonly persistenceId?: string;
+    private readonly roomCode?: string;
+    private storageOwner: Owner | null = null;
+    private retired = false;
+    private blocked = false;
+    private listeners: Array<(event: unknown) => void> = [];
+    get installedStorageOwner() { return this.storageOwner; }
+    get storageId() { return this.persistenceId ?? null; }
+    get canResumeInstallation() { return !this.retired && !this.blocked; }
+    constructor(...args: unknown[]) {
+      this.persistenceId = args[9] as string | undefined;
+      this.roomCode = args[10] as string | undefined;
+      harness.hosts.push({
+        roomCode: this.roomCode,
+        emit: (event) => this.listeners.forEach((listener) => listener(event)),
+      });
+    }
+    onEvent(listener: (event: unknown) => void) {
+      this.listeners.push(listener);
+      return () => { this.listeners = this.listeners.filter((l) => l !== listener); };
+    }
+    async prepareProcedure() {}
+    async quiesceInstallation() {}
+    async captureInstallation() {}
+    async prepareInstallation(_lease: unknown, transfer: Transfer | null) {
+      if (!this.persistenceId || !transfer) return null;
+      await transfer.save({
+        persistenceId: this.persistenceId,
+        roomCode: this.roomCode!,
+        kind: "Premier",
+        podSize: 8,
+        hostDisplayName: "Host",
+        tournamentFormat: "Swiss",
+        podPolicy: "Competitive",
+        seatTokens: { 0: "host-token" },
+        seatNames: { 0: "Host" },
+        kickedTokens: [],
+        draftStarted: false,
+        draftCode: "draft-12345678",
+        draftSessionJson: null,
+        poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+      } as never);
+      return null;
+    }
+    activateInstallation(owner: Owner | null) { this.storageOwner = owner; }
+    publishInstallation() {}
+    resumeInstallation(owner: Owner | null) { this.storageOwner = owner; }
+    retireInstallation() {
+      this.retired = true;
+      this.releaseOwner();
+    }
+    blockInstallation() {
+      this.blocked = true;
+      this.releaseOwner();
+    }
+    async initialize() {}
+    async restoreFromPersisted() { return null; }
+    getHostWorkspaceState() { return null; }
+    // The durable half of the real host's end: it deletes its own record, then disposes.
+    async terminateDraft() {
+      harness.terminateEntered += 1;
+      if (this.storageOwner) await this.persistence.clearOwnedDraftHostSession(this.storageOwner);
+      this.releaseOwner();
+    }
+    async dispose() { this.releaseOwner(); }
+    private releaseOwner() {
+      if (!this.storageOwner) return;
+      this.persistence.releaseDraftHostSession(this.storageOwner);
+      this.storageOwner = null;
+    }
+  }
+  return {
+    ...(await importOriginal<typeof import("../../adapter/p2p-draft-host")>()),
+    P2PDraftHost: FakeP2PDraftHost,
+  };
+});
+
+vi.mock("../../adapter/p2p-draft-guest", () => ({ P2PDraftGuest: vi.fn() }));
+vi.mock("../../adapter/p2p-adapter", () => ({ P2PHostAdapter: vi.fn(), P2PGuestAdapter: vi.fn() }));
+
+/** Where a context stops: it never returns from the named step once its real write is done. */
+type Stop =
+  | "none"
+  | "after-publication"
+  | "gate-after-publication"
+  | "gate-after-publication-then-after-delete"
+  | "gate-after-promotion-then-after-delete"
+  | "after-delete";
+
+const never = () => new Promise<never>(() => {});
+
+async function stopHere(gated: boolean): Promise<void> {
+  harness.stopped += 1;
+  await (gated ? harness.gate : never());
+}
+
+async function newContext(stop: Stop = "none") {
+  vi.resetModules();
+  if (stop === "none") {
+    vi.doUnmock("../../services/draftPersistence");
+  } else {
+    vi.doMock("../../services/draftPersistence", async (importOriginal) => {
+      const real = await importOriginal<PersistenceModule>();
+      const gatedPublication = stop === "gate-after-publication" || stop === "gate-after-publication-then-after-delete";
+      const stopsAfterDelete = stop === "after-delete"
+        || stop === "gate-after-publication-then-after-delete"
+        || stop === "gate-after-promotion-then-after-delete";
+      return {
+        ...real,
+        publishDraftHostLocator: async (publication: Parameters<PersistenceModule["publishDraftHostLocator"]>[0]) => {
+          await real.publishDraftHostLocator(publication);
+          if (stop === "after-publication") await stopHere(false);
+          if (gatedPublication) await stopHere(true);
+        },
+        prepareDraftHostSessionTransfer: async (...args: Parameters<PersistenceModule["prepareDraftHostSessionTransfer"]>) => {
+          const transfer = await real.prepareDraftHostSessionTransfer(...args);
+          if (stop !== "gate-after-promotion-then-after-delete") return transfer;
+          return Object.freeze({
+            ...transfer,
+            promote: async (decide: () => void) => {
+              await transfer.promote(decide);
+              await stopHere(true);
+            },
+          });
+        },
+        clearOwnedDraftHostSession: async (...args: Parameters<PersistenceModule["clearOwnedDraftHostSession"]>) => {
+          await real.clearOwnedDraftHostSession(...args);
+          if (stopsAfterDelete) await stopHere(false);
+        },
+      };
+    });
+  }
+  const persistence = await import("../../services/draftPersistence");
+  harness.persistence = persistence;
+  const lifecycle = await import("../multiplayerDraftStore");
+  const pod = await import("../draftPodStore");
+  return { lifecycle: lifecycle.useMultiplayerDraftStore, pod: pod.useDraftPodStore, persistence };
+}
+
+type Context = Awaited<ReturnType<typeof newContext>>;
+
+function hostIn(context: Context, persistenceId: string, roomCode: string) {
+  harness.roomCodes.push(roomCode);
+  return context.lifecycle.getState().hostDraft({
+    poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+    kind: "Premier",
+    podSize: 8,
+    hostDisplayName: "Host",
+    tournamentFormat: "Swiss",
+    podPolicy: "Competitive",
+    persistenceId,
+  });
+}
+
+interface StoredLocator {
+  id: string;
+  roomCode: string;
+  phase: string;
+  predecessor?: { token?: unknown; pod?: Record<string, unknown> & { id?: string } };
+}
+
+function storedLocator(): StoredLocator | null {
+  const raw = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+  return raw === null ? null : (JSON.parse(raw) as StoredLocator);
+}
+
+function tokenIn(text: string | null): unknown {
+  return text === null ? undefined : (JSON.parse(text) as StoredLocator).predecessor?.token;
+}
+
+async function waitForStops(count: number) {
+  await vi.waitFor(() => expect(harness.stopped).toBe(count), { timeout: 5000 });
+}
+
+function openGate(): () => void {
+  let release!: () => void;
+  harness.gate = new Promise<void>((resolve) => { release = resolve; });
+  return release;
+}
+
+async function recordType(context: Context, id: string) {
+  return (await context.persistence.loadDraftHostSession(id)).type;
+}
+
+/** The progress writer runs on the host's completion event and rewrites the stored locator. */
+async function saveProgress(roomCode: string) {
+  const before = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+  const host = [...harness.hosts].reverse().find((candidate) => candidate.roomCode === roomCode);
+  if (!host) throw new Error(`No host for room ${roomCode}`);
+  host.emit({ type: "draftComplete" });
+  await vi.waitFor(() => expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).not.toBe(before));
+}
+
+/** The production saved-pod resume in a fresh context. */
+async function freshReader() {
+  const reader = await newContext();
+  const outcome = await reader.pod.getState().resumeHostedPod({ entry: "host", routeToken: 1, silent: true });
+  const { role, hostPersistenceId, roomCode } = reader.lifecycle.getState();
+  return { outcome, state: { role, hostPersistenceId, roomCode } };
+}
+
+/**
+ * Pod A committed; pod B published over it with its landing settle refused, so
+ * B opens while its locator still names A as its predecessor; then B saves
+ * progress. Returns B's context and the locator text B published.
+ */
+async function landWithRefusedSettleThenProgress(stop: Stop, refuseThroughEnd: boolean) {
+  const a = await newContext();
+  await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+  const release = openGate();
+  const b = await newContext(stop);
+  const hosting = hostIn(b, "pod-B", "BBBBB");
+  await waitForStops(1);
+  const published = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+  installRefusingWebLocks(new DOMException("refused", "AbortError"));
+  release();
+  await expect(hosting).resolves.toEqual({ status: "opened" });
+  if (!refuseThroughEnd) uninstallWebLocks();
+  await saveProgress("BBBBB");
+  return { a, b, published };
+}
+
+describe("a saved-pod reader after an interrupted host installation", () => {
+  beforeEach(async () => {
+    localStorage.clear();
+    await idbClear(getDraftStore());
+    harness.stopped = 0;
+    harness.gate = null;
+    harness.ignorePreferredRoom = false;
+    harness.roomCodes.length = 0;
+    harness.terminateEntered = 0;
+    harness.hosts.length = 0;
+  });
+
+  afterEach(() => {
+    vi.doUnmock("../../services/draftPersistence");
+    uninstallWebLocks();
+  });
+
+  it("resumes the last committed pod when a newer installation stopped between its locator and its record", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    const b = await newContext("after-publication");
+    void hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    expect(storedLocator()?.id).toBe("pod-B");
+    expect(await recordType(a, "pod-B")).toBe("absent");
+    expect(await recordType(a, "pod-A")).toBe("admitted");
+    const predecessor = storedLocator()?.predecessor;
+
+    const reader = await freshReader();
+
+    expect(reader.outcome).toBe("resumed");
+    expect(reader.state).toEqual({ role: "host", hostPersistenceId: "pod-A", roomCode: "AAAAA" });
+    expect(storedLocator()?.id).toBe("pod-A");
+    // Reach: the interrupted publication recorded the committed pod it replaced.
+    expect(predecessor?.pod?.id).toBe("pod-A");
+  });
+
+  it("resumes the newer pod once its promotion lands", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    const release = openGate();
+    const b = await newContext("gate-after-publication");
+    const hosting = hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    release();
+    await expect(hosting).resolves.toEqual({ status: "opened" });
+
+    const reader = await freshReader();
+
+    expect(reader.outcome).toBe("resumed");
+    expect(reader.state).toMatchObject({ hostPersistenceId: "pod-B", roomCode: "BBBBB" });
+  });
+
+  it("resumes the newer pod whose record landed while its locator still names a predecessor", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    const release = openGate();
+    const b = await newContext("gate-after-publication");
+    const hosting = hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    const published = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+    // The landing settle is refused, so the predecessor stays stored.
+    installRefusingWebLocks(new DOMException("refused", "AbortError"));
+    release();
+    await expect(hosting).resolves.toEqual({ status: "opened" });
+    uninstallWebLocks();
+    const stored = storedLocator();
+    const recordB = await recordType(a, "pod-B");
+    const recordA = await recordType(a, "pod-A");
+
+    const reader = await freshReader();
+
+    expect(reader.outcome).toBe("resumed");
+    expect(reader.state).toMatchObject({ hostPersistenceId: "pod-B", roomCode: "BBBBB" });
+    // Reach: the reader met a landed record behind a locator that still names a predecessor it could follow.
+    expect(stored?.id).toBe("pod-B");
+    expect(stored?.predecessor?.token).toEqual(expect.any(String));
+    expect(stored?.predecessor?.token).not.toBe("");
+    expect(stored?.predecessor?.token).toBe(tokenIn(published));
+    expect(recordB).toBe("admitted");
+    expect(recordA).toBe("admitted");
+  });
+
+  it("resumes the committed pod in its own room when the same pod's resume stopped after publishing another room", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    const b = await newContext("after-publication");
+    harness.ignorePreferredRoom = true;
+    harness.roomCodes.push("CCCCC");
+    void b.pod.getState().resumeHostedPod({ entry: "host", routeToken: 1, silent: true });
+    await waitForStops(1);
+    harness.ignorePreferredRoom = false;
+    expect(storedLocator()).toMatchObject({ id: "pod-A", roomCode: "CCCCC" });
+    const recordA = await a.persistence.loadDraftHostSession("pod-A");
+    expect(recordA).toMatchObject({ type: "admitted", session: { roomCode: "AAAAA" } });
+
+    const reader = await freshReader();
+
+    expect(reader.outcome).toBe("resumed");
+    expect(reader.state).toMatchObject({ hostPersistenceId: "pod-A", roomCode: "AAAAA" });
+  });
+
+  it("records one predecessor level across two interrupted installations and resumes the committed pod", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    const b = await newContext("after-publication");
+    void hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    const c = await newContext("after-publication");
+    void hostIn(c, "pod-C", "CCCCC");
+    await waitForStops(2);
+    const stored = storedLocator();
+
+    const reader = await freshReader();
+
+    expect(reader.outcome).toBe("resumed");
+    expect(reader.state).toMatchObject({ hostPersistenceId: "pod-A", roomCode: "AAAAA" });
+    expect(stored?.id).toBe("pod-C");
+    expect(stored?.predecessor?.pod?.id).toBe("pod-A");
+    expect("predecessor" in (stored?.predecessor?.pod ?? {})).toBe(false);
+  });
+
+  it("resumes neither pod after a landed pod ends between its record delete and its locator clear", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    const b = await newContext("after-delete");
+    await expect(hostIn(b, "pod-B", "BBBBB")).resolves.toEqual({ status: "opened" });
+    await saveProgress("BBBBB");
+    // The end settle is refused; the landing settle already ran.
+    installRefusingWebLocks(new DOMException("refused", "AbortError"));
+    void b.lifecycle.getState().leave(false);
+    await waitForStops(1);
+    uninstallWebLocks();
+    // Reach: the ended record is gone while the committed pod a fallback could reach is present.
+    expect(await recordType(a, "pod-B")).toBe("absent");
+    expect(await recordType(a, "pod-A")).toBe("admitted");
+
+    const reader = await freshReader();
+
+    expect(reader.outcome).toBe("absent");
+    expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBeNull();
+    expect(reader.state.role).toBeNull();
+  });
+
+  it("resumes neither pod when a pod whose landing settle was refused saves progress, then ends and stops before its locator clear", async () => {
+    const { a, b, published } = await landWithRefusedSettleThenProgress("gate-after-publication-then-after-delete", false);
+    expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).not.toBe(published);
+    void b.lifecycle.getState().leave(false);
+    await waitForStops(2);
+    expect(await recordType(a, "pod-B")).toBe("absent");
+    expect(await recordType(a, "pod-A")).toBe("admitted");
+
+    const reader = await freshReader();
+
+    expect(reader.outcome).toBe("absent");
+    expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBeNull();
+  });
+
+  it("carries the publication's predecessor and token through a progress write", async () => {
+    const { published } = await landWithRefusedSettleThenProgress("gate-after-publication", false);
+    const stored = storedLocator();
+
+    expect(stored?.predecessor?.token).toEqual(expect.any(String));
+    expect(stored?.predecessor?.token).toBe(tokenIn(published));
+    expect(stored?.phase).toBe("deckbuilding");
+  });
+
+  it("resumes the predecessor when both settles of the ended pod were refused and it stopped before its locator clear", async () => {
+    const { a, b } = await landWithRefusedSettleThenProgress("gate-after-publication-then-after-delete", true);
+    void b.lifecycle.getState().leave(false);
+    await waitForStops(2);
+    uninstallWebLocks();
+    expect(await recordType(a, "pod-B")).toBe("absent");
+    expect(await recordType(a, "pod-A")).toBe("admitted");
+
+    const reader = await freshReader();
+
+    expect(reader.outcome).toBe("resumed");
+    expect(reader.state).toMatchObject({ hostPersistenceId: "pod-A", roomCode: "AAAAA" });
+  });
+
+  it("settles the locator before the record delete of a Leave that started while the promotion was landing", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    const release = openGate();
+    const b = await newContext("gate-after-promotion-then-after-delete");
+    void hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    expect(await recordType(a, "pod-B")).toBe("admitted");
+    expect(harness.terminateEntered).toBe(0);
+
+    // The first locator lock request is refused; every other request is granted in order.
+    const fifo = new FifoWebLocks();
+    const locatorRequests: Array<{ refused: boolean }> = [];
+    Object.defineProperty(globalThis.navigator, "locks", {
+      configurable: true,
+      value: {
+        request: (name: string, options: LockOptions, callback: () => Promise<unknown>) => {
+          if (name === "phase-active-draft-pod") {
+            const refused = locatorRequests.length === 0;
+            locatorRequests.push({ refused });
+            if (refused) return Promise.reject(new DOMException("refused", "AbortError"));
+          }
+          return fifo.request(name, options, callback);
+        },
+        query: () => Promise.resolve({ held: [], pending: [] }),
+      },
+    });
+    void b.lifecycle.getState().leave(false);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    // The Leave waits for the landing initialization before it ends the pod.
+    expect(harness.terminateEntered).toBe(0);
+    release();
+    await waitForStops(2);
+    uninstallWebLocks();
+    expect(harness.terminateEntered).toBe(1);
+    expect(await recordType(a, "pod-B")).toBe("absent");
+    expect(await recordType(a, "pod-A")).toBe("admitted");
+    const requests = [...locatorRequests];
+
+    const reader = await freshReader();
+
+    expect(reader.outcome).toBe("absent");
+    expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBeNull();
+    // Reach: the landing settle was refused and the end settle ran before the delete.
+    expect(requests).toEqual([{ refused: true }, { refused: false }]);
+  });
+});

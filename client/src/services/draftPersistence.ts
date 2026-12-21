@@ -1091,17 +1091,34 @@ export async function clearDraftHostSession(id: string): Promise<void> {
 export interface DraftHostLocatorPublication {
   readonly previous: string | null;
   readonly next: string;
+  /** The token of the predecessor this publication records, or `null` when it records none. */
+  readonly predecessorToken: string | null;
 }
 
 export function captureDraftHostLocator(): string | null {
   return localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
 }
 
+/**
+ * Prepares a locator publication. With a `predecessor`, the published locator
+ * also records the last committed pod it replaces, under a token fresh to this
+ * publication, until the publication is settled.
+ */
 export function prepareDraftHostLocator(
   previous: string | null,
   meta: ActiveDraftPodMeta,
+  predecessor: ActiveDraftPodMeta | null = null,
 ): DraftHostLocatorPublication {
-  return Object.freeze({ previous, next: JSON.stringify(meta) });
+  if (predecessor === null) {
+    return Object.freeze({ previous, next: JSON.stringify(meta), predecessorToken: null });
+  }
+  const token = crypto.randomUUID();
+  const recorded: DraftHostLocatorPredecessor = { token, pod: withoutPredecessor(predecessor) };
+  return Object.freeze({
+    previous,
+    next: JSON.stringify({ ...withoutPredecessor(meta), predecessor: recorded }),
+    predecessorToken: token,
+  });
 }
 
 /** A host-locator step was refused before its body ran, so it wrote nothing. */
@@ -1150,6 +1167,129 @@ export function restoreDraftHostLocator(publication: DraftHostLocatorPublication
   });
 }
 
+/**
+ * What an unfinished publication records in its locator: the last committed
+ * pod it replaces, and the token of the publication that recorded it.
+ */
+interface DraftHostLocatorPredecessor {
+  token: string;
+  pod: ActiveDraftPodMeta;
+}
+
+export type DraftHostSessionLoader = (id: string) => Promise<DraftHostSessionLoadResult>;
+
+/** Which pod a locator leads to, with that pod's record as the loader read it. */
+export interface ActiveDraftPodResolution {
+  readonly pod: ActiveDraftPodMeta;
+  readonly loaded: DraftHostSessionLoadResult;
+  readonly via: "locator" | "predecessor";
+}
+
+/**
+ * The one rule for which pod a locator leads to. The locator's own record
+ * leads unless the publication looks unfinished: its record is absent, or is
+ * an admitted record naming another pod identity. Only then does a recorded
+ * predecessor lead, and only when its own record is admitted and names it, or
+ * cannot be read (a read failure keeps it as the recovery source). An ended or
+ * invalid record behind a locator is that pod's end, never an unfinished
+ * publication, and an ended predecessor is never followed.
+ */
+export async function resolveActiveDraftPod(
+  meta: ActiveDraftPodMeta,
+  load: DraftHostSessionLoader,
+): Promise<ActiveDraftPodResolution> {
+  const own = await load(meta.id);
+  const unfinished = own.type === "absent" || (own.type === "admitted" && !recordNamesPod(own, meta));
+  const predecessor = unfinished ? locatorPredecessorPod(meta) : null;
+  if (predecessor !== null) {
+    const prior = await load(predecessor.id);
+    if (prior.type === "readFailure" || recordNamesPod(prior, predecessor)) {
+      return { pod: predecessor, loaded: prior, via: "predecessor" };
+    }
+  }
+  return { pod: meta, loaded: own, via: "locator" };
+}
+
+/**
+ * The predecessor a new publication records over `previous`: what a reader
+ * would find there, never a locator that carries its own predecessor, so the
+ * stored value nests one level at most. A locator without a predecessor is
+ * recorded as it is, without reading its record. A predecessor whose record
+ * cannot be read refuses the installation before it publishes anything.
+ */
+export async function resolveDraftHostLocatorPredecessor(
+  previous: string | null,
+  load: DraftHostSessionLoader,
+): Promise<ActiveDraftPodMeta | null> {
+  if (previous === null) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(previous);
+  } catch {
+    return null;
+  }
+  if (!readableActiveDraftPodMeta(parsed)) return null;
+  if (!isRecord((parsed as ActiveDraftPodMeta & { predecessor?: unknown }).predecessor)) return parsed;
+  const { pod, loaded } = await resolveActiveDraftPod(parsed, load);
+  if (loaded.type === "readFailure") {
+    throw loaded.error instanceof Error ? loaded.error : new Error(String(loaded.error));
+  }
+  return recordNamesPod(loaded, pod) ? withoutPredecessor(pod) : null;
+}
+
+/**
+ * Removes this publication's recorded predecessor once its record has landed
+ * or before its record is deleted. Only the stored locator of this pod (id and
+ * room code) whose predecessor carries this publication's token is settled,
+ * and only that field changes: progress writes and other publications,
+ * including one of the same pod from another tab, are left as they are.
+ */
+export async function settleDraftHostLocator(publication: DraftHostLocatorPublication): Promise<void> {
+  const token = publication.predecessorToken;
+  if (token === null) return;
+  const own = JSON.parse(publication.next) as ActiveDraftPodMeta;
+  if (storedLocatorCarrying(own, token) === null) return;
+  await withDraftHostLocator(() => {
+    const stored = storedLocatorCarrying(own, token);
+    if (stored === null) return;
+    const { predecessor: _settled, ...settled } = stored;
+    localStorage.setItem(ACTIVE_DRAFT_POD_KEY, JSON.stringify(settled));
+  });
+}
+
+/** The stored locator, when it is `pod`'s and its predecessor carries `token`. */
+function storedLocatorCarrying(pod: ActiveDraftPodMeta, token: string): Record<string, unknown> | null {
+  const raw = captureDraftHostLocator();
+  if (raw === null) return null;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!isRecord(value) || value.id !== pod.id || value.roomCode !== pod.roomCode) return null;
+    return isRecord(value.predecessor) && value.predecessor.token === token ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A locator's recorded predecessor, when it is well formed, readable and settled itself. */
+function locatorPredecessorPod(meta: ActiveDraftPodMeta): ActiveDraftPodMeta | null {
+  const field: unknown = (meta as ActiveDraftPodMeta & { predecessor?: unknown }).predecessor;
+  if (!isRecord(field) || !isNonEmptyString(field.token)) return null;
+  const pod = field.pod;
+  if (!readableActiveDraftPodMeta(pod) || Object.prototype.hasOwnProperty.call(pod, "predecessor")) return null;
+  return pod;
+}
+
+function withoutPredecessor(meta: ActiveDraftPodMeta): ActiveDraftPodMeta {
+  const { predecessor: _recorded, ...settled } = meta as ActiveDraftPodMeta & { predecessor?: unknown };
+  return settled;
+}
+
+function recordNamesPod(loaded: DraftHostSessionLoadResult, pod: ActiveDraftPodMeta): boolean {
+  return loaded.type === "admitted"
+    && loaded.session.persistenceId === pod.id
+    && loaded.session.roomCode === pod.roomCode;
+}
+
 export function saveActiveDraftPod(meta: ActiveDraftPodMeta): void {
   localStorage.setItem(ACTIVE_DRAFT_POD_KEY, JSON.stringify(meta));
 }
@@ -1169,7 +1309,7 @@ export function inspectActiveDraftPod(): ActiveDraftPodLoadResult {
     if (!raw) return { type: "absent" };
     const value: unknown = JSON.parse(raw);
     const capture = activeDraftPodCapture(value);
-    if (!isActiveDraftPodMeta(value) || Date.now() - value.updatedAt > HOST_SESSION_TTL_MS) {
+    if (!readableActiveDraftPodMeta(value)) {
       return { type: "invalid", capture };
     }
     return { type: "present", meta: value, capture: activeDraftPodCapture(value)! };
@@ -1436,6 +1576,11 @@ function isActiveDraftPodMeta(value: unknown): value is ActiveDraftPodMeta {
     isNonnegativeInteger(value.pickCount) &&
     isPositiveFiniteNumber(value.updatedAt)
   );
+}
+
+/** A well-formed host locator that has not expired. */
+function readableActiveDraftPodMeta(value: unknown): value is ActiveDraftPodMeta {
+  return isActiveDraftPodMeta(value) && Date.now() - value.updatedAt <= HOST_SESSION_TTL_MS;
 }
 
 function isActiveDraftGuestMeta(value: unknown): value is ActiveDraftGuestMeta {

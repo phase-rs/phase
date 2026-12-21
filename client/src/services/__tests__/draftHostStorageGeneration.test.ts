@@ -455,6 +455,57 @@ describe("host locator across contexts", () => {
     }
   });
 
+  it("leaves a locator alone when a settle names another publication's token, even of the same pod", async () => {
+    const { a, b } = contexts;
+    installFifoWebLocks();
+    try {
+      const fresh = (id: string) => ({ ...metaFor(id), updatedAt: Date.now() });
+      const first = a.prepareDraftHostLocator(null, fresh("pod-x"), fresh("pod-prior"));
+      await a.publishDraftHostLocator(first);
+      const second = b.prepareDraftHostLocator(first.next, fresh("pod-x"), fresh("pod-prior"));
+      await b.publishDraftHostLocator(second);
+
+      await expect(a.settleDraftHostLocator(first)).resolves.toBeUndefined();
+
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(second.next);
+      // Reach: both publications carry a predecessor, under different tokens.
+      expect(first.predecessorToken).toEqual(expect.any(String));
+      expect(second.predecessorToken).toEqual(expect.any(String));
+      expect(second.predecessorToken).not.toBe(first.predecessorToken);
+    } finally {
+      uninstallWebLocks();
+    }
+  });
+
+  it("settles its own publication after a progress write, keeping every other field", async () => {
+    const { b } = contexts;
+    installFifoWebLocks();
+    try {
+      const fresh = (id: string) => ({ ...metaFor(id), updatedAt: Date.now() });
+      const publication = b.prepareDraftHostLocator(null, fresh("pod-x"), fresh("pod-prior"));
+      await b.publishDraftHostLocator(publication);
+      const current = b.loadActiveDraftPod()!;
+      b.saveActiveDraftPod({ ...current, updatedAt: current.updatedAt + 1 });
+      const progressed = JSON.parse(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)!) as Record<string, unknown>;
+      const captureBefore = b.inspectActiveDraftPod();
+
+      await b.settleDraftHostLocator(publication);
+
+      const settled = JSON.parse(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)!) as Record<string, unknown>;
+      expect(settled).not.toHaveProperty("predecessor");
+      const { predecessor: _carried, ...rest } = progressed;
+      expect(settled).toEqual(rest);
+      const captureAfter = b.inspectActiveDraftPod();
+      expect(captureAfter.type).toBe("present");
+      expect(captureBefore.type === "present" ? captureBefore.capture : null)
+        .toEqual(captureAfter.type === "present" ? captureAfter.capture : undefined);
+      // Reach: the progress write carried the publication's predecessor and token.
+      expect(progressed).toHaveProperty("predecessor.token", publication.predecessorToken);
+    } finally {
+      uninstallWebLocks();
+    }
+  });
+
   it("never loses a resolved publication to a restore another context interleaves", async () => {
     const { a, b } = contexts;
     installFifoWebLocks();

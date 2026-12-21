@@ -27,6 +27,7 @@ import {
   releaseDraftHostSession,
   reserveDraftHostSession,
   restoreDraftHostLocator,
+  settleDraftHostLocator,
   type DraftHostLocatorPublication,
   type DraftHostSessionLoadResult,
   type DraftHostSessionRollback,
@@ -281,6 +282,8 @@ export class DraftPodHostAdapter {
   private pendingDispose: (() => Promise<void>) | null = null;
   /** Settles only after a canceled initializer has released every local resource. */
   private pendingInitialization: Promise<void> | null = null;
+  /** The landed locator publication that recorded a predecessor, settled on landing and again before its record is deleted. */
+  private landedLocator: DraftHostLocatorPublication | null = null;
   private _status: DraftPodHostStatus = "idle";
   private _roomCode: string | null = null;
   private disposed = false;
@@ -645,6 +648,7 @@ export class DraftPodHostAdapter {
               engine.commit();
               const notify = prepared.commit();
               committed = true;
+              if (locator?.predecessorToken) this.landedLocator = locator;
 
               pendingHost = null;
               pendingHostResult = null;
@@ -751,6 +755,10 @@ export class DraftPodHostAdapter {
           }
           throw error;
         }
+        // The record has landed: settle the locator's recorded predecessor
+        // while this installation still holds its turn. Best-effort; a reader
+        // still finds the landed record while the predecessor stays stored.
+        if (this.landedLocator) await this.settleHostLocator(this.landedLocator);
       } finally {
         releaseTurn();
       }
@@ -1147,7 +1155,14 @@ export class DraftPodHostAdapter {
       && this.host
       && (this.terminalStatus.type === "idle" || this.terminalStatus.type === "failed")
     ) {
-      const promise: Promise<void> = Promise.resolve(this.host.terminateDraft()).then(
+      // The end settles the locator before the termination deletes the record,
+      // so a stop between that delete and the locator clear leaves no
+      // predecessor for a reader to follow. A refused settle ends the pod anyway.
+      const host = this.host;
+      const landed = this.landedLocator;
+      const promise: Promise<void> = (landed
+        ? this.settleHostLocator(landed).then(() => host.terminateDraft())
+        : Promise.resolve(host.terminateDraft())).then(
         () => {
           if (this.terminalStatus.type === "pending" && this.terminalStatus.promise === promise) {
             this.terminalStatus = { type: "completed" };
@@ -1183,6 +1198,15 @@ export class DraftPodHostAdapter {
     await this.disposeResources(terminated);
     if (terminated) {
       this.host = null;
+    }
+  }
+
+  /** Settles a landed publication's recorded predecessor; a refused or failed settle is only reported. */
+  private async settleHostLocator(publication: DraftHostLocatorPublication): Promise<void> {
+    try {
+      await settleDraftHostLocator(publication);
+    } catch (error) {
+      console.warn("[DraftPodHostAdapter] host locator settle failed:", error);
     }
   }
 
