@@ -46,6 +46,15 @@ const RECAST: GameAction = {
   data: { object_id: BOLT, card_id: BOLT, targets: [] },
 };
 
+/** A quick click on another action in the post-cancel priority window. */
+const PASS_PRIORITY: GameAction = { type: "PassPriority" };
+
+/** A target choice for the cast the cancel takes away; it is stale once the cancel applies. */
+const STALE_TARGET_CHOICE: GameAction = {
+  type: "ChooseTarget",
+  data: { target: { Player: 1 } },
+};
+
 function states() {
   const initial = buildGameState({
     objects: buildObjectMap(bolt("Hand")),
@@ -71,15 +80,28 @@ afterEach(() => {
 });
 
 /** An owned local game whose next mutation applies with `CANCELLED` and publishes its board. */
-async function ownedGameThatCancels(gameId: string) {
+async function ownedGameThatCancels(
+  gameId: string,
+  {
+    initialLegalActions = [],
+    postCancelLegalActions = [RECAST],
+  }: {
+    /** Legal actions on the resumed board, before the cancel applies. */
+    initialLegalActions?: GameAction[];
+    /** Legal actions on the post-cancel board read with the cancel's receipt. */
+    postCancelLegalActions?: GameAction[];
+  } = {},
+) {
   usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
   useGameStore.getState().reset();
   const { initial, advanced } = states();
   const before = mockLocalPosition(initial);
   const after = mockLocalPosition(advanced);
   const mutateLocal = vi.fn<NonNullable<EngineAdapter["mutateLocal"]>>();
+  let legalActions = initialLegalActions;
   const adapter = buildEngineAdapterMock(initial, {
     mutateLocal,
+    getLegalActions: vi.fn(async () => buildLegalActionsResult({ actions: legalActions })),
     captureLocalCheckpoint: vi.fn().mockResolvedValue({ kind: "captured", context: after, state: { state: advanced } }),
     resumeLocalGame: vi.fn().mockImplementation(async () => ({
       kind: "installed",
@@ -93,8 +115,8 @@ async function ownedGameThatCancels(gameId: string) {
   useGameStore.setState({ gameMode: "ai" });
   await useGameStore.getState().resumeGame(gameId, adapter, { state: initial });
   adapter.getState.mockResolvedValue(advanced);
-  // The post-cancel priority window can cast again; a queued recast is checked against it.
-  adapter.getLegalActions.mockResolvedValue(buildLegalActionsResult({ actions: [RECAST] }));
+  // The post-cancel priority window has its own legal actions; a queued click is checked against them.
+  legalActions = postCancelLegalActions;
   const pair = await adapter.getSnapshot();
   const receipt: LocalMutationResult = {
     kind: "completed",
@@ -183,6 +205,90 @@ describe("a cancelled cast reaches the animation pipeline", () => {
       await expect(cancelled).resolves.toEqual({ status: "applied" });
       await expect(recast).resolves.toEqual({ status: "applied" });
       expect(mutateLocal).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("queues a different action behind a cancel and sends it against the post-cancel state", async () => {
+    const { adapter, after, advanced, before, mutateLocal } = await ownedGameThatCancels(
+      "cancel-then-pass",
+      { postCancelLegalActions: [PASS_PRIORITY] },
+    );
+    const secondPair = await adapter.getSnapshot();
+    const secondReceipt: LocalMutationResult = {
+      kind: "completed",
+      before: mockLocalPosition(advanced),
+      after: mockLocalPosition(advanced),
+      outcome: { status: "applied", result: { events: [], log_entries: [] } },
+      pair: { kind: "read", snapshot: secondPair },
+    };
+    mutateLocal.mockImplementationOnce(async (_request, admission) => {
+      admission.posted();
+      admission.settled(secondReceipt);
+      return secondReceipt;
+    });
+    vi.useFakeTimers();
+    try {
+      const cancelled = dispatchActionWithOutcome({ type: "CancelCast" }, 0);
+      const pass = dispatchActionWithOutcome(PASS_PRIORITY, 0);
+      await settleMicrotasks(() => useAnimationStore.getState().activeStep !== null);
+
+      const active = useAnimationStore.getState().activeStep;
+      expect(active?.duration).toBe(0);
+      expect(active?.effects.map(({ event }) => event)).toEqual([CANCELLED]);
+      // (a) The queued pass does not reach the adapter while the cancel's presentation is active.
+      expect(mutateLocal).toHaveBeenCalledTimes(1);
+      expect(mutateLocal.mock.calls.map(([request]) => request.command)).toEqual([
+        { kind: "action", actor: 0, action: { type: "CancelCast" } },
+      ]);
+      // The pass was not legal on the pre-cancel board.
+      expect(useGameStore.getState().legalActions).not.toContainEqual(PASS_PRIORITY);
+
+      await vi.advanceTimersByTimeAsync(0);
+      await settleMicrotasks(() => mutateLocal.mock.calls.length === 2 && isDispatchIdle());
+
+      // (b) Both mutations reached the engine, in dispatch order.
+      expect(mutateLocal.mock.calls.map(([request]) => request.command)).toEqual([
+        { kind: "action", actor: 0, action: { type: "CancelCast" } },
+        { kind: "action", actor: 0, action: PASS_PRIORITY },
+      ]);
+      // (c) The queued action was revalidated against the post-cancel legal actions and position.
+      expect(useGameStore.getState().legalActions).toContainEqual(PASS_PRIORITY);
+      expect(before.position).not.toBe(after.position);
+      expect(mutateLocal.mock.calls[1]?.[0].expectedPosition).toBe(after.position);
+      // (d) Neither action was dropped or superseded.
+      await expect(cancelled).resolves.toEqual({ status: "applied" });
+      await expect(pass).resolves.toEqual({ status: "applied" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses a queued action that is no longer legal after the cancel instead of sending it stale", async () => {
+    const { mutateLocal } = await ownedGameThatCancels("cancel-then-stale-choice", {
+      initialLegalActions: [STALE_TARGET_CHOICE],
+      postCancelLegalActions: [PASS_PRIORITY],
+    });
+    vi.useFakeTimers();
+    try {
+      const cancelled = dispatchActionWithOutcome({ type: "CancelCast" }, 0);
+      const stale = dispatchActionWithOutcome(STALE_TARGET_CHOICE, 0);
+      // The queued choice was legal on the board the click was made on.
+      expect(useGameStore.getState().legalActions).toContainEqual(STALE_TARGET_CHOICE);
+      await settleMicrotasks(() => useAnimationStore.getState().activeStep !== null);
+      expect(mutateLocal).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(0);
+      await settleMicrotasks(() => isDispatchIdle());
+
+      await expect(cancelled).resolves.toEqual({ status: "applied" });
+      await expect(stale).resolves.toEqual({ status: "superseded", cause: "queue-dropped" });
+      expect(mutateLocal).toHaveBeenCalledTimes(1);
+      expect(mutateLocal.mock.calls.map(([request]) => request.command)).toEqual([
+        { kind: "action", actor: 0, action: { type: "CancelCast" } },
+      ]);
+      expect(useGameStore.getState().legalActions).not.toContainEqual(STALE_TARGET_CHOICE);
     } finally {
       vi.useRealTimers();
     }
