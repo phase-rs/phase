@@ -5469,9 +5469,18 @@ pub(super) fn handle_resolution_choice(
             let _ = effects::populate::create_token_copy(state, token_id, &dummy_ability, events);
             // CR 701.36a + CR 614.1a: creating the copy runs the token creation
             // replacement pipeline, which may pause on a replacement choice
-            // (e.g. Jinnie Fay). Keep that prompt; finish only when the copy
-            // completed inline and no new prompt replaced `PopulateChoice`.
-            let waiting_for = if matches!(state.waiting_for, WaitingFor::PopulateChoice { .. }) {
+            // (e.g. Jinnie Fay) — that prompt must survive. When no choice
+            // pauses it, the copy finished inline and the spell still owes its
+            // remaining instructions and CR 608.2n put-to-graveyard
+            // (CR 608.2c): the non-liminal path leaves `PopulateChoice` in
+            // place while the liminal path writes `Priority` itself. Finish on
+            // either, but only with no CopyToken owner still parked — the
+            // liminal terminal sets `Priority` before draining one.
+            let finished_inline = matches!(
+                state.waiting_for,
+                WaitingFor::PopulateChoice { .. } | WaitingFor::Priority { .. }
+            ) && state.active_copy_token().is_none();
+            let waiting_for = if finished_inline {
                 finish_with_continuation(state, player, events)
             } else {
                 state.waiting_for.clone()

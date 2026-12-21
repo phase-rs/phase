@@ -11,12 +11,14 @@
 //!   or that many 3/1 green Dog creature tokens with vigilance." — verbatim
 //!   repo fixture, `crates/engine/tests/fixtures/integration_cards/j.jsonl:81`.
 //!
-//! Board: P0 controls two creature tokens and Jinnie Fay. P0 casts Rootborn
-//! Defenses and answers the `PopulateChoice` with one token. The populated
-//! copy's creation must present Jinnie Fay's `ReplacementChoice` instead of
-//! returning to priority, and must finish correctly whether that replacement
-//! is declined (a copy of the chosen token, plus Rootborn's indestructible) or
-//! accepted as Cat (a Cat token instead of the copy).
+//! Boards: P0 controls two creature tokens, with or without Jinnie Fay on the
+//! battlefield. P0 casts Rootborn Defenses and answers the `PopulateChoice`
+//! with one token. With Jinnie Fay, the populated copy's creation must present
+//! her `ReplacementChoice` instead of returning to priority, and must finish
+//! correctly whether that replacement is declined (a copy of the chosen token,
+//! plus Rootborn's indestructible) or accepted as Cat (a Cat token instead of
+//! the copy). Without a token replacement, the copy finishes inline and the
+//! instant completes its remaining instructions on the answer.
 
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
@@ -39,23 +41,25 @@ struct Board {
     runner: GameRunner,
     rootborn: ObjectId,
     soldier: ObjectId,
-    goblin: ObjectId,
+    other_token: ObjectId,
 }
 
-fn board() -> Board {
+fn board(with_jinnie_fay: bool, other_token_name: &str) -> Board {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let _jinnie = scenario
-        .add_creature_from_oracle(P0, JINNIE_NAME, 3, 4, JINNIE_FAY)
-        .id();
+    if with_jinnie_fay {
+        let _jinnie = scenario
+            .add_creature_from_oracle(P0, JINNIE_NAME, 3, 4, JINNIE_FAY)
+            .id();
+    }
     let soldier = scenario.add_creature(P0, "Soldier", 1, 1).id();
-    let goblin = scenario.add_creature(P0, "Goblin", 1, 1).id();
+    let other_token = scenario.add_creature(P0, other_token_name, 1, 1).id();
     let rootborn = scenario
         .add_spell_to_hand_from_oracle(P0, "Rootborn Defenses", true, ROOTBORN_DEFENSES)
         .with_mana_cost(ManaCost::zero())
         .id();
     let mut runner = scenario.build();
-    for token in [soldier, goblin] {
+    for token in [soldier, other_token] {
         runner
             .state_mut()
             .objects
@@ -67,7 +71,7 @@ fn board() -> Board {
         runner,
         rootborn,
         soldier,
-        goblin,
+        other_token,
     }
 }
 
@@ -195,8 +199,9 @@ fn assert_indestructible(state: &GameState, id: ObjectId) {
 
 /// CR 701.36a + CR 614.1a: declining Jinnie Fay creates a copy of the chosen
 /// Soldier token, and Rootborn Defenses' indestructible instruction still runs.
+#[test]
 fn decline_branch_creates_copy_and_grants_indestructible() {
-    let mut board = board();
+    let mut board = board(true, "Goblin");
     let soldier = board.soldier;
     cast_and_choose_populate_token(&mut board, soldier);
     let (_, decline) = expect_jinnie_replacement_prompt(&board.runner);
@@ -220,7 +225,7 @@ fn decline_branch_creates_copy_and_grants_indestructible() {
     );
     let created: Vec<ObjectId> = tokens
         .into_iter()
-        .filter(|id| *id != board.soldier && *id != board.goblin)
+        .filter(|id| *id != board.soldier && *id != board.other_token)
         .collect();
     assert_eq!(created.len(), 1, "populate creates exactly one token");
     let copy = created[0];
@@ -242,7 +247,7 @@ fn decline_branch_creates_copy_and_grants_indestructible() {
         !object.has_keyword(&Keyword::Haste),
         "declining Jinnie Fay must not create a Cat"
     );
-    for token in [board.soldier, board.goblin, copy] {
+    for token in [board.soldier, board.other_token, copy] {
         assert_indestructible(state, token);
     }
 }
@@ -250,8 +255,9 @@ fn decline_branch_creates_copy_and_grants_indestructible() {
 /// CR 701.36a + CR 614.1a: accepting Jinnie Fay and choosing Cat
 /// creates a 2/2 green Cat creature token with haste instead of the copy, and
 /// Rootborn Defenses' indestructible instruction still runs.
+#[test]
 fn accept_cat_branch_creates_cat_instead_of_copy() {
-    let mut board = board();
+    let mut board = board(true, "Goblin");
     let soldier = board.soldier;
     cast_and_choose_populate_token(&mut board, soldier);
     let (accept, _) = expect_jinnie_replacement_prompt(&board.runner);
@@ -325,15 +331,73 @@ fn accept_cat_branch_creates_cat_instead_of_copy() {
         object.card_types.subtypes
     );
     assert!(object.has_keyword(&Keyword::Haste), "the Cat has haste");
-    for token in [board.soldier, board.goblin, cat] {
+    for token in [board.soldier, board.other_token, cat] {
         assert_indestructible(state, token);
     }
 }
 
-/// One integration test covering both replacement answers and asserting the
-/// prompt is presented after the populate choice (the regression leg).
+/// CR 701.36a + CR 614.1a + CR 608.2c + CR 608.2n: without a token
+/// replacement, the populated copy completes inline on the populate answer and
+/// Rootborn Defenses finishes its remaining instructions and graveyard move.
 #[test]
-fn populate_choice_resume_keeps_jinnie_fay_replacement_prompt() {
-    decline_branch_creates_copy_and_grants_indestructible();
-    accept_cat_branch_creates_cat_instead_of_copy();
+fn populate_without_replacement_finishes_the_spell_on_the_answer() {
+    let mut board = board(false, "Soldier");
+    let soldier = board.soldier;
+    cast_and_choose_populate_token(&mut board, soldier);
+
+    // No priority pass: the populate answer itself must finish the spell.
+    let state = board.runner.state();
+    let active_player = state.active_player;
+    assert_eq!(
+        state.objects[&board.rootborn].zone,
+        Zone::Graveyard,
+        "Rootborn Defenses must finish resolving on the populate answer"
+    );
+    assert!(
+        state.stack.is_empty(),
+        "the stack must be empty, got {:?}",
+        state.stack
+    );
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player } if player == active_player),
+        "waiting_for must be Priority for the active player, got {:?}",
+        state.waiting_for
+    );
+    assert!(
+        state.active_ability_continuation().is_none(),
+        "the resolution continuation must be finished"
+    );
+    let tokens = tokens_controlled_by(state, P0);
+    assert_eq!(
+        tokens.len(),
+        3,
+        "two Soldiers plus the populated copy: {tokens:?}"
+    );
+    let created: Vec<ObjectId> = tokens
+        .into_iter()
+        .filter(|id| *id != board.soldier && *id != board.other_token)
+        .collect();
+    assert_eq!(created.len(), 1, "populate creates exactly one token");
+    let copy = created[0];
+    let object = &state.objects[&copy];
+    assert_eq!(object.controller, P0);
+    assert_eq!(
+        object.name, "Soldier",
+        "the created token must be a copy of the chosen Soldier token"
+    );
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1)),
+        "the copy keeps the Soldier token's 1/1 characteristics"
+    );
+    assert!(
+        !object.has_keyword(&Keyword::Haste),
+        "an ordinary populate copy has no haste"
+    );
+    for token in [board.soldier, board.other_token, copy] {
+        assert_indestructible(state, token);
+    }
 }
