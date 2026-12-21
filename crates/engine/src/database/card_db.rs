@@ -456,7 +456,15 @@ impl CardDatabase {
             }
         }
         for keys in oracle_id_index.values_mut() {
-            keys.sort_by_key(|key| face_order_index.get(key).copied().unwrap_or(usize::MAX));
+            // Total order: eager loads iterate a HashMap while lazy loads walk
+            // document order, so ties must break on the key itself or the two
+            // loaders observably disagree (e.g. the Marang River Regent pair,
+            // which shares an oracle id at face order 0).
+            keys.sort_by(|a, b| {
+                let order =
+                    |key: &String| face_order_index.get(key).copied().unwrap_or(usize::MAX);
+                order(a).cmp(&order(b)).then_with(|| a.cmp(b))
+            });
         }
         let face_index = FaceIndex(face_index);
         let search_face_keys = build_search_face_keys(&face_index, &face_order_index);
@@ -470,14 +478,11 @@ impl CardDatabase {
         // backfill the category (and every other curated axis) from the
         // compiled-in lists. An export that stamps the field keeps its stamps
         // alone, exactly as before.
-        let export_has_permanent_fast_mana = bracket_signals_by_name
-            .values()
-            .any(|signals| signals.permanent_fast_mana);
-        let bracket_lists = if export_has_permanent_fast_mana {
-            BracketLists::bundled_revision()
-        } else {
-            BracketLists::bundled_lists()
-        };
+        let bracket_lists = BracketLists::for_export_stamps(
+            bracket_signals_by_name
+                .values()
+                .any(|signals| signals.permanent_fast_mana),
+        );
 
         Self {
             cards: HashMap::new(),
@@ -2494,11 +2499,13 @@ mod tests {
     }
 
     #[test]
-    fn export_database_names_the_bundled_list_revision_but_reads_only_stamped_signals() {
+    fn export_database_names_the_bundled_list_revision_and_backfills_fieldless_exports() {
         use crate::database::bracket_lists::BracketLists;
-        // Rhystic Study is on the tracked Game Changers list, but this export
-        // stamped it clean: the export, not the bundled lists, is the authority.
-        let json = r#"{
+        // Rhystic Study is on the tracked Game Changers list. In an export
+        // that predates the Permanent Fast Mana field, its clean stamp is
+        // absence of data, so the bundled lists backfill it; once any record
+        // stamps the field, the export's stamps are the authority again.
+        let fieldless = r#"{
             "rhystic study": {
                 "name": "Rhystic Study",
                 "mana_cost": { "type": "NoCost" },
@@ -2512,7 +2519,10 @@ mod tests {
                 }
             }
         }"#;
-        let db = CardDatabase::from_json_str(json).unwrap();
+        let stamped = fieldless.replace(
+            "\"efficient_tutor\": false",
+            "\"efficient_tutor\": false, \"permanent_fast_mana\": true",
+        );
 
         let tracked = BracketLists::from_json_path(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/bracket_lists.json"),
@@ -2520,12 +2530,27 @@ mod tests {
         .expect("tracked bracket list data must parse");
         assert!(
             tracked.signals_for("Rhystic Study").game_changer,
-            "the clean stamp below proves nothing unless the tracked list curates this card"
+            "the backfill below proves nothing unless the tracked list curates this card"
         );
         let bundled = BracketLists::bundled_revision();
         assert!(!bundled.version.is_empty());
-        assert_eq!(db.bracket_lists_version(), bundled.version);
-        assert!(db.bracket_signals_for("Rhystic Study").is_clean());
+
+        let backfilled = CardDatabase::from_json_str(fieldless).unwrap();
+        assert_eq!(backfilled.bracket_lists_version(), bundled.version);
+        assert!(
+            backfilled
+                .bracket_signals_for("Rhystic Study")
+                .game_changer,
+            "a field-less export backfills curated signals from the bundled lists"
+        );
+
+        let current = CardDatabase::from_json_str(&stamped).unwrap();
+        assert_eq!(current.bracket_lists_version(), bundled.version);
+        let stamped_signals = current.bracket_signals_for("Rhystic Study");
+        assert!(
+            !stamped_signals.game_changer && stamped_signals.permanent_fast_mana,
+            "an export that stamps the field reads its stamps alone"
+        );
     }
 
     #[test]
@@ -3190,6 +3215,43 @@ mod tests {
             ),
         ]))
         .unwrap()
+    }
+
+    /// Faces sharing an oracle id at one face order (the Marang River Regent
+    /// pair in the committed fixture) must index identically however the
+    /// export is loaded: eager loads iterate a HashMap while lazy loads walk
+    /// document order, so the per-id sort breaks ties on the key itself.
+    /// Without the tiebreak each load orders the pair at random and the
+    /// loaders observably disagree.
+    #[test]
+    fn oracle_id_index_breaks_face_order_ties_on_the_key() {
+        let json = export_json(&[
+            ("marang river regent", "Marang River Regent", Some("o-mr"), Some(0)),
+            (
+                "marang river regent [o-mr]",
+                "Marang River Regent",
+                Some("o-mr"),
+                Some(0),
+            ),
+            ("coil and catch", "Coil and Catch", Some("o-mr"), Some(1)),
+        ]);
+        let expected = vec![
+            "marang river regent".to_string(),
+            "marang river regent [o-mr]".to_string(),
+            "coil and catch".to_string(),
+        ];
+        for _ in 0..25 {
+            let eager = CardDatabase::from_json_str(&json).unwrap();
+            let lazy =
+                CardDatabase::from_export_text_typing_faces_on_read(json.clone()).unwrap();
+            for db in [&eager, &lazy] {
+                assert_eq!(
+                    db.oracle_id_index.get("o-mr"),
+                    Some(&expected),
+                    "tied faces index in key order on every loader"
+                );
+            }
+        }
     }
 
     #[test]
