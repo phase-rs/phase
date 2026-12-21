@@ -380,14 +380,27 @@ fn encode(key: Key, db: &CardDatabase) -> Option<Vec<u8>> {
         errors,
         bracket_lists,
         bracket_signals_by_name,
+        ignore_stamps,
         creature_type_vocabulary,
         valid_subtypes: _,
         card_names: _,
         damage_readers: _,
     } = db;
-    // An export load leaves `cards`/`errors` empty and `bracket_lists` at one of
-    // the two `for_export_stamps` outcomes; decode restores the same rule, so
-    // only those shapes are encodable.
+    // An export load leaves `cards`/`errors` empty, `bracket_lists` at the
+    // `for_export_stamps` outcome for its own signals, and the flag agreeing
+    // with it; decode restores that same rule, so only those shapes are
+    // encodable. In particular a database whose lists were explicitly
+    // overridden after load is not the shape decode restores.
+    let export_has_permanent_fast_mana = bracket_signals_by_name
+        .values()
+        .any(|signals| signals.permanent_fast_mana);
+    if !cards.is_empty()
+        || !errors.is_empty()
+        || *bracket_lists != BracketLists::for_export_stamps(export_has_permanent_fast_mana)
+        || *ignore_stamps != !export_has_permanent_fast_mana
+    {
+        return None;
+    }
     if !cards.is_empty()
         || !errors.is_empty()
         || (*bracket_lists != BracketLists::bundled_revision()
@@ -709,11 +722,11 @@ fn decode(index: &[u8], text: Arc<String>) -> Option<CardDatabase> {
     }
     // The cache stores no lists; restore the same rule the export loader
     // applies so the decoded database observes identical signals.
-    let bracket_lists = BracketLists::for_export_stamps(
-        bracket_signals_by_name
-            .values()
-            .any(|signals| signals.permanent_fast_mana),
-    );
+    let export_has_permanent_fast_mana = bracket_signals_by_name
+        .values()
+        .any(|signals| signals.permanent_fast_mana);
+    let bracket_lists = BracketLists::for_export_stamps(export_has_permanent_fast_mana);
+    let ignore_stamps = !export_has_permanent_fast_mana;
     Some(CardDatabase {
         cards: HashMap::new(),
         face_index: FaceIndex(face_index),
@@ -728,6 +741,7 @@ fn decode(index: &[u8], text: Arc<String>) -> Option<CardDatabase> {
         errors: Vec::new(),
         bracket_lists,
         bracket_signals_by_name,
+        ignore_stamps,
         creature_type_vocabulary,
         valid_subtypes: OnceLock::new(),
         card_names: OnceLock::new(),
@@ -797,6 +811,23 @@ mod tests {
         assert_eq!(served.card_names().to_vec(), ["Lightning Bolt"]);
         assert_eq!(served.face_index.typed_face_count(), 0);
         assert!(staged_files(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_cached_fieldless_export_reads_back_its_backfilled_signals() {
+        // Rhystic Study is curated but stamped clean here, as in an export
+        // that predates the Permanent Fast Mana field: the bundled lists
+        // backfill it, and the cache round-trip must preserve that.
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = export(&["Rhystic Study"]);
+        let at = location(dir.path(), &fixture, 7, 11);
+        let built = load(&fixture, as_text, Some(&at)).unwrap();
+        assert!(built.bracket_signals_for("Rhystic Study").game_changer);
+        let served = read(&at.path, at.key).expect("the miss published a cache");
+        assert!(
+            served.bracket_signals_for("Rhystic Study").game_changer,
+            "a cached backfilled database keeps its curated signals"
+        );
     }
 
     #[test]
