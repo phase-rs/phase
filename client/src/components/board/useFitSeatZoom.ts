@@ -370,7 +370,10 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         if (cancelling || event === replaying || (event.target instanceof Node && held.contains(event.target))) return;
         const gesture = gestureOf(event);
         if (!gesture) return;
-        const own = gesture.pressed !== null && reaches(event.target, gesture.pressed);
+        const own = gesture.pressed !== null
+          && (reaches(event.target, gesture.pressed)
+            || (event.type === "pointerup"
+              && activations.capturedByOwner(gesture.id, event.target instanceof Element ? event.target : null)));
         if (!settled) {
           current.delete(gesture.id);
           queue.push({ event: cancelOf(gesture), gesture });

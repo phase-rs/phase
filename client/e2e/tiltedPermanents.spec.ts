@@ -89,6 +89,12 @@ const database = {
     "(As a Siege enters, choose an opponent to protect it. You and others can attack it. When it's defeated, exile it, then cast it transformed.)\nWhen this Siege enters, tap target artifact or creature an opponent controls and put a stun counter on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)"),
   "invasion of zendikar": battle("Invasion of Zendikar", "Green",
     "(As a Siege enters, choose an opponent to protect it. You and others can attack it. When it's defeated, exile it, then cast it transformed.)\nWhen this Siege enters, search your library for up to two basic land cards, put them onto the battlefield tapped, then shuffle."),
+  pacifism: {
+    name: "Pacifism", mana_cost: { type: "Cost", generic: 1, shards: ["White"] },
+    card_type: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura"] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    oracle_text: "Enchant creature\nEnchanted creature can't attack or block.", ...noAbilities,
+  },
 };
 type Key = keyof typeof database;
 
@@ -96,7 +102,7 @@ type Layout = "focused" | "split";
 type Setup = {
   seats: number; layout: Layout; display: "art_crop" | "full_card"; tapRotation: "mtga" | "classic";
   /** Creatures per seat (every second one tapped, a Thopter token among them). */
-  creatures: number; /** Extra rows of trouble: a tapped melded card, a tapped identical-card group (staggered, or expanded by its control), two-headed giant, spells on the stack. */ extras?: { meld?: boolean; group?: "staggered" | "expanded"; /** Copies in that group (3). */ copies?: number; /** Cards have images. */ art?: boolean; twoHG?: boolean; stack?: boolean; commander?: boolean; battles?: number; /** Lands per seat beyond the three, each with its own counters so none pile up. */ moreLands?: number; /** Artifacts per seat beyond Sol Ring, likewise distinct. */ moreArtifacts?: number }; /** "alternate" (default): every second creature and the lands but one tapped; "none"/"all" for the reflow check. */ tapped?: "alternate" | "none" | "all"; /** Indices of the creatures (and only those; no land) that are tapped, instead of the mode. */ tappedCreatures?: number[]; /** Equipment attached to each seat's first creature. */ equipment?: number; cardSize?: "small" | "medium" | "large"; /** Real spring animation instead of reduced motion. */ motion?: boolean; log?: "open" | "closed";
+  creatures: number; /** Extra rows of trouble: a tapped melded card, a tapped identical-card group (staggered, or expanded by its control), two-headed giant, spells on the stack. */ extras?: { meld?: boolean; group?: "staggered" | "expanded"; /** Copies in that group (3). */ copies?: number; /** Cards have images. */ art?: boolean; twoHG?: boolean; stack?: boolean; commander?: boolean; battles?: number; /** Lands per seat beyond the three, each with its own counters so none pile up. */ moreLands?: number; /** Artifacts per seat beyond Sol Ring, likewise distinct. */ moreArtifacts?: number }; /** "alternate" (default): every second creature and the lands but one tapped; "none"/"all" for the reflow check. */ tapped?: "alternate" | "none" | "all"; /** Indices of the creatures (and only those; no land) that are tapped, instead of the mode. */ tappedCreatures?: number[]; /** Equipment attached to each seat's first creature. */ equipment?: number; /** Pacifism Auras attached to each seat's second creature. */ auras?: number; /** One card exiled by the viewer's Sol Ring, so its exile ghost shows. */ exileGhost?: boolean; cardSize?: "small" | "medium" | "large"; /** Real spring animation instead of reduced motion. */ motion?: boolean; log?: "open" | "closed";
   /** A seat whose first three creatures are attacking you (Serra Angel has vigilance, so it stays untapped). */ attackingSeat?: number;
   /** The viewer's declare-attackers step: a click on a creature picks it and plays its lunge. */ declare?: boolean;
   /** A card of the list to stand last on each seat; the list's last one takes its place, so no card appears twice and stacks. */ lastCreature?: Key;
@@ -119,7 +125,7 @@ function boardObject(key: Key, id: number, owner: number, overrides: Record<stri
   };
 }
 
-function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatures, equipment = 0, extras = {}, attackingSeat, declare = false, lastCreature }: Setup) {
+function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatures, equipment = 0, auras = 0, exileGhost = false, extras = {}, attackingSeat, declare = false, lastCreature }: Setup) {
   const isTapped = (alternate: boolean) => (tappedCreatures ? false : mode === "all" ? true : mode === "none" ? false : alternate);
   const objects: ReturnType<typeof boardObject>[] = [];
   let nextId = 100;
@@ -141,6 +147,7 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
     for (let index = 0; index < (extras.battles ?? 0); index++) {
       objects.push(boardObject(index % 2 === 0 ? "invasion of kamigawa" : "invasion of zendikar", nextId++, seat, { tapped: isTapped(index % 2 === 0), defense: index + 1, counters: { defense: index + 1 } }));
     }
+    const creatureStart = objects.length;
     for (let index = 0; index < creatures; index++) {
       const tapped = tappedCreatures ? tappedCreatures.includes(index) : isTapped(index % 2 === 1);
       if (index === 2) {
@@ -157,6 +164,13 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
         objects.push(boardObject(key, nextId++, seat, { tapped, ...(index >= creatureKeys.length ? { counters: { charge: index } } : {}) }));
       }
     }
+    if (auras > 0 && objects.length - creatureStart >= 2) {
+      // Attached to each seat's second creature; the host lists it and it points back (both sides of the link).
+      const host = objects[creatureStart + 1];
+      const attached = Array.from({ length: auras }, () => boardObject("pacifism", nextId++, seat, { attached_to: { type: "Object", data: host.id } }));
+      Object.assign(host, { attachments: attached.map((object) => object.id) });
+      objects.push(...attached);
+    }
     if (equipment > 0) {
       // CR 301.5: Equipment is an artifact permanent attached to a creature; the host lists it and it points back (both sides of the link).
       const host = objects.find((object) => object.owner === seat && object.name === "Serra Angel");
@@ -172,7 +186,11 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
   // Isamaru as every seat's commander, in the command zone.
   const commanders = extras.commander ? Array.from({ length: seats }, (_, seat) => boardObject("isamaru", nextId++, seat, { zone: "Command", is_commander: true })) : [];
   const stackObjects = extras.stack ? [boardObject("serra angel", nextId++, 0, { zone: "Stack" }), boardObject("grizzly bears", nextId++, 0, { zone: "Stack" })] : [];
-  const all = [...objects, ...stackObjects, ...commanders];
+  const exileHost = exileGhost ? objects.find((object) => object.owner === 0 && object.name === "Sol Ring") : undefined;
+  const exiledObjects = exileHost ? [boardObject("grizzly bears", nextId++, 0, { zone: "Exile" })] : [];
+  const exiled = exiledObjects[0];
+  const exileLinks = exileHost && exiled ? [{ exiled_id: exiled.id, source_id: exileHost.id, kind: "TrackedBySource" }] : [];
+  const all = [...objects, ...exiledObjects, ...stackObjects, ...commanders];
   const formatConfig = extras.twoHG
     ? { ...nativeDefaults.format_config as Record<string, unknown>, format: "TwoHeadedGiant", team_based: true, min_players: 4, max_players: 4, starting_life: 30 }
     : nativeDefaults.format_config;
@@ -184,7 +202,7 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
     seat_order: Array.from({ length: seats }, (_, id) => id),
     objects: Object.fromEntries(all.map((object) => [object.id, object])),
     battlefield: objects.map((object) => object.id),
-    stack: stackObjects.map((object) => ({ id: object.id, source_id: object.id, controller: 0, kind: { type: "Spell", data: { card_id: object.id, actual_mana_spent: 4 } } })), exile: [], command_zone: commanders.map((object) => object.id), next_object_id: 5000,
+    stack: stackObjects.map((object) => ({ id: object.id, source_id: object.id, controller: 0, kind: { type: "Spell", data: { card_id: object.id, actual_mana_spent: 4 } } })), exile: exiledObjects.map((object) => object.id), ...(exileLinks.length ? { exile_links: exileLinks } : {}), command_zone: commanders.map((object) => object.id), next_object_id: 5000,
     priority_player: 0, priority_passes: [],
     waiting_for: { type: "Priority", data: { player: 0 } },
     priority_passing_modes: { 0: "FullControl" },
@@ -2130,6 +2148,252 @@ for (const [width, height, hasTouch] of [[1024, 768, false], [1920, 1080, false]
         });
         expect(problems, `seat ${seat}`).toEqual([]);
       }
+    });
+  });
+}
+
+for (const input of ["mouse", "touch"] as const) {
+  test.describe(`a tap on an attached Equipment still reaches its card (${input})`, () => {
+    test.use({ hasTouch: input === "touch" });
+    test(`a tap on an attached Equipment still reaches its card (${input})`, async ({ page }) => {
+      await page.setViewportSize({ width: 1366, height: 1024 });
+      await loadBoard(page, { seats: 3, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", equipment: 2 });
+      await page.waitForTimeout(5000);
+      await expect(page.locator("[data-seat-hold]")).toHaveCount(0);
+
+      const hostSelector = "[data-permanent-card]:has([data-attach-peek])";
+      const viewerHosts = page.getByTestId("player-area-0").locator(hostSelector);
+      const host = (await viewerHosts.count()) > 0
+        ? viewerHosts.first()
+        : page.locator(`[data-testid^="player-area-"]:not([data-testid="player-area-0"]) ${hostSelector}`).first();
+      await host.click({ force: true });
+      await page.waitForTimeout(1500);
+
+      const at = await page.evaluate(() => {
+        const attachments = Array.from(document.querySelectorAll("[data-attach-peek] [data-permanent-card]"));
+        for (const attachment of attachments) {
+          const host = attachment.closest("[data-attach-peek]")?.closest("[data-permanent-card]");
+          if (!host) continue;
+          const rect = attachment.getBoundingClientRect();
+          const cols = 12;
+          const rows = 12;
+          for (let c = cols - 1; c >= 0; c--) {
+            for (let r = 0; r < rows; r++) {
+              const x = rect.left + ((c + 0.5) / cols) * rect.width;
+              const y = rect.top + ((r + 0.5) / rows) * rect.height;
+              if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue;
+              const hit = document.elementFromPoint(x, y);
+              if (!hit || hit.closest("[data-permanent-card]") !== attachment) continue;
+              const seen = { hostPointerUp: 0, attachmentPointerUp: 0, hostClick: 0, attachmentClick: 0 };
+              Reflect.set(window, "tapSeen", seen);
+              const landsOn = (event: Event, card: Element) => event.target instanceof Element && event.target.closest("[data-permanent-card]") === card;
+              host.addEventListener("pointerup", (event) => { if (landsOn(event, host)) seen.hostPointerUp += 1; });
+              attachment.addEventListener("pointerup", (event) => { if (landsOn(event, attachment)) seen.attachmentPointerUp += 1; });
+              host.addEventListener("click", (event) => { if (landsOn(event, host)) seen.hostClick += 1; });
+              attachment.addEventListener("click", (event) => { if (landsOn(event, attachment)) seen.attachmentClick += 1; });
+              return { x, y };
+            }
+          }
+        }
+        throw new Error("no point on an attached Equipment");
+      });
+
+      if (input === "touch") await page.touchscreen.tap(at.x, at.y);
+      else await page.mouse.click(at.x, at.y);
+      await page.waitForTimeout(700);
+
+      const seen: unknown = await page.evaluate(() => Reflect.get(window, "tapSeen"));
+      expect(seen).toEqual(input === "mouse"
+        ? { hostPointerUp: 1, attachmentPointerUp: 0, hostClick: 1, attachmentClick: 0 }
+        : { hostPointerUp: 1, attachmentPointerUp: 0, hostClick: 0, attachmentClick: 1 });
+    });
+  });
+}
+
+// Every control in a seat still gets its tap: the seat guard refuses a lift whose press did not end where it began,
+// so a pointer captured by another element (a host card, an exile ghost, a command-zone card, a drag handle) must not
+// turn an honest tap into a refusal. The sweep copies the guard's PRESS_TARGET selector, taps every control with a
+// visible point, and stops clicks at document capture so no tap changes the game and one page serves the sweep.
+type SweepControl = { seat: string; tag: string; objectId: string | null; label: string; element: Element; x: number; y: number };
+type SweepProbe = {
+  controls: SweepControl[]; skipped: number; current: Element | null;
+  pointerUpWindow: number; pointerUpDocument: number; clickWindow: number; clickDocument: number;
+  clickTarget: "self" | "other" | "none"; capture: string;
+};
+type SweepRecord = { seat: string; tag: string; objectId: string | null; label: string; capturedBy: string; clickTarget: "self" | "other" | "none"; refused: string[] };
+const SWEEP_SELECTOR = '[data-permanent-card], [data-grouped-ids], [data-object-id], [data-command-dock], a, button, input, select, textarea, [tabindex], [role="button"]';
+
+for (const input of ["mouse", "touch"] as const) {
+  test.describe(`every control in a seat still gets its tap (${input})`, () => {
+    test.use({ hasTouch: input === "touch" });
+    test(`every control in a seat still gets its tap (${input})`, async ({ page }) => {
+      test.setTimeout(300_000);
+      await page.setViewportSize({ width: 1366, height: 1024 });
+      await loadBoard(page, {
+        seats: 3, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none",
+        equipment: 2, auras: 1, exileGhost: true, extras: { group: "staggered", commander: true, battles: 2, moreArtifacts: 2 },
+      });
+      await page.waitForTimeout(5000);
+      await expect(page.locator("[data-seat-hold]")).toHaveCount(0);
+
+      // Fan out the attachments as the attached-Equipment test does.
+      const hostSelector = "[data-permanent-card]:has([data-attach-peek])";
+      const viewerHosts = page.getByTestId("player-area-0").locator(hostSelector);
+      const host = (await viewerHosts.count()) > 0
+        ? viewerHosts.first()
+        : page.locator(`[data-testid^="player-area-"]:not([data-testid="player-area-0"]) ${hostSelector}`).first();
+      await host.click({ force: true });
+      await page.waitForTimeout(1500);
+      await expect(page.locator("[data-seat-hold]")).toHaveCount(0);
+
+      const initial = await page.evaluate((selectors) => {
+        const labelOf = (element: Element): string => {
+          const aria = element.getAttribute("aria-label");
+          if (aria && aria.trim()) return aria.trim();
+          return (element.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 30);
+        };
+        const objectIdOf = (element: Element): string | null => {
+          const value = element.getAttribute("data-object-id");
+          return value && value.trim() ? value.trim() : null;
+        };
+        const probe: SweepProbe = {
+          controls: [], skipped: 0, current: null,
+          pointerUpWindow: 0, pointerUpDocument: 0, clickWindow: 0, clickDocument: 0,
+          clickTarget: "none", capture: "none",
+        };
+        Reflect.set(window, "__sweepProbe", probe);
+        const options = { capture: true };
+        window.addEventListener("pointerup", () => { probe.pointerUpWindow += 1; }, options);
+        window.addEventListener("click", (event) => {
+          probe.clickWindow += 1;
+          const target = event.target instanceof Element ? event.target.closest(selectors) : null;
+          probe.clickTarget = target === null ? "none" : target === probe.current ? "self" : "other";
+        }, options);
+        document.addEventListener("pointerup", () => { probe.pointerUpDocument += 1; }, options);
+        document.addEventListener("click", (event) => {
+          probe.clickDocument += 1;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }, options);
+        window.addEventListener("gotpointercapture", (event) => {
+          const target = event.target instanceof Element ? event.target.closest(selectors) : null;
+          if (!target) {
+            probe.capture = "none";
+            return;
+          }
+          probe.capture = target === probe.current
+            ? "self"
+            : `other: ${objectIdOf(target) ?? (labelOf(target) || target.tagName.toLowerCase())}`;
+        }, options);
+        for (const seatEl of Array.from(document.querySelectorAll("[data-play-surface]"))) {
+          const seat = seatEl.getAttribute("data-play-surface") ?? "";
+          for (const element of Array.from(seatEl.querySelectorAll(selectors))) {
+            const rect = element.getBoundingClientRect();
+            let point: { x: number; y: number } | null = null;
+            if (rect.width > 0 && rect.height > 0) {
+              const grid = 12;
+              for (let row = 0; row < grid && point === null; row++) {
+                for (let col = 0; col < grid && point === null; col++) {
+                  const x = rect.left + ((col + 0.5) / grid) * rect.width;
+                  const y = rect.top + ((row + 0.5) / grid) * rect.height;
+                  if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue;
+                  const hit = document.elementFromPoint(x, y);
+                  if (hit && hit.closest(selectors) === element) point = { x, y };
+                }
+              }
+            }
+            if (point === null) {
+              probe.skipped += 1;
+              continue;
+            }
+            probe.controls.push({ seat, tag: element.tagName.toLowerCase(), objectId: objectIdOf(element), label: labelOf(element), element, x: point.x, y: point.y });
+          }
+        }
+        return { count: probe.controls.length, skipped: probe.skipped };
+      }, SWEEP_SELECTOR);
+
+      let skipped = initial.skipped;
+      const records: SweepRecord[] = [];
+      for (let index = 0; index < initial.count; index++) {
+        await expect(page.locator("[data-seat-hold]")).toHaveCount(0, { timeout: 5000 });
+        const point = await page.evaluate(({ index, selectors }) => {
+          const value: unknown = Reflect.get(window, "__sweepProbe");
+          if (!value) throw new Error("sweep probe missing");
+          const probe = value as SweepProbe;
+          const control = probe.controls[index];
+          if (!control) return null;
+          probe.current = control.element;
+          probe.pointerUpWindow = 0;
+          probe.pointerUpDocument = 0;
+          probe.clickWindow = 0;
+          probe.clickDocument = 0;
+          probe.clickTarget = "none";
+          probe.capture = "none";
+          const visiblePoint = (x: number, y: number) => {
+            if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return false;
+            const hit = document.elementFromPoint(x, y);
+            return hit !== null && hit.closest(selectors) === control.element;
+          };
+          if (control.element.isConnected && visiblePoint(control.x, control.y)) return { x: control.x, y: control.y };
+          if (!control.element.isConnected) return null;
+          const rect = control.element.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            const grid = 12;
+            for (let row = 0; row < grid; row++) {
+              for (let col = 0; col < grid; col++) {
+                const x = rect.left + ((col + 0.5) / grid) * rect.width;
+                const y = rect.top + ((row + 0.5) / grid) * rect.height;
+                if (visiblePoint(x, y)) {
+                  control.x = x;
+                  control.y = y;
+                  return { x, y };
+                }
+              }
+            }
+          }
+          return null;
+        }, { index, selectors: SWEEP_SELECTOR });
+        if (point === null) {
+          skipped += 1;
+          continue;
+        }
+
+        if (input === "touch") await page.touchscreen.tap(point.x, point.y);
+        else await page.mouse.click(point.x, point.y);
+        await page.waitForFunction(() => {
+          const value: unknown = Reflect.get(window, "__sweepProbe");
+          return value !== undefined && (value as SweepProbe).clickWindow > 0;
+        }, undefined, { timeout: 400 }).catch(() => undefined);
+        if (input === "mouse") await page.mouse.move(0, 0);
+        const opened = await page.evaluate(() => document.querySelector('[role="dialog"], [data-card-preview]') !== null);
+        if (opened) {
+          await page.keyboard.press("Escape");
+          await page.waitForTimeout(100);
+        }
+
+        const record = await page.evaluate((index) => {
+          const value: unknown = Reflect.get(window, "__sweepProbe");
+          if (!value) throw new Error("sweep probe missing");
+          const probe = value as SweepProbe;
+          const control = probe.controls[index];
+          const refused: string[] = [];
+          if (probe.pointerUpWindow > 0 && probe.pointerUpDocument === 0) refused.push("pointerup");
+          if (probe.clickWindow > 0 && probe.clickDocument === 0) refused.push("click");
+          return {
+            seat: control.seat, tag: control.tag, objectId: control.objectId, label: control.label,
+            capturedBy: probe.capture, clickTarget: probe.clickTarget, refused,
+          };
+        }, index);
+        console.log(`SWEEP ${input} ${JSON.stringify(record)}`);
+        records.push(record);
+      }
+
+      const capturedByOther = records.filter((record) => record.capturedBy.startsWith("other")).length;
+      const refused = records.filter((record) => record.refused.length > 0).length;
+      console.log(`SWEEP ${input} total=${records.length} skipped=${skipped} capturedByOther=${capturedByOther} refused=${refused}`);
+      expect(records.length).toBeGreaterThanOrEqual(40);
+      expect(capturedByOther).toBeGreaterThanOrEqual(1);
+      expect(records.flatMap((record) => record.refused)).toEqual([]);
     });
   });
 }

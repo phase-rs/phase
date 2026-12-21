@@ -1534,6 +1534,155 @@ describe("useFitSeatZoom", () => {
         }
       },
     );
+
+    const attachedPress = async (route: "live" | "picture") => {
+      vi.stubGlobal("PointerEvent", Touch);
+      const view = render(<Seat strayLand />);
+      await pass(5000);
+      const content = view.getByTestId("content");
+      const host = content.querySelector<HTMLElement>('[data-permanent-card="1"]')!;
+      const attachment = document.createElement("div");
+      attachment.className = "attachment-card";
+      attachment.dataset.permanentCard = "9";
+      attachment.dataset.objectIncarnation = "1";
+      attachment.append(document.createElement("span"));
+      host.append(attachment);
+      const seen = { host: [] as string[], attachment: [] as string[] };
+      for (const [name, node] of [["host", host], ["attachment", attachment]] as const) {
+        for (const type of ["pointerup", "pointercancel", "click"]) {
+          node.addEventListener(type, (event) => {
+            if (event.target === node) seen[name].push(type);
+          });
+        }
+      }
+      content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      await pass(910);
+      const hold = view.container.querySelector<HTMLElement>("[data-seat-hold]")!;
+      const pictureAttachment = hold.querySelector<Element>(".attachment-card")!;
+      vi.spyOn(document, "elementFromPoint").mockImplementation(() => (hold.style.display === "none" ? attachment : pictureAttachment));
+      const id = 73;
+      const press = async () => {
+        if (route === "live") nativePointer(attachment, "pointerdown", id);
+        else {
+          pictureAttachment.dispatchEvent(new Touch("pointerdown", { pointerId: id, bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+          await pass(60);
+        }
+        attachment.setPointerCapture(id);
+        nativePointer(attachment, "gotpointercapture", id);
+        host.setPointerCapture(id);
+        nativePointer(host, "gotpointercapture", id);
+      };
+      return { view, content, host, attachment, seen, hold, press, id };
+    };
+    const fire = (node: Element, type: string, pointerId?: number, detail = 1) => {
+      const event = pointerId === undefined
+        ? new MouseEvent(type, { bubbles: true, cancelable: true, detail })
+        : new Touch(type, { bubbles: true, cancelable: true, pointerId, detail });
+      node.dispatchEvent(event);
+      return event;
+    };
+
+    it.each(["live", "picture"] as const)(
+      "delivers a captured press's lift and click on the host (%s)",
+      async (route) => {
+        const { host, seen, press, id } = await attachedPress(route);
+        await press();
+        const up = fire(host, "pointerup", id);
+        expect(up.defaultPrevented).toBe(false);
+        const click = fire(host, "click", id);
+        expect(click.defaultPrevented).toBe(false);
+        expect(seen.host).toEqual(["pointerup", "click"]);
+        expect(seen.attachment).toEqual([]);
+      },
+    );
+
+    it.each(["live", "picture"] as const)(
+      "delivers a click on the attachment after a captured press lifts on the host (%s)",
+      async (route) => {
+        const { host, attachment, seen, press, id } = await attachedPress(route);
+        await press();
+        expect(fire(host, "pointerup", id).defaultPrevented).toBe(false);
+        const click = fire(attachment, "click", id);
+        expect(click.defaultPrevented).toBe(false);
+        expect(seen.host).toEqual(["pointerup"]);
+        expect(seen.attachment).toEqual(["click"]);
+      },
+    );
+
+    it.each((["live", "picture"] as const).flatMap((route) =>
+      (["host", "attachment"] as const).map((target) => [target, route] as const)))(
+      "delivers an ID-less click on the %s after a %s press lifts on the host",
+      async (target, route) => {
+        const { host, attachment, seen, press, id } = await attachedPress(route);
+        await press();
+        expect(fire(host, "pointerup", id).defaultPrevented).toBe(false);
+        const click = fire(target === "host" ? host : attachment, "click");
+        expect(click.defaultPrevented).toBe(false);
+        expect(seen.host).toEqual(target === "host" ? ["pointerup", "click"] : ["pointerup"]);
+        expect(seen.attachment).toEqual(target === "attachment" ? ["click"] : []);
+      },
+    );
+
+    it.each((["live", "picture"] as const).flatMap((route) =>
+      (["attachment", "host"] as const).flatMap((stale) =>
+        (["host", "attachment"] as const).flatMap((late) =>
+          (["pointer", "compatibility"] as const).map((kind) => [route, stale, late, kind] as const)))))(
+      "refuses a captured press (%s): stale %s, late %s %s click",
+      async (route, stale, late, kind) => {
+        const { host, attachment, seen, press, id } = await attachedPress(route);
+        await press();
+        if (stale === "attachment") attachment.dataset.objectIncarnation = "2";
+        else host.dataset.objectIncarnation = "2";
+        const up = fire(host, "pointerup", id);
+        expect(up.defaultPrevented).toBe(true);
+        expect(seen.host).not.toContain("pointerup");
+        expect(seen.attachment).not.toContain("pointerup");
+        expect(seen.attachment.filter((type) => type === "pointercancel")).toHaveLength(1);
+        expect(seen.host).not.toContain("pointercancel");
+        const click = fire(late === "host" ? host : attachment, "click", kind === "pointer" ? id : undefined);
+        expect(click.defaultPrevented).toBe(true);
+        expect(seen.host).not.toContain("click");
+        expect(seen.attachment).not.toContain("click");
+      },
+    );
+
+    it.each(["live", "picture"] as const)(
+      "refuses a click on a third control with the captured press's pointer ID (%s)",
+      async (route) => {
+        const { host, content, press, id } = await attachedPress(route);
+        const third = content.appendChild(document.createElement("button"));
+        const clicked = vi.fn();
+        third.addEventListener("click", clicked);
+        await press();
+        expect(fire(host, "pointerup", id).defaultPrevented).toBe(false);
+        const click = fire(third, "click", id);
+        expect(click.defaultPrevented).toBe(true);
+        expect(clicked).not.toHaveBeenCalled();
+      },
+    );
+
+    it("clears the picture within 300 ms of a replayed captured press lifting on the host", async () => {
+      const { view, host, press, id } = await attachedPress("picture");
+      await press();
+      fire(host, "pointerup", id);
+      await pass(300);
+      expect(view.container.querySelector("[data-seat-hold]")).toBeNull();
+    });
+
+    it("accepts a double click on the host through a captured press", async () => {
+      const { host, press, id } = await attachedPress("live");
+      const dblclicked = vi.fn();
+      host.addEventListener("dblclick", dblclicked);
+      await press();
+      expect(fire(host, "pointerup", id).defaultPrevented).toBe(false);
+      expect(fire(host, "click", id, 1).defaultPrevented).toBe(false);
+      await press();
+      expect(fire(host, "pointerup", id).defaultPrevented).toBe(false);
+      expect(fire(host, "click", id, 2).defaultPrevented).toBe(false);
+      const dbl = fire(host, "dblclick", id, 2);
+      expect(dbl.defaultPrevented).toBe(false);
+      expect(dblclicked).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("fits a mounted split pane again when Mutavault animates, and gives the size back when it stops", async () => {

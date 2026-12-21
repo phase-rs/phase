@@ -83,6 +83,15 @@ interface LivePress {
   origin: PressIdentity;
   current: ReturnType<typeof seatAuthority>;
   capture: Element | null;
+  owner: PressIdentity | null;
+}
+
+/** Whether an event lands where the press may end: its source, or a containing owner that captured it. */
+function mayEnd(live: LivePress, target: Element | null): boolean {
+  return live.current(live.origin, target)
+    || (live.owner !== null
+      && live.current(live.origin, live.origin.control)
+      && live.current(live.owner, target));
 }
 
 // A cancelled press must still reject a late compatibility click without
@@ -100,6 +109,7 @@ function destinationOf(control: Element) {
 interface Activation {
   id: number;
   destination: symbol;
+  ownerDestination?: symbol;
   seatId: string | undefined;
   live: LivePress | null;
   released: boolean;
@@ -141,13 +151,13 @@ function reject(press: Activation) {
   const live = press.live;
   if (!live) return;
   press.live = null;
-  const control = live.origin.control;
-  clicks.delete(control);
-  const capture = live.capture ?? control;
+  clicks.delete(live.origin.control);
+  if (live.owner) clicks.delete(live.owner.control);
+  const capture = live.capture ?? live.origin.control;
   if (capture.hasPointerCapture?.(press.id)) capture.releasePointerCapture(press.id);
   const cancel = new PointerEvent("pointercancel", { bubbles: true, pointerId: press.id });
   cancelling = cancel;
-  control.dispatchEvent(cancel);
+  live.origin.control.dispatchEvent(cancel);
   cancelling = undefined;
 }
 
@@ -162,7 +172,7 @@ function endPress(press: Activation, event: MouseEvent, target: Element | null) 
   // An uncaptured drag may legitimately end off the card. Validate the
   // source in that case; a click must always land on the original control.
   const at = live && !click && !live.capture && !live.origin.control.contains(target) ? live.origin.control : target;
-  if (!live || !live.current(live.origin, at)) {
+  if (!live || !mayEnd(live, at)) {
     event.preventDefault();
     event.stopImmediatePropagation();
     stopped = true;
@@ -173,11 +183,11 @@ function endPress(press: Activation, event: MouseEvent, target: Element | null) 
   if (active.get(press.id) !== press) return stopped;
   if (click) {
     if (press.live) {
-      const control = press.live.origin.control;
-      const pair = clicks.get(control);
-      if (event.detail === 1) clicks.set(control, { first: press.live, paired: false });
-      else if (event.detail === 2 && pair && pair.first.current(pair.first.origin, target)) pair.paired = true;
-      else clicks.delete(control);
+      const landed = target?.closest(PRESS_TARGET) ?? press.live.origin.control;
+      const pair = clicks.get(landed);
+      if (event.detail === 1) clicks.set(landed, { first: press.live, paired: false });
+      else if (event.detail === 2 && pair && mayEnd(pair.first, target)) pair.paired = true;
+      else clicks.delete(landed);
     }
     forget(press);
   } else {
@@ -208,7 +218,8 @@ function onNativeEnd(event: MouseEvent) {
       released && (live ? live.content.parentElement === surface : seatId === surface?.dataset.playSurface));
     if (!pending.length) return undefined;
     // An unmatched release cannot authorize a replacement control.
-    return uniqueRelease(pending.filter((candidate) => candidate.destination === key)) ?? null;
+    return uniqueRelease(pending.filter((candidate) =>
+      candidate.destination === key || (key !== undefined && candidate.ownerDestination === key))) ?? null;
   };
   const press = compatible ? compatibilityRelease() : active.get((event as PointerEvent).pointerId ?? 0);
   if (press === undefined) return;
@@ -235,8 +246,14 @@ function watchWindow() {
     forget(old);
   }, options);
   window.addEventListener("gotpointercapture", (event) => {
-    const live = active.get(event.pointerId)?.live;
-    if (live && event.target instanceof Element) live.capture = event.target;
+    const press = active.get(event.pointerId);
+    const live = press?.live;
+    if (!press || !live || !(event.target instanceof Element)) return;
+    live.capture = event.target;
+    const control = event.target.closest(PRESS_TARGET);
+    const owner = control && control !== live.origin.control && control.contains(live.origin.control) ? control : null;
+    live.owner = owner ? pressIdentity(owner) : null;
+    press.ownerDestination = owner ? destinationOf(owner) : undefined;
   }, options);
   window.addEventListener("pointerup", onNativeEnd, options);
   window.addEventListener("pointercancel", onNativeEnd, options);
@@ -245,6 +262,7 @@ function watchWindow() {
 
 export interface SeatActivationTracker {
   claim(event: PointerEvent): void;
+  capturedByOwner(id: number, target: Element | null): boolean;
   finish(event: PointerEvent): boolean;
   finishRejected(event: PointerEvent): boolean;
   cancel(id: number, end?: PointerEvent): boolean;
@@ -270,7 +288,7 @@ export function trackSeatActivations(content: HTMLElement): SeatActivationTracke
     watchWindow();
     active.set(id, {
       id, seatId: seat.dataset.playSurface, destination: destinationOf(control), released: false,
-      live: { content, origin: pressIdentity(control), current: seatAuthority(content, seat), capture: null },
+      live: { content, origin: pressIdentity(control), current: seatAuthority(content, seat), capture: null, owner: null },
     });
   };
   const doubleClick = (event: MouseEvent) => {
@@ -279,7 +297,7 @@ export function trackSeatActivations(content: HTMLElement): SeatActivationTracke
     if (!control) return;
     const pair = clicks.get(control);
     clicks.delete(control);
-    if (pair?.paired && pair.first.current(pair.first.origin, target)) return;
+    if (pair?.paired && mayEnd(pair.first, target)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
   };
@@ -290,6 +308,11 @@ export function trackSeatActivations(content: HTMLElement): SeatActivationTracke
       if (owners.has(event)) return;
       const press = active.get(event.pointerId ?? 0);
       if (press) owners.set(event, press);
+    },
+    capturedByOwner(id: number, target: Element | null) {
+      const live = active.get(id)?.live;
+      if (!live || live.content !== content || !live.owner || !target) return false;
+      return target.closest(PRESS_TARGET) === live.owner.control;
     },
     finish(event: PointerEvent) {
       if (event.type !== "pointerup" && event.type !== "pointercancel") return false;
