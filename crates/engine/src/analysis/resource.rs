@@ -10234,6 +10234,7 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // append-only event journals a loop pumps.
     s.zone_changes_this_turn.clear();
     s.battlefield_entry_observations.clear();
+    s.zone_change_after_appearances.clear();
     // Indexes the ledger cleared above; a loop that passes an instruction
     // boundary advances it every period.
     s.instruction_boundary_marks.clear();

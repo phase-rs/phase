@@ -2714,6 +2714,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // entrant's projection carries its card_id/printed_ref, which other players may not see
     // (CR 708.5).
     filtered.battlefield_entry_observations.clear();
+    // CR 603.6c + CR 603.10: engine-internal after-event appearance snapshots
+    // for the same zone-change ledger; no client consumes them.
+    filtered.zone_change_after_appearances.clear();
     // CR 400.2 + CR 401.2 + CR 603.3: a held as-enters roll's trigger contexts are
     // engine continuations that the settled release puts on the stack. They latch
     // their sources' full contexts (cast payments, LKI names), so a card now hidden

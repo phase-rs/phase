@@ -5194,18 +5194,24 @@ pub(crate) fn matches_target_filter_on_zone_change_after_event(
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> bool {
-    let Some(live) = state.objects.get(&record.object_id).filter(|live| {
-        live.zone == record.to_zone
-            && record
-                .entered_incarnation
-                .is_none_or(|incarnation| live.incarnation == incarnation)
-    }) else {
+    let after_event_snapshot = state
+        .objects
+        .get(&record.object_id)
+        .filter(|live| {
+            live.zone == record.to_zone
+                && record
+                    .entered_incarnation
+                    .is_none_or(|incarnation| live.incarnation == incarnation)
+        })
+        .map(|live| {
+            live.snapshot_for_zone_change(record.object_id, record.from_zone, record.to_zone)
+        })
+        .or_else(|| state.zone_change_after_appearance(record).cloned());
+    let Some(mut post_move) = after_event_snapshot else {
         return matches_target_filter_on_zone_change_record_licensed(
             state, record, licensed, filter, ctx,
         );
     };
-    let mut post_move =
-        live.snapshot_for_zone_change(record.object_id, record.from_zone, record.to_zone);
     // The live snapshot supplies the after-event appearance; the move record keeps
     // the identity and provenance of the object whose zone change this is.
     post_move.trigger_source_context = record.trigger_source_context.clone();

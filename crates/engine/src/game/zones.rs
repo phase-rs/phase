@@ -2244,12 +2244,40 @@ pub(crate) fn move_to_zone_with_entry_flags(
         stamp_departure_instruction_lead(state, &mut zone_change_record, events.len());
     }
     stamp_library_pile_seat(state, &mut zone_change_record);
+    record_zone_change_after_appearance(state, object_id, from, to, &zone_change_record);
     events.push(GameEvent::ZoneChanged {
         object_id,
         from: Some(from),
         to,
         record: Box::new(zone_change_record),
     });
+}
+
+/// CR 603.6c + CR 603.10: snapshot the moved card as it appears in its destination
+/// zone when the move completes, keyed by the move's ledger index. An "after the
+/// event" zone-change observer reads this row if the card moves on before trigger
+/// collection (a spell that destroys a creature and returns it), instead of falling
+/// back to the pre-move record.
+fn record_zone_change_after_appearance(
+    state: &mut GameState,
+    object_id: ObjectId,
+    from: Zone,
+    to: Zone,
+    record: &ZoneChangeRecord,
+) {
+    let after = state.objects.get(&object_id).map(|moved| {
+        let mut after = moved.snapshot_for_zone_change(object_id, Some(from), to);
+        after.turn_zone_change_index = record.turn_zone_change_index;
+        after.recorded_turn_number = record.recorded_turn_number;
+        after.entered_incarnation = record.entered_incarnation;
+        after.arrival = record.arrival;
+        after
+    });
+    if let Some(after) = after {
+        state
+            .zone_change_after_appearances
+            .insert(record.turn_zone_change_index, after);
+    }
 }
 
 /// Attach the display pile key to the delivered move. Only the event carries it,
@@ -4071,6 +4099,7 @@ pub fn move_to_library_at_index(
         stamp_departure_instruction_lead(state, &mut zone_change_record, events.len());
     }
     stamp_library_pile_seat(state, &mut zone_change_record);
+    record_zone_change_after_appearance(state, object_id, from, Zone::Library, &zone_change_record);
     events.push(GameEvent::ZoneChanged {
         object_id,
         from: Some(from),

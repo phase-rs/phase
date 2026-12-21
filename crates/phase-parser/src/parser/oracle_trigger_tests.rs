@@ -19,12 +19,13 @@ use crate::types::ability::{
     DamageAmountThreshold, DamageChannel, DamageModification, DamageSource,
     DelayedTriggerCondition, DelayedTriggerLifetime, DiscardSelfScope, Duration, Effect,
     EffectScope, FilterProp, ManaContribution, ManaProduction, ManaSpendPermission, ModalChoice,
-    ObjectProperty, ObjectScope, PerPlayerScope, PerpetualGrantModification, PerpetualModification,
-    PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValue, PtValueScope,
-    QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SeatDirection, SharedQuality,
-    SiblingCondition, SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition,
-    TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter, WheneverEventExpiry,
-    XModification, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner, ZoneRef,
+    ObjectProperty, ObjectScope, OriginConstraint, PerPlayerScope, PerpetualGrantModification,
+    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat,
+    PtValue, PtValueScope, QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SeatDirection,
+    SharedQuality, SiblingCondition, SubAbilityLink, TapStateChange, TargetFilter,
+    TriggerCondition, TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter,
+    WheneverEventExpiry, XModification, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner,
+    ZoneRef,
 };
 use crate::types::ability::{
     IllegalTargetsDisposition, NumberQuality, Parity, SpentColor, StaticCondition, StaticDefinition,
@@ -29230,20 +29231,30 @@ fn trigger_face_down_creature_dies() {
 
 #[test]
 fn trigger_put_into_your_graveyard_no_origin() {
-    // CR 109.2 + CR 110.1: "creature" (not "creature card") names a
-    // battlefield permanent, so an unqualified graveyard move defaults there.
+    // Aetherworks Marvel (verbatim MTGJSON Oracle text): "a permanent you control"
+    // (not "a permanent card") names a battlefield permanent, so an unqualified
+    // graveyard move defaults to the battlefield.
     let def = parse_trigger_line(
-        "Whenever a creature is put into your graveyard, draw a card.",
-        "Some Card",
+        "Whenever a permanent you control is put into a graveyard, you get {E} (an energy counter).",
+        "Aetherworks Marvel",
     );
     assert_eq!(def.mode, TriggerMode::ChangesZone);
     assert_eq!(def.origin, Some(Zone::Battlefield));
     assert_eq!(def.destination, Some(Zone::Graveyard));
+    let Some(TargetFilter::Typed(tf)) = &def.valid_card else {
+        panic!(
+            "expected a Typed permanent subject, got {:?}",
+            def.valid_card
+        );
+    };
+    assert!(
+        tf.type_filters.contains(&TypeFilter::Permanent),
+        "expected the Permanent subject, got {tf:?}"
+    );
     assert_eq!(
-        def.valid_target,
-        Some(TargetFilter::Typed(
-            TypedFilter::default().controller(ControllerRef::You)
-        ))
+        tf.controller,
+        Some(ControllerRef::You),
+        "expected a permanent you control, got {tf:?}"
     );
 }
 
@@ -53126,7 +53137,14 @@ fn enchanted_permanent_graveyard_subjects_default_to_battlefield_origin() {
     assert_eq!(genju.mode, TriggerMode::ChangesZone);
     assert_eq!(genju.origin, Some(Zone::Battlefield));
     assert_eq!(genju.destination, Some(Zone::Graveyard));
+    assert_eq!(
+        genju.valid_card,
+        Some(TargetFilter::AttachedTo),
+        "CR 702.5a: a definite enchanted host subject is the Aura's host"
+    );
 
+    // Gremlin Infestation's printed text (g.jsonl:413): "enchanted artifact"
+    // is parsed by the shared attached-to reader, not a zone-change-only pass.
     let gremlin = parse_trigger_line(
         "When enchanted artifact is put into a graveyard, create a 2/2 red Gremlin creature token.",
         "Gremlin Infestation",
@@ -53134,33 +53152,155 @@ fn enchanted_permanent_graveyard_subjects_default_to_battlefield_origin() {
     assert_eq!(gremlin.mode, TriggerMode::ChangesZone);
     assert_eq!(gremlin.origin, Some(Zone::Battlefield));
     assert_eq!(gremlin.destination, Some(Zone::Graveyard));
+    assert_eq!(
+        gremlin.valid_card,
+        Some(TargetFilter::AttachedTo),
+        "CR 702.5a: enchanted artifact must resolve to AttachedTo"
+    );
+
+    // CR 303.4: indefinite "an enchanted creature" stays EnchantedBy.
+    let eidolon = parse_trigger_line(
+        "Whenever an enchanted creature dies, draw a card for each Aura you controlled that was attached to it.",
+        "Hateful Eidolon",
+    );
+    assert_eq!(eidolon.mode, TriggerMode::ChangesZone);
+    let Some(TargetFilter::Typed(tf)) = &eidolon.valid_card else {
+        panic!(
+            "expected a Typed enchanted-creature subject, got {:?}",
+            eidolon.valid_card
+        );
+    };
+    assert!(
+        tf.properties
+            .iter()
+            .any(|prop| matches!(prop, FilterProp::EnchantedBy)),
+        "Hateful Eidolon's indefinite \"an enchanted creature\" stays EnchantedBy, got {tf:?}"
+    );
 }
 
 #[test]
 fn card_subjects_and_from_anywhere_keep_unrestricted_origin() {
-    let exile_card = parse_trigger_line(
-        "Whenever a creature card is put into exile from anywhere, draw a card.",
-        "Some Card",
+    // Sand Scout (verbatim Oracle text; absent from the fixture): "land cards
+    // ... from anywhere" keeps the unrestricted origin and Land + Card + Owned.
+    let sand_scout = parse_trigger_line(
+        "Whenever one or more land cards are put into your graveyard from anywhere, create a 1/1 red, green, and white Sand Warrior creature token. This ability triggers only once each turn.",
+        "Sand Scout",
     );
+    assert_eq!(sand_scout.mode, TriggerMode::ChangesZoneAll);
+    assert_eq!(sand_scout.origin, None);
+    assert_eq!(sand_scout.destination, Some(Zone::Graveyard));
+    assert!(sand_scout.batched);
+    let Some(TargetFilter::Typed(tf)) = &sand_scout.valid_card else {
+        panic!(
+            "expected Sand Scout's Typed land-card subject, got {:?}",
+            sand_scout.valid_card
+        );
+    };
+    assert!(
+        tf.type_filters.contains(&TypeFilter::Land),
+        "Sand Scout must keep the Land type, got {tf:?}"
+    );
+    assert!(
+        tf.type_filters.contains(&TypeFilter::Card),
+        "Sand Scout must keep the Card type, got {tf:?}"
+    );
+    assert!(
+        tf.properties.contains(&FilterProp::Owned {
+            controller: ControllerRef::You
+        }),
+        "Sand Scout must keep the Owned you scope, got {tf:?}"
+    );
+
+    // The War Doctor (t.jsonl:406; verbatim Oracle text): "other cards ... from
+    // anywhere" keeps the unrestricted origin and Card + Another subject.
+    let war_doctor = parse_trigger_lines(
+        "Whenever one or more other permanents phase out and whenever one or more other cards are put into exile from anywhere, put a time counter on The War Doctor.",
+        "The War Doctor",
+    );
+    let exile_card = war_doctor
+        .iter()
+        .find(|def| def.destination == Some(Zone::Exile))
+        .expect("The War Doctor must have an exile leg");
     assert_eq!(exile_card.mode, TriggerMode::ChangesZone);
     assert_eq!(exile_card.origin, None);
-    assert_eq!(exile_card.destination, Some(Zone::Exile));
-
-    let graveyard_card = parse_trigger_line(
-        "Whenever a creature card is put into a graveyard from anywhere, draw a card.",
-        "Some Card",
+    assert!(exile_card.batched);
+    let Some(TargetFilter::Typed(tf)) = &exile_card.valid_card else {
+        panic!(
+            "expected The War Doctor's Typed card subject, got {:?}",
+            exile_card.valid_card
+        );
+    };
+    assert!(
+        tf.type_filters.contains(&TypeFilter::Card),
+        "The War Doctor must keep the Card type, got {tf:?}"
     );
-    assert_eq!(graveyard_card.mode, TriggerMode::ChangesZone);
-    assert_eq!(graveyard_card.origin, None);
-    assert_eq!(graveyard_card.destination, Some(Zone::Graveyard));
+    assert!(
+        tf.properties.contains(&FilterProp::Another),
+        "The War Doctor must keep Another, got {tf:?}"
+    );
 
-    // A disjunction that includes a creature card in the graveyard names a
-    // non-battlefield object, so the subject must not default to Battlefield.
+    // Kaya, Spirits' Justice (k.jsonl:87; verbatim Oracle text): the mixed
+    // "and/or" subject splits into one clause per leg, each with its own origin.
     let kaya = parse_trigger_line(
-        "Whenever one or more creatures you control and/or creature cards in your graveyard are put into exile, you may choose a creature card from among them.",
+        "Whenever one or more creatures you control and/or creature cards in your graveyard are put into exile, you may choose a creature card from among them. Until end of turn, target token you control becomes a copy of it, except it has flying.",
         "Kaya, Spirits' Justice",
     );
     assert_eq!(kaya.mode, TriggerMode::ChangesZone);
-    assert_eq!(kaya.origin, None);
     assert_eq!(kaya.destination, Some(Zone::Exile));
+    assert_eq!(
+        kaya.zone_change_clauses.len(),
+        2,
+        "Kaya's mixed subject must split into two clauses, got {:?}",
+        kaya.zone_change_clauses
+    );
+
+    let battlefield_leg = &kaya.zone_change_clauses[0];
+    assert_eq!(
+        battlefield_leg.origin,
+        OriginConstraint::Equals(Zone::Battlefield),
+        "CR 603.10a: the creatures-you-control leg starts on the battlefield"
+    );
+    assert_eq!(battlefield_leg.destination, Some(Zone::Exile));
+    let Some(TargetFilter::Typed(tf)) = &battlefield_leg.valid_card else {
+        panic!(
+            "expected the battlefield leg's Typed subject, got {:?}",
+            battlefield_leg.valid_card
+        );
+    };
+    assert!(
+        tf.type_filters.contains(&TypeFilter::Creature),
+        "battlefield leg must keep Creature, got {tf:?}"
+    );
+    assert_eq!(tf.controller, Some(ControllerRef::You));
+    assert!(
+        !tf.properties
+            .iter()
+            .any(|prop| matches!(prop, FilterProp::InZone { .. })),
+        "battlefield leg must not carry the graveyard InZone, got {tf:?}"
+    );
+
+    let graveyard_leg = &kaya.zone_change_clauses[1];
+    assert_eq!(
+        graveyard_leg.origin,
+        OriginConstraint::Equals(Zone::Graveyard),
+        "CR 603.6c: the creature-cards-in-your-graveyard leg starts in the graveyard"
+    );
+    assert_eq!(graveyard_leg.destination, Some(Zone::Exile));
+    let Some(TargetFilter::Typed(tf)) = &graveyard_leg.valid_card else {
+        panic!(
+            "expected the graveyard leg's Typed subject, got {:?}",
+            graveyard_leg.valid_card
+        );
+    };
+    assert!(
+        tf.type_filters.contains(&TypeFilter::Creature),
+        "graveyard leg must keep Creature, got {tf:?}"
+    );
+    assert_eq!(tf.controller, Some(ControllerRef::You));
+    assert!(
+        tf.properties.contains(&FilterProp::InZone {
+            zone: Zone::Graveyard
+        }),
+        "graveyard leg must keep InZone Graveyard, got {tf:?}"
+    );
 }

@@ -3496,12 +3496,66 @@ impl GameState {
                         .is_none_or(|incarnation| row.identity.reference.incarnation == incarnation)
             })
     }
+
+    /// CR 603.6c + CR 603.10: the destination-zone appearance of the move
+    /// `record` describes, captured when the move completed, or `None` for a
+    /// record with no row (legacy saves, hand-built test records, or a row from
+    /// another turn). Self-validating: the row must name the same object and the
+    /// same zone transition.
+    pub(crate) fn zone_change_after_appearance(
+        &self,
+        record: &ZoneChangeRecord,
+    ) -> Option<&ZoneChangeRecord> {
+        if record.recorded_turn_number != self.turn_number {
+            return None;
+        }
+        self.zone_change_after_appearances
+            .get(&record.turn_zone_change_index)
+            .filter(|row| {
+                row.object_id == record.object_id
+                    && row.from_zone == record.from_zone
+                    && row.to_zone == record.to_zone
+            })
+    }
 }
 
 /// Settled entry snapshots indexed by their turn ledger position.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct BattlefieldEntryObservations(im::OrdMap<usize, Arc<TriggerSourceContext>>);
+
+/// CR 603.6c + CR 603.10: destination-zone appearance snapshots of completed zone
+/// moves, indexed by the move's `ZoneChangeRecord::turn_zone_change_index` (the
+/// `zone_changes_this_turn` ledger index space; cleared with it). Written at the end
+/// of `zones::move_to_zone_with_entry_flags`; read only through
+/// `GameState::zone_change_after_appearance`. An "after the event" zone-change
+/// observer reads this row when the card has already moved on before trigger
+/// collection (a single spell that destroys a creature and returns it), instead of
+/// falling back to the pre-move record. Engine-internal: stripped from every viewer
+/// projection.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ZoneChangeAfterAppearances(im::OrdMap<usize, Arc<ZoneChangeRecord>>);
+
+impl ZoneChangeAfterAppearances {
+    pub(crate) fn get(&self, index: &usize) -> Option<&ZoneChangeRecord> {
+        self.0.get(index).map(Arc::as_ref)
+    }
+
+    pub(crate) fn insert(&mut self, index: usize, appearance: ZoneChangeRecord) {
+        // OrdMap insertion moves whole nodes through recursive stack frames.
+        // Keep those nodes small when a move completes.
+        self.0.insert(index, Arc::new(appearance));
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 
 impl BattlefieldEntryObservations {
     pub(crate) fn get(&self, index: &usize) -> Option<&TriggerSourceContext> {
@@ -38656,6 +38710,14 @@ declare_game_state! {
     /// every viewer projection.
     #[serde(default, skip_serializing_if = "BattlefieldEntryObservations::is_empty")]
     pub battlefield_entry_observations: BattlefieldEntryObservations,
+    /// CR 603.6c + CR 603.10: destination-zone appearance snapshots of completed zone
+    /// moves, keyed by `ZoneChangeRecord::turn_zone_change_index` (the
+    /// `zone_changes_this_turn` index space; cleared with it). Written at the end of
+    /// `zones::move_to_zone_with_entry_flags`; read only through
+    /// `GameState::zone_change_after_appearance`. Engine-internal: stripped from every
+    /// viewer projection.
+    #[serde(default, skip_serializing_if = "ZoneChangeAfterAppearances::is_empty")]
+    pub zone_change_after_appearances: ZoneChangeAfterAppearances,
     /// CR 608.2c + CR 603.6a: the length of `zone_changes_this_turn` at each instruction boundary
     /// (`effects::settle_entries_before_instruction` past its pending-choice guard, whether or
     /// not that boundary deferred the entry observations), strictly increasing and never zero.
@@ -50729,6 +50791,7 @@ impl GameState {
             sacrificed_permanents_this_turn: im::Vector::new(),
             zone_changes_this_turn: im::Vector::new(),
             battlefield_entry_observations: BattlefieldEntryObservations::default(),
+            zone_change_after_appearances: ZoneChangeAfterAppearances::default(),
             instruction_boundary_marks: Vec::new(),
             batched_zone_change_trigger_fired: im::HashSet::new(),
             battlefield_entries_this_turn: im::Vector::new(),
@@ -55677,6 +55740,7 @@ impl GameState {
             sacrificed_permanents_this_turn: _,
             zone_changes_this_turn: _,
             battlefield_entry_observations: _,
+            zone_change_after_appearances: _,
             // Ledger lengths (`GameState::instruction_boundary_marks`), one per entering
             // instruction: they hold no incarnation id, grow with the ledger they index and
             // are cleared with it by the loop projection.
@@ -56930,6 +56994,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         sacrificed_permanents_this_turn: _,
         zone_changes_this_turn: _,
         battlefield_entry_observations: _,
+        zone_change_after_appearances: _,
         instruction_boundary_marks: _,
         batched_zone_change_trigger_fired: _,
         battlefield_entries_this_turn: _,
@@ -57692,6 +57757,7 @@ impl PartialEq for GameState {
             && self.sacrificed_permanents_this_turn == other.sacrificed_permanents_this_turn
             && self.zone_changes_this_turn == other.zone_changes_this_turn
             && self.battlefield_entry_observations == other.battlefield_entry_observations
+            && self.zone_change_after_appearances == other.zone_change_after_appearances
             && self.instruction_boundary_marks == other.instruction_boundary_marks
             && self.batched_zone_change_trigger_fired == other.batched_zone_change_trigger_fired
             && self.battlefield_entries_this_turn == other.battlefield_entries_this_turn

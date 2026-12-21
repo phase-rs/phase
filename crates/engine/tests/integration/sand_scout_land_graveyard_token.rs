@@ -16,6 +16,7 @@
 use std::collections::BTreeSet;
 
 use engine::database::CardDatabase;
+use engine::game::layers::flush_layers;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -881,6 +882,77 @@ fn b9_creature_that_was_a_land_on_battlefield_does_not_trigger_from_graveyard() 
         runner.state().objects[&island].zone,
         Zone::Graveyard,
         "reach guard: Stone Rain destroyed the Island"
+    );
+    assert_sand_warriors(&runner, 1);
+}
+
+/// B10 (F2, CR 603.6c, CR 608.2c): Come Back Wrong destroys an Ashaya-animated
+/// Grizzly Bears and returns it to the battlefield in the same spell. Sand
+/// Scout checks the zone-change event after the spell finishes; the returned
+/// creature is a land on the battlefield again, not a land card in the
+/// graveyard, so it must not create a token. A later land destroyed in the
+/// same turn still creates exactly one Sand Warrior (positive reach guard).
+#[test]
+fn b10_creature_returned_by_same_spell_does_not_trigger_from_graveyard() {
+    let db: &CardDatabase = shared_card_db().expect("fixture card database");
+    let mut s = scenario();
+    add_sand_scout_to_battlefield(&mut s);
+    s.add_real_card(P0, "Ashaya, Soul of the Wild", Zone::Battlefield, db);
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let island = s.add_real_card(P0, "Island", Zone::Battlefield, db);
+    let come_back_wrong = s.add_real_card(P0, "Come Back Wrong", Zone::Hand, db);
+    let rain = s.add_real_card(P0, "Stone Rain", Zone::Hand, db);
+    for _ in 0..10 {
+        s.add_card_to_library_top(P0, "Library Filler");
+        s.add_card_to_library_top(P1, "Library Filler");
+    }
+    s.with_mana_pool(
+        P0,
+        pool(&[
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Black,
+            ManaType::Red,
+        ]),
+    );
+    let mut runner = s.build();
+    flush_layers(runner.state_mut());
+
+    assert!(
+        runner.state().objects[&bears]
+            .card_types
+            .core_types
+            .contains(&CoreType::Land),
+        "premise broken: Ashaya must make Grizzly Bears a Land"
+    );
+
+    runner.cast(come_back_wrong).target_object(bears).resolve();
+    settle(&mut runner);
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Battlefield,
+        "reach guard: Come Back Wrong returned Grizzly Bears to the battlefield"
+    );
+    assert_eq!(
+        runner.state().objects[&bears].controller,
+        P0,
+        "reach guard: Grizzly Bears returned under P0's control"
+    );
+    assert_sand_warriors(&runner, 0);
+
+    runner.cast(rain).target_object(island).resolve();
+    settle(&mut runner);
+    assert_eq!(
+        runner.state().objects[&island].zone,
+        Zone::Graveyard,
+        "reach guard: Stone Rain destroyed the Island"
+    );
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Battlefield,
+        "reach guard: Grizzly Bears stayed on the battlefield"
     );
     assert_sand_warriors(&runner, 1);
 }
