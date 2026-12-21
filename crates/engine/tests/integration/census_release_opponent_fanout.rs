@@ -10,6 +10,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -28,9 +29,18 @@ fn card(s: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> Objec
     )
 }
 
-fn table() -> GameScenario {
+/// Three seats with libraries and no mana anywhere.
+fn bare_table() -> GameScenario {
     let mut s = GameScenario::new_n_player(3, 42);
     s.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2] {
+        s.with_library_top(player, &["Top Card", "Second Card"]);
+    }
+    s
+}
+
+fn table() -> GameScenario {
+    let mut s = bare_table();
     let mana = [
         ManaType::White,
         ManaType::Blue,
@@ -43,9 +53,6 @@ fn table() -> GameScenario {
     .flat_map(|kind| (0..12).map(move |_| ManaUnit::new(kind, ObjectId(0), false, vec![])))
     .collect();
     s.with_mana_pool(P0, mana);
-    for player in [P0, P1, P2] {
-        s.with_library_top(player, &["Top Card", "Second Card"]);
-    }
     s
 }
 
@@ -236,6 +243,24 @@ fn flare_of_malice_takes_each_opponents_own_greatest_mana_value() {
     assert_each_opponent_lost_the_big_one(&r, &b);
 }
 
+/// CR 118.9: the sacrifice is paid rather than the mana cost.
+#[test]
+fn flare_of_malice_cast_by_sacrificing_a_black_creature_needs_no_mana() {
+    let mut s = bare_table();
+    let b = board(&mut s);
+    let fodder = card(&mut s, P0, "Vampire Nighthawk", Zone::Battlefield);
+    let flare = card(&mut s, P0, "Flare of Malice", Zone::Hand);
+    let mut r = s.build();
+    r.cast(flare)
+        .accept_optional()
+        .sacrifice_with(&[fodder])
+        .resolve();
+    settle(&mut r);
+    assert_eq!(zone(&r, flare), Zone::Graveyard);
+    assert_eq!(zone(&r, fodder), Zone::Graveyard);
+    assert_each_opponent_lost_the_big_one(&r, &b);
+}
+
 #[test]
 fn crackling_doom_takes_each_opponents_own_greatest_power() {
     let mut s = table();
@@ -269,6 +294,66 @@ fn origin_of_black_widow_makes_each_opponent_sacrifice_their_own() {
     assert_eq!(graveyard([b.one_small, b.one_big]), 1);
     assert_eq!(graveyard([b.two_small, b.two_big]), 1);
     assert_eq!(zone(&r, b.mine), Zone::Battlefield);
+}
+
+/// Pass through the other seats' turns until P0's next precombat main phase,
+/// resolving whatever triggers there (CR 714.3c: the Saga's next lore counter).
+fn to_my_next_main(r: &mut GameRunner) {
+    let start = r.state().turn_number;
+    for _ in 0..200 {
+        settle(r);
+        let state = r.state();
+        if state.turn_number > start
+            && state.active_player == P0
+            && state.phase == Phase::PreCombatMain
+        {
+            return;
+        }
+        r.act(GameAction::PassPriority).expect("pass priority");
+    }
+    panic!("never reached the next main phase: {:?}", r.state().phase);
+}
+
+fn has_deathtouch(r: &GameRunner, id: ObjectId) -> bool {
+    r.state().objects[&id].has_keyword(&Keyword::Deathtouch)
+}
+
+#[test]
+fn origin_of_black_widow_later_chapters_read_each_players_own_side() {
+    let mut s = table();
+    let mine = card(&mut s, P0, "Colossal Dreadmaw", Zone::Battlefield);
+    let one = [
+        card(&mut s, P1, "Grizzly Bears", Zone::Battlefield),
+        card(&mut s, P1, "Craw Wurm", Zone::Battlefield),
+    ];
+    let two = [
+        card(&mut s, P2, "Savannah Lions", Zone::Battlefield),
+        card(&mut s, P2, "Hill Giant", Zone::Battlefield),
+    ];
+    card(&mut s, P0, "Llanowar Elves", Zone::Graveyard);
+    card(&mut s, P1, "Llanowar Elves", Zone::Graveyard);
+    card(&mut s, P1, "Vampire Nighthawk", Zone::Graveyard);
+    card(&mut s, P2, "Shock", Zone::Graveyard);
+    let saga = card(&mut s, P0, "Origin of Black Widow", Zone::Hand);
+    let mut r = s.build();
+    cast(&mut r, saga);
+    assert!(!has_deathtouch(&r, mine));
+
+    to_my_next_main(&mut r);
+    assert!(has_deathtouch(&r, mine));
+    for id in one.into_iter().chain(two) {
+        if zone(&r, id) == Zone::Battlefield {
+            assert!(!has_deathtouch(&r, id));
+        }
+    }
+    assert_eq!(lives(&r), [20, 20, 20]);
+
+    to_my_next_main(&mut r);
+    // Chapter I put one more creature card into each opponent's graveyard:
+    // three for P1, one for P2. P0's own creature card costs P0 nothing.
+    assert_eq!(lives(&r), [20, 17, 19]);
+    // Chapter II's grant ended with the turn it was made.
+    assert!(!has_deathtouch(&r, mine));
 }
 
 #[test]
