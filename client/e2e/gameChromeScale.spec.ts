@@ -3615,7 +3615,7 @@ test("Tab skips empty opponent rows, then enters populated overflowing rows and 
   await page.keyboard.press("End");
   await expect.poll(() => rows.evaluate((element) =>
     Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
-  )).toBeLessThan(1);
+  )).toBeLessThanOrEqual(1);
   await expect.poll(() => supportIsPainted(support)).toBe(true);
 });
 
@@ -3663,10 +3663,12 @@ test("Tab eligibility follows overflow in both directions on the same mounted op
       if (await rows.evaluate((element) => element === document.activeElement)) break;
     }
     await expect(rows).toBeFocused();
+    // scrollHeight and clientHeight are whole pixels while the rows lay out at fractional heights
+    // (103.5px here), so the rounded gap can sit 1px from the real end of the scroll.
     await page.keyboard.press("End");
     await expect.poll(() => rows.evaluate((element) =>
       Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
-    )).toBeLessThan(1);
+    )).toBeLessThanOrEqual(1);
     await expect.poll(() => supportIsPainted(support)).toBe(true);
 
     await page.setViewportSize(roomy);
@@ -3728,7 +3730,7 @@ test.describe("compact opponent scroll-region input", () => {
     await page.keyboard.press("End");
     await expect.poll(() => rows.evaluate((element) =>
       Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
-    )).toBeLessThan(1);
+    )).toBeLessThanOrEqual(1);
     await expect.poll(() => supportIsPainted(support)).toBe(true);
   });
 
