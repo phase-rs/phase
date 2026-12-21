@@ -1431,16 +1431,22 @@ for (const [width, hasTouch] of [[1366, false], [1024, true]] as const) {
         const paintedLeft = () => rail.evaluate((element) => element.getBoundingClientRect().left);
         const shift = () => page.evaluate(() => document.documentElement.style.getPropertyValue("--band-centre-shift"));
         await expect.poll(shift).not.toBe("");
-        const initialShift = await shift();
 
         await page.mouse.move(at.x, at.y);
         await page.mouse.down();
         let railLeft = dock.x;
+        // The first moves only start the drag (the widget marks itself dragging once it has moved past the drag
+        // threshold, and one measure can land before that), so the shift to hold is the one once the mark is up.
+        let heldShift = "";
         for (let step = 1; step <= 20; step++) {
           await page.mouse.move(at.x + (middle - at.x) * step / 20, at.y);
           await expect.poll(paintedLeft, `rail moves on step ${step}`).toBeLessThan(railLeft);
           railLeft = await paintedLeft();
-          expect(await shift(), `band shift on step ${step}`).toBe(initialShift);
+          if (step === 1) {
+            await expect.poll(() => rail.getAttribute("data-widget-dragging"), "the rail is marked dragging").not.toBeNull();
+            heldShift = await shift();
+          }
+          expect(await shift(), `band shift on step ${step}`).toBe(heldShift);
         }
         await page.mouse.up();
 
