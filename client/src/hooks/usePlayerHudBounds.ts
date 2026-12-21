@@ -25,12 +25,15 @@ export function usePlayerHudBounds(enabled: boolean): WidgetOffsetBounds | undef
     // the attack-target overlay, its restore tab and the dialog height cap. It does not size the bar or its home.
     // If the rail affects the bar's home, we observe changes to --band-centre-shift or to a non-ignored style
     // value or class on the slot or an ancestor through the column.
-    const layoutValue = (name: string, value: string | null) =>
-      name === "style" ? (value ?? "").replace(/(^|;)\s*(transform|translate|rotate|scale|--corner-grow-cap)\s*:[^;]*/g, "$1") : value ?? "";
+    // Only the board column is filtered: a transform on the slot or on any other ancestor moves the bar against
+    // the column and must still count.
+    const layoutValue = (node: EventTarget | null, name: string, value: string | null) =>
+      name === "style" && node === column
+        ? (value ?? "").replace(/(^|;)\s*(transform|translate|rotate|scale|--corner-grow-cap)\s*:[^;]*/g, "$1") : value ?? "";
     const layout = new MutationObserver((records) => {
       if (records.some((record) => record.attributeName &&
-        layoutValue(record.attributeName, (record.target as HTMLElement).getAttribute(record.attributeName)) !==
-          layoutValue(record.attributeName, record.oldValue))) schedule();
+        layoutValue(record.target, record.attributeName, (record.target as HTMLElement).getAttribute(record.attributeName)) !==
+          layoutValue(record.target, record.attributeName, record.oldValue))) schedule();
     });
     const mounts = new MutationObserver(schedule);
     const onSlotTransition = (event: TransitionEvent) => {
