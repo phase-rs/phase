@@ -2720,16 +2720,7 @@ impl SimultaneousEntrants {
         deliver: impl FnOnce(&mut GameState) -> R,
     ) -> R {
         std::mem::swap(&mut state.active_simultaneous_entrants, &mut self.entrants);
-        let previous = std::mem::replace(
-            &mut state.active_departure_combat,
-            self.departure_combat
-                .iter()
-                .find(|snapshot| snapshot.identity.object_id == member)
-                .cloned()
-                .map(Box::new),
-        );
-        let result = deliver(state);
-        state.active_departure_combat = previous;
+        let result = zones::with_departure_snapshot(state, &self.departure_combat, member, deliver);
         std::mem::swap(&mut state.active_simultaneous_entrants, &mut self.entrants);
         result
     }
@@ -4244,26 +4235,29 @@ fn reconsult_held_decision(
                 if let Some(provenance) = child_destroy_provenance {
                     // CR 701.8a: the nested move's terminal owes exactly one report.
                     if completed {
-                        events.push(GameEvent::CreatureDestroyed {
-                            object_id: provenance.object_id,
-                            source_id: provenance.source_id,
-                        });
+                        events.push(GameEvent::creature_destroyed(
+                            state,
+                            provenance.object_id,
+                            provenance.source_id,
+                        ));
                     } else if let Some(pending) = state.pending_replacement.as_mut() {
                         pending.destroy_provenance = Some(provenance);
                     } else {
-                        events.push(GameEvent::CreatureDestroyed {
-                            object_id: provenance.object_id,
-                            source_id: provenance.source_id,
-                        });
+                        events.push(GameEvent::creature_destroyed(
+                            state,
+                            provenance.object_id,
+                            provenance.source_id,
+                        ));
                     }
                 }
             }
             ReplacementResult::Prevented => {
                 if let Some(provenance) = child_destroy_provenance {
-                    events.push(GameEvent::CreatureDestroyed {
-                        object_id: provenance.object_id,
-                        source_id: provenance.source_id,
-                    });
+                    events.push(GameEvent::creature_destroyed(
+                        state,
+                        provenance.object_id,
+                        provenance.source_id,
+                    ));
                 }
             }
         }
@@ -5487,10 +5481,7 @@ fn mark_staged_member_terminal(
     if let Some((object_id, source_id)) = destroyed {
         // CR 701.8a: the singleton emits `CreatureDestroyed` for both an inner
         // `Moved` and an inner `Prevented`; the outer approval is the witness.
-        events.push(GameEvent::CreatureDestroyed {
-            object_id,
-            source_id,
-        });
+        events.push(GameEvent::creature_destroyed(state, object_id, source_id));
     }
     if let Some((object_id, approved_event)) = change_zone_bookkeeping {
         note_change_zone_member_terminal(
@@ -7190,10 +7181,7 @@ fn finalize_staged_pending_outcome_on(
             if let Some((object_id, source_id)) = destroyed {
                 // CR 701.8a: an inner prevention after outer approval still
                 // emits `CreatureDestroyed` once.
-                events.push(GameEvent::CreatureDestroyed {
-                    object_id,
-                    source_id,
-                });
+                events.push(GameEvent::creature_destroyed(state, object_id, source_id));
             }
             true
         }

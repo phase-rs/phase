@@ -4734,6 +4734,12 @@ function SpellbookDraftModal() {
 
 // ── Optional Cost Choice Modal ──────────────────────────────────────────
 
+function optionalCostOccurrence(value: unknown): string | undefined {
+  if (typeof value === "string" && value.trim() && new TextEncoder().encode(value).length <= 256) {
+    return value;
+  }
+}
+
 export function OptionalCostModal() {
   const derived = useGameStore((s) => s.gameState?.derived);
   const opportunity = useGameStore((s) => s.viewerInteraction?.opportunities[0]?.interactionId);
@@ -4743,11 +4749,15 @@ export function OptionalCostModal() {
 
   if (waitingFor?.type !== "OptionalCostChoice") return null;
 
+  // React coerces keys before the modal can reject a malformed presentation.
+  const id = optionalCostOccurrence(presentation?.interaction_id);
+  const opportunityId = optionalCostOccurrence(opportunity);
+  const valid = id === presentation?.interaction_id && opportunityId === opportunity;
   return (
     <OptionalCostModalContent
-      key={presentation?.interaction_id ?? opportunity ?? derived?.waiting_for_identity}
+      key={id ?? opportunityId ?? optionalCostOccurrence(derived?.waiting_for_identity)}
       waitingFor={waitingFor}
-      presentation={presentation}
+      presentation={valid ? presentation : undefined}
       opportunity={opportunity}
       dispatch={dispatch}
     />

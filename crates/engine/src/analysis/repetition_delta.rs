@@ -884,6 +884,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         last_put_at_library_position_arrived,
         exile_rider_countered_ids,
         last_vote_ballots,
+        die_results_this_resolution,
         player_actions_this_way,
         settled_discards_this_way,
         last_effect_amount,
@@ -1074,7 +1075,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         private_library_piles, unindexed_library_pile_reveals,
         last_parent_target_missing_reason, private_look_ids, private_look_player,
         last_zone_changed_ids, last_put_at_library_position_arrived,
-        exile_rider_countered_ids, last_vote_ballots, last_effect_amount,
+        exile_rider_countered_ids, last_vote_ballots, die_results_this_resolution,
+        last_effect_amount,
         last_effect_excess_amount, die_result_this_resolution, die_result_publication,
         last_effect_count, control_change_captures, next_control_change_capture_id,
         control_change_observations, next_control_change_observation_id,
@@ -3821,6 +3823,7 @@ impl AdvanceOperands for PendingDieRoll {
             next_index: _,
             running_total: _,
             rolled_any: _,
+            rolled_results: _,
             forced_ignored: _,
             chain_root_targets,
             trigger_context,
@@ -6661,10 +6664,6 @@ impl AdvanceOperands for GameEvent {
             }
             | Self::ObjectConjured { object_id, name: _ }
             | Self::CardCopyCreated { object_id, name: _ }
-            | Self::PermanentSacrificed {
-                object_id,
-                player_id: _,
-            }
             | Self::ControllerChanged {
                 object_id,
                 old_controller: _,
@@ -6970,13 +6969,32 @@ impl AdvanceOperands for GameEvent {
                 player_id: _,
                 object_id,
                 source_id,
-            }
-            | Self::CreatureDestroyed {
-                object_id,
-                source_id,
             } => {
                 object_id.operands(f);
                 source_id.operands(f);
+            }
+            // CR 400.7: the departed incarnation advances with its object, as
+            // `PermanentTapped`'s does.
+            Self::CreatureDestroyed {
+                object_id,
+                source_id,
+                incarnation,
+            } => {
+                if let Some(incarnation) = incarnation {
+                    f(Operand::Incarnation(*object_id, incarnation));
+                }
+                object_id.operands(f);
+                source_id.operands(f);
+            }
+            Self::PermanentSacrificed {
+                object_id,
+                player_id: _,
+                incarnation,
+            } => {
+                if let Some(incarnation) = incarnation {
+                    f(Operand::Incarnation(*object_id, incarnation));
+                }
+                object_id.operands(f);
             }
             Self::AbilityTriggered {
                 stack_entry,

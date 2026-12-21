@@ -19084,6 +19084,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -28808,6 +28809,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::CommanderManaValue { .. }
             | QuantityRef::DistinctColorsAmong { .. }
             | QuantityRef::DistinctCounterKindsAmong { .. }
+            | QuantityRef::DieResultCount { .. }
             | QuantityRef::VoteCount { .. } => false,
         },
         QuantityExpr::DivideRounded { .. }
@@ -34613,6 +34615,7 @@ fn single_declared_slot_filter(
             ..
         } | Effect::Destroy { .. }
             | Effect::TargetOnly { .. }
+            | Effect::TurnFaceUp { .. }
             | Effect::ChangeZone { .. }
             | Effect::Bounce { .. }
             | Effect::GainControl { .. }
@@ -40974,15 +40977,30 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         // the subject as the recipient and keep the original target intact.
         // This covers Khârn the Betrayer's damage replacement and any other
         // "opponent/player gains control of [target]" oracle text.
+        // CR 115.1 vs CR 115.10a: a DECLARED subject ("target opponent", whose
+        // `subject.target` is set) keeps its verbatim filter — it names a
+        // CR 115.1 target the announcement gate claims. An UNTARGETED subject
+        // ("an opponent", `subject.target` unset) with the
+        // typeless-propertyless opponent shape normalizes to bare
+        // `TargetFilter::Opponent`, the CR 115.10a population it denotes, so
+        // the gate does not mistake it for a declared target; every other
+        // untargeted shape passes through identity.
         Effect::GainControl { target }
             if !matches!(
                 subject_filter,
                 TargetFilter::Controller | TargetFilter::SelfRef
             ) =>
         {
+            let recipient = if subject.target.is_none()
+                && crate::types::ability::is_declared_opponent_recipient_shape(&subject_filter)
+            {
+                TargetFilter::Opponent
+            } else {
+                subject_filter
+            };
             *effect = Effect::GiveControl {
                 target: target.clone(),
-                recipient: subject_filter,
+                recipient,
             };
         }
         // Object-targeting effects: inject subject filter only when the sentinel
@@ -63244,6 +63262,54 @@ fn try_fold_token_repeat_into_count(effect: &mut Effect, qty: &QuantityExpr) -> 
     true
 }
 
+/// CR 706.4 + CR 701.7a + CR 122.6 + CR 614.1a: "For each even/odd result,
+/// <create a token | put N counters on X>" is ONE creation / ONE counter
+/// placement of (N × matching results), not one event per result, so a
+/// replacement that modifies the event (Vorinclex's halving, Mystic
+/// Reflection's "the next time one or more creatures enter") applies once to
+/// the whole batch. A die-result iteration binds no per-iteration referent (no
+/// iterated object or player), so the fold is safe whatever siblings follow it
+/// — unlike the general `try_fold_token_repeat_into_count`, which stays
+/// single-clause because its iterations can bind referents.
+///
+/// Returns false (the caller keeps the `repeat_for` loop) for any other
+/// quantity or effect shape: the effect match is a closed allow-list, so every
+/// other effect kind keeps its loop.
+fn try_fold_die_result_repeat_into_count(effect: &mut Effect, qty: &QuantityExpr) -> bool {
+    if !matches!(
+        qty,
+        QuantityExpr::Ref {
+            qty: QuantityRef::DieResultCount { filter: _ }
+        }
+    ) {
+        return false;
+    }
+    let count = match effect {
+        Effect::Token {
+            count,
+            attach_to: None,
+            ..
+        }
+        | Effect::PutCounter {
+            counter_type: _,
+            count,
+            target: _,
+        } => count,
+        _ => return false,
+    };
+    let QuantityExpr::Fixed { value } = *count else {
+        return false;
+    };
+    let Ok(per_unit) = u32::try_from(value) else {
+        return false;
+    };
+    if per_unit == 0 {
+        return false;
+    }
+    *count = qty.scaled_by(per_unit);
+    true
+}
+
 /// CR 608.2c: a "for each <players>" iteration folded into one token batch
 /// makes "that player" each counted player in turn, so the token names one
 /// destination for each counted player.
@@ -63390,6 +63456,23 @@ pub(super) struct PutZoneChangeParts {
     /// per-member iteration, where "it" is the iterated member
     /// ([`ParseContext::iterated_member_ref`]).
     pub(super) attach_host: Option<TargetFilter>,
+    /// CR 608.2c: `Singular` when a tracked-set anaphor is named by an
+    /// indefinite singular noun phrase ("a creature card exiled this way",
+    /// "a land card from among them"): one member is chosen, not the whole set
+    /// moved. `Plural` otherwise.
+    pub(super) tracked_set_number: AnaphorNumber,
+}
+
+/// CR 608.2c: the grammatical number of a put clause's object noun phrase
+/// head. An indefinite singular determiner ("a", "an", "one") names one
+/// object; anything else keeps the plural / whole-set reading.
+fn parse_put_object_determiner_number(target_lower: &str) -> AnaphorNumber {
+    alt((
+        value(AnaphorNumber::Singular, nom_primitives::parse_article),
+        value(AnaphorNumber::Singular, tag("one ")),
+    ))
+    .parse(target_lower)
+    .map_or(AnaphorNumber::Plural, |(_, number)| number)
 }
 
 /// CR 303.4i + CR 608.2c: the post-destination tail "[tapped] [under your
@@ -63657,6 +63740,14 @@ fn try_parse_put_zone_change_parts(
             let tracked_caused_by =
                 tracked_anaphor_cause(before.lower, from_among_anaphor.is_some());
             let is_tracked_anaphor = tracked_caused_by.is_some();
+            // CR 608.2c: "a creature card exiled this way" / "a land card from
+            // among them" names ONE member of the tracked set; "them", "those
+            // cards" and "the cards … this way" name all of it.
+            let tracked_set_number = if is_tracked_anaphor {
+                parse_put_object_determiner_number(&target_text.to_ascii_lowercase())
+            } else {
+                AnaphorNumber::Plural
+            };
             let target = match tracked_caused_by {
                 Some(caused_by) => TargetFilter::TrackedSetFiltered {
                     id: crate::types::identifiers::TrackedSetId(0),
@@ -63811,6 +63902,7 @@ fn try_parse_put_zone_change_parts(
                     choice_count,
                     enters_under: enters_under_spec,
                     attach_host: None,
+                    tracked_set_number: AnaphorNumber::Plural,
                 });
             }
             // CR 303.4i + CR 608.2c: "put <Aura card> onto the battlefield
@@ -63842,6 +63934,7 @@ fn try_parse_put_zone_change_parts(
                 choice_count,
                 enters_under: enters_under_spec,
                 attach_host,
+                tracked_set_number,
             });
         }
     }
@@ -70666,6 +70759,99 @@ mod iteration_destination_rebinding_tests {
             destination_of(&folded(TokenAttackDestination::ControllerChooses, &qty)),
             &TokenAttackDestination::ControllerChooses
         );
+    }
+
+    fn die_results(parity: crate::types::ability::Parity) -> QuantityExpr {
+        QuantityExpr::Ref {
+            qty: QuantityRef::DieResultCount {
+                filter: crate::types::ability::DieResultFilter::Parity(parity),
+            },
+        }
+    }
+
+    fn put_counters(count: QuantityExpr) -> Effect {
+        Effect::PutCounter {
+            counter_type: crate::types::counter::CounterType::Minus1Minus1,
+            count,
+            target: TargetFilter::ParentTarget,
+        }
+    }
+
+    /// CR 706.4 + CR 122.6: a die-result iteration folds into the effect's
+    /// count, scaled by its per-result amount ("a token" → the matching
+    /// results; "two -1/-1 counters" → twice the matching results). The token
+    /// is a stand-in; `clown_car_parses_for_each_odd_and_even_result` and
+    /// `attempted_murder_parses_for_each_even_and_odd_result` cover the printed
+    /// cards through assembly.
+    #[test]
+    fn die_result_fold_scales_the_per_unit_count() {
+        use crate::types::ability::Parity;
+        let odd = die_results(Parity::Odd);
+        let mut token = token_naming(TokenAttackDestination::ControllerChooses);
+        assert!(try_fold_die_result_repeat_into_count(&mut token, &odd));
+        let Effect::Token { count, .. } = &token else {
+            panic!("expected a Token effect");
+        };
+        assert_eq!(count, &odd);
+
+        let even = die_results(Parity::Even);
+        let mut counters = put_counters(QuantityExpr::Fixed { value: 2 });
+        assert!(try_fold_die_result_repeat_into_count(&mut counters, &even));
+        assert_eq!(
+            counters,
+            put_counters(QuantityExpr::Multiply {
+                factor: 2,
+                inner: Box::new(even),
+            })
+        );
+    }
+
+    /// The die-result fold refuses the non-die quantities and the effect shapes
+    /// below and leaves the effect unchanged. This exercises the helper alone,
+    /// not a printed card's assembled ability.
+    #[test]
+    fn die_result_fold_refuses_other_quantities_and_shapes() {
+        use crate::types::ability::Parity;
+        let odd = die_results(Parity::Odd);
+        let unchanged = token_naming(TokenAttackDestination::ControllerChooses);
+
+        for qty in [
+            players_counted(PlayerFilter::Opponent),
+            QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::Typed(TypedFilter::creature()),
+                },
+            },
+        ] {
+            let mut token = unchanged.clone();
+            assert!(!try_fold_die_result_repeat_into_count(&mut token, &qty));
+            assert_eq!(token, unchanged);
+        }
+
+        let mut attached = unchanged.clone();
+        if let Effect::Token { attach_to, .. } = &mut attached {
+            *attach_to = Some(TargetFilter::ParentTarget);
+        }
+        let attached_before = attached.clone();
+        assert!(!try_fold_die_result_repeat_into_count(&mut attached, &odd));
+        assert_eq!(attached, attached_before);
+
+        let mut draw = Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        };
+        let draw_before = draw.clone();
+        assert!(!try_fold_die_result_repeat_into_count(&mut draw, &odd));
+        assert_eq!(draw, draw_before);
+
+        let x_counters = put_counters(QuantityExpr::Ref {
+            qty: QuantityRef::Variable {
+                name: "X".to_string(),
+            },
+        });
+        let mut counters = x_counters.clone();
+        assert!(!try_fold_die_result_repeat_into_count(&mut counters, &odd));
+        assert_eq!(counters, x_counters);
     }
 }
 

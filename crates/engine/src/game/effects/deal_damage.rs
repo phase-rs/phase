@@ -8296,9 +8296,16 @@ impl<'a> DivisionDamage<'a> {
                         },
                     )
                 {
+                    // CR 120.3c + CR 120.4c: damage dealt to a planeswalker removes that many
+                    // loyalty counters and reports that loss regardless of the exemption.
+                    // CR 704.5i: only a planeswalker not exempt from the zero-loyalty
+                    // state-based action is put into its owner's graveyard at 0 loyalty;
+                    // ask the engine's live exemption authority (Sanctum Lurker, CR 109.5).
                     let loyalty = object.loyalty(Reader::Outside).unwrap_or(0);
                     result.loyalty_loss = delivered.min(loyalty);
-                    result.kills_planeswalker = loyalty > 0 && delivered >= loyalty;
+                    result.kills_planeswalker = loyalty > 0
+                        && delivered >= loyalty
+                        && !crate::game::sba::zero_loyalty_exempt(state, *id);
                 }
             }
         }
@@ -9216,7 +9223,12 @@ fn collect_matching_players(
                         source_controller,
                         source_id,
                     ),
-                    PlayerFilter::Opponent => p.id != source_controller,
+                    // CR 102.2 + CR 102.3: opponents are all players not on the
+                    // controller's team (teammates excluded); single authority
+                    // `players::is_opponent`.
+                    PlayerFilter::Opponent => {
+                        crate::game::players::is_opponent(state, source_controller, p.id)
+                    }
                     PlayerFilter::DefendingPlayer => {
                         crate::game::targeting::resolve_event_context_target_for_event_or_state(
                             state,
@@ -9230,11 +9242,17 @@ fn collect_matching_players(
                             |target| matches!(target, TargetRef::Player(pid) if pid == p.id),
                         )
                     }
+                    // CR 102.3: opponent who lost life this turn; team-aware
+                    // opponent gate via `players::is_opponent`.
                     PlayerFilter::OpponentLostLife => {
-                        p.id != source_controller && p.life_lost_this_turn > 0
+                        crate::game::players::is_opponent(state, source_controller, p.id)
+                            && p.life_lost_this_turn > 0
                     }
+                    // CR 102.3: opponent who gained life this turn; team-aware
+                    // opponent gate via `players::is_opponent`.
                     PlayerFilter::OpponentGainedLife => {
-                        p.id != source_controller && p.life_gained_this_turn > 0
+                        crate::game::players::is_opponent(state, source_controller, p.id)
+                            && p.life_gained_this_turn > 0
                     }
                     // CR 104.5 / CR 800.4: Players who lost have left the game;
                     // this filter is quantity-only and has no live damage recipient.
@@ -9255,9 +9273,10 @@ fn collect_matching_players(
                             source_id,
                         )
                     }
-                    // CR 508.6: opponent the subject attacked within scope.
+                    // CR 508.6 + CR 102.3: opponent the subject attacked within
+                    // scope; team-aware gate via `players::is_opponent`.
                     PlayerFilter::OpponentAttacked { subject, scope } => {
-                        p.id != source_controller
+                        crate::game::players::is_opponent(state, source_controller, p.id)
                             && state.opponent_attacked(
                                 subject,
                                 scope,
@@ -9661,7 +9680,12 @@ fn collect_each_player_damage<'a>(
                         ability.controller,
                         ability.source_id,
                     ),
-                    PlayerFilter::Opponent => p.id != ability.controller,
+                    // CR 102.2 + CR 102.3: opponents are all players not on the
+                    // controller's team (teammates excluded); single authority
+                    // `players::is_opponent`.
+                    PlayerFilter::Opponent => {
+                        crate::game::players::is_opponent(state, ability.controller, p.id)
+                    }
                     PlayerFilter::DefendingPlayer => {
                         crate::game::targeting::resolve_event_context_target_for_event_or_state(
                             state,
@@ -9675,11 +9699,17 @@ fn collect_each_player_damage<'a>(
                             |target| matches!(target, TargetRef::Player(pid) if pid == p.id),
                         )
                     }
+                    // CR 102.3: opponent who lost life this turn; team-aware
+                    // opponent gate via `players::is_opponent`.
                     PlayerFilter::OpponentLostLife => {
-                        p.id != ability.controller && p.life_lost_this_turn > 0
+                        crate::game::players::is_opponent(state, ability.controller, p.id)
+                            && p.life_lost_this_turn > 0
                     }
+                    // CR 102.3: opponent who gained life this turn; team-aware
+                    // opponent gate via `players::is_opponent`.
                     PlayerFilter::OpponentGainedLife => {
-                        p.id != ability.controller && p.life_gained_this_turn > 0
+                        crate::game::players::is_opponent(state, ability.controller, p.id)
+                            && p.life_gained_this_turn > 0
                     }
                     // CR 104.5 / CR 800.4: Players who lost have left the game;
                     // this filter is quantity-only and has no live damage recipient.
@@ -9712,9 +9742,10 @@ fn collect_each_player_damage<'a>(
                             ability.source_id,
                         )
                     }
-                    // CR 508.6: opponent the subject attacked within scope.
+                    // CR 508.6 + CR 102.3: opponent the subject attacked within
+                    // scope; team-aware gate via `players::is_opponent`.
                     PlayerFilter::OpponentAttacked { subject, scope } => {
-                        p.id != ability.controller
+                        crate::game::players::is_opponent(state, ability.controller, p.id)
                             && state.opponent_attacked(
                                 *subject,
                                 *scope,
@@ -10490,6 +10521,170 @@ mod tests {
             }
             assert_eq!(damage.lethal_share(&recipient, 4), lethal);
             assert_eq!(damage.forecasts.len(), 3);
+        }
+    }
+
+    /// Drive real Arc Lightning through the production cast, target-selection,
+    /// and announced-division prompts up to the open
+    /// `WaitingFor::DistributeAmong { scope: AnnouncedTargets }` division, and
+    /// assert the announced targets are echoed back.
+    fn cast_arc_lightning_to_announced_division(
+        runner: &mut crate::game::scenario::GameRunner,
+        spell: ObjectId,
+        targets: Vec<TargetRef>,
+    ) {
+        use crate::game::scenario::P0;
+
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: runner.state().objects[&spell].card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            })
+            .expect("announce Arc Lightning");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        runner
+            .act(GameAction::SelectTargets {
+                targets: targets.clone(),
+            })
+            .expect("announce Arc Lightning targets");
+        let WaitingFor::DistributeAmong {
+            player: P0,
+            unit: DistributionUnit::Damage,
+            total: 3,
+            scope: DistributionScope::AnnouncedTargets,
+            targets: announced,
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected Arc Lightning's division")
+        };
+        assert_eq!(*announced, targets);
+    }
+
+    /// F3 reach: real Arc Lightning "deals 3 damage divided as you choose among
+    /// one, two, or three targets." cast through the production CastSpell,
+    /// target-selection, and announced-division pipeline. Its announced
+    /// 1-damage share on a 1-loyalty Jace Beleren still removes one loyalty
+    /// counter (CR 120.3c + CR 120.4c), but the `DivisionDamage::pending`
+    /// forecast must not report Jace as killed while a live CR 704.5i
+    /// zero-loyalty exemption keeps it on the battlefield. Sanctum Lurker's
+    /// static is controller-scoped (CR 109.5), so only a Lurker P1 controls
+    /// protects P1's Jace; the absent-Lurker and P0-controlled-Lurker legs are
+    /// controls where Jace is not exempt. The actual resolution outcome matches
+    /// the forecast: P1 takes the 2-damage share, and Jace stays at 0 loyalty
+    /// on the battlefield or is put into P1's graveyard. Printed Jace Beleren
+    /// parsed from verbatim Oracle text models the reach's 1-loyalty Jace
+    /// planeswalker; the Jace token created by Lurker's "empower Jace 1" draws
+    /// its abilities from the engine registry `jace_token_abilities`, not
+    /// printed Oracle text.
+    #[test]
+    fn division_forecast_reports_loyalty_loss_without_killing_a_protected_planeswalker() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        const SANCTUM_LURKER_ORACLE: &str = "When this creature enters, empower Jace 1.\n\
+Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.\n\
+Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each opponent and you gain 1 life.\"";
+        const JACE_BELEREN_ORACLE: &str = "[+2]: Each player draws a card.\n\
+[\u{2212}1]: Target player draws a card.\n\
+[\u{2212}10]: Target player mills twenty cards.";
+        const ARC_LIGHTNING_ORACLE: &str =
+            "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.";
+
+        for lurker_owner in [None, Some(P0), Some(P1)] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_mana_pool(
+                P0,
+                vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 3],
+            );
+            let arc = scenario
+                .add_spell_to_hand_from_oracle(P0, "Arc Lightning", false, ARC_LIGHTNING_ORACLE)
+                .with_mana_cost(parse_mtgjson_mana_cost("{2}{R}"))
+                .id();
+            let jace = scenario
+                .add_planeswalker_from_oracle(P1, "Jace Beleren", "Jace", 1, JACE_BELEREN_ORACLE)
+                .id();
+            if let Some(owner) = lurker_owner {
+                scenario.add_creature_from_oracle(
+                    owner,
+                    "Sanctum Lurker",
+                    3,
+                    2,
+                    SANCTUM_LURKER_ORACLE,
+                );
+            }
+            let mut runner = scenario.build();
+            crate::game::layers::evaluate_layers(runner.state_mut());
+
+            cast_arc_lightning_to_announced_division(
+                &mut runner,
+                arc,
+                vec![TargetRef::Object(jace), TargetRef::Player(P1)],
+            );
+            let distribution = vec![(TargetRef::Object(jace), 1), (TargetRef::Player(P1), 2)];
+            let decision = crate::ai_support::build_decision_context(runner.state());
+            assert!(
+                decision.candidates.iter().any(|candidate| {
+                    candidate.action
+                        == GameAction::DistributeAmong {
+                            distribution: distribution.clone(),
+                        }
+                }),
+                "the engine must offer the announced 1/2 split (lurker_owner={lurker_owner:?})"
+            );
+            let forecast = {
+                let state = runner.state();
+                let mut damage =
+                    DivisionDamage::pending(state, &DistributionScope::AnnouncedTargets);
+                damage.forecast(&TargetRef::Object(jace), 1)
+            };
+            assert_eq!(
+                forecast.loyalty_loss, 1,
+                "CR 120.3c/120.4c: Arc Lightning's announced 1-damage share still reports one \
+                 loyalty counter removed (lurker_owner={lurker_owner:?})"
+            );
+            assert_eq!(
+                forecast.kills_planeswalker,
+                lurker_owner != Some(P1),
+                "CR 704.5i/109.5: only a P1-controlled Lurker exempts P1's Jace from the \
+                 zero-loyalty state-based action (lurker_owner={lurker_owner:?})"
+            );
+
+            runner
+                .act(GameAction::DistributeAmong { distribution })
+                .expect("commit the announced 1-damage share");
+            assert_eq!(runner.state().stack.len(), 1);
+            runner.resolve_top();
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(
+                state.players[1].life, 18,
+                "the 2-damage share dealt to P1 resolved (lurker_owner={lurker_owner:?})"
+            );
+            let jace_zone = state.objects[&jace].zone;
+            if lurker_owner == Some(P1) {
+                assert_eq!(
+                    jace_zone,
+                    Zone::Battlefield,
+                    "P1's Lurker keeps P1's 0-loyalty Jace on the battlefield"
+                );
+                assert_eq!(state.objects[&jace].loyalty(Reader::Outside), Some(0));
+            } else {
+                assert_eq!(
+                    jace_zone,
+                    Zone::Graveyard,
+                    "without P1's Lurker exemption the 0-loyalty Jace is put into its owner's graveyard"
+                );
+                assert!(state.players[1].graveyard.contains(&jace));
+            }
+            assert_eq!(forecast.kills_planeswalker, jace_zone == Zone::Graveyard);
         }
     }
 
@@ -17931,6 +18126,112 @@ mod tests {
 
         state.current_trigger_event = None;
         assert!(collect(&state).is_empty(), "no trigger event names nobody");
+    }
+
+    /// CR 102.2 + CR 102.3: both damage collectors delegate the four
+    /// opponent-relative player filters (`Opponent`, `OpponentLostLife`,
+    /// `OpponentGainedLife`, `OpponentAttacked`) to the single team-aware
+    /// `players::is_opponent` authority. In four-seat Two-Headed Giant
+    /// (P0+P1 vs P2+P3) controller P0's opponents are P2 and P3 only; teammate
+    /// P1 is excluded even when it satisfies each arm's predicate or attacked
+    /// ledger. 1v1 and FFA controls preserve individual-seat populations, the
+    /// positive `All` leg proves the traversal is live, and the P2-controller
+    /// binding proves the controller is threaded rather than hard-coded.
+    #[test]
+    fn collectors_use_team_aware_opponent_relation_for_opponent_filters() {
+        use crate::types::ability::{AttackSubject, CombatHistoryScope};
+        use std::collections::HashSet;
+
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
+        let p2 = PlayerId(2);
+        let p3 = PlayerId(3);
+
+        let both = |state: &GameState, filter: PlayerFilter, controller: PlayerId| {
+            let matching =
+                collect_matching_players(state, filter.clone(), controller, ObjectId(900), None);
+            let ability = ResolvedAbility::new(
+                Effect::DamageEachPlayer {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                    player_filter: filter,
+                    damage_source: None,
+                },
+                vec![],
+                ObjectId(900),
+                controller,
+            );
+            let each = collect_each_player_damage(state, &ability)
+                .expect("DamageEachPlayer collection succeeds")
+                .expect("None damage_source yields a damage context")
+                .players;
+            (matching, each)
+        };
+        let assert_both = |state: &GameState,
+                           filter: PlayerFilter,
+                           controller: PlayerId,
+                           expected: &[PlayerId]| {
+            let (matching, each) = both(state, filter.clone(), controller);
+            assert_eq!(
+                matching, expected,
+                "collect_matching_players: {filter:?} controller {controller:?}"
+            );
+            assert_eq!(
+                each, expected,
+                "collect_each_player_damage: {filter:?} controller {controller:?}"
+            );
+        };
+
+        // 4-seat Two-Headed Giant: P0+P1 vs P2+P3, active player P0.
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        // Teammate P1 satisfies every life predicate; controller P0 also
+        // satisfies the lost-life/gained-life predicates; opponent P3 loses
+        // no life and opponent P2 gains no life, so each arm distinguishes
+        // the team-aware relation gate from its predicate.
+        state.players[p0.0 as usize].life_lost_this_turn = 1;
+        state.players[p1.0 as usize].life_lost_this_turn = 2;
+        state.players[p2.0 as usize].life_lost_this_turn = 1;
+        state.players[p3.0 as usize].life_lost_this_turn = 0;
+        state.players[p0.0 as usize].life_gained_this_turn = 1;
+        state.players[p1.0 as usize].life_gained_this_turn = 1;
+        state.players[p2.0 as usize].life_gained_this_turn = 0;
+        state.players[p3.0 as usize].life_gained_this_turn = 1;
+        state
+            .attacked_defenders_this_turn
+            .insert(p0, HashSet::from([p1, p2]));
+
+        assert_both(&state, PlayerFilter::Opponent, p0, &[p2, p3]);
+        assert_both(&state, PlayerFilter::OpponentLostLife, p0, &[p2]);
+        assert_both(&state, PlayerFilter::OpponentGainedLife, p0, &[p3]);
+        assert_both(
+            &state,
+            PlayerFilter::OpponentAttacked {
+                subject: AttackSubject::You,
+                scope: CombatHistoryScope::ThisTurn,
+            },
+            p0,
+            &[p2],
+        );
+        assert_both(&state, PlayerFilter::All, p0, &[p0, p1, p2, p3]);
+        // Controller binding: an opposite-team controller (P2) excludes its
+        // teammate P3 and names P0 and P1; APNAP order starts at active P0.
+        assert_both(&state, PlayerFilter::Opponent, p2, &[p0, p1]);
+
+        // 1v1 control: the only opponent is the other player.
+        let two = GameState::new_two_player(42);
+        assert_both(&two, PlayerFilter::Opponent, p0, &[p1]);
+        assert_both(&two, PlayerFilter::All, p0, &[p0, p1]);
+        assert_both(&two, PlayerFilter::Opponent, p1, &[p0]);
+
+        // FFA control: individual seats mean every living other player is an
+        // opponent. Eliminated P3 is a preservation control: the living-seat
+        // APNAP iteration already excludes it before the collector predicate,
+        // so it is absent from both Opponent and All.
+        let mut ffa = GameState::new(FormatConfig::standard(), 4, 0);
+        assert_both(&ffa, PlayerFilter::Opponent, p0, &[p1, p2, p3]);
+        assert_both(&ffa, PlayerFilter::All, p0, &[p0, p1, p2, p3]);
+        ffa.players[p3.0 as usize].is_eliminated = true;
+        assert_both(&ffa, PlayerFilter::Opponent, p0, &[p1, p2]);
+        assert_both(&ffa, PlayerFilter::All, p0, &[p0, p1, p2]);
     }
 }
 

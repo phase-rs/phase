@@ -3812,6 +3812,23 @@ fn parse_subject_application_for(
                 player_anaphor: None,
             });
         }
+        // CR 115.1 (#8057/F2, mirroring the #8581 multi-arm guard below):
+        // "target player/opponent other than ..." (Crown of Doom: "Target
+        // player other than this artifact's owner") cannot be expressed — no
+        // player-scoped counterpart to `FilterProp::Another` exists — so fail
+        // closed (return None) instead of reporting a bare player filter as
+        // fully supported. The possessive "'s controller/owner" suffix above
+        // is the only supported trailing shape in this arm; it is checked
+        // first and unchanged. Lowercase tag mirrors #8581 (Oracle prints
+        // "other than" lowercase); object filters are untouched (pre-existing,
+        // out of scope).
+        if super::target_filter_can_target_player(&filter)
+            && (multispace0, tag::<_, _, OracleError<'_>>("other than "))
+                .parse(rest)
+                .is_ok()
+        {
+            return None;
+        }
         return subject_filter_application(filter, true);
     }
     if tag::<_, _, OracleError<'_>>("up to ")

@@ -2081,10 +2081,23 @@ pub enum GameEvent {
         /// readable.
         #[serde(default)]
         source_id: Option<ObjectId>,
+        /// CR 400.7 + CR 603.10a: the incarnation that left the battlefield in
+        /// this destruction, read from its battlefield departure row when the
+        /// event is published. A destroy trigger reads that row even if the
+        /// object has since moved again (Come Back Wrong returns it as a new
+        /// object). `None` when the permanent did not leave, or on legacy
+        /// events. Build it with [`GameEvent::creature_destroyed`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        incarnation: Option<u64>,
     },
     PermanentSacrificed {
         object_id: ObjectId,
         player_id: PlayerId,
+        /// CR 400.7 + CR 603.10a: the incarnation that left the battlefield in
+        /// this sacrifice, read as for `CreatureDestroyed::incarnation`. Build
+        /// it with [`GameEvent::permanent_sacrificed`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        incarnation: Option<u64>,
     },
     /// CR 613.1b: A continuous effect changed an object's controller in layer 2.
     ControllerChanged {
@@ -3010,6 +3023,36 @@ impl GameEvent {
         }
     }
 
+    /// CR 701.8a + CR 400.7: a `CreatureDestroyed` event for `object_id`,
+    /// published after its destruction's move, stamped with the incarnation
+    /// that move took off the battlefield.
+    pub(crate) fn creature_destroyed(
+        state: &super::game_state::GameState,
+        object_id: ObjectId,
+        source_id: Option<ObjectId>,
+    ) -> Self {
+        GameEvent::CreatureDestroyed {
+            object_id,
+            source_id,
+            incarnation: departed_incarnation(state, object_id),
+        }
+    }
+
+    /// CR 701.21a + CR 400.7: a `PermanentSacrificed` event for `object_id`,
+    /// published after its sacrifice's move, stamped with the incarnation that
+    /// move took off the battlefield.
+    pub(crate) fn permanent_sacrificed(
+        state: &super::game_state::GameState,
+        object_id: ObjectId,
+        player_id: PlayerId,
+    ) -> Self {
+        GameEvent::PermanentSacrificed {
+            object_id,
+            player_id,
+            incarnation: departed_incarnation(state, object_id),
+        }
+    }
+
     /// CR 400.7 + CR 608.2h: a `PermanentTapped` event for `object_id`, stamped
     /// with the incarnation of the permanent that is tapped now, so a later
     /// "that permanent's controller" names this object even if it has left and
@@ -3025,6 +3068,17 @@ impl GameEvent {
             incarnation: state.objects.get(&object_id).map(|obj| obj.incarnation),
         }
     }
+}
+
+/// CR 400.7 + CR 603.10a: the incarnation `object_id` had when it last left the
+/// battlefield, read just after a destroy or sacrifice move. At that point the
+/// move's departure row is the object's terminal row; when the move did not
+/// happen (it was prevented), there is no terminal battlefield departure, so
+/// this is `None`.
+fn departed_incarnation(state: &super::game_state::GameState, object_id: ObjectId) -> Option<u64> {
+    super::game_state::terminal_battlefield_departure_row(state, object_id)
+        .and_then(|row| row.trigger_source_context.as_ref())
+        .map(|context| context.identity.reference.incarnation)
 }
 
 /// CR 603.2 + CR 702.59a: True when an off-zone trigger source was already

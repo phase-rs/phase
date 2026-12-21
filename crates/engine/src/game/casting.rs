@@ -3059,6 +3059,13 @@ pub(super) fn exile_cast_pays_printed_mana_cost(
     }
 }
 
+// Equal grants coalesce with the printed keyword in the effective list.
+pub(super) fn has_granted_buyback(state: &GameState, caster: PlayerId, id: ObjectId) -> bool {
+    granted_spell_keywords_for(state, caster, id, false)
+        .iter()
+        .any(|k| matches!(k, Keyword::Buyback(_)))
+}
+
 /// Collect the keywords granted to `object_id` by `CastWithKeyword` statics
 /// (CR 604.1). `fused` projects a pre-payment fused split spell with its COMBINED
 /// characteristics (CR 702.102b) so `CastWithKeyword` `affected` filters keyed on
@@ -41688,6 +41695,7 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
