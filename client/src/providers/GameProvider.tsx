@@ -111,6 +111,7 @@ import {
   hasLocalInstallation,
   retireLocalInstallation,
   nextGameSessionGeneration,
+  presentTerminalResult,
   saveActiveGame,
   useGameStore,
   type LocalGameSetup,
@@ -2538,10 +2539,7 @@ export function GameProvider({
               if (nativeSessionLive) onWsEventRef.current?.(event);
             }
             if (event.type === "terminalDelivery") {
-              useGameStore.setState({
-                waitingFor: { type: "GameOver", data: { winner: event.delivery.display.winner } },
-                ...(event.delivery.finalView ? { gameState: event.delivery.finalView } : {}),
-              });
+              presentTerminalResult(event.delivery.display.winner, event.delivery.finalView);
               controller?.dispose();
               controller = null;
               if (nativeSessionLive) onWsEventRef.current?.(event);

@@ -15,7 +15,6 @@ import type {
 } from "../../../adapter/generated/interaction";
 import { dispatchAction, dispatchActionWithOutcome, dispatchInteraction } from "../../../game/dispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
-import { isValidFinalView } from "../../../services/fullTerminalResult.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -890,32 +889,6 @@ describe("PermanentCard", () => {
     expect(panel.getByText("Flying")).toBeVisible();
     expect(panel.queryByText("Ravenous")).not.toBeInTheDocument();
     expect(panel.queryByText("Evoke")).not.toBeInTheDocument();
-  });
-
-  it("opens an old stored final view without rendering legacy markers or raw statuses", () => {
-    const serra = gameObjectFactory.creature(4, 4).onBattlefield().named("Serra Angel").withId(1)
-      .params({ keywords: ["Flying", "Vigilance"], base_keywords: ["Flying", "Vigilance"], goaded_by: [1] }).build();
-    const storedView: unknown = JSON.parse(JSON.stringify({
-      ...gameStateFactory.withPlayers(0, 1).withObjects(serra).gameOver(0).build(),
-      derived: { battlefield_keyword_badges: { 1: ["Flying", "Vigilance"] } },
-    }));
-    if (!isValidFinalView(storedView)) throw new Error("Old terminal view failed admission");
-    useGameStore.setState({ gameState: storedView, waitingFor: storedView.waiting_for });
-    usePreferencesStore.setState({ showKeywordStrip: true });
-    renderPermanent();
-    expect(screen.getByLabelText("Serra Angel")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Keywords of Serra Angel" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Statuses of Serra Angel" })).not.toBeInTheDocument();
-
-    act(() => useGameStore.setState({ gameState: { ...storedView, derived: {
-      ...buildKeywordViews({ 1: [
-        { keyword: "Flying", origin: { kind: "printed" } },
-        { keyword: "Vigilance", origin: { kind: "printed" } },
-      ] }),
-      battlefield_statuses: { 1: [{ kind: "goaded", players: [1] }] },
-    } } }));
-    expect(screen.getByRole("button", { name: "Keywords of Serra Angel" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Statuses of Serra Angel" })).toHaveTextContent("Goaded");
   });
 
   // CR 708.2 + CR 708.2a: a face-down permanent carries none of the hidden

@@ -21,13 +21,93 @@ import {
   type FullTerminalRecipient,
 } from "../fullTerminalResult";
 import { p2pFinalStateCommitment } from "../p2pTerminalResult";
+import { normalizeTerminalFinalView } from "../terminalView";
 import type { GameState, StackEntry } from "../../adapter/types";
+import { getKeywordRows } from "../../viewmodel/keywordRows";
 
 const finalViewJsonTemplate = readFileSync(
   resolve(process.cwd(), "../fixtures/full-terminal-final-view.template.json"),
   "utf8",
 ).trim();
 const finalView = JSON.parse(finalViewJsonTemplate) as GameState;
+
+describe("terminal view compatibility", () => {
+  it("keeps the historical marker and preview rows separate, with no attributed keyword origins", () => {
+    // The same Wind Drake as the pre-cutover fixture, with an extra preview
+    // keyword and a parameterized badge whose payload has a different key order.
+    const ward = { Ward: { type: "Mana", data: { type: "Cost", generic: 2, shards: [] } } };
+    const rawWard = { Ward: { data: { shards: [], generic: 2, type: "Cost" }, type: "Mana" } };
+    const derived = {
+      ...finalView.derived,
+      keyword_lists: undefined,
+      keyword_markers: undefined,
+      battlefield_keyword_badges: { 5: ["Flying", ward, null, { Ward: null }] },
+      cant_be_blocked: [5],
+      temporary_cant_be_blocked: { 5: null },
+    };
+    const old = {
+      ...finalView,
+      objects: {
+        ...finalView.objects,
+        5: { ...finalView.objects[5], keywords: ["Flying", rawWard, "Flash"] },
+      },
+      derived: JSON.parse(JSON.stringify(derived)) as typeof derived,
+    } satisfies GameState;
+
+    const view = normalizeTerminalFinalView(old);
+    expect(getKeywordRows(view.derived, 5)).toEqual([
+      { keyword: "Flying", origin: { kind: "unknown" } },
+      { keyword: ward, origin: { kind: "unknown" } },
+    ]);
+    expect(getKeywordRows(view.derived, 5, "preview_only_keywords")).toEqual([
+      { keyword: "Flash", origin: { kind: "unknown" } },
+    ]);
+    expect(view.derived?.battlefield_statuses?.[5]).toEqual([{ kind: "cant_be_blocked" }]);
+    expect(view.derived?.turn).toBe(old.derived.turn);
+    expect(old.derived.battlefield_keyword_badges[5][0]).toBe("Flying");
+    expect(normalizeTerminalFinalView(view)).toBe(view);
+    expect(normalizeTerminalFinalView(finalView)).toBe(finalView);
+  });
+
+  it("recovers explicit status facts but does not use a nonpublic source or add a map-only unblockable badge", () => {
+    const object = finalView.objects[5];
+    const derived = {
+      turn: finalView.derived?.turn,
+      battlefield_keyword_badges: { 5: false },
+      cant_be_blocked: [5, 6, 8],
+      temporary_cant_be_blocked: { 5: 7, 6: 2, 7: 5, 8: 6 },
+    };
+    const old: GameState = {
+      ...finalView,
+      battlefield: [5, 6, 7, 8],
+      ring_bearer: { 0: 5 },
+      objects: {
+        ...finalView.objects,
+        5: {
+          ...object, keywords: [], goaded_by: [1], is_suspected: true,
+          paired_with: 6, class_level: 2,
+        },
+        6: {
+          ...object, id: 6, keywords: [], name: "", face_down: true,
+          phase_status: { status: "PhasedOut", cause: "Directly" },
+          paired_with: 5, class_level: 3, case_state: { is_solved: true, solve_condition: null },
+        },
+        7: { ...object, id: 7, keywords: [], case_state: { is_solved: true, solve_condition: null } },
+        8: { ...object, id: 8, keywords: [] },
+      },
+      derived,
+    };
+    expect(normalizeTerminalFinalView(old).derived?.battlefield_statuses).toEqual({
+      5: [
+        { kind: "goaded", players: [1] }, { kind: "suspected" }, { kind: "ring_bearer" },
+        { kind: "cant_be_blocked", source_name: "Wind Drake" }, { kind: "paired" }, { kind: "class_level", level: 2 },
+      ],
+      6: [{ kind: "phased_out" }, { kind: "cant_be_blocked" }, { kind: "paired" }],
+      7: [{ kind: "solved" }],
+      8: [{ kind: "cant_be_blocked" }],
+    });
+  });
+});
 
 /** A spell entry shaped exactly as the stack renderer consumes it. */
 const terminalStackEntry: StackEntry = {

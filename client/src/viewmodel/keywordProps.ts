@@ -775,7 +775,7 @@ export function getKeywordOriginText(origin: KeywordOriginView): string | undefi
       : i18n.t("game:markers.granted");
     case "cloaked": return i18n.t("game:preview.fromCloak");
     case "disguised": return i18n.t("game:preview.fromDisguise");
-    case "unknown": return undefined;
+    case "unknown": return i18n.t("game:preview.chosen.unknown");
   }
 }
 

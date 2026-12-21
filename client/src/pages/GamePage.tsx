@@ -55,7 +55,6 @@ import { useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResol
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
-import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
 import { useMediaQuery } from "../hooks/useMediaQuery.ts";
 import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
@@ -217,6 +216,7 @@ import {
   clearGame,
   hasRemoteHumans,
   loadActiveGame,
+  presentTerminalResult,
   seatSource,
   useGameStore,
 } from "../stores/gameStore.ts";
@@ -601,12 +601,7 @@ export function GamePage() {
         clearPromptOverlayState({ keepPresentation: true });
         if (gameId) clearGame(gameId);
         setTerminalReason(event.delivery.display.reason);
-        useGameStore.setState({
-          waitingFor: { type: "GameOver", data: { winner: event.delivery.display.winner } },
-          ...(event.delivery.finalView && isValidFinalView(event.delivery.finalView)
-            ? { gameState: event.delivery.finalView }
-            : {}),
-        });
+        presentTerminalResult(event.delivery.display.winner, event.delivery.finalView);
         break;
       case "terminalUnavailable":
         useMultiplayerStore.getState().showToast(event.message);
@@ -846,9 +841,7 @@ export function GamePage() {
         // Display is independent of native guest convergence. The provider /
         // adapter owns deletion after durable cleanup ownership is established.
         setTerminalReason(event.result.display.reason);
-        useGameStore.setState({
-          waitingFor: { type: "GameOver", data: { winner: event.result.display.winner } },
-        });
+        presentTerminalResult(event.result.display.winner);
         break;
       case "terminalUnavailable":
         useMultiplayerStore.getState().showToast(event.message);

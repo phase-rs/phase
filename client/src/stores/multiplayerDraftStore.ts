@@ -74,7 +74,7 @@ import { loadP2PTerminalResult } from "../services/p2pTerminalResult";
 import { debugLog } from "../game/debugLog";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { resyncFromAdapterSafely } from "../game/staleStateWatchdog";
-import { nextGameSessionGeneration, useGameStore } from "./gameStore";
+import { nextGameSessionGeneration, presentTerminalResult, useGameStore } from "./gameStore";
 import { adoptLoadedReturnMode, priorityModeAtLoadStart, type PriorityModeAtLoad } from "./loadedReturnMode";
 import {
   DraftPodHostAdapter,
@@ -2663,10 +2663,7 @@ function presentNativeMatchEnd(
     .then(() => {
       if (nativeMatch !== record || record.state !== "installed") return;
       clearPromptOverlayState({ keepPresentation: true });
-      useGameStore.setState({
-        waitingFor: { type: "GameOver", data: { winner } },
-        ...(finalView === undefined ? {} : { gameState: finalView }),
-      });
+      presentTerminalResult(winner, finalView);
     })
     .catch((error: unknown) => {
       debugLog(`draft-match end failed: ${error instanceof Error ? error.message : String(error)}`);

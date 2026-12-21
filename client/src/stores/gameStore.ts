@@ -39,6 +39,8 @@ import { handleOwnedLocalEngineFailure, isEnginePanic } from "../game/engineReco
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { getPlayerId } from "../hooks/usePlayerId";
 import i18n from "../i18n";
+import { isValidFinalView } from "../services/fullTerminalResult";
+import { normalizeTerminalFinalView } from "../services/terminalView";
 import { loadCheckpoints, loadGameForRecovery, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints, saveOwnedLocalGame } from "../services/gamePersistence";
 import { claimEngine, currentEngineClaim, isEngineRecovering, isStateLostError, recoverIfStateLost } from "./engineRecoveryGate";
 import { resetStackThroughput } from "../utils/stackThroughput";
@@ -78,6 +80,15 @@ export {
   loadP2PHostSession,
   clearP2PHostSession,
 } from "../services/gamePersistence";
+
+/** Install a terminal display, not a resumable engine snapshot. */
+export function presentTerminalResult(winner: PlayerId | null, finalView?: GameState): void {
+  const gameState = isValidFinalView(finalView) ? normalizeTerminalFinalView(finalView) : undefined;
+  useGameStore.setState({
+    waitingFor: { type: "GameOver", data: { winner } },
+    ...(gameState === undefined ? {} : { gameState }),
+  });
+}
 
 export type GameMode =
   | "ai"
@@ -2032,7 +2043,10 @@ export const useGameStore = create<GameStore>()(
           // 1. The engine pair â€” gated.
           ...(accepted
             ? {
-                gameState: snapshot.state,
+                // P2P retains/authenticates the original snapshot; only its
+                // terminal board presentation gets the compatibility view.
+                gameState: snapshot.state.waiting_for.type === "GameOver"
+                  ? normalizeTerminalFinalView(snapshot.state) : snapshot.state,
                 localPosition: snapshot.localPosition,
                 waitingFor: snapshot.state.waiting_for,
                 ...legalResultState(snapshot.legalResult),
