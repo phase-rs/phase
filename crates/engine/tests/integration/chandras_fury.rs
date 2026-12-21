@@ -130,7 +130,7 @@ fn planeswalker_must_still_be_legal_and_supplies_its_current_controller() {
             // CR 110.2 + CR 608.2h: change control between announcement
             // and resolution without changing the owner or target.
             let chandra = commit.state_mut().objects.get_mut(&walker).unwrap();
-            chandra.base_controller = P2;
+            chandra.base_controller = Some(P2);
             chandra.controller = P2;
         }
         let outcome = commit.resolve();
