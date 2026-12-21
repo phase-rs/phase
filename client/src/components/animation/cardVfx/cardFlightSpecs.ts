@@ -371,8 +371,8 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
       ? null : visibleAnimationImageSnapshot(endObject);
   // A token has no face before it exists; it comes out of its source already showing it.
   const before = pre?.objects[objectId];
-  // CR 733.1: the cancelled cast never left its origin zone; its held copy and the
-  // returned card show the pre-event face unless a face-down cast hides it.
+  // CR 733.1: undoing the cast returns the spell to its origin zone. The departure
+  // face comes from the viewer's pre-cancel state unless a face-down cast hides it.
   const startFace = cancelling
     ? (before?.face_down === true || endObject?.face_down === true)
       ? null
