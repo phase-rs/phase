@@ -44,9 +44,10 @@ interface ScreenPoint {
 /**
  * The last screen point seen for each mouse pointer that has proved motion.
  * Kept in screen coordinates because they follow the player's hand: moving the
- * window changes the pointer's client point while the hand stays still.
+ * window changes the pointer's client point while the hand stays still. `null`
+ * once the pointer has left the window: wherever it comes back, it has moved.
  */
-const mousePointByPointer = new Map<number, ScreenPoint>();
+const mousePointByPointer = new Map<number, ScreenPoint | null>();
 
 /** The element under the pointer at this event. */
 function elementAt(event: PointerEvent): Element | null {
@@ -64,7 +65,7 @@ function rememberMousePoint(event: PointerEvent, element: Element | null | undef
 /** Whether `event` is a mouse event at the screen point already remembered for its pointer. */
 function isSameMousePoint(event: PointerEvent): boolean {
   const point = mousePointByPointer.get(event.pointerId);
-  return point !== undefined && point.screenX === event.screenX && point.screenY === event.screenY;
+  return point != null && point.screenX === event.screenX && point.screenY === event.screenY;
 }
 
 /**
@@ -248,7 +249,9 @@ function onPointerDown(event: PointerEvent): void {
 
 /** A pointer that left the window is over nothing; coming back is a new entry. */
 function onPointerOut(event: PointerEvent): void {
-  if (event.relatedTarget === null) pointerOverTouchable(event.pointerId, null);
+  if (event.relatedTarget !== null) return;
+  pointerOverTouchable(event.pointerId, null);
+  if (event.pointerType === "mouse") mousePointByPointer.set(event.pointerId, null);
 }
 
 /** A lifted finger stops touching; its next contact is a new touch. */
