@@ -66,10 +66,12 @@ created card definitions.
   `{"EntersBattlefield":{"core_types":[...]}}`. `TriggerCauseWire` (the
   `#[serde(try_from)]` deserialize mirror of `TriggerCause`) reads `[]` as
   `entrant_filter: Typed(Permanent)`, one type `T` as `Typed(T)`, and several
-  as `Typed(AnyOf[...])`: the meaning the list had when it was saved. For
-  Traveling Chocobo and Naban, Dean of Iteration that is the old doubling (lands
-  only, and every permanent), not today's parse; a game saved in the old shape
-  keeps it. A list holding a type the old parser never wrote is refused. Frozen
+  as `Typed(AnyOf[...])`: the meaning the list had when it was saved. Restore
+  then re-applies each printed card's face from current card data
+  (`rehydrate_game_from_card_db`), so a printed Traveling Chocobo or Naban, Dean
+  of Iteration plays today's filter after restore. Only a token copy saved in
+  the old shape keeps the old doubling (lands only, and every permanent). A list
+  holding a type the old parser never wrote is refused. Frozen
   `.json.gz` saves carry the old shape; committed integration-card fixtures
   were regenerated to `entrant_filter`.
 - **Added in:** 0.148.0.
