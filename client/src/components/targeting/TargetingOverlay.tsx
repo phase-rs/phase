@@ -363,13 +363,14 @@ export function TargetingOverlay({
   // CR 115.1: a player is a legal target like any other. The board has no
   // clickable object for a player, so the overlay lists every legal player
   // target as its own control instead of relying on the seat chrome alone.
+  // `getWaitingForPlayerChoiceIds` is the shared player-axis projection for
+  // these two click prompts; other overlay variants keep their existing
+  // no-player-controls rendering rather than gaining new targets here.
   const legalPlayerTargets = useMemo(
-    () => isChooseObjectsSinglePick
+    () => (isTargetSelection || isChooseObjectsSinglePick)
       ? getWaitingForPlayerChoiceIds(waitingFor)
-      : (selection?.current_legal_targets ?? []).flatMap((target) =>
-        "Player" in target ? [target.Player] : [],
-      ),
-    [isChooseObjectsSinglePick, selection, waitingFor],
+      : [],
+    [isTargetSelection, isChooseObjectsSinglePick, waitingFor],
   );
   const sourceId = boardChoice?.sourceId ?? (
     waitingFor?.type === "TriggerTargetSelection"
