@@ -281,6 +281,8 @@ function boardState(seats: 2 | 4 | 6, tapSerra: boolean, crowded: boolean, count
   const memorialRefs = GRANTED.map((_keyword, index) => ({ type: "Static", data: { source: MEMORIAL, def_index: 0, mod_index: index } }));
   return {
     ...nativeDefaults,
+    // The current printed fixtures omit entry_onset only for WhenFollowed.
+    ability_onset_record: "Recorded",
     rng_seed: 1,
     players: libraries.slice(0, seats).map((library, id) => ({
       ...nativePlayerDefaults, id, library: library.map((object) => object.id), hand: [],
@@ -374,10 +376,10 @@ test("the sword on a counted, attacked Siege takes a mouse click as a spell targ
       // Seat 1 protects both of seat 0's Sieges. Seat 0 has declared one attack and has priority.
       for (const id of [siege, otherSiege]) {
         state.objects[id] = boardObject("invasion of kamigawa", id, 0, "Battlefield", {
-          chosen_attributes: [{ type: "Player", value: 1 }], counters: { Defense: 4 },
+          chosen_attributes: [{ type: "Player", value: 1 }], counters: { defense: 4 },
         });
       }
-      Object.assign(state.objects[bearOf(1)], { tapped: true, counters: { Stun: 2 } });
+      Object.assign(state.objects[bearOf(1)], { tapped: true, counters: { stun: 2 } });
       state.objects[attacker] = boardObject("grizzly bears", attacker, 0, "Battlefield", { tapped: true });
       state.objects[mountain] = boardObject("mountain", mountain, 0, "Battlefield", { tapped: true });
       state.objects[bolt] = boardObject("lightning bolt", bolt, 0, "Hand", { entered_battlefield_turn: null });
@@ -403,9 +405,12 @@ test("the sword on a counted, attacked Siege takes a mouse click as a spell targ
   // Expanding the fan puts the collapse count on the attacked first card.
   await page.getByRole("button", { name: "Expand Invasion of Kamigawa group" }).click();
   const target = card(page, siege);
+  const untargeted = card(page, otherSiege);
   await expect(target.locator("..").getByRole("button", { name: "Collapse Invasion of Kamigawa group" })).toHaveText("×2");
   const sword = target.getByTitle("Attacked by 1 creature");
   await expect(sword).toBeVisible();
+  await expect(target.getByText("defense x4", { exact: true })).toBeVisible();
+  await expect(untargeted.getByText("defense x4", { exact: true })).toBeVisible();
   await page.locator(`[data-hand-card][data-object-id="${bolt}"]`).dblclick();
   await expect(target.locator("[data-card-affordance-highlight]")).toHaveClass(/ring-lime-300/);
 
@@ -419,7 +424,7 @@ test("the sword on a counted, attacked Siege takes a mouse click as a spell targ
   await page.mouse.click(point.x, point.y);
   await page.getByRole("button", { name: "Resolve", exact: true }).click();
   await expect(target.getByText("defense x1", { exact: true })).toBeVisible();
-  await expect(card(page, otherSiege).getByText("defense x4", { exact: true })).toBeVisible();
+  await expect(untargeted.getByText("defense x4", { exact: true })).toBeVisible();
 });
 
 const SIZES = [
@@ -1160,7 +1165,8 @@ test.describe("coarse pointer", () => {
       await page.setViewportSize({ width: 1024, height: 768 });
       await loadBoard(page, 2, { display, mountainFan: true });
       const column = keywordTrigger(page, SERRA);
-      const pill = statusTrigger(page, SERRA).locator("[data-permanent-status=ring]");
+      const status = statusTrigger(page, SERRA);
+      const pill = status.locator("[data-permanent-status=ring]");
       const count = page.getByRole("button", { name: "Expand Mountain group", exact: true });
       await expect(count).toHaveText("×3");
       await expect(async () => {
@@ -1181,7 +1187,7 @@ test.describe("coarse pointer", () => {
           expect(Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) > 0.5
             && Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) > 0.5).toBe(false);
         }
-        for (const control of [column, pill, count]) {
+        for (const control of [column, status, count]) {
           await expect(control).toBeVisible();
           expect(await control.evaluate((element) => {
             const { x, y, width, height } = element.getBoundingClientRect();
