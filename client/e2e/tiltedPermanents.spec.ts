@@ -34,6 +34,18 @@ const nativePlayerDefaults = (() => {
 })();
 
 const noAbilities = { abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [] };
+const vileBileTrigger = {
+  mode: "Touched",
+  execute: {
+    kind: "Spell",
+    effect: { type: "LoseLife", amount: { type: "Fixed", value: 2 }, target: { type: "TriggeringPlayer" } },
+    cost: null, sub_ability: null, duration: null, description: null, target_prompt: null, condition: null,
+    optional_targeting: false, optional: false, forward_result: false,
+  },
+  valid_card: { type: "SelfRef" }, origin: null, destination: null, trigger_zones: ["Battlefield"],
+  phase: null, optional: false, damage_kind: "Any", secondary: false, valid_target: { type: "Player" },
+  valid_source: null, description: "Touch", constraint: null, condition: null, batched: false,
+};
 const land = (name: string, subtypes: string[], supertypes: string[], oracle_text: string | null) => ({
   name, mana_cost: { type: "NoCost" }, card_type: { supertypes, core_types: ["Land"], subtypes },
   power: null, toughness: null, loyalty: null, defense: null, oracle_text, ...noAbilities,
@@ -102,6 +114,11 @@ const database = {
     power: null, toughness: null, loyalty: null, defense: null,
     oracle_text: "Enchant creature\nEnchanted creature can't attack or block.", ...noAbilities,
   },
+  "vile bile": {
+    ...creature("Vile Bile", 1, ["Black"], ["Ooze"], 2, 2,
+      "Whenever a player's skin or fingernail touches this creature, that player loses 2 life."),
+    triggers: [vileBileTrigger],
+  },
 };
 type Key = keyof typeof database;
 
@@ -113,6 +130,10 @@ type Setup = {
   /** A seat whose first three creatures are attacking you (Serra Angel has vigilance, so it stays untapped). */ attackingSeat?: number;
   /** The viewer's declare-attackers step: a click on a creature picks it and plays its lunge. */ declare?: boolean;
   /** A card of the list to stand last on each seat; the list's last one takes its place, so no card appears twice and stacks. */ lastCreature?: Key;
+  /** Seat 1 gets a group of five identical untapped touchable Vile Biles. */
+  vileBiles?: boolean;
+  /** Store the Un-card actions preference as opted in. */
+  unCardActions?: boolean;
 };
 
 const creatureKeys: Key[] = ["serra angel", "grizzly bears", "llanowar elves", "savannah lions", "mother of runes", "birds of paradise", "elvish mystic", "wall of omens", "goblin guide", "dark confidant", "stoneforge mystic", "noble hierarch", "wall of blossoms"];
@@ -132,9 +153,10 @@ function boardObject(key: Key, id: number, owner: number, overrides: Record<stri
   };
 }
 
-function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatures, equipment = 0, auras = 0, exileGhost = false, extras = {}, attackingSeat, declare = false, lastCreature }: Setup) {
+function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatures, equipment = 0, auras = 0, exileGhost = false, extras = {}, attackingSeat, declare = false, lastCreature, vileBiles = false }: Setup) {
   const isTapped = (alternate: boolean) => (tappedCreatures ? false : mode === "all" ? true : mode === "none" ? false : alternate);
   const objects: ReturnType<typeof boardObject>[] = [];
+  const touchable: { object_id: number; incarnation: number }[] = [];
   let nextId = 100;
   for (let seat = 0; seat < seats; seat++) {
     // Distinct lands, the middle one untapped: identical permanents would form a staggered stack by design.
@@ -169,6 +191,17 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
         else if (lastCreature && key === lastCreature) key = creatureKeys[(creatures - 1) % creatureKeys.length];
         // Past the thirteen printed creatures each copy carries its own counter, so none groups with another.
         objects.push(boardObject(key, nextId++, seat, { tapped, ...(index >= creatureKeys.length ? { counters: { charge: index } } : {}) }));
+      }
+    }
+    if (vileBiles && seat === 1) {
+      const triggers = database["vile bile"].triggers;
+      for (let copy = 0; copy < 5; copy++) {
+        const object = boardObject("vile bile", nextId++, seat, {
+          tapped: false, trigger_definitions: triggers, base_trigger_definitions: triggers,
+          base_characteristics_initialized: true,
+        });
+        objects.push(object);
+        touchable.push({ object_id: object.id, incarnation: 0 });
       }
     }
     if (auras > 0 && objects.length - creatureStart >= 2) {
@@ -216,6 +249,7 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
     priority_player: 0, priority_passes: [],
     waiting_for: { type: "Priority", data: { player: 0 } },
     priority_passing_modes: { 0: "FullControl" },
+    ...(touchable.length ? { un_actions: { enabled_players: [0, 1], touchable } } : {}),
     // CR 508.1f + CR 702.20b: Declaring attackers taps them unless they have vigilance.
     ...(attackers.length === 0 ? {} : {
       active_player: attackingSeat, phase: "DeclareBlockers",
@@ -248,7 +282,7 @@ async function loadBoard(page: Page, setup: Setup, state = boardState(setup)) {
   if (setup.extras?.art) await page.route("https://cards.scryfall.io/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="488" height="680"><rect width="488" height="680" fill="#345"/></svg>' }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
-  await page.addInitScript(({ display, tapRotation, layout, cardSize, log, motion }) => {
+  await page.addInitScript(({ display, tapRotation, layout, cardSize, log, motion, unCardActions }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
@@ -257,9 +291,10 @@ async function loadBoard(page: Page, setup: Setup, state = boardState(setup)) {
         animationSpeedMultiplier: motion ? 1 : 0, masterVolume: 0, sfxVolume: 0, musicVolume: 0,
         battlefieldCardDisplay: display, tapRotation, logPanelLastChoice: log,
         cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false, priorityPassingMode: "FullControl",
+        ...(unCardActions ? { unCardActionsEnabled: true } : {}),
       },
     }));
-  }, { display: setup.display, tapRotation: setup.tapRotation, layout: setup.layout, cardSize: setup.cardSize ?? "medium", log: setup.log ?? "closed", motion: setup.motion ?? false });
+  }, { display: setup.display, tapRotation: setup.tapRotation, layout: setup.layout, cardSize: setup.cardSize ?? "medium", log: setup.log ?? "closed", motion: setup.motion ?? false, unCardActions: setup.unCardActions ?? false });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(state));
@@ -2694,5 +2729,117 @@ for (const stale of [true, false] as const) {
     await nextPaint(page);
     const after = await leftEdge();
     expect(Math.abs(after - rest), stale ? "the refused drag ends instead of following the mouse" : "the lifted drag does not follow the mouse").toBeLessThanOrEqual(2);
+  });
+}
+
+async function recordTouchMessages(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const recorded: string[] = [];
+    (window as Window & { __unTouchMessages?: string[] }).__unTouchMessages = recorded;
+    const original = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, message: unknown, ...rest: unknown[]) {
+      try {
+        const json = typeof message === "string" ? message : JSON.stringify(message);
+        if (/TouchObject/.test(json)) recorded.push(json);
+      } catch {
+        // A message JSON cannot serialize is not an Un-card touch.
+      }
+      return Reflect.apply(original, this, [message, ...rest]);
+    } as unknown as typeof Worker.prototype.postMessage;
+  });
+}
+
+async function touchPoint(page: Page): Promise<{ x: number; y: number }> {
+  const count = page.getByRole("button", { name: "Expand Vile Bile group", exact: true });
+  await expect(count).toBeVisible();
+  const box = await count.boundingBox();
+  if (!box) throw new Error("the touchable pile's count button has no box");
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+async function waitForTouchDecision(page: Page, timeout = 300): Promise<void> {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const ready = await page.evaluate(() => {
+      const sent = (window as Window & { __unTouchMessages?: string[] }).__unTouchMessages?.length ?? 0;
+      const stack = document.querySelectorAll("[data-stack-entry]").length;
+      return sent > 0 && stack > 0;
+    });
+    if (ready) return;
+    if (Date.now() >= deadline) throw new Error(`the touch did not put its trigger on the stack within ${timeout} ms`);
+    await page.waitForTimeout(10);
+  }
+}
+
+async function loadTouchBoard(page: Page, display: "full_card" | "art_crop", unCardActions: boolean): Promise<void> {
+  await recordTouchMessages(page);
+  await loadBoard(page, {
+    seats: 2, layout: "focused", display, tapRotation: "mtga", creatures: 0, tapped: "none",
+    vileBiles: true, unCardActions,
+  });
+  if (unCardActions) {
+    await page.waitForFunction(() => document.querySelector("[data-un-touch-object-id]") !== null);
+  } else {
+    await page.waitForFunction(() => document.querySelector("[data-un-touch-object-id]") === null);
+  }
+}
+
+async function reportUntouch(page: Page, title: string, expectTouch: boolean): Promise<void> {
+  const opened = await page.getByRole("button", { name: "Collapse Vile Bile group", exact: true })
+    .waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false);
+  const touches = await page.evaluate(() => (window as Window & { __unTouchMessages?: string[] }).__unTouchMessages?.length ?? 0);
+  const stack = await page.locator("[data-stack-entry]").count();
+  console.log(`UNTOUCH ${title} touches=${touches} opened=${opened} stack=${stack}`);
+  expect(opened, `${title}: the pile opened`).toBe(true);
+  if (expectTouch) expect(touches, `${title}: at least one TouchObject was sent`).toBeGreaterThanOrEqual(1);
+  else expect(touches, `${title}: no TouchObject was sent`).toBe(0);
+}
+
+for (const display of ["full_card", "art_crop"] as const) {
+  test.describe(`touchable Vile Bile pile, ${display}`, () => {
+    test.use({ viewport: { width: 1366, height: 768 }, hasTouch: true });
+
+    const held = `a held finger tap on a touchable pile's count opens the pile (${display})`;
+    test(held, async ({ page }) => {
+      await loadTouchBoard(page, display, true);
+      const point = await touchPoint(page);
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await waitForTouchDecision(page);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await reportUntouch(page, held, true);
+    });
+
+    const quick = `a quick finger tap on a touchable pile's count opens the pile (${display})`;
+    test(quick, async ({ page }) => {
+      await loadTouchBoard(page, display, true);
+      const point = await touchPoint(page);
+      await page.touchscreen.tap(point.x, point.y);
+      await waitForTouchDecision(page);
+      await reportUntouch(page, quick, true);
+    });
+
+    const mouse = `a mouse that enters and clicks a touchable pile's count opens the pile (${display})`;
+    test(mouse, async ({ page }) => {
+      await loadTouchBoard(page, display, true);
+      const point = await touchPoint(page);
+      await page.mouse.move(2, 2);
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.down();
+      await waitForTouchDecision(page);
+      await page.mouse.up();
+      await reportUntouch(page, mouse, true);
+    });
+
+    const baseline = `a held finger tap on a touchable pile's count opens the pile without Un-card actions (${display})`;
+    test(baseline, async ({ page }) => {
+      await loadTouchBoard(page, display, false);
+      const point = await touchPoint(page);
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await page.waitForTimeout(150);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await reportUntouch(page, baseline, false);
+    });
   });
 }
