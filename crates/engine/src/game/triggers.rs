@@ -3871,12 +3871,15 @@ pub(crate) fn trigger_observation_time(
     trigger: &TriggerDefinition,
     event: &GameEvent,
 ) -> TriggerObservationTime {
+    // CR 603.10a: sacrifice triggers look back in time, and so do destroy
+    // triggers, which are leaves-the-battlefield abilities (CR 701.8a +
+    // CR 603.6c).
     if matches!(
         (&trigger.mode, event),
         (
             TriggerMode::Sacrificed | TriggerMode::SacrificedOnce,
             GameEvent::PermanentSacrificed { .. }
-        )
+        ) | (TriggerMode::Destroyed, GameEvent::CreatureDestroyed { .. })
     ) {
         return TriggerObservationTime::ImmediatelyBefore;
     }
@@ -6082,6 +6085,22 @@ impl DepartureAdmission {
     }
 }
 
+/// CR 603.10a + CR 701.8a: whether `event` reports the destruction of an
+/// object that left the battlefield simultaneously with the observer whose
+/// departure `record` is (its `co_departed` group). The window collects such a
+/// report only when the co-departed pass cannot (`reported_co_departure`). A
+/// sacrifice stamps the group on the ledger rows, so that pass claims a
+/// co-departed sacrifice report.
+fn reports_co_departure(
+    record: &crate::types::game_state::ZoneChangeRecord,
+    event: &GameEvent,
+) -> bool {
+    match event {
+        GameEvent::CreatureDestroyed { object_id, .. } => record.co_departed.contains(object_id),
+        _ => false,
+    }
+}
+
 /// One departed observer of a collection pass with its event admission.
 struct DepartureWindowObserver {
     departure: ObservedDeparture,
@@ -6103,10 +6122,48 @@ impl DepartureWindowObserver {
     /// collector index `idx`, shared by the initiating-event scan and by the
     /// batch every batched candidate is drawn from, so a candidate the
     /// observer could not have seen is never grouped into one of its firings.
-    fn sight(&self, state: &GameState, idx: usize, event: &GameEvent) -> WindowSight {
+    fn sight(
+        &self,
+        state: &GameState,
+        events: &[GameEvent],
+        idx: usize,
+        event: &GameEvent,
+    ) -> WindowSight {
         let departure = &self.departure;
-        if !departure.window_contains(idx) || !self.admission.admits(event, state) {
+        if !self.admission.admits(event, state) {
             return WindowSight::Unseen;
+        }
+        // CR 603.10a + CR 603.2c: the destroy or sacrifice report of a
+        // permanent whose departure group (read as the co-departed pass reads
+        // it) includes this observer belongs to that pass alone. It groups the
+        // reports of one simultaneous sacrifice by their departures, so
+        // Camellia, the Seedmiser sacrificed with two Foods triggers once,
+        // whichever of them moved first.
+        if reported_co_departure(state, events, event).is_some_and(|(moved_id, group)| {
+            moved_id != departure.object_id() && group.contains(&departure.object_id())
+        }) {
+            return WindowSight::Unseen;
+        }
+        if !departure.window_contains(idx) {
+            // CR 603.10a + CR 701.8a: a destruction is reported by its own
+            // event after its move. When that move was part of the same
+            // simultaneous departure as the observer's (a board wipe that
+            // destroys Jaws, Relentless Predator and a noncreature artifact),
+            // a look-back trigger of the observer still sees it, even though
+            // the report comes after the observer's own departure. A wipe's
+            // reports are collected after its moves, with no `ZoneChanged` in
+            // their buffer and no group on the ledger rows, so the co-departed
+            // pass cannot claim them and this window collects them. Only a
+            // report after the observer's departure can be one; an earlier
+            // report names an earlier move.
+            return if idx >= departure.before_count
+                && reports_co_departure(&departure.record, event)
+                && self.admission.admits_in_instruction(event, state)
+            {
+                WindowSight::Sees
+            } else {
+                WindowSight::Unseen
+            };
         }
         // Its own departure and any departure simultaneous with it are the
         // CR 603.10a arms' events.
@@ -6140,7 +6197,7 @@ impl DepartureWindowObserver {
         let kept: Vec<(usize, &GameEvent)> = events
             .iter()
             .enumerate()
-            .filter(|(idx, event)| self.sight(state, *idx, event) == WindowSight::Sees)
+            .filter(|(idx, event)| self.sight(state, events, *idx, event) == WindowSight::Sees)
             .collect();
         // CR 608.2c: the lead of the event at `orig_idx` (kept at `new_idx`),
         // counted over the kept events of its instruction only.
@@ -10271,57 +10328,46 @@ fn collect_pending_triggers_with_collection(
         // "Sacrifice this artifact" cost) never reached its own trigger. Read the
         // departed object's pre-event context from the batch's matching
         // battlefield departure and scan it against the sacrifice event.
-        if let GameEvent::PermanentSacrificed {
-            object_id: sacrificed_id,
-            ..
-        } = event
+        //
+        // CR 701.8a + CR 603.6c + CR 603.10a: a destroy trigger looks back in
+        // time too, and a destruction is reported after its move, so the
+        // destroyed permanent's own trigger is read the same way (Jaws,
+        // Relentless Predator made a noncreature artifact by Swift
+        // Reconfiguration sees its own destruction). The departure window
+        // never sees the subject's own report, which comes after its
+        // departure, and the co-departed pass skips the subject, so this pass
+        // is the only one that collects it.
+        if let Some((subject_id, source_context)) =
+            reported_departure_source_context(state, &events[..event_idx], event)
         {
-            let departure = events[..event_idx].iter().rev().find(|ev| {
-                matches!(
-                    ev,
-                    GameEvent::ZoneChanged {
-                        object_id,
-                        from: Some(Zone::Battlefield),
-                        ..
-                    } if object_id == sacrificed_id
-                )
-            });
             // CR 400.7 + CR 603.10a: a live successor does not suppress the
             // departed incarnation. The observer pass already excludes that
             // successor from events before its own battlefield entry.
-            if let Some(departure) = departure {
-                if let crate::types::game_state::BattlefieldDepartureSourceContext::Present(
-                    source_context,
-                ) = crate::types::game_state::battlefield_departure_trigger_source_context(
-                    departure,
-                ) {
-                    let matched_triggers = collect_matching_triggers_from_context(
-                        state,
-                        event,
-                        events,
-                        source_context,
-                        Some(Zone::Battlefield),
-                        &mut batched_this_pass,
-                        &mut registered_this_event,
-                        &active_suppress_triggers,
-                        collection,
-                        TriggerSourceVisit::EventSubject,
-                    );
-                    for matched in matched_triggers {
-                        if !session.record_match(state, &matched, event) {
-                            continue;
-                        }
-                        if matched.batched {
-                            batched_this_pass.insert((*sacrificed_id, matched.trig_idx));
-                        }
-                        registered_this_event.insert((*sacrificed_id, matched.trig_idx));
-                        pending.push(PendingTriggerContext::batched(
-                            matched.pending,
-                            matched.trigger_events,
-                            matched.causes,
-                        ));
-                    }
+            let matched_triggers = collect_matching_triggers_from_context(
+                state,
+                event,
+                events,
+                source_context,
+                Some(Zone::Battlefield),
+                &mut batched_this_pass,
+                &mut registered_this_event,
+                &active_suppress_triggers,
+                collection,
+                TriggerSourceVisit::EventSubject,
+            );
+            for matched in matched_triggers {
+                if !session.record_match(state, &matched, event) {
+                    continue;
                 }
+                if matched.batched {
+                    batched_this_pass.insert((subject_id, matched.trig_idx));
+                }
+                registered_this_event.insert((subject_id, matched.trig_idx));
+                pending.push(PendingTriggerContext::batched(
+                    matched.pending,
+                    matched.trigger_events,
+                    matched.causes,
+                ));
             }
         }
 
@@ -10453,14 +10499,27 @@ fn collect_pending_triggers_with_collection(
         // (CR 603.10a's worked example). Because the group comes from the
         // producer rather than the shape of the accumulated event vector,
         // sequential departures within one resolution never cross-observe.
-        if let GameEvent::ZoneChanged {
-            object_id: moved_id,
-            from: Some(Zone::Battlefield),
-            record,
-            ..
-        } = event
-        {
-            for observer_id in record.co_departed.iter().copied() {
+        //
+        // CR 701.8a + CR 701.21a: a destruction or a sacrifice is reported by
+        // its own event after the move, so the co-departed observers see that
+        // report too (Jaws, Relentless Predator sacrificed with two Mind Stones
+        // to Kuldotha Forgemaster). The departure window leaves every report
+        // this pass claims (`reported_co_departure`) to it.
+        let co_departure = match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Battlefield),
+                record,
+                ..
+            } => Some((
+                *object_id,
+                std::borrow::Cow::Borrowed(&record.co_departed[..]),
+            )),
+            _ => reported_co_departure(state, events, event),
+        };
+        if let Some((moved_id, co_departed)) = co_departure {
+            let moved_id = &moved_id;
+            for observer_id in co_departed.iter().copied() {
                 // The departing object itself is handled by the `moved_id` block
                 // above; observers still on the battlefield are handled by the
                 // live scan. Only co-departed observers remain.
@@ -10759,7 +10818,7 @@ fn collect_pending_triggers_with_collection(
         // and the same printed trigger never fires twice for one event.
         for (ordinal, observer) in departure_window.iter().enumerate() {
             let departure = &observer.departure;
-            match observer.sight(state, event_idx, event) {
+            match observer.sight(state, events, event_idx, event) {
                 WindowSight::Unseen => continue,
                 WindowSight::InstructionCut => {
                     #[cfg(feature = "test-support")]
@@ -14882,6 +14941,152 @@ impl CoDepartureObserverIndex {
             .into_iter()
             .flatten()
             .map(move |&idx| &events[idx])
+    }
+}
+
+/// CR 603.10a + CR 701.8a + CR 701.21a: the reported object and the
+/// simultaneous-departure group of the move a destroy or sacrifice `event`
+/// reports. `None` for any other event, for a report without the incarnation
+/// that left (its move did not happen), and for a move that left alone. The
+/// co-departed collection pass collects exactly these reports for the group's
+/// departed observers, and the departure window leaves them to it.
+fn reported_co_departure<'a>(
+    state: &GameState,
+    events: &'a [GameEvent],
+    event: &GameEvent,
+) -> Option<(ObjectId, std::borrow::Cow<'a, [ObjectId]>)> {
+    match event {
+        GameEvent::CreatureDestroyed {
+            object_id,
+            incarnation: Some(incarnation),
+            ..
+        }
+        | GameEvent::PermanentSacrificed {
+            object_id,
+            incarnation: Some(incarnation),
+            ..
+        } => reported_departure_co_departed(state, events, *object_id, *incarnation)
+            .map(|group| (*object_id, group)),
+        _ => None,
+    }
+}
+
+/// CR 603.10a + CR 701.8a + CR 701.21a: the simultaneous-departure group of the
+/// move a destroy or sacrifice event reports: the incarnation's battlefield
+/// `ZoneChanged` in `events`, else its per-turn departure row. `None` when the
+/// group is empty.
+fn reported_departure_co_departed<'a>(
+    state: &GameState,
+    events: &'a [GameEvent],
+    object_id: ObjectId,
+    incarnation: u64,
+) -> Option<std::borrow::Cow<'a, [ObjectId]>> {
+    let identity = ObjectIncarnationRef::of(object_id, incarnation);
+    let in_buffer = events.iter().find_map(|event| match event {
+        GameEvent::ZoneChanged {
+            object_id: moved,
+            from: Some(Zone::Battlefield),
+            record,
+            ..
+        } if *moved == object_id
+            && record
+                .trigger_source_context
+                .as_ref()
+                .is_some_and(|context| context.identity.reference == identity) =>
+        {
+            Some(&record.co_departed[..])
+        }
+        _ => None,
+    });
+    let group = match in_buffer {
+        Some(group) if !group.is_empty() => std::borrow::Cow::Borrowed(group),
+        _ => std::borrow::Cow::Owned(
+            crate::types::game_state::exact_battlefield_departure_row(state, identity)?
+                .co_departed
+                .clone(),
+        ),
+    };
+    (!group.is_empty()).then_some(group)
+}
+
+/// CR 603.10a + CR 701.8a + CR 701.21a: the subject of a destroy or
+/// sacrifice report and the pre-event context of the permanent it reports
+/// leaving the battlefield, so the subject's own look-back trigger can see
+/// the report.
+///
+/// A sacrifice reads its battlefield departure from `earlier`, the events
+/// before the report in its batch. A destruction reads the departure of the
+/// incarnation it reports: that incarnation's battlefield `ZoneChanged` in
+/// `earlier`, else its per-turn departure row (a wipe's reports are collected
+/// after its moves, without them). A destroy report without an incarnation
+/// names no move (CR 400.7), so it is `None`, as is any other event and a
+/// departure whose context is absent or malformed.
+fn reported_departure_source_context<'a>(
+    state: &'a GameState,
+    earlier: &'a [GameEvent],
+    event: &GameEvent,
+) -> Option<(ObjectId, &'a TriggerSourceContext)> {
+    use crate::types::game_state::{
+        battlefield_departure_source_context_from_record,
+        battlefield_departure_trigger_source_context, BattlefieldDepartureSourceContext,
+    };
+    let context = match event {
+        GameEvent::PermanentSacrificed { object_id, .. } => {
+            let departure = earlier.iter().rev().find(|earlier_event| {
+                matches!(
+                    earlier_event,
+                    GameEvent::ZoneChanged {
+                        object_id: moved,
+                        from: Some(Zone::Battlefield),
+                        ..
+                    } if moved == object_id
+                )
+            })?;
+            (
+                *object_id,
+                battlefield_departure_trigger_source_context(departure),
+            )
+        }
+        GameEvent::CreatureDestroyed {
+            object_id,
+            incarnation: Some(incarnation),
+            ..
+        } => {
+            let identity = ObjectIncarnationRef::of(*object_id, *incarnation);
+            let in_buffer = earlier.iter().rev().find(|earlier_event| {
+                matches!(
+                    earlier_event,
+                    GameEvent::ZoneChanged {
+                        object_id: moved,
+                        from: Some(Zone::Battlefield),
+                        record,
+                        ..
+                    } if moved == object_id
+                        && record
+                            .trigger_source_context
+                            .as_ref()
+                            .is_some_and(|context| context.identity.reference == identity)
+                )
+            });
+            let context = match in_buffer {
+                Some(departure) => battlefield_departure_trigger_source_context(departure),
+                None => battlefield_departure_source_context_from_record(
+                    crate::types::game_state::exact_battlefield_departure_row(state, identity)?,
+                ),
+            };
+            (*object_id, context)
+        }
+        _ => return None,
+    };
+    match context {
+        (subject_id, BattlefieldDepartureSourceContext::Present(source_context)) => {
+            Some((subject_id, source_context))
+        }
+        (
+            _,
+            BattlefieldDepartureSourceContext::Absent
+            | BattlefieldDepartureSourceContext::Malformed,
+        ) => None,
     }
 }
 
@@ -26335,7 +26540,22 @@ fn evaluate_trigger_condition_with_source(
             );
             state.damage_dealt_this_turn.iter().any(|record| {
                 damage_record_matches_dying_object(state, record, subj, trigger_event)
-                    && matches_target_filter_on_damage_record_source(state, record, source, &ctx)
+                    && (matches_target_filter_on_damage_record_source(state, record, source, &ctx)
+                        // CR 603.10a + CR 301.5a + CR 303.4b: "equipped /
+                        // enchanted creature" is read immediately before the
+                        // death. A host that died in the same event has already
+                        // been severed from the trigger source, so the live
+                        // attachment can't name it; its departure snapshot can.
+                        || (matches!(source, TargetFilter::AttachedTo)
+                            && source_context.is_some_and(|source| {
+                                damage_source_was_co_departed_host(
+                                    state,
+                                    record,
+                                    source,
+                                    subj,
+                                    trigger_event,
+                                )
+                            })))
             })
         }
         // CR 701.26 + CR 603.4: "if it's the first time [it] has become tapped this
@@ -27279,6 +27499,131 @@ fn damage_record_source_incarnation_matches(
         })
 }
 
+/// CR 603.10a + CR 301.5a + CR 303.4b: whether `record`'s damage source is a
+/// creature that left the battlefield in the same simultaneous event as the
+/// dying object `dying` (or IS `dying` itself, e.g. Wave of Reckoning) while
+/// the trigger `source` (an Equipment / Aura) was attached to it.
+///
+/// A dies trigger looks back in time, so "equipped creature" / "enchanted
+/// creature" names the source's host immediately before the event. When that
+/// host dies alongside the victim (or kills itself),
+/// `sever_battlefield_attachment_graph_on_exit` has already cleared the live
+/// attachment, so the host is recovered from the event instead:
+///
+/// - self-damage (`record.source_id == dying`): the host snapshot IS
+///   `dying_row` itself (note `mark_simultaneous_departures` omits a departing
+///   member from its own `co_departed` list);
+/// - co-departure (`record.source_id != dying`): simultaneity comes from
+///   `dying_row.co_departed` (a host that left in an earlier, separate event is
+///   not listed), the host's departure row is matched by exact source
+///   incarnation (CR 400.7), and no battlefield re-entry of the host may sit
+///   between them;
+/// - in both cases, the host's departure `attachments` snapshot must name the
+///   source's exact incarnation.
+fn damage_source_was_co_departed_host(
+    state: &GameState,
+    record: &DamageRecord,
+    source: &TriggerSourceContext,
+    dying: ObjectId,
+    trigger_event: Option<&GameEvent>,
+) -> bool {
+    let Some(GameEvent::ZoneChanged {
+        record: dying_row, ..
+    }) = trigger_event
+    else {
+        return false;
+    };
+    if dying_row.object_id != dying || dying_row.from_zone != Some(Zone::Battlefield) {
+        return false;
+    }
+    if record.source_id == dying {
+        let incarnation_matches = record.source_incarnation.is_none_or(|incarnation| {
+            dying_row.trigger_source_context().is_some_and(|ctx| {
+                ctx.identity.reference == ObjectIncarnationRef::of(dying, incarnation)
+            })
+        });
+        return incarnation_matches
+            && dying_row
+                .attachments
+                .iter()
+                .any(|attachment| attachment.identity == Some(source.identity.reference));
+    }
+    if !dying_row.co_departed.contains(&record.source_id) {
+        return false;
+    }
+    let host_row = match record.source_incarnation {
+        Some(incarnation) => crate::types::game_state::exact_battlefield_departure_row(
+            state,
+            ObjectIncarnationRef {
+                object_id: record.source_id,
+                incarnation,
+            },
+        ),
+        None => state.zone_changes_this_turn.iter().rev().find(|row| {
+            row.object_id == record.source_id && row.from_zone == Some(Zone::Battlefield)
+        }),
+    };
+    let Some(host_row) = host_row else {
+        return false;
+    };
+    let (first, last) = if host_row.turn_zone_change_index < dying_row.turn_zone_change_index {
+        (
+            host_row.turn_zone_change_index,
+            dying_row.turn_zone_change_index,
+        )
+    } else {
+        (
+            dying_row.turn_zone_change_index,
+            host_row.turn_zone_change_index,
+        )
+    };
+    let host_reentered_between = state.zone_changes_this_turn.iter().any(|row| {
+        row.object_id == record.source_id
+            && row.to_zone == Zone::Battlefield
+            && row.turn_zone_change_index > first
+            && row.turn_zone_change_index < last
+    });
+    !host_reentered_between
+        && host_row
+            .attachments
+            .iter()
+            .any(|attachment| attachment.identity == Some(source.identity.reference))
+}
+
+/// CR 111.7 + CR 400.7 + CR 603.10a: Recover the dying object's pre-departure
+/// incarnation directly from the death event's `ZoneChangeRecord` (or the
+/// matching battlefield-departure ledger row for `CreatureDestroyed`).
+///
+/// Tokens removed by CR 704.5d cease to exist in `state.objects` before
+/// trigger collection runs, yet their `ZoneChanged` event still carries their
+/// exact pre-departure `trigger_source_context`. Reading the event record first
+/// keeps token-death triggers alive per CR 111.7 without relying on live
+/// storage.
+fn dying_object_incarnation_from_event(
+    state: &GameState,
+    object_id: ObjectId,
+    trigger_event: Option<&GameEvent>,
+) -> Option<u64> {
+    let record = match trigger_event? {
+        GameEvent::ZoneChanged {
+            object_id: event_id,
+            record,
+            ..
+        } if *event_id == object_id => Some(record.as_ref()),
+        GameEvent::CreatureDestroyed {
+            object_id: event_id,
+            ..
+        } if *event_id == object_id => state.zone_changes_this_turn.iter().rev().find(|change| {
+            change.object_id == object_id && change.from_zone == Some(Zone::Battlefield)
+        }),
+        _ => None,
+    }?;
+    record
+        .trigger_source_context()
+        .filter(|ctx| ctx.identity.reference.object_id == object_id)
+        .map(|ctx| ctx.identity.reference.incarnation)
+}
+
 pub(crate) fn damage_record_matches_dying_object(
     state: &GameState,
     record: &DamageRecord,
@@ -27291,6 +27636,11 @@ pub(crate) fn damage_record_matches_dying_object(
     let Some(recorded_incarnation) = record.target_incarnation else {
         return true;
     };
+    if let Some(departed_incarnation) =
+        dying_object_incarnation_from_event(state, object_id, trigger_event)
+    {
+        return departed_incarnation == recorded_incarnation;
+    }
     let Some(current_incarnation) = state
         .objects
         .get(&object_id)
@@ -27339,6 +27689,11 @@ pub(crate) fn exploit_record_matches_dying_object(
     let Some(recorded_incarnation) = record.sacrificed_incarnation else {
         return true;
     };
+    if let Some(departed_incarnation) =
+        dying_object_incarnation_from_event(state, object_id, trigger_event)
+    {
+        return departed_incarnation == recorded_incarnation;
+    }
     let Some(current_incarnation) = state
         .objects
         .get(&object_id)
@@ -28700,6 +29055,7 @@ pub mod tests {
             GameEvent::PermanentSacrificed {
                 object_id: ObjectId(9),
                 player_id: PlayerId(0),
+                incarnation: None,
             },
             GameEvent::CounterAdded {
                 object_id: saga,
@@ -28771,6 +29127,7 @@ pub mod tests {
         GameEvent::PermanentSacrificed {
             object_id,
             player_id: PlayerId(0),
+            incarnation: None,
         }
     }
 
@@ -30104,6 +30461,7 @@ pub mod tests {
                     &GameEvent::PermanentSacrificed {
                         object_id: ObjectId(901),
                         player_id: PlayerId(0),
+                        incarnation: None,
                     },
                 ),
                 TriggerObservationTime::ImmediatelyBefore,
@@ -47040,6 +47398,7 @@ pub mod tests {
         let event = GameEvent::CreatureDestroyed {
             object_id: dying_creature,
             source_id: None,
+            incarnation: None,
         };
 
         // Matching source + matching dying creature → true
@@ -47065,6 +47424,7 @@ pub mod tests {
         let wrong_event = GameEvent::CreatureDestroyed {
             object_id: ObjectId(88),
             source_id: None,
+            incarnation: None,
         };
         assert!(!check_trigger_condition(
             &state,
@@ -47121,6 +47481,7 @@ pub mod tests {
         let other_only_event = GameEvent::CreatureDestroyed {
             object_id: other_only_victim,
             source_id: None,
+            incarnation: None,
         };
         assert!(!check_trigger_condition(
             &state,
@@ -47173,6 +47534,7 @@ pub mod tests {
         let event = GameEvent::CreatureDestroyed {
             object_id: dying_creature,
             source_id: None,
+            incarnation: None,
         };
 
         // Same incarnation still on the battlefield → the record is its own → true.
@@ -47274,6 +47636,7 @@ pub mod tests {
         let non_tap = GameEvent::CreatureDestroyed {
             object_id: tapped,
             source_id: None,
+            incarnation: None,
         };
         assert!(!check_trigger_condition(
             &state,
@@ -47638,6 +48001,7 @@ pub mod tests {
         let event = GameEvent::CreatureDestroyed {
             object_id: victim,
             source_id: None,
+            incarnation: None,
         };
 
         assert!(check_trigger_condition(
@@ -47651,6 +48015,7 @@ pub mod tests {
         let wrong_victim = GameEvent::CreatureDestroyed {
             object_id: ObjectId(99),
             source_id: None,
+            incarnation: None,
         };
         assert!(!check_trigger_condition(
             &state,

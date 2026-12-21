@@ -19615,6 +19615,184 @@ mod tests {
         }
     }
 
+    /// CR 605.1a + CR 115.6: Witch Engine (`{T}: Add {B}{B}{B}{B}. Target
+    /// opponent gains control of this creature.`) declares a target opponent in
+    /// its `GiveControl` sub-ability, so `ActivateAbility` must route through
+    /// `TargetSelection` / the stack rather than adding `{B}{B}{B}{B}` inline.
+    #[test]
+    fn witch_engine_routes_activate_ability_to_target_selection_not_inline_mana() {
+        let witch_engine_def = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Mana {
+                produced: ManaProduction::Fixed {
+                    colors: vec![ManaColor::Black; 4],
+                    contribution: ManaContribution::Base,
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+        )
+        .cost(AbilityCost::Tap)
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::GiveControl {
+                target: TargetFilter::SelfRef,
+                recipient: TargetFilter::Typed(TypedFilter {
+                    controller: Some(ControllerRef::Opponent),
+                    ..Default::default()
+                }),
+            },
+        ));
+        assert!(
+            !is_mana_ability(&witch_engine_def),
+            "CR 605.1a: Witch Engine must not classify as a mana ability"
+        );
+
+        let mut state = GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 42);
+        let witch = create_object(
+            &mut state,
+            CardId(9901),
+            PlayerId(0),
+            "Witch Engine".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&witch).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.summoning_sick = false;
+            Arc::make_mut(&mut obj.abilities).push(witch_engine_def);
+        }
+
+        let res = crate::game::engine::apply_as_current(
+            &mut state,
+            crate::types::actions::GameAction::ActivateAbility {
+                source_id: witch,
+                ability_index: 0,
+                payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+            },
+        )
+        .expect("Witch Engine activation enters target selection");
+        assert!(
+            matches!(res.waiting_for, WaitingFor::TargetSelection { .. }),
+            "CR 605.1a: targeted Witch Engine activation must prompt for target selection, got {:?}",
+            res.waiting_for
+        );
+        assert_eq!(
+            state.players[0].mana_pool.count_color(ManaType::Black),
+            0,
+            "non-mana ability must not add {{B}}{{B}}{{B}}{{B}} inline before stack resolution"
+        );
+
+        // Printed positive witness: Llanowar Elves ("{T}: Add {G}.") routes inline.
+        let mut elves_state =
+            GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 42);
+        let elves = create_object(
+            &mut elves_state,
+            CardId(9902),
+            PlayerId(0),
+            "Llanowar Elves".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = elves_state.objects.get_mut(&elves).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.summoning_sick = false;
+            Arc::make_mut(&mut obj.abilities).push(
+                AbilityDefinition::new(
+                    AbilityKind::Activated,
+                    Effect::Mana {
+                        produced: ManaProduction::Fixed {
+                            colors: vec![ManaColor::Green],
+                            contribution: ManaContribution::Base,
+                        },
+                        restrictions: vec![],
+                        grants: vec![],
+                        expiry: None,
+                        target: None,
+                    },
+                )
+                .cost(AbilityCost::Tap),
+            );
+        }
+        let elves_res = crate::game::engine::apply_as_current(
+            &mut elves_state,
+            crate::types::actions::GameAction::ActivateAbility {
+                source_id: elves,
+                ability_index: 0,
+                payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+            },
+        )
+        .expect("Llanowar Elves mana ability resolves inline");
+        assert!(
+            matches!(elves_res.waiting_for, WaitingFor::Priority { .. }),
+            "CR 605.3b: Llanowar Elves must return directly to Priority, got {:?}",
+            elves_res.waiting_for
+        );
+        assert_eq!(
+            elves_state.players[0]
+                .mana_pool
+                .count_color(ManaType::Green),
+            1,
+            "CR 605.3b: Llanowar Elves adds {{G}} immediately"
+        );
+
+        // Synthetic ablation of Witch Engine without GiveControl: {T}: Add {B}{B}{B}{B}
+        // without the targeted GiveControl sub-ability routes inline.
+        let mut inline_state =
+            GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 42);
+        let witch_ablation = create_object(
+            &mut inline_state,
+            CardId(9903),
+            PlayerId(0),
+            "Witch Engine (untargeted ablation)".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = inline_state.objects.get_mut(&witch_ablation).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.summoning_sick = false;
+            Arc::make_mut(&mut obj.abilities).push(
+                AbilityDefinition::new(
+                    AbilityKind::Activated,
+                    Effect::Mana {
+                        produced: ManaProduction::Fixed {
+                            colors: vec![ManaColor::Black; 4],
+                            contribution: ManaContribution::Base,
+                        },
+                        restrictions: vec![],
+                        grants: vec![],
+                        expiry: None,
+                        target: None,
+                    },
+                )
+                .cost(AbilityCost::Tap),
+            );
+        }
+        let inline_res = crate::game::engine::apply_as_current(
+            &mut inline_state,
+            crate::types::actions::GameAction::ActivateAbility {
+                source_id: witch_ablation,
+                ability_index: 0,
+                payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+            },
+        )
+        .expect("untargeted mana ability resolves inline");
+        assert!(
+            matches!(inline_res.waiting_for, WaitingFor::Priority { .. }),
+            "reach guard: untargeted mana ability returns directly to Priority, got {:?}",
+            inline_res.waiting_for
+        );
+        assert_eq!(
+            inline_state.players[0]
+                .mana_pool
+                .count_color(ManaType::Black),
+            4,
+            "reach guard: inline mana ability adds {{B}}{{B}}{{B}}{{B}} immediately"
+        );
+    }
+
     /// R10 Phase-1 building block: a mana-ability TapCreatures cost in the
     /// Untap direction delegates candidate selection to the shared casting
     /// authority — a tapped opponent land is eligible, an untapped opponent

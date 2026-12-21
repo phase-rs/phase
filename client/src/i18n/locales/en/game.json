@@ -2299,6 +2299,16 @@
     "attachments": "With {{names}}"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "Pay offspring {{cost}}?",
+      "pay": "Pay offspring",
+      "without": "Continue without offspring"
+    },
+    "buyback": {
+      "question": "Pay buyback {{cost}}?",
+      "pay": "Pay buyback",
+      "without": "Continue without buyback"
+    },
     "kicker": {
       "question": "Pay kicker {{cost}}?",
       "multi": "Pay multikicker {{cost}}?",

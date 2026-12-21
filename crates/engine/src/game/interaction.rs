@@ -850,6 +850,16 @@ pub(crate) fn single_prompt_id_for_viewer(
         .map(|slot| slot.interaction_id.clone())
 }
 
+/// A local game may be unbound. A bound prompt needs exactly the current
+/// slots and a usable occurrence, even when first-match lookup succeeds.
+pub(super) fn valid_single_prompt_binding(state: &GameState, id: Option<&InteractionId>) -> bool {
+    if state.interaction_session_id.is_none() {
+        return state.active_interaction_slots.is_empty();
+    }
+    slots_describe_current_decision(state, &state.active_interaction_slots)
+        && id.is_some_and(|id| !id.0.trim().is_empty() && id.0.len() <= MAX_INTERACTION_STRING_LEN)
+}
+
 pub(crate) fn increment_decimal(value: &str) -> Option<String> {
     if !interaction_serial_is_valid(value) {
         return None;

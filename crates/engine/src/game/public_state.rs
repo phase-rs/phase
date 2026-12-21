@@ -455,6 +455,7 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             GameEvent::PermanentSacrificed {
                 object_id,
                 player_id,
+                ..
             } => {
                 // The paired battlefield→graveyard `ZoneChanged` marks the object
                 // + battlefield display; mark the controlling player too.
