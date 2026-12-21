@@ -793,6 +793,41 @@ fn showdown_of_the_skalds_stale_census_row_is_retired() {
     assert_eq!(restored, raw);
 }
 
+/// Krark's Thumb: "If you would flip a coin, instead flip two coins and ignore
+/// one." The parse is a mandatory `CoinFlip` replacement for its controller
+/// that doubles the flip count (CR 614.1a, CR 705.1). Runtime evidence lives in
+/// `krarks_thumb_printed_card.rs` (the printed record),
+/// `krark_thumb_coin_flip.rs`, `krark_thumb_multiple_coin_flip_replacements.rs`
+/// and `coin_flip_until_loss_loop.rs`.
+#[test]
+fn krarks_thumb_stale_census_row_is_retired() {
+    const KEY: &str = "krark's thumb";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(KEY).expect("Krark's Thumb fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::MissingEffect);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:missing_effect"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
 /// Jaws, Relentless Predator: "Whenever a noncreature artifact is sacrificed or
 /// destroyed, Jaws deals 1 damage to each opponent." The line now lowers to a
 /// `Sacrificed` and a `Destroyed` trigger (CR 603.2); the destroy leg used to be
