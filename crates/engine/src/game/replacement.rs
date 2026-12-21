@@ -18887,10 +18887,10 @@ fn apply_replacement_to_token_batches(
             .iter()
             .zip(&admits)
             .enumerate()
-            .filter_map(|(index, (view, admitted))| {
-                (*admitted && view.create_token_count().unwrap_or(0) > 0)
-                    .then(|| (index, AdmittedBlocking::of_view(view)))
+            .filter(|(_, (view, admitted))| {
+                **admitted && view.create_token_count().unwrap_or(0) > 0
             })
+            .map(|(index, (view, _))| (index, AdmittedBlocking::of_view(view)))
             .collect();
         let requests: Vec<AdmittedBlocking> = admitted_blocking
             .iter()
