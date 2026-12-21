@@ -1,6 +1,6 @@
 //! "Whenever … casts a spell of the chosen color": the cast trigger must read the
 //! colour recorded by the source's linked as-enters choice (CR 607.2d, CR 105.4).
-//! The qualifier used to be dropped, so all six cards fired on every spell.
+//! The qualifier used to be dropped, so the colour of the spell was ignored.
 //!
 //! Every test casts the source for real, answers its one colour prompt, then
 //! casts textless filler spells that differ only in colour and caster.
@@ -84,31 +84,71 @@ fn enter_choosing(runner: &mut GameRunner, source: ObjectId, color: &str) {
     );
 }
 
-/// Cast a filler spell and resolve it and its triggers. `accept` answers any
-/// "you may". Returns the life changes of P0 and P1.
-fn cast(runner: &mut GameRunner, spell: ObjectId, accept: bool) -> (i32, i32) {
-    let before = (runner.life(P0), runner.life(P1));
+/// What one cast did: each player's life change, whether P0 was offered a
+/// "you may", and how much of P0's mana it spent.
+#[derive(Debug, PartialEq, Eq)]
+struct Seen {
+    life: (i32, i32),
+    offered: bool,
+    spent: usize,
+}
+
+/// The source's trigger did not fire.
+const NONE: Seen = fired(0, 0);
+
+/// A mandatory trigger's life changes.
+const fn fired(p0: i32, p1: i32) -> Seen {
+    Seen {
+        life: (p0, p1),
+        offered: false,
+        spent: 0,
+    }
+}
+
+/// A "you may" trigger that was offered to P0.
+const fn offered(p0: i32, spent: usize) -> Seen {
+    Seen {
+        life: (p0, 0),
+        offered: true,
+        spent,
+    }
+}
+
+/// Cast a filler spell and resolve it and its triggers. `accept` answers a
+/// "you may".
+fn cast(runner: &mut GameRunner, spell: ObjectId, accept: bool) -> Seen {
+    let life = (runner.life(P0), runner.life(P1));
+    let mana = runner.state().players[0].mana_pool.total();
     if runner.state().objects[&spell].owner == P1 {
         runner
             .act(GameAction::PassPriority)
             .expect("pass priority to the opponent");
     }
-    let builder = runner.cast(spell);
-    if accept {
-        builder.accept_optional().resolve();
-    } else {
-        builder.decline_optional().resolve();
+    runner.cast(spell).commit().stop_at_optional().resolve();
+    let mut offered = false;
+    if let WaitingFor::OptionalEffectChoice { player, .. } = runner.state().waiting_for {
+        assert_eq!(player, P0, "the source's controller makes the choice");
+        offered = true;
+        runner
+            .act(GameAction::DecideOptionalEffect { accept })
+            .expect("answer the optional effect");
+        runner.advance_until_stack_empty();
     }
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "cast must finish, got {}",
         runner.waiting_for_kind()
     );
-    (runner.life(P0) - before.0, runner.life(P1) - before.1)
+    assert!(runner.state().stack.is_empty(), "nothing left to resolve");
+    Seen {
+        life: (runner.life(P0) - life.0, runner.life(P1) - life.1),
+        offered,
+        spent: mana - runner.state().players[0].mana_pool.total(),
+    }
 }
 
-/// Runs the five probes and returns each one's life changes.
-fn run(runner: &mut GameRunner, p: &Probes, accept: bool) -> [(i32, i32); 5] {
+/// Runs the five probes and returns what each one did.
+fn run(runner: &mut GameRunner, p: &Probes, accept: bool) -> [Seen; 5] {
     [
         cast(runner, p.red, accept),
         cast(runner, p.blue, accept),
@@ -117,8 +157,6 @@ fn run(runner: &mut GameRunner, p: &Probes, accept: bool) -> [(i32, i32); 5] {
         cast(runner, p.opponent_red, accept),
     ]
 }
-
-const NONE: (i32, i32) = (0, 0);
 
 #[test]
 fn prism_ring_fires_only_on_your_chosen_color_spells() {
@@ -133,7 +171,7 @@ fn prism_ring_fires_only_on_your_chosen_color_spells() {
 
     assert_eq!(
         run(&mut runner, &p, true),
-        [(1, 0), NONE, NONE, (1, 0), NONE]
+        [fired(1, 0), NONE, NONE, fired(1, 0), NONE]
     );
 }
 
@@ -150,7 +188,7 @@ fn diamond_mare_fires_only_on_your_chosen_color_spells() {
 
     assert_eq!(
         run(&mut runner, &p, true),
-        [(1, 0), NONE, NONE, (1, 0), NONE]
+        [fired(1, 0), NONE, NONE, fired(1, 0), NONE]
     );
 }
 
@@ -192,10 +230,10 @@ fn paradise_plume_offers_life_on_any_players_chosen_color_spell() {
         let mut runner = scenario.build();
         enter_choosing(&mut runner, source, "Red");
 
-        let gain = (i32::from(accept), 0);
+        let gain = || offered(i32::from(accept), 0);
         assert_eq!(
             run(&mut runner, &p, accept),
-            [gain, NONE, NONE, gain, gain],
+            [gain(), NONE, NONE, gain(), gain()],
             "accept = {accept}"
         );
     }
@@ -217,10 +255,10 @@ fn jeweled_torque_offers_the_payment_on_any_players_chosen_color_spell() {
         let mut runner = scenario.build();
         enter_choosing(&mut runner, source, "Red");
 
-        let gain = (if accept { 2 } else { 0 }, 0);
+        let pay = || offered(if accept { 2 } else { 0 }, if accept { 2 } else { 0 });
         assert_eq!(
             run(&mut runner, &p, accept),
-            [gain, NONE, NONE, gain, gain],
+            [pay(), NONE, NONE, pay(), pay()],
             "accept = {accept}"
         );
     }
@@ -239,8 +277,30 @@ fn curse_of_wizardry_drains_whoever_casts_the_chosen_color() {
 
     assert_eq!(
         run(&mut runner, &p, true),
-        [(-1, 0), NONE, NONE, (-1, 0), (0, -1)]
+        [fired(-1, 0), NONE, NONE, fired(-1, 0), fired(0, -1)]
     );
+}
+
+/// Cast `spell` and return which of `sources` put a trigger on the stack.
+fn triggering(runner: &mut GameRunner, spell: ObjectId, sources: &[ObjectId]) -> Vec<ObjectId> {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: Default::default(),
+        })
+        .expect("cast the probe");
+    let triggered = runner
+        .state()
+        .stack
+        .iter()
+        .map(|entry| entry.source_id)
+        .filter(|source| sources.contains(source))
+        .collect();
+    runner.advance_until_stack_empty();
+    triggered
 }
 
 /// CR 607.2d: each source reads its own choice.
@@ -259,8 +319,10 @@ fn two_prism_rings_read_their_own_colors() {
     enter_choosing(&mut runner, first, "Red");
     enter_choosing(&mut runner, second, "Blue");
 
-    assert_eq!(cast(&mut runner, p.red, true), (1, 0));
-    assert_eq!(cast(&mut runner, p.blue, true), (1, 0));
-    assert_eq!(cast(&mut runner, p.gold, true), (2, 0));
-    assert_eq!(cast(&mut runner, p.colorless, true), NONE);
+    let rings = [first, second];
+    assert_eq!(triggering(&mut runner, p.red, &rings), [first]);
+    assert_eq!(triggering(&mut runner, p.blue, &rings), [second]);
+    assert_eq!(triggering(&mut runner, p.colorless, &rings), []);
+    // A spell of both colours is one of each Ring's chosen color.
+    assert_eq!(cast(&mut runner, p.gold, true), fired(2, 0));
 }
